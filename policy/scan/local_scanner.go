@@ -28,7 +28,6 @@ import (
 	"go.mondoo.com/cnspec/policy/executor"
 	"go.mondoo.com/cnspec/policy/scanstats"
 	"go.mondoo.com/mql"
-	"go.mondoo.com/mql/cli/config"
 	"go.mondoo.com/mql/cli/execruntime"
 	"go.mondoo.com/mql/discovery"
 	"go.mondoo.com/mql/llx"
@@ -43,7 +42,6 @@ import (
 	"go.mondoo.com/mql/providers-sdk/v1/upstream/gql"
 	"go.mondoo.com/mql/providers-sdk/v1/upstream/health"
 	"go.mondoo.com/mql/utils/multierr"
-	ranger "go.mondoo.com/ranger-rpc"
 	"go.mondoo.com/ranger-rpc/codes"
 	"go.mondoo.com/ranger-rpc/status"
 	"google.golang.org/protobuf/proto"
@@ -615,6 +613,10 @@ func (s *LocalScanner) distributeJob(job *Job, ctx context.Context, upstream *up
 		MaxConnections: maxConn,
 	})
 	ctx = scanstats.ContextWithResourceTracker(ctx, resourceTracker)
+	// scanRunCtx bounds every scan goroutine. Cancelling it lets assets that
+	// are still queued for a worker slot be dropped instead of scanned, so the
+	// dispatcher drains promptly when we bail out early.
+	scanRunCtx, cancelScanRun := context.WithCancel(ctx)
 
 	dispatcher := newScanDispatcher(
 		parallelism, connSem, s, explorer, job, upstream,
@@ -629,6 +631,16 @@ func (s *LocalScanner) distributeJob(job *Job, ctx context.Context, upstream *up
 	resourceTracker.Start(memSampleInterval)
 	defer resourceTracker.Stop()
 	batcher := newSyncBatcher(dispatcher, services, spaceMrn, s.recording, multiprogress, s.activityTrigger)
+
+	// Drain in-flight scans before returning. Registered after the
+	// explorer.Shutdown defer above so it runs before it (defers are LIFO):
+	// Shutdown closes every asset runtime and sets it to nil, which races with
+	// scans that are still queued or running whenever an early return — e.g. a
+	// failed upstream sync — skips the normal drain at the end of scanSubtree.
+	defer func() {
+		cancelScanRun()
+		dispatcher.Wait()
+	}()
 
 	scanCtx := &scanContext{
 		claimLane:          newClaimLaneState(scanParams, services, os.Getenv(claimAssetsEnvVar)),
@@ -649,7 +661,7 @@ func (s *LocalScanner) distributeJob(job *Job, ctx context.Context, upstream *up
 	for _, root := range explorer.Connected() {
 		scanCtx.registerRootTasks(ctx, root)
 
-		if err := scanCtx.scanSubtree(ctx, root); err != nil {
+		if err := scanCtx.scanSubtree(scanRunCtx, root); err != nil {
 			return nil, err
 		}
 	}
@@ -997,6 +1009,13 @@ func syncAssetsLegacy(ctx context.Context, services *policy.Services, req *polic
 		if err == nil {
 			break
 		}
+		// Bad credentials, missing permissions or a rejected request fail
+		// identically on every attempt. Retrying only burns the backoff
+		// before reporting the same error.
+		if isPermanentUpstreamError(err) {
+			log.Error().Err(err).Msg("SynchronizeAssets failed with a permanent error, not retrying")
+			return nil, err
+		}
 		if attempt < maxSyncRetries {
 			backoff := time.Duration(attempt) * 2 * time.Second
 			log.Warn().Err(err).Int("attempt", attempt).Dur("backoff", backoff).
@@ -1015,6 +1034,21 @@ func syncAssetsLegacy(ctx context.Context, services *policy.Services, req *polic
 		return nil, err
 	}
 	return resp, nil
+}
+
+// isPermanentUpstreamError reports whether an upstream RPC error will fail the
+// same way on every attempt — expired or rejected credentials, missing
+// permissions, or a request the server refuses outright — as opposed to a
+// transient network, timeout or backend fault that a retry can recover from.
+func isPermanentUpstreamError(err error) bool {
+	for e := err; e != nil; e = errors.Unwrap(e) {
+		switch status.Code(e) {
+		case codes.Unauthenticated, codes.PermissionDenied, codes.InvalidArgument,
+			codes.NotFound, codes.Unimplemented:
+			return true
+		}
+	}
+	return false
 }
 
 // syncBatchWithUpstream synchronizes a batch of connected assets with the
@@ -1908,34 +1942,6 @@ func (s *localAssetScanner) UpdateFilters(filters *policy.Mqueries, timeout time
 	}
 
 	return queries, err
-}
-
-func sendErrorToMondooPlatform(serviceAccount *upstream.ServiceAccountCredentials, event *health.SendErrorReq) {
-	// 3. send error to mondoo platform
-	httpClient, err := config.NewHttpClient()
-	if err != nil {
-		log.Error().Err(err).Msg("failed to parse proxy setting")
-		return
-	}
-
-	plugins := []ranger.ClientPlugin{}
-	certAuth, err := upstream.NewServiceAccountRangerPlugin(serviceAccount)
-	if err != nil {
-		return
-	}
-	plugins = append(plugins, certAuth)
-
-	cl, err := health.NewErrorReportingClient(serviceAccount.ApiEndpoint, httpClient, plugins...)
-	if err != nil {
-		log.Error().Err(err).Msg("failed to create error reporting client")
-		return
-	}
-
-	_, err = cl.SendError(context.Background(), event)
-	if err != nil {
-		log.Error().Err(err).Msg("failed to send error to Mondoo Platform")
-		return
-	}
 }
 
 func WithServices(ctx context.Context, runtime llx.Runtime, asset *inventory.Asset, upstreamClient *upstream.UpstreamClient, f func(context.Context, *policy.LocalServices) error) error {
