@@ -167,6 +167,9 @@ type scanDispatcher struct {
 	// vulnerability result; RunAssetJob gets it on the AssetJob.
 	vulnHints vulnResultHints
 
+	// bundleCache reuses the compiled bundle across the assets of one scan.
+	bundleCache *bundleCompileCache
+
 	// held are the assets whose runtime stays open after their scan, until
 	// release: a node scanned before its children, which connect through it.
 	heldMu sync.Mutex
@@ -274,6 +277,7 @@ func newScanDispatcher(
 		scannedAssets:   scannedAssets,
 		resourceTracker: resourceTracker,
 		providers:       newJobProviders(job, up, scanner.autoUpdate),
+		bundleCache:     newBundleCompileCache(),
 	}
 }
 
@@ -374,8 +378,9 @@ func (d *scanDispatcher) scanSingleAsset(ctx context.Context, tracked *discovery
 		Reporter:         d.reporter,
 		ProgressReporter: p,
 		runtime:          runtime,
-		providers:        d.providers,
-		vulnResult:       d.vulnHints.take(asset.Mrn),
+		providers:          d.providers,
+		vulnResult:         d.vulnHints.take(asset.Mrn),
+		BundleCompileCache: d.bundleCache,
 	})
 
 	// Surface any recovered provider panics/crashes without treating the
