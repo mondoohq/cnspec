@@ -921,3 +921,12 @@ func TestIsReportableChildConnectError(t *testing.T) {
 	assert.False(t, isReportableChildConnectError(duplicate))
 	assert.True(t, isReportableChildConnectError(errors.New("connection refused")))
 }
+
+func TestCompilesTheSameBundleOften(t *testing.T) {
+	assert.True(t, compilesTheSameBundleOften(&inventory.Asset{Connections: []*inventory.Config{{Type: "k8s"}}}),
+		"an asset of a cluster scan")
+	assert.False(t, compilesTheSameBundleOften(&inventory.Asset{Connections: []*inventory.Config{{Type: "local"}}}))
+	assert.False(t, compilesTheSameBundleOften(&inventory.Asset{Connections: []*inventory.Config{{Type: "ssh"}}}))
+	assert.False(t, compilesTheSameBundleOften(&inventory.Asset{}))
+	assert.False(t, compilesTheSameBundleOften(nil))
+}
