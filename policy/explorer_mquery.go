@@ -112,6 +112,7 @@ func (m *Mquery) RefreshChecksum(
 			return errors.New("referenced property '" + prop.Mrn + "' checksum is empty")
 		}
 		c = c.Add(prop.Checksum)
+		c = prop.Prompt.addChecksum(c)
 	}
 
 	for i := range m.Variants {
@@ -150,6 +151,7 @@ func (m *Mquery) RefreshChecksum(
 				doc := m.Docs.Remediation.Items[i]
 				c = c.Add(doc.Id).Add(doc.Desc)
 			}
+			c = m.Docs.Remediation.addSecretsChecksum(c)
 		}
 
 		for i := range m.Docs.Refs {
@@ -405,6 +407,12 @@ func (r *Remediation) UnmarshalJSON(data []byte) error {
 func (r *Remediation) MarshalJSON() ([]byte, error) {
 	if r == nil {
 		return []byte{}, nil
+	}
+	// The list form keeps every remediation without secrets as it is. Only
+	// secrets need the object form.
+	if len(r.Secrets) != 0 {
+		type tmp Remediation
+		return json.Marshal((*tmp)(r))
 	}
 	return json.Marshal(r.Items)
 }

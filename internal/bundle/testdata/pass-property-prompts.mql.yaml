@@ -1,0 +1,90 @@
+policies:
+  - uid: time-and-banners
+    name: Time and banners
+    version: 1.0.0
+    tags:
+      mondoo.com/category: security
+      mondoo.com/platform: linux
+    require:
+      - provider: os
+    authors:
+      - name: Mondoo, Inc.
+        email: hello@mondoo.com
+    docs:
+      desc: Checks that use prompted properties.
+    props:
+      - uid: bannerText
+        title: The logon banner text of this site
+        desc: Empty means not decided. The banner check then only tests that a banner exists.
+        mql: return ""
+        for:
+          - uid: bannerText
+        prompt:
+          question: Which banner text should users see before they log in?
+          help: Use the text your legal team approved. It must not name the operating system.
+          kind: text
+          required: true
+          validation:
+            max_lines: 20
+            forbid: ['\m', '\r', '\s', '\v']
+          suggestions:
+            - value: [Authorized users only. All activity may be monitored and reported.]
+              label: A common example
+    groups:
+      - uid: time
+        title: Time and banners
+        filters: asset.family.contains("linux")
+        checks:
+          - uid: chrony-servers
+          - uid: issue-banner
+queries:
+  - uid: chrony-servers
+    title: Ensure chrony uses the chosen time sources
+    impact: 30
+    props:
+      - uid: ntpServers
+        title: The NTP servers or pools this host must use
+        desc: Empty means not decided. The check then accepts any configured source.
+        mql: return []
+        prompt:
+          question: Which NTP servers or pools should this host synchronize time with?
+          kind: hostname_list
+          required: true
+          validation:
+            min_items: 1
+            max_items: 8
+          suggestions:
+            - value: [ntp.ubuntu.com]
+              label: Ubuntu NTP service
+              recommended: true
+            - value: [0.pool.ntp.org, 1.pool.ntp.org, 2.pool.ntp.org]
+              label: NTP Pool Project
+      - uid: ntpSourceKind
+        title: Whether the sources are servers or pools
+        mql: return "server"
+        prompt:
+          question: Are the time sources single servers or pools?
+          kind: enum
+          validation:
+            values: [server, pool]
+    mql: |
+      props.ntpServers == [] || props.ntpServers.all(s: file("/etc/chrony/chrony.conf").content.contains(s))
+      props.ntpSourceKind != ""
+    docs:
+      desc: Chrony keeps the clock in sync.
+      remediation:
+        items:
+          - id: bash
+            desc: Write a drop-in with the chosen sources and reload chrony.
+        secrets:
+          - name: chronyKey
+            format: opaque
+            question: Which symmetric key authenticates the time sources?
+  - uid: issue-banner
+    title: Ensure /etc/issue holds the chosen banner
+    impact: 20
+    props:
+      - uid: bannerText
+        title: The logon banner text of this site
+        mql: return ""
+    mql: props.bannerText == "" || file("/etc/issue").content.trim == props.bannerText.trim

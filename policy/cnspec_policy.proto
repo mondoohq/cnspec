@@ -137,6 +137,21 @@ message Remediation {
   // items is a list of TypedDoc items that include the description of the
   // remediation for different platforms.
   repeated TypedDoc items = 1;
+  // secrets are values the remediation needs that must not be properties,
+  // because properties are visible in bundles, overrides and results. The
+  // bundle holds only their declaration, never a value.
+  repeated RemediationSecret secrets = 2;
+}
+
+// RemediationSecret declares a secret value that a remediation needs.
+message RemediationSecret {
+  // name identifies the secret within the remediation.
+  string name = 1;
+  // format says what the remediation receives, e.g. "grub-pbkdf2" for a
+  // derived hash or "opaque" for the secret itself.
+  string format = 2;
+  string question = 3;
+  string help = 4;
 }
 
 // Documentation for Mquery
@@ -186,6 +201,83 @@ message Property {
   repeated ObjectRef for = 8;
   string title = 20;
   string desc = 35;
+  // prompt says that a person decides this property's value, and how to ask
+  // for it. It is descriptive: it does not change how the property compiles
+  // or what a scan runs.
+  PropertyPrompt prompt = 36;
+}
+
+// PropertyPrompt describes how to ask for a property's value. A tool that
+// applies or tunes a policy can show the question, validate the answer, and
+// write the answer as a property override. A person or an assistant answer
+// the same question.
+message PropertyPrompt {
+  // question is what to ask. Required when a prompt is set.
+  string question = 1;
+  // help says what the value changes, what goes wrong if it is wrong, and
+  // where a good value usually comes from.
+  string help = 2;
+  // kind is the kind of value. It must agree with the property's type: a list
+  // kind is an array of strings, every other kind a string.
+  PropertyKind kind = 3;
+  // required says the property has no safe default. Its MQL then returns the
+  // empty value of its type ("" or []), which means "not decided".
+  bool required = 4;
+  // validation tightens the fixed rules of the kind. It can never loosen them.
+  PropertyValidation validation = 5;
+  // suggestions are values to offer. Each must pass the validation.
+  repeated PropertySuggestion suggestions = 6;
+}
+
+// PropertyKind is the kind of value a prompted property holds. Each kind has
+// fixed rules for a valid value, see PropertyPrompt.ValidateValue.
+enum PropertyKind {
+  PROPERTY_KIND_UNSPECIFIED = 0;
+  // A single line of text.
+  PROPERTY_KIND_STRING = 1;
+  // A list of single lines of text.
+  PROPERTY_KIND_STRING_LIST = 2;
+  // A list of host names, IPv4 or IPv6 addresses.
+  PROPERTY_KIND_HOSTNAME_LIST = 3;
+  // Multi-line text.
+  PROPERTY_KIND_TEXT = 4;
+  // One of a fixed set of values.
+  PROPERTY_KIND_ENUM = 5;
+  // An absolute file system path.
+  PROPERTY_KIND_PATH = 6;
+}
+
+// PropertyValidation holds the constraints a prompted property's value must
+// meet on top of the fixed rules of its kind. Lengths are in bytes.
+message PropertyValidation {
+  // pattern is an RE2 expression that a string must match, or that every line
+  // of a text must match. It is always anchored.
+  string pattern = 1;
+  // item_pattern is an RE2 expression that every item of a string list must
+  // match. It is always anchored.
+  string item_pattern = 2;
+  uint32 min_length = 3;
+  uint32 max_length = 4;
+  uint32 min_items = 5;
+  uint32 max_items = 6;
+  uint32 max_lines = 7;
+  // values are the allowed values of an enum.
+  repeated string values = 8;
+  // forbid are substrings that a text must not contain.
+  repeated string forbid = 9;
+  // under are the allowed prefixes of a path.
+  repeated string under = 10;
+}
+
+// PropertySuggestion is a value to offer for a prompted property.
+message PropertySuggestion {
+  // value holds the suggested value. A single-valued kind has one element.
+  // protolint:disable REPEATED_FIELD_NAMES_PLURALIZED
+  repeated string value = 1;
+  string label = 2;
+  // recommended marks the suggestion to select first. At most one suggestion
+  // of a prompt is recommended, and it still needs to be confirmed.
+  bool recommended = 3;
 }
 
 // Mquery represents the MQL and metadata that form a query

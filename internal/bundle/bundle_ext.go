@@ -190,6 +190,13 @@ func (x *Remediation) UnmarshalYAML(node *yaml.Node) error {
 }
 
 func (x *Remediation) MarshalYAML() (any, error) {
+	// Only secrets need the object form. Every remediation without them keeps
+	// the string or list form it is written in.
+	if len(x.Secrets) != 0 {
+		type tmp Remediation
+		return (*tmp)(x), nil
+	}
+
 	if len(x.Items) == 0 {
 		return nil, nil
 	}

@@ -519,6 +519,10 @@ func extractQueryDocs(query *Mquery, w docsPrinter, noIDs bool) {
 					w.Write("query remediation "+remediation.Id, remediation.Desc)
 				}
 			}
+			for _, secret := range query.Docs.Remediation.Secrets {
+				w.Write("query remediation secret question", secret.Question)
+				w.Write("query remediation secret help", secret.Help)
+			}
 		}
 	}
 }
@@ -531,6 +535,13 @@ func extractPropertyDocs(prop *Property, w docsPrinter, noIDs bool) {
 
 	w.Write("property title", prop.Title)
 	w.Write("property description", prop.Desc)
+	if prop.Prompt != nil {
+		w.Write("property question", prop.Prompt.Question)
+		w.Write("property help", prop.Prompt.Help)
+		for _, s := range prop.Prompt.Suggestions {
+			w.Write("property suggestion", s.Label)
+		}
+	}
 }
 
 func extractPolicyDocs(policy *Policy, w docsPrinter, noIDs bool) {

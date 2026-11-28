@@ -456,6 +456,8 @@ func (p *Policy) updateAllChecksums(ctx context.Context,
 	})
 	for i := range p.Props {
 		executionChecksum = executionChecksum.Add(p.Props[i].Checksum)
+		// A prompt is content: it never changes what a scan runs.
+		contentChecksum = p.Props[i].Prompt.addChecksum(contentChecksum)
 	}
 
 	recalculateAt := p.recalculateAt(now)
