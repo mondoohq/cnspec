@@ -107,13 +107,7 @@ func sarifLinterRules() []Rule {
 		Name:        "Filter filters a list by a condition that ignores its element",
 		Description: "A filter on a query, policy group, query pack or pack group filters a resource list with a condition that never references the list element",
 	})
-	for _, rule := range propertyPromptRules {
-		rules = append(rules, Rule{
-			ID:          rule.ID,
-			Name:        rule.Name,
-			Description: rule.Description,
-		})
-	}
+	rules = append(rules, propertyPromptRules...)
 
 	return rules
 }

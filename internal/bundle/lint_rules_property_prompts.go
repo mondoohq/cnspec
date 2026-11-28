@@ -29,13 +29,7 @@ const (
 	MaxPropertyPromptHelpLength     = 1000
 )
 
-type propertyPromptRule struct {
-	ID          string
-	Name        string
-	Description string
-}
-
-var propertyPromptRules = []propertyPromptRule{
+var propertyPromptRules = []Rule{
 	{
 		ID:          PropertyPromptQuestionRuleID,
 		Name:        "Property prompt question",
