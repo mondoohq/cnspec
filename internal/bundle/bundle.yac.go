@@ -1715,18 +1715,19 @@ func (d PolicyRef) MarshalYAML() (any, error) {
 }
 
 type Property struct {
-	Uid         string       `protobuf:"bytes,5,opt,name=uid,proto3" json:"uid,omitempty" yaml:"uid,omitempty"`
-	Mrn         string       `protobuf:"bytes,4,opt,name=mrn,proto3" json:"mrn,omitempty" yaml:"mrn,omitempty"`
-	Title       string       `protobuf:"bytes,20,opt,name=title,proto3" json:"title,omitempty" yaml:"title,omitempty"`
-	CodeId      string       `protobuf:"bytes,2,opt,name=code_id,json=codeId,proto3" json:"code_id,omitempty" yaml:"code_id,omitempty"`
-	Checksum    string       `protobuf:"bytes,3,opt,name=checksum,proto3" json:"checksum,omitempty" yaml:"checksum,omitempty"`
-	Type        string       `protobuf:"bytes,6,opt,name=type,proto3" json:"type,omitempty" yaml:"type,omitempty"`
-	Context     string       `protobuf:"bytes,7,opt,name=context,proto3" json:"context,omitempty" yaml:"context,omitempty"`
-	For         []*ObjectRef `protobuf:"bytes,8,rep,name=for,proto3" json:"for,omitempty" yaml:"for,omitempty"`
-	Desc        string       `protobuf:"bytes,35,opt,name=desc,proto3" json:"desc,omitempty" yaml:"desc,omitempty"`
-	Mql         string       `protobuf:"bytes,1,opt,name=mql,proto3" json:"mql,omitempty" yaml:"mql,omitempty"`
-	FileContext FileContext  `json:"-" yaml:"-"`
-	Comments    Comments     `json:"-" yaml:"-"`
+	Uid         string          `protobuf:"bytes,5,opt,name=uid,proto3" json:"uid,omitempty" yaml:"uid,omitempty"`
+	Mrn         string          `protobuf:"bytes,4,opt,name=mrn,proto3" json:"mrn,omitempty" yaml:"mrn,omitempty"`
+	Title       string          `protobuf:"bytes,20,opt,name=title,proto3" json:"title,omitempty" yaml:"title,omitempty"`
+	CodeId      string          `protobuf:"bytes,2,opt,name=code_id,json=codeId,proto3" json:"code_id,omitempty" yaml:"code_id,omitempty"`
+	Checksum    string          `protobuf:"bytes,3,opt,name=checksum,proto3" json:"checksum,omitempty" yaml:"checksum,omitempty"`
+	Type        string          `protobuf:"bytes,6,opt,name=type,proto3" json:"type,omitempty" yaml:"type,omitempty"`
+	Context     string          `protobuf:"bytes,7,opt,name=context,proto3" json:"context,omitempty" yaml:"context,omitempty"`
+	For         []*ObjectRef    `protobuf:"bytes,8,rep,name=for,proto3" json:"for,omitempty" yaml:"for,omitempty"`
+	Desc        string          `protobuf:"bytes,35,opt,name=desc,proto3" json:"desc,omitempty" yaml:"desc,omitempty"`
+	Prompt      *PropertyPrompt `protobuf:"bytes,36,opt,name=prompt,proto3" json:"prompt,omitempty" yaml:"prompt,omitempty"`
+	Mql         string          `protobuf:"bytes,1,opt,name=mql,proto3" json:"mql,omitempty" yaml:"mql,omitempty"`
+	FileContext FileContext     `json:"-" yaml:"-"`
+	Comments    Comments        `json:"-" yaml:"-"`
 }
 
 func (x *Property) UnmarshalYAML(node *yaml.Node) error {
@@ -1761,6 +1762,169 @@ func (x *Property) UnmarshalYAML(node *yaml.Node) error {
 
 func (d Property) MarshalYAML() (any, error) {
 	type alias Property
+	node := yaml.Node{}
+	err := node.Encode(alias(d))
+	if err != nil {
+		return nil, err
+	}
+	node.HeadComment = d.Comments.HeadComment
+	node.LineComment = d.Comments.LineComment
+	node.FootComment = d.Comments.FootComment
+	return node, nil
+}
+
+type PropertyPrompt struct {
+	Question    string                `protobuf:"bytes,1,opt,name=question,proto3" json:"question,omitempty" yaml:"question,omitempty"`
+	Help        string                `protobuf:"bytes,2,opt,name=help,proto3" json:"help,omitempty" yaml:"help,omitempty"`
+	Kind        policy.PropertyKind   `protobuf:"varint,3,opt,name=kind,proto3,enum=cnspec.policy.v1.PropertyKind" json:"kind,omitempty" yaml:"kind,omitempty"`
+	Required    bool                  `protobuf:"varint,4,opt,name=required,proto3" json:"required,omitempty" yaml:"required,omitempty"`
+	Validation  *PropertyValidation   `protobuf:"bytes,5,opt,name=validation,proto3" json:"validation,omitempty" yaml:"validation,omitempty"`
+	Suggestions []*PropertySuggestion `protobuf:"bytes,6,rep,name=suggestions,proto3" json:"suggestions,omitempty" yaml:"suggestions,omitempty"`
+	FileContext FileContext           `json:"-" yaml:"-"`
+	Comments    Comments              `json:"-" yaml:"-"`
+}
+
+func (x *PropertyPrompt) UnmarshalYAML(node *yaml.Node) error {
+	// prevent recursive calls into UnmarshalYAML with a placeholder type
+	type tmp PropertyPrompt
+	err := node.Decode((*tmp)(x))
+	if err != nil {
+		return err
+	}
+
+	x.FileContext.Column = node.Column
+	x.FileContext.Line = node.Line
+
+	headComment := node.HeadComment
+	if headComment == "" && len(node.Content) > 1 {
+		headComment = node.Content[0].HeadComment
+	}
+
+	lineComment := node.LineComment
+
+	footComment := node.FootComment
+	if footComment == "" && len(node.Content) > 1 {
+		last := len(node.Content) - 1
+		footComment = node.Content[last].FootComment
+	}
+
+	x.Comments.HeadComment = headComment
+	x.Comments.LineComment = lineComment
+	x.Comments.FootComment = footComment
+	return nil
+}
+
+func (d PropertyPrompt) MarshalYAML() (any, error) {
+	type alias PropertyPrompt
+	node := yaml.Node{}
+	err := node.Encode(alias(d))
+	if err != nil {
+		return nil, err
+	}
+	node.HeadComment = d.Comments.HeadComment
+	node.LineComment = d.Comments.LineComment
+	node.FootComment = d.Comments.FootComment
+	return node, nil
+}
+
+type PropertySuggestion struct {
+	Value       []string    `protobuf:"bytes,1,rep,name=value,proto3" json:"value,omitempty" yaml:"value,omitempty"`
+	Label       string      `protobuf:"bytes,2,opt,name=label,proto3" json:"label,omitempty" yaml:"label,omitempty"`
+	Recommended bool        `protobuf:"varint,3,opt,name=recommended,proto3" json:"recommended,omitempty" yaml:"recommended,omitempty"`
+	FileContext FileContext `json:"-" yaml:"-"`
+	Comments    Comments    `json:"-" yaml:"-"`
+}
+
+func (x *PropertySuggestion) UnmarshalYAML(node *yaml.Node) error {
+	// prevent recursive calls into UnmarshalYAML with a placeholder type
+	type tmp PropertySuggestion
+	err := node.Decode((*tmp)(x))
+	if err != nil {
+		return err
+	}
+
+	x.FileContext.Column = node.Column
+	x.FileContext.Line = node.Line
+
+	headComment := node.HeadComment
+	if headComment == "" && len(node.Content) > 1 {
+		headComment = node.Content[0].HeadComment
+	}
+
+	lineComment := node.LineComment
+
+	footComment := node.FootComment
+	if footComment == "" && len(node.Content) > 1 {
+		last := len(node.Content) - 1
+		footComment = node.Content[last].FootComment
+	}
+
+	x.Comments.HeadComment = headComment
+	x.Comments.LineComment = lineComment
+	x.Comments.FootComment = footComment
+	return nil
+}
+
+func (d PropertySuggestion) MarshalYAML() (any, error) {
+	type alias PropertySuggestion
+	node := yaml.Node{}
+	err := node.Encode(alias(d))
+	if err != nil {
+		return nil, err
+	}
+	node.HeadComment = d.Comments.HeadComment
+	node.LineComment = d.Comments.LineComment
+	node.FootComment = d.Comments.FootComment
+	return node, nil
+}
+
+type PropertyValidation struct {
+	Pattern     string      `protobuf:"bytes,1,opt,name=pattern,proto3" json:"pattern,omitempty" yaml:"pattern,omitempty"`
+	ItemPattern string      `protobuf:"bytes,2,opt,name=item_pattern,json=itemPattern,proto3" json:"item_pattern,omitempty" yaml:"item_pattern,omitempty"`
+	MinLength   uint32      `protobuf:"varint,3,opt,name=min_length,json=minLength,proto3" json:"min_length,omitempty" yaml:"min_length,omitempty"`
+	MaxLength   uint32      `protobuf:"varint,4,opt,name=max_length,json=maxLength,proto3" json:"max_length,omitempty" yaml:"max_length,omitempty"`
+	MinItems    uint32      `protobuf:"varint,5,opt,name=min_items,json=minItems,proto3" json:"min_items,omitempty" yaml:"min_items,omitempty"`
+	MaxItems    uint32      `protobuf:"varint,6,opt,name=max_items,json=maxItems,proto3" json:"max_items,omitempty" yaml:"max_items,omitempty"`
+	MaxLines    uint32      `protobuf:"varint,7,opt,name=max_lines,json=maxLines,proto3" json:"max_lines,omitempty" yaml:"max_lines,omitempty"`
+	Values      []string    `protobuf:"bytes,8,rep,name=values,proto3" json:"values,omitempty" yaml:"values,omitempty"`
+	Forbid      []string    `protobuf:"bytes,9,rep,name=forbid,proto3" json:"forbid,omitempty" yaml:"forbid,omitempty"`
+	Under       []string    `protobuf:"bytes,10,rep,name=under,proto3" json:"under,omitempty" yaml:"under,omitempty"`
+	FileContext FileContext `json:"-" yaml:"-"`
+	Comments    Comments    `json:"-" yaml:"-"`
+}
+
+func (x *PropertyValidation) UnmarshalYAML(node *yaml.Node) error {
+	// prevent recursive calls into UnmarshalYAML with a placeholder type
+	type tmp PropertyValidation
+	err := node.Decode((*tmp)(x))
+	if err != nil {
+		return err
+	}
+
+	x.FileContext.Column = node.Column
+	x.FileContext.Line = node.Line
+
+	headComment := node.HeadComment
+	if headComment == "" && len(node.Content) > 1 {
+		headComment = node.Content[0].HeadComment
+	}
+
+	lineComment := node.LineComment
+
+	footComment := node.FootComment
+	if footComment == "" && len(node.Content) > 1 {
+		last := len(node.Content) - 1
+		footComment = node.Content[last].FootComment
+	}
+
+	x.Comments.HeadComment = headComment
+	x.Comments.LineComment = lineComment
+	x.Comments.FootComment = footComment
+	return nil
+}
+
+func (d PropertyValidation) MarshalYAML() (any, error) {
+	type alias PropertyValidation
 	node := yaml.Node{}
 	err := node.Encode(alias(d))
 	if err != nil {
@@ -1997,9 +2161,10 @@ func (d QueryPackDocs) MarshalYAML() (any, error) {
 }
 
 type Remediation struct {
-	Items       []*TypedDoc `protobuf:"bytes,1,rep,name=items,proto3" json:"items,omitempty" yaml:"items,omitempty"`
-	FileContext FileContext `json:"-" yaml:"-"`
-	Comments    Comments    `json:"-" yaml:"-"`
+	Items       []*TypedDoc          `protobuf:"bytes,1,rep,name=items,proto3" json:"items,omitempty" yaml:"items,omitempty"`
+	Secrets     []*RemediationSecret `protobuf:"bytes,2,rep,name=secrets,proto3" json:"secrets,omitempty" yaml:"secrets,omitempty"`
+	FileContext FileContext          `json:"-" yaml:"-"`
+	Comments    Comments             `json:"-" yaml:"-"`
 }
 
 func (x *Remediation) addFileContext(node *yaml.Node) {
@@ -2008,6 +2173,58 @@ func (x *Remediation) addFileContext(node *yaml.Node) {
 	x.Comments.HeadComment = node.HeadComment
 	x.Comments.LineComment = node.LineComment
 	x.Comments.FootComment = node.FootComment
+}
+
+type RemediationSecret struct {
+	Format      string      `protobuf:"bytes,2,opt,name=format,proto3" json:"format,omitempty" yaml:"format,omitempty"`
+	Question    string      `protobuf:"bytes,3,opt,name=question,proto3" json:"question,omitempty" yaml:"question,omitempty"`
+	Help        string      `protobuf:"bytes,4,opt,name=help,proto3" json:"help,omitempty" yaml:"help,omitempty"`
+	Name        string      `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty" yaml:"name,omitempty"`
+	FileContext FileContext `json:"-" yaml:"-"`
+	Comments    Comments    `json:"-" yaml:"-"`
+}
+
+func (x *RemediationSecret) UnmarshalYAML(node *yaml.Node) error {
+	// prevent recursive calls into UnmarshalYAML with a placeholder type
+	type tmp RemediationSecret
+	err := node.Decode((*tmp)(x))
+	if err != nil {
+		return err
+	}
+
+	x.FileContext.Column = node.Column
+	x.FileContext.Line = node.Line
+
+	headComment := node.HeadComment
+	if headComment == "" && len(node.Content) > 1 {
+		headComment = node.Content[0].HeadComment
+	}
+
+	lineComment := node.LineComment
+
+	footComment := node.FootComment
+	if footComment == "" && len(node.Content) > 1 {
+		last := len(node.Content) - 1
+		footComment = node.Content[last].FootComment
+	}
+
+	x.Comments.HeadComment = headComment
+	x.Comments.LineComment = lineComment
+	x.Comments.FootComment = footComment
+	return nil
+}
+
+func (d RemediationSecret) MarshalYAML() (any, error) {
+	type alias RemediationSecret
+	node := yaml.Node{}
+	err := node.Encode(alias(d))
+	if err != nil {
+		return nil, err
+	}
+	node.HeadComment = d.Comments.HeadComment
+	node.LineComment = d.Comments.LineComment
+	node.FootComment = d.Comments.FootComment
+	return node, nil
 }
 
 type Requirement struct {

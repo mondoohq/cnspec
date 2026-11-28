@@ -95,6 +95,82 @@ Multiple checks in a policy can share a single property. This can make updates e
 
 As a simple example, suppose you create a policy that checks IAM best practices across multiple platforms. Even though the platforms are different, your company's minimum password length requirement is the same. If you create password length checks for each different platform, you don't need to define the minimum password length value multiple times. Instead, all of the password length checks can point to a single property. That way, there's only one value to change when your company's minimum password length requirement changes.
 
+## Let a person decide a property's value
+
+Some values have no safe default: the time servers a host must use, or the text of a logon banner. A property can carry a `prompt` that says a person decides the value, asks the question, and says what a valid answer is. A tool that applies or tunes a policy can show the question to a person, or give it to an assistant that proposes a value, validate the answer, and store it as a property override. The prompt changes nothing about how the property compiles or what a scan runs.
+
+```yaml
+queries:
+  - uid: chrony-servers
+    title: Ensure chrony uses the chosen time sources
+    props:
+      - uid: ntpServers
+        title: The NTP servers or pools this host must use
+        desc: Empty means not decided. The check then accepts any configured source.
+        mql: return []
+        prompt:
+          question: Which NTP servers or pools should this host synchronize time with?
+          help: Hosts that use different time sources drift apart.
+          kind: hostname_list
+          required: true
+          validation:
+            max_items: 8
+          suggestions:
+            - value: [ntp.ubuntu.com]
+              label: Ubuntu NTP service
+              recommended: true
+            - value: [0.pool.ntp.org, 1.pool.ntp.org, 2.pool.ntp.org]
+              label: NTP Pool Project
+    mql: |
+      props.ntpServers == [] || props.ntpServers.all(s: file("/etc/chrony/chrony.conf").content.contains(s))
+```
+
+| Field | Meaning |
+| --- | --- |
+| `question` | Required. The question to ask, at most 300 characters. A person and an assistant answer the same question. |
+| `help` | What the value changes and where a good value comes from, at most 1000 characters. |
+| `kind` | Required. One of `string`, `string_list`, `hostname_list`, `text`, `enum`, or `path`. A list kind needs a property that returns an array of strings; every other kind needs a string. |
+| `required` | `true` means there is no safe default. The property's MQL must then return the empty value, `""` or `[]`, which means "not decided". With `false`, the property's MQL is a real default that a person may change. |
+| `validation` | Constraints on top of the kind's fixed rules. They can make the rules tighter, never looser. |
+| `suggestions` | Values to offer, each with a `value` (a list, with one element for a single-valued kind) and a `label`. At most one is `recommended`. |
+
+Each kind has fixed rules, and `validation` can add to them:
+
+| `kind` | Value | Fixed rules | `validation` can add |
+| --- | --- | --- | --- |
+| `string` | one line | UTF-8, no control characters, 1 to 256 bytes | `pattern`, `min_length`, `max_length` |
+| `string_list` | list of `string` | each item as `string`, no duplicates, 1 to 64 items | `item_pattern`, `min_items`, `max_items` |
+| `hostname_list` | list of hosts | each item is an RFC 1123 host name, an IPv4 address, or an IPv6 address; no port, no options, no leading `-` | `min_items`, `max_items` |
+| `text` | multi-line | UTF-8, newlines allowed (`\r\n` is normalized to `\n`), no other control characters, 1 to 4096 bytes | `pattern` (per line), `max_length`, `max_lines`, `forbid` (substrings) |
+| `enum` | one of `values` | exact, case-sensitive match | `values` (required) |
+| `path` | absolute path | starts with `/` or a drive letter, no `..` segment, no glob characters | `under` (allowed prefixes) |
+
+Patterns are [RE2](https://github.com/google/re2/wiki/Syntax) and always anchored. Lengths are in bytes.
+
+An empty array has no element type of its own. A prompted property with a list kind whose MQL is `return []` is typed as an array of strings, so a check can work on its items, as `props.ntpServers.all(...)` does above.
+
+To share one decision across several checks, declare the property on each check with the empty value and no prompt, and declare it once at policy level with `for:` and the `prompt`. One override then decides all of them.
+
+`cnspec bundle lint` checks every prompt: the question is set and short enough, the kind agrees with the property's type, patterns compile, every suggestion passes the validation, at most one is recommended, a required property returns the empty value, and an optional property's literal default passes the validation.
+
+### Secrets a remediation needs
+
+A property is visible in the bundle, in overrides, and in results, so a password must never be one. A remediation declares the secrets it needs in `secrets`, next to its `items`. The bundle holds only the declaration, never a value:
+
+```yaml
+    docs:
+      remediation:
+        items:
+          - id: bash
+            desc: Set a password for the boot loader.
+        secrets:
+          - name: grubPasswordHash
+            format: grub-pbkdf2
+            question: Enter the password that unlocks the boot menu. Only its hash is stored and sent.
+```
+
+`format` says what the remediation receives, such as a derived hash or, with `opaque`, the secret itself.
+
 ## Next steps
 
 - To learn about changing what a policy checks based on different conditions, read [Make Policies Flexible with Variants](/cnspec/write-policies/variants).

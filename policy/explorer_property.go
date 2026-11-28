@@ -76,6 +76,13 @@ func (p *Property) RefreshChecksumAndType(conf mqlc.CompilerConfig) (*llx.CodeBu
 			ep := entrypoints[0]
 			chunk := bundle.CodeV2.Chunk(ep)
 			typ := chunk.Type()
+			// An empty array literal has no element type. A prompted list
+			// property holds strings, so `return []` (the empty value that
+			// means "not decided") is typed as such and a check can work on
+			// its items.
+			if typ == types.Array(types.Unset) && p.Prompt != nil && p.Prompt.Kind.IsList() {
+				typ = types.Array(types.String)
+			}
 			p.Type = string(typ)
 		} else {
 			p.Type = string(types.Any)
@@ -96,6 +103,10 @@ func (p *Property) RefreshChecksumAndType(conf mqlc.CompilerConfig) (*llx.CodeBu
 		c = c.Add(f.Mrn)
 	}
 
+	// The prompt is not part of this checksum. It is the one that reaches a
+	// policy's execution checksum, and a prompt never changes what a scan
+	// runs. The prompt is added to the content checksum of the query or
+	// policy that holds the property instead.
 	p.Checksum = c.String()
 
 	return bundle, nil
@@ -121,6 +132,9 @@ func (p *Property) Merge(base *Property) {
 	if len(p.For) == 0 {
 		p.For = base.For
 	}
+	if p.Prompt == nil && base.Prompt != nil {
+		p.Prompt = base.Prompt.CloneVT()
+	}
 }
 
 func (p *Property) Clone() *Property {
@@ -134,6 +148,7 @@ func (p *Property) Clone() *Property {
 		Context:  p.Context,
 		Title:    p.Title,
 		Desc:     p.Desc,
+		Prompt:   p.Prompt.CloneVT(),
 	}
 
 	if p.For != nil {
