@@ -191,14 +191,22 @@ func (p *PropertyPrompt) ValidateValue(value []string) error {
 
 	switch kind {
 	case PropertyKind_PROPERTY_KIND_STRING:
-		return validatePropertyString(value[0], v.Pattern, v.MinLength, v.MaxLength)
+		re, err := compileOptionalPattern(v.Pattern)
+		if err != nil {
+			return err
+		}
+		return validatePropertyString(value[0], v.Pattern, re, v.MinLength, v.MaxLength)
 
 	case PropertyKind_PROPERTY_KIND_STRING_LIST:
 		if err := validatePropertyItems(value, v); err != nil {
 			return err
 		}
+		re, err := compileOptionalPattern(v.ItemPattern)
+		if err != nil {
+			return err
+		}
 		for i := range value {
-			if err := validatePropertyString(value[i], v.ItemPattern, 0, 0); err != nil {
+			if err := validatePropertyString(value[i], v.ItemPattern, re, 0, 0); err != nil {
 				return fmt.Errorf("item %d: %w", i+1, err)
 			}
 		}
@@ -259,7 +267,7 @@ func validatePropertyItems(value []string, v *PropertyValidation) error {
 func hasControlChar(s string, allowed ...rune) bool {
 	for _, r := range s {
 		if r < 0x20 || r == 0x7f {
-			if len(allowed) != 0 && strings.ContainsRune(string(allowed), r) {
+			if slices.Contains(allowed, r) {
 				continue
 			}
 			return true
@@ -268,7 +276,22 @@ func hasControlChar(s string, allowed ...rune) bool {
 	return false
 }
 
-func validatePropertyString(s string, pattern string, minLength uint32, maxLength uint32) error {
+// compileOptionalPattern compiles a validation pattern, or returns nil when
+// none is set.
+func compileOptionalPattern(pattern string) (*regexp.Regexp, error) {
+	if pattern == "" {
+		return nil, nil
+	}
+	re, err := CompilePropertyPattern(pattern)
+	if err != nil {
+		return nil, fmt.Errorf("invalid pattern: %w", err)
+	}
+	return re, nil
+}
+
+// validatePropertyString checks a single-line string. re is the compiled
+// pattern, or nil, and pattern its source for the error message.
+func validatePropertyString(s string, pattern string, re *regexp.Regexp, minLength uint32, maxLength uint32) error {
 	if s == "" {
 		return errors.New("the value is empty")
 	}
@@ -287,14 +310,8 @@ func validatePropertyString(s string, pattern string, minLength uint32, maxLengt
 	if maxLength != 0 && uint32(len(s)) > maxLength {
 		return fmt.Errorf("the value has %d bytes, at most %d are allowed", len(s), maxLength)
 	}
-	if pattern != "" {
-		re, err := CompilePropertyPattern(pattern)
-		if err != nil {
-			return fmt.Errorf("invalid pattern: %w", err)
-		}
-		if !re.MatchString(s) {
-			return fmt.Errorf("%q does not match the pattern %q", s, pattern)
-		}
+	if re != nil && !re.MatchString(s) {
+		return fmt.Errorf("%q does not match the pattern %q", s, pattern)
 	}
 	return nil
 }
@@ -322,9 +339,9 @@ func validatePropertyText(s string, v *PropertyValidation) error {
 		}
 	}
 	if v.Pattern != "" {
-		re, err := CompilePropertyPattern(v.Pattern)
+		re, err := compileOptionalPattern(v.Pattern)
 		if err != nil {
-			return fmt.Errorf("invalid pattern: %w", err)
+			return err
 		}
 		for i, line := range lines {
 			if !re.MatchString(line) {
@@ -632,7 +649,7 @@ func (p *PropertyPrompt) ValidationErrors() []error {
 		}
 		seen := map[string]struct{}{}
 		for _, value := range v.Values {
-			if err := validatePropertyString(value, "", 0, 0); err != nil {
+			if err := validatePropertyString(value, "", nil, 0, 0); err != nil {
 				errs = append(errs, fmt.Errorf("enum value %q is not valid: %w", value, err))
 			}
 			if _, ok := seen[value]; ok {
