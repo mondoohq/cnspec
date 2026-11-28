@@ -289,6 +289,17 @@ func (s *LocalServices) GetDownloadURL(ctx context.Context, req *GetDownloadURLR
 	return nil, status.Error(codes.Unimplemented, "local services do not support download URLs")
 }
 
+// GetSupportedReportFormats lists the report formats the upstream converts
+// when a findings upload carries the report itself.
+func (s *LocalServices) GetSupportedReportFormats(ctx context.Context, req *GetSupportedReportFormatsReq) (*GetSupportedReportFormatsResp, error) {
+	if s.Upstream != nil && !s.Incognito {
+		return s.Upstream.GetSupportedReportFormats(ctx, req)
+	}
+
+	// Local services convert nothing on their own.
+	return nil, status.Error(codes.Unimplemented, "local services do not convert reports")
+}
+
 // SubmitExceptions forwards exceptions read from config files to the upstream,
 // which decides on them (ADR-0006). Without an upstream, exceptions are not
 // submitted but applied: see LocalServices.AssetExceptions.
