@@ -500,6 +500,50 @@ Cloudflare adds a second, unrelated failure mode: a 401/403 degrades to an empty
 - **`.one()` means exactly one** and is almost never what a presence check wants. `files.one(name.in(["dependabot.yaml", "dependabot.yml"]))` fails a repo holding both. Use `.any()` for "at least one exists"; reserve `.one()` for genuine uniqueness.
 - **`.any()` fails on an empty list**, which is usually the verdict you want. It's the right operation for "something must exist", precisely because `.all()` and `.none()` pass vacuously there. Verified: `[1,2,3].where(_ > 99).any(_ > 0)` fails, while the same filter with `.all()` returns `[ok] value: true`.
 
+## Usage checks: unknown is never a pass
+
+A usage check asks whether something granted is used: an admin role, a granted service, a key, a token, an OAuth grant. Its verdict depends on a last-used timestamp from a usage source the account may not have switched on, such as IAM Access Analyzer unused access, the GCP Recommender API, Entra sign-in reports, or a GitHub Enterprise Cloud plan. Written the obvious way, such a check passes on an account whose source is off: `aws.iam.accessAnalyzer.findings.none(type == /^Unused/)` is `[ok]` on an account with no unused-access analyzer, because the list is empty.
+
+A usage check is any check whose uid carries `-security-usage-` after the provider, `mondoo-<provider>-security-usage-<resource>-<rule>`. Every one of them follows one rule: **a check whose source is off or refused never passes.** It is expressed in three layers, strongest first.
+
+1. **Classified error.** Where the provider field that reads the source returns an error when the source is unavailable, read that field. The check scores `error` and is counted as not assessed, neither passed nor failed. MQL has no builtin that raises an error, so only the provider can produce this outcome.
+2. **Source gate statement**, until the provider field errors. The check's **first** `mql:` statement asserts that the source is on, on a line of its own. When the source is off, the check fails on that datapoint, and `desc` and the remediation say how to enable the source. The gate is a separate statement, never a `||` guard: `gate || assertion` passes on the assertion alone when the gate is false. Remove the gate in a patch release once the provider field errors instead.
+3. **Null-safe last-use comparison, always.** `lastUsedAt != empty && lastUsedAt > cutoff`, never `lastUsedAt == empty || ...`, which passes every principal whose source reported nothing. A principal younger than the window is taken out of the population with `.where(createdAt < cutoff)` before the comparison, so it is reported neither as unused nor as used.
+
+Until a source reaches layer 1, "source off" shows up as a failed check rather than as a third state. That is deliberate: it is visible and it never passes. Putting the source predicate in `filters:` instead scores the check `skip`, which every report shows like a pass.
+
+What the readers return today when their source is off, read in the mql provider code:
+
+| Field | Source off or refused | Never used | Layer needed |
+|---|---|---|---|
+| `aws.iam.accessAnalyzer.findings` | an empty list, or a list without `Unused*` findings, when no unused-access analyzer is active; a denied region is logged and contributes nothing | n/a | 2 |
+| `gcp.project.recommendations` | every `ListRecommendations` error is logged and dropped, so a disabled Recommender API or a denied call yields an empty list | n/a | 2 |
+| `github.organization.personalAccessTokens`, `github.organization.oauthApps` | `null` on a 403 or 404, which is what an organization outside GitHub Enterprise Cloud gets | `lastUsedAt` / `lastAccessedAt` null | 2 |
+| `aws.iam.role.lastUsedAt` | the `GetRole` error | null; IAM tracks about 400 days | 3 |
+| `lastAccessedServices` on `aws.iam.role`, `user`, `group`, `policy` | an error when the report job fails or does not finish within 45 seconds | a record with a null `lastAuthenticatedAt` | 3 |
+| `microsoft.serviceprincipal.lastSignInDateTime` | the sign-in report's error, for example without `AuditLog.Read.All` | null | 3 |
+
+The gate expressions for the layer 2 sources, each the first statement of the check:
+
+```coffee
+aws.iam.accessAnalyzer.analyzers.where(status == "ACTIVE" && type == /UNUSED_ACCESS$/) != empty
+gcp.project.enabledServices.contains(name == "recommender.googleapis.com")
+github.organization.personalAccessTokens != null
+github.organization.oauthApps != null
+```
+
+The GitHub gates use `!= null`, not `!= empty`: an organization with no tokens returns an empty list, which is a real answer and must reach the assertion. The GCP gate catches a disabled API but not a denied call, which the provider also drops; say so in `desc`.
+
+Rules for every usage check:
+
+- **The window is a prop**, `mondoo<Provider>SecurityUsageWindowDays`, default `90`, declared on the check (on the parent when it has variants) and read by its `mql:` as `time.now - props.<prop> * time.day`. Its title says what the number means; the default is provisional and a customer can raise it.
+- **`filters:` reads only `asset.platform` or `asset.runtime`.** The source gate goes in `mql:`, never in `filters:`.
+- **`desc` names the source, the window and what the check reports when the source is off**, and says so when the source is paid or plan-gated.
+- **The failing datapoint names the principal.** Filter the population with `.where(...)` and assert with `.all(...)`, so the scan output lists each dormant principal.
+- **Remediation** in console and CLI form, and Terraform where the change is expressible. Enabling an analyzer is; deleting a dormant role is not, and says `# No Terraform remediation:`. Usage telemetry has no configuration analog, so these checks carry `# No Terraform variants:`.
+
+`content/validation/usage` enforces the window prop, the filter shape, the null-safe comparison and the gate statement for every check whose uid contains `-security-usage-`. When a layer 2 source gains a classified error in mql, remove its gate from the checks and its entry from `silentSources` in `usage_test.go` in the same change.
+
 ## Validation and testing
 
 [`validation/README.md`](validation/README.md) is the reference for every gate that runs against this directory: what each proves, when CI runs it, how to scope a run to a single check, what a new policy or check has to be registered with. This file owns the authoring rules; that one owns the gates.

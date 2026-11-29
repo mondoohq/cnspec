@@ -163,7 +163,7 @@ VALIDATION := content/validation
 #   test/content/commands    each cloud needs that cloud's CLI on PATH
 #
 # CI runs all of them; locally, run the one that covers what you touched.
-test/content: test/content/lint test/content/scans test/content/compliance test/content/filters test/content/icons
+test/content: test/content/lint test/content/scans test/content/compliance test/content/filters test/content/icons test/content/usage
 
 # Structure, MQL compilation, and schema. Catches a check that cannot compile
 # before any suite tries to run it.
@@ -193,6 +193,13 @@ test/content/filters:
 .PHONY: test/content/icons
 test/content/icons:
 	go test ./$(VALIDATION)/icons
+
+# Usage checks (uid contains -security-usage-) never pass when their usage
+# source is off: window prop, filter shape, null-safe last-use comparison and
+# source gate statement. Reads the bundles only, runs no scans.
+.PHONY: test/content/usage
+test/content/usage:
+	go test ./$(VALIDATION)/usage
 
 # Content IaC-variant suites (Terraform / CloudFormation / Bicep / Dockerfile /
 # Kubernetes) validate every policy check against its per-check pass/fail fixtures
