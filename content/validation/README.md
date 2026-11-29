@@ -13,6 +13,7 @@ The policies are the product. A check that compiles but never matches an asset, 
 | **[`compliance/`](compliance)** | Are the framework tags internally coherent? | Go, static | `compliance/*_test.go` |
 | **[`filters/`](filters)** | Is every multi-condition filter written so it means what it says? | Go, static | `filters/*_test.go` |
 | **[`icons/`](icons)** | Does every policy and query pack name the icon the console shows for it? | Go, static | `icons/*_test.go` |
+| **[`usage/`](usage)** | Can a usage check pass when its usage source is off? | Go, static | `usage/*_test.go` |
 | **[`remediation/code/`](remediation/code)** | Is the fix we ship well-formed in its own language? | Python + each language's linter | `remediation/code/*.py` |
 | **[`remediation/commands/`](remediation/commands)** | Do the CLI and API calls we ship actually exist? | Python + CLI grammars / OpenAPI specs | `remediation/commands/*.py` |
 | **[`upstream/`](upstream)** | Is what we validate *against* still current? | Python, network | `upstream/*.py` |
@@ -45,6 +46,9 @@ content/validation/
 │
 ├── icons/                     static Go suite over the mondoo.com/icon tag, no providers
 │   └── icons_test.go
+│
+├── usage/                     static Go suite over usage checks, no providers
+│   └── usage_test.go
 │
 ├── remediation/
 │   ├── code/                  one validator per remediation language
@@ -93,6 +97,7 @@ Run the one that covers what you touched.
 | `make test/content/compliance` | compliance-tag mappings | Go |
 | `make test/content/filters` | `filters:` shape | Go |
 | `make test/content/icons` | every policy and query pack carries `mondoo.com/icon` | Go |
+| `make test/content/usage` | usage checks never pass when their source is off | Go |
 | `make test/content/iac` | all five IaC fixture suites | Go, ~30 min |
 | `make test/content/iac/terraform` | one IaC suite (also `/cloudformation`, `/bicep`, `/dockerfile`, `/kubernetes`) | Go |
 | `make test/content/iac/coverage` | every IaC variant has pass+fail fixtures | Go, no scans |
@@ -133,7 +138,7 @@ python3 content/validation/remediation/commands/validate.py ?     # any unknown 
 | Workflow | Trigger | Runs | Blocking |
 |---|---|---|---|
 | `policies_lint.yaml` | PR + push to main, `content/**` | `cnspec policy lint`, uploaded as SARIF | yes, on `error` findings |
-| `pr-test-lint.yml` (Code Test) | PR + push | `go test ./...`, which includes `scans` (untagged), `compliance`, `filters` and `icons` | yes |
+| `pr-test-lint.yml` (Code Test) | PR + push | `go test ./...`, which includes `scans` (untagged), `compliance`, `filters`, `icons` and `usage` | yes |
 | `content-iac-tests.yaml` | PR + push to main, `content/**` | the five IaC suites, the coverage gate, and the closed loop, as a matrix | yes |
 | `validate-remediation.yaml` | PR + push to main, `content/**` | all seven code-block validators and the command validator, one job each | yes |
 | `spell-check.yaml` | PR | `crate-ci/typos` | yes |
@@ -244,6 +249,19 @@ The Mondoo console shows a vendor mark next to every policy and query pack. Foll
 `TestEveryBundleNamesItsIcon` requires the tag on every top-level policy and pack, and requires the value to be a lowercase kebab-case icon name. `TestIconTagOnlyOnBundles` rejects the key anywhere below that level: a check variant names its mark with `mondoo.com/filter-icon`.
 
 The test checks the shape of the value, not that the console ships an icon by that name. The vocabulary belongs to the console, and a name it doesn't know falls back to title matching rather than failing, so a misspelling shows up as the wrong icon on screen.
+
+### Usage checks (`usage/`)
+
+A usage check's verdict depends on a last-used timestamp from a usage source the account may not have switched on. Several readers answer a disabled or refused source with an empty list or a null, the same value as "nothing is unused", so a check written the obvious way passes exactly when it knows nothing. The authoring rule is in [`../AGENTS.md`](../AGENTS.md#usage-checks-unknown-is-never-a-pass); this suite enforces it for every check whose uid contains `-security-usage-`:
+
+- **Window prop.** The check, or its parent when it is a variant, declares a `mondoo<Provider>SecurityUsageWindowDays` prop, and its `mql:` reads it.
+- **Filter shape.** `filters:` reads only `asset.platform` and `asset.runtime`. A source predicate there would score the check `skip` when the source is off, which reports like a pass.
+- **Null-safe comparison.** No `== empty ||` or `== null ||` guard on a last-use field (`lastUsedAt`, `accessKey1LastUsedDate`), which passes every principal whose source reported nothing.
+- **Source gate.** A check reading a reader listed in `silentSources` (Access Analyzer `findings`, GCP `recommendations`, GitHub `personalAccessTokens` and `oauthApps`) starts with that source's gate statement, on a line of its own, so it fails when the source is off.
+
+`TestRulesRejectEachViolation` runs the same rules over synthetic bundles, one per rule, so a rule that stops matching fails the suite even while no shipped check would trip it. When a reader in `silentSources` gains a classified error in mql, remove the entry and the gates in the same change.
+
+Static, like `filters/`: it reads the bundle files and needs no providers.
 
 ### Remediation code blocks (`remediation/code/`)
 
@@ -440,6 +458,7 @@ When no registry fits because the vendor has no non-interactive surface at all, 
 4. `make test/content/iac/terraform -run` scoped to your check — the fixture asserts what you think it does, and is not silently *skipped*.
 5. If the check recommends an IaC fix, the closed loop will scan that snippet and require the check to pass. Run it before you find out in CI.
 6. Delete any `KNOWN_BUG.md` marker your change fixes, in the same change. A stale marker fails the build.
+7. If its verdict depends on a last-used or last-sign-in timestamp, give it `-security-usage-` in its uid and run `make test/content/usage`. Prove the source-off case on a real account: the check must be `[failed]` or `error` there, never `[ok]`.
 
 See [`../AGENTS.md`](../AGENTS.md) for the authoring rules: bundle structure, variants, compliance tags, and MQL idioms.
 
