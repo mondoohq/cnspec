@@ -21952,10 +21952,10 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-3
       compliance/vda-isa-5: vda-isa-5-4-2-1
     mql: |
-      aws.iam.accessAnalyzer.findings.where(status == "ACTIVE") == []
+      aws.iam.accessAnalyzer.findings.where(status == "ACTIVE" && type == "ExternalAccess") == []
     docs:
       desc: |
-        This check verifies that IAM Access Analyzer reports no active external-access findings. An active finding is observed exposure: Access Analyzer has determined that a resource, such as an S3 bucket, an IAM role trust policy, a KMS key, an SNS topic, an SQS queue, or a Lambda function, grants access to a principal outside your account or organization.
+        This check verifies that IAM Access Analyzer reports no active external-access findings, which are findings of type `ExternalAccess` produced by account or organization analyzers. Findings from unused-access analyzers (types such as `UnusedIAMRole` or `UnusedPermission`) and internal-access analyzers (`InternalAccess`) describe different risks and do not affect this check. An active external-access finding is observed exposure: Access Analyzer has determined that a resource, such as an S3 bucket, an IAM role trust policy, a KMS key, an SNS topic, an SQS queue, or a Lambda function, grants access to a principal outside your account or organization.
 
         Findings are reviewed on the **Findings** tab of the analyzer in the IAM console, or with `aws accessanalyzer get-finding --analyzer-arn <arn> --id <finding-id>`, and closed by removing the grant or archiving the finding as a documented exception.
 
@@ -21967,13 +21967,13 @@ queries:
 
         New external grants introduced by deployments or manual changes surface as fresh active findings, so this catches drift continuously rather than at review time.
 
-        An account with no analyzer configured returns an empty result and passes, which means a passing result does not by itself prove the absence of external access. Enable an analyzer in every account and region and confirm one exists using the companion check in this policy before relying on this result.
+        An account with no external-access analyzer configured returns an empty result and passes, which means a passing result does not by itself prove the absence of external access. An unused-access or internal-access analyzer alone does not count. Enable an account or organization analyzer in every account and region and confirm one exists using the companion check in this policy before relying on this result.
       audit: |
         ### Audit via Console
 
         1. Sign in to the AWS Management Console and open the **IAM** console.
         2. In the left navigation pane, under **Access reports**, choose **Access Analyzer**.
-        3. Select the active analyzer and review the **Findings** tab, filtering by **Status: Active**.
+        3. Select an active analyzer of type **Account** or **Organization** (an external-access analyzer, not an unused-access or internal-access analyzer) and review its **Findings** tab, filtering by **Status: Active**.
         4. Examine each active finding's resource and external principal.
 
         A passing account shows no active findings (and has an analyzer enabled). A failing account shows one or more active findings indicating external access.
@@ -21986,7 +21986,7 @@ queries:
         aws accessanalyzer list-analyzers --query "analyzers[*].{Name:name,Type:type,Status:status,Arn:arn}"
         ```
 
-        2. List active findings for the analyzer:
+        2. List active findings for each analyzer whose type is `ACCOUNT` or `ORGANIZATION` (external-access analyzers; `list-findings` returns only external-access findings and does not support unused-access analyzers):
 
         ```bash
         aws accessanalyzer list-findings \
@@ -22002,7 +22002,7 @@ queries:
             To resolve active external-access findings using the AWS Console:
 
             1. Navigate to the **IAM Console** and choose **Access Analyzer** under **Access reports**.
-            2. Open the **Findings** tab and select an active finding.
+            2. Open the **Findings** tab of an account or organization (external-access) analyzer and select an active finding.
             3. Review the resource and the external principal it is shared with.
             4. If the access is unintended, edit the resource policy to remove the external grant; the finding resolves automatically on the next scan.
             5. If the access is intended, choose **Archive** to suppress the finding, and document the exception.
