@@ -4,9 +4,14 @@
 package scan
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
+	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.mondoo.com/cnspec/policy"
@@ -58,6 +63,39 @@ func TestNoOpReporter_Reports(t *testing.T) {
 		require.NotNil(t, res.WorstScore)
 		assert.Equal(t, uint32(70), res.WorstScore.Value)
 	})
+}
+
+// ReportType_NONE prints no report, so the log line is the only place the
+// reason for a failed asset scan shows up.
+func TestNoOpReporter_LogsScanError(t *testing.T) {
+	var buf bytes.Buffer
+	prev := log.Logger
+	log.Logger = zerolog.New(&buf)
+	t.Cleanup(func() { log.Logger = prev })
+
+	r := NewNoOpReporter()
+	r.AddScanError(&inventory.Asset{Name: "node-1", Mrn: "//assets/node-1"}, errors.New("context deadline exceeded"))
+	r.AddScanError(nil, errors.New("discovery failed"))
+
+	var lines []map[string]any
+	for line := range strings.SplitSeq(strings.TrimSpace(buf.String()), "\n") {
+		var entry map[string]any
+		require.NoError(t, json.Unmarshal([]byte(line), &entry))
+		lines = append(lines, entry)
+	}
+	require.Len(t, lines, 2)
+
+	assert.Equal(t, "error", lines[0]["level"])
+	assert.Equal(t, "could not complete scan for asset", lines[0]["message"])
+	assert.Equal(t, "node-1", lines[0]["asset"])
+	assert.Equal(t, "//assets/node-1", lines[0]["asset-mrn"])
+	assert.Equal(t, "context deadline exceeded", lines[0]["error"])
+
+	assert.Equal(t, "unknown", lines[1]["asset"])
+	assert.NotContains(t, lines[1], "asset-mrn")
+	assert.Equal(t, "discovery failed", lines[1]["error"])
+
+	assert.False(t, r.Reports().Ok)
 }
 
 // Every reporter computes ScanResult.WorstScore the same way, so a scan
