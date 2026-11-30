@@ -53,10 +53,10 @@ from common import (
 
 # None of these upstream repos ship releases — `main`/`master` is the only
 # branch and it moves — so each raw URL pins a known-good commit SHA.
-CLOUDFLARE_OPENAPI_SHA = "6468b0158971220db1a76ee20f7b64e1826f030e"
+CLOUDFLARE_OPENAPI_SHA = "904c543412786c28ed09dc263c6668df8901cf18"
 SLACK_OPENAPI_SHA = "bc08db49625630e3585bf2f1322128ea04f2a7f3"
-GRAFANA_OPENAPI_SHA = "35120dfce0096396cdeff6276f7cd145d99ebae9"
-MONGODBATLAS_OPENAPI_SHA = "0549e4d50fc82d943fa90e49e953e833ebcb42cf"
+GRAFANA_OPENAPI_SHA = "d177870e8338c062ea4e2600b94bb0f263c3e461"
+MONGODBATLAS_OPENAPI_SHA = "df3bc5ec79c49f69cd0f59bbe7eff8949eaadbca"
 
 
 def _spec_cache_path(name: str, pin: str) -> Path:
