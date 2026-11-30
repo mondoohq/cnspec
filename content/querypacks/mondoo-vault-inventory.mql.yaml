@@ -1,0 +1,281 @@
+# Copyright Mondoo, Inc. 2024, 2026
+# SPDX-License-Identifier: BUSL-1.1
+
+packs:
+  - uid: mondoo-asset-inventory-vault
+    name: HashiCorp Vault Asset Inventory Pack
+    version: 1.0.0
+    license: BUSL-1.1
+    require:
+      - provider: vault
+    authors:
+      - name: Mondoo, Inc
+        email: hello@mondoo.com
+    tags:
+      mondoo.com/platform: vault,saas
+      mondoo.com/category: inventory
+      mondoo.com/icon: hashicorp
+    summary: Inventory HashiCorp Vault seal state, mounts, auth methods, audit devices, and PKI authorities, roles, and certificates
+    docs:
+      desc: |
+        Collects a HashiCorp Vault inventory: cluster and seal state, secrets engines, auth methods,
+        audit devices, ACL policy names, and for every PKI secrets engine its settings, certificate
+        authorities, roles, and stored certificates. No query returns a secret value.
+
+        ## Scan a Vault cluster
+
+        ```bash
+        cnspec scan vault https://vault.example.com:8200 --token <token>
+        ```
+    groups:
+      - uid: mondoo-asset-inventory-vault-cluster-group
+        title: Cluster
+        filters: asset.platform == "vault"
+        queries:
+          - uid: mondoo-asset-inventory-vault-cluster
+      - uid: mondoo-asset-inventory-vault-mounts-access-group
+        title: Mounts and Access
+        filters: asset.platform == "vault"
+        queries:
+          - uid: mondoo-asset-inventory-vault-secrets-engines
+          - uid: mondoo-asset-inventory-vault-auth-methods
+          - uid: mondoo-asset-inventory-vault-audit-devices
+          - uid: mondoo-asset-inventory-vault-policies
+      - uid: mondoo-asset-inventory-vault-pki-secrets-engines-group
+        title: PKI Secrets Engines
+        filters: asset.platform == "vault"
+        queries:
+          - uid: mondoo-asset-inventory-vault-pki-engines
+          - uid: mondoo-asset-inventory-vault-pki-issuers
+          - uid: mondoo-asset-inventory-vault-pki-roles
+          - uid: mondoo-asset-inventory-vault-pki-certificates
+          - uid: mondoo-asset-inventory-vault-pki-certificates-expiring
+          - uid: mondoo-asset-inventory-vault-pki-certificates-revoked
+queries:
+  - uid: mondoo-asset-inventory-vault-cluster
+    title: Vault cluster and seal state
+    docs:
+      desc: Version, seal, key shares, storage, and replication.
+    mql: |
+      vault {
+        address
+        namespace
+        version
+        enterprise
+        clusterName
+        clusterId
+        initialized
+        sealed
+        standby
+        sealType
+        sealThreshold
+        sealShares
+        recoverySeal
+        storageType
+        buildDate
+        replicationPerformanceMode
+        replicationDrMode
+      }
+  - uid: mondoo-asset-inventory-vault-secrets-engines
+    title: Vault secrets engines
+    docs:
+      desc: Mounted engines with type, lease TTLs, and options.
+    mql: |
+      vault.secretsEngines {
+        path
+        type
+        description
+        accessor
+        local
+        sealWrap
+        defaultLeaseTtlSeconds
+        maxLeaseTtlSeconds
+        options
+        runningPluginVersion
+        deprecationStatus
+      }
+  - uid: mondoo-asset-inventory-vault-auth-methods
+    title: Vault auth methods
+    docs:
+      desc: Enabled auth methods with type and token lease TTLs.
+    mql: |
+      vault.authMethods {
+        path
+        type
+        description
+        accessor
+        local
+        defaultLeaseTtlSeconds
+        maxLeaseTtlSeconds
+        tokenType
+      }
+  - uid: mondoo-asset-inventory-vault-audit-devices
+    title: Vault audit devices
+    docs:
+      desc: |
+        Audit devices with type and options.
+        
+        Vault lists audit devices only for a token with the `sudo` capability on
+        `sys/audit`. Without it the query reports an access error, not an empty list.
+    mql: |
+      vault.auditDevices {
+        path
+        type
+        description
+        local
+        options
+      }
+  - uid: mondoo-asset-inventory-vault-policies
+    title: Vault ACL policy names
+    docs:
+      desc: Names of the ACL policies defined on the server.
+    mql: |
+      vault.policies.map(name)
+  - uid: mondoo-asset-inventory-vault-pki-engines
+    title: Vault PKI engine settings
+    docs:
+      desc: CRL, OCSP, AIA URLs, tidy, and default issuer per engine.
+    mql: |
+      vault.pkiEngines {
+        path
+        defaultIssuer { id name }
+        defaultFollowsLatestIssuer
+        crlDisabled
+        crlExpirySeconds
+        crlAutoRebuild
+        crlDeltaEnabled
+        ocspDisabled
+        ocspExpirySeconds
+        issuingCertificateUrls
+        crlDistributionPoints
+        ocspServers
+        autoTidyEnabled
+        autoTidyIntervalSeconds
+        tidyCertStore
+        tidyRevokedCerts
+      }
+  - uid: mondoo-asset-inventory-vault-pki-issuers
+    title: Vault PKI certificate authorities
+    docs:
+      desc: Issuers with subject, validity, key, and signature.
+    mql: |
+      vault.pkiEngines {
+        path
+        issuers {
+          id
+          name
+          isDefault
+          keyId
+          usage
+          revoked
+          revokedAt
+          leafNotAfterBehavior
+          revocationSignatureAlgorithm
+          certificate {
+            serial
+            subject.dn
+            issuer.dn
+            notBefore
+            notAfter
+            isExpired
+            isCA
+            publicKeyAlgorithm
+            publicKeyBits
+            signingAlgorithm
+            fingerprints["sha256"]
+          }
+        }
+      }
+  - uid: mondoo-asset-inventory-vault-pki-roles
+    title: Vault PKI roles
+    docs:
+      desc: Roles with key type, lifetimes, and allowed names.
+    mql: |
+      vault.pkiEngines {
+        path
+        roles {
+          name
+          issuer { id name }
+          keyType
+          keyBits
+          signatureBits
+          usePss
+          ttlSeconds
+          maxTtlSeconds
+          allowedDomains
+          allowAnyName
+          allowBareDomains
+          allowSubdomains
+          allowGlobDomains
+          allowWildcardCertificates
+          allowLocalhost
+          allowIpSans
+          enforceHostnames
+          serverFlag
+          clientFlag
+          codeSigningFlag
+          emailProtectionFlag
+          keyUsage
+          extKeyUsage
+          noStore
+        }
+      }
+  - uid: mondoo-asset-inventory-vault-pki-certificates
+    title: Vault PKI stored certificates
+    docs:
+      desc: |
+        Stored certificates with key, validity, and revocation.
+        
+        Reads one record per stored certificate, so the query takes long on an
+        engine with many certificates. Certificates issued under a role that does
+        not store them are absent.
+    mql: |
+      vault.pkiEngines {
+        path
+        certificates {
+          serialNumber
+          revoked
+          revokedAt
+          issuer { id name }
+          certificate {
+            subject.dn
+            issuer.dn
+            notBefore
+            notAfter
+            isExpired
+            isCA
+            publicKeyAlgorithm
+            publicKeyBits
+            signingAlgorithm
+            sanExtension
+            fingerprints["sha256"]
+          }
+        }
+      }
+  - uid: mondoo-asset-inventory-vault-pki-certificates-expiring
+    title: Vault PKI certificates expiring within 30 days
+    docs:
+      desc: Valid, unrevoked certificates that expire within 30 days.
+    mql: |
+      vault.pkiEngines {
+        path
+        certificates.where(revoked == false && certificate.isExpired == false && certificate.expiresIn.days < 30) {
+          serialNumber
+          certificate.subject.commonName
+          certificate.notAfter
+        }
+      }
+  - uid: mondoo-asset-inventory-vault-pki-certificates-revoked
+    title: Vault PKI revoked certificates
+    docs:
+      desc: Revoked certificates with revocation time and issuer.
+    mql: |
+      vault.pkiEngines {
+        path
+        certificates.where(revoked) {
+          serialNumber
+          revokedAt
+          certificate.subject.commonName
+          issuer { name }
+        }
+      }

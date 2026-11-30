@@ -69,6 +69,7 @@ TARGETS = {
     "stackit": [CONTENT_DIR / "mondoo-stackit-security.mql.yaml"],
     "tailscale": [CONTENT_DIR / "mondoo-tailscale-security.mql.yaml"],
     "unifi": [CONTENT_DIR / "mondoo-unifi-security.mql.yaml"],
+    "vault": [CONTENT_DIR / "mondoo-vault-security.mql.yaml"],
     "vercel": [CONTENT_DIR / "mondoo-vercel-security.mql.yaml"],
     "vsphere": [
         CONTENT_DIR / "mondoo-vmware-vsphere.mql.yaml",
@@ -123,6 +124,7 @@ PROVIDER_MAP = {
     "stackit": ("stackitcloud/stackit", "~> 0.111"),
     "tailscale": ("tailscale/tailscale", "~> 0.29"),
     "unifi": ("ubiquiti-community/unifi", "~> 0.55"),
+    "vault": ("hashicorp/vault", "~> 5.0"),
     "vercel": ("vercel/vercel", "~> 5.0"),
     "vsphere": ("hashicorp/vsphere", "~> 2.0"),
 }
