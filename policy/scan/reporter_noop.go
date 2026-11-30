@@ -6,6 +6,7 @@ package scan
 import (
 	"sync"
 
+	"github.com/rs/zerolog/log"
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/mql/providers-sdk/v1/inventory"
 )
@@ -34,7 +35,15 @@ func (r *NoOpReporter) AddReport(asset *inventory.Asset, results *AssetReport) {
 	r.worstCheckScore = lowerScore(r.worstCheckScore, policy.WorstCheckScore(results.ResolvedPolicy, results.Report))
 }
 
+// AddScanError logs the error, because ReportType_NONE prints no report and
+// this log line is the only place the reason a scan failed ever shows up.
 func (r *NoOpReporter) AddScanError(asset *inventory.Asset, err error) {
+	ev := log.Error().Err(err).Str("asset", findNameForAsset(asset))
+	if asset != nil && asset.Mrn != "" {
+		ev = ev.Str("asset-mrn", asset.Mrn)
+	}
+	ev.Msg("could not complete scan for asset")
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.failed = true

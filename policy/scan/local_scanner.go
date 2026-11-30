@@ -1163,7 +1163,7 @@ func (s *LocalScanner) RunAssetJob(job *AssetJob) {
 
 	results, err := s.runMotorizedAsset(job)
 	if err != nil {
-		log.Debug().Str("asset", job.Asset.Name).Msg("could not complete scan for asset")
+		log.Debug().Err(err).Str("asset", job.Asset.Name).Msg("could not complete scan for asset")
 		job.Reporter.AddScanError(job.Asset, err)
 		job.ProgressReporter.Score(policy.ScoreRatingTextError)
 		job.ProgressReporter.Errored()
