@@ -1606,6 +1606,7 @@ func (s *localAssetScanner) prepareAsset() error {
 	// The upstream bundle may contain queries for all providers in the space,
 	// but we only need the ones relevant to this asset's platform.
 	conf := s.services.NewCompilerConfig()
+	conf.Cache = compilesTheSameBundleOften(s.job.Asset)
 	bundleMap, err := bundle.CompileExt(s.job.Ctx, policy.BundleCompileConf{
 		CompilerConfig: conf,
 		Library:        s.services.DataLake,
@@ -1743,6 +1744,21 @@ func (s *localAssetScanner) fetchPublicRegistryBundle() error {
 	conf := s.services.NewCompilerConfig()
 	s.job.Bundle, err = s.fetcher.fetchBundles(s.job.Ctx, conf, urls.Urls...)
 	return err
+}
+
+// compilesTheSameBundleOften says whether the asset belongs to a scan that
+// compiles the same bundle for many assets against one schema, where the
+// compile cache turns every compile after the first into a copy. A cluster
+// scan is one: every workload, namespace and node of it is an asset with the
+// cluster's connection. For any other scan the cache stays off, since it keeps
+// a copy of every compiled query that a scan of one asset never uses again.
+func compilesTheSameBundleOften(asset *inventory.Asset) bool {
+	for _, conn := range asset.GetConnections() {
+		if conn.GetType() == "k8s" {
+			return true
+		}
+	}
+	return false
 }
 
 // retryUpstream runs fn under the scan's upstream retry when the asset's
