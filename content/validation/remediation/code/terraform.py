@@ -88,7 +88,7 @@ PROVIDER_MAP = {
     "oci": ("oracle/oci", "~> 9.0"),
     "github": ("integrations/github", "~> 6.0"),
     "gitlab": ("gitlabhq/gitlab", "~> 19.0"),
-    "okta": ("okta/okta", "~> 7.0"),
+    "okta": ("okta/okta", "~> 8.0"),
     "null": ("hashicorp/null", "~> 3.0"),
     "time": ("hashicorp/time", "~> 0.14"),
     # Providers for the policies added to TARGETS above. A prefix missing
