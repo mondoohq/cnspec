@@ -20,8 +20,56 @@ jobs:
     steps:
       - name: Check out code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The PR merge commit and its parents, so HEAD^1 is the base.
+          fetch-depth: 2
+      # A pull request checks only the Markdown files it adds or modifies, so a
+      # dead external link elsewhere in the repository doesn't fail unrelated
+      # PRs. Main checks every file and keeps reporting those. A PR that
+      # changes the link-check configuration checks every file too.
+      - name: Pick files to check
+        id: pick
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" != "pull_request" ]; then
+            echo "args='./**/*.md'" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # HEAD is GitHub's merge commit and HEAD^1 the base branch tip. A
+          # failing git diff fails the step rather than skipping the check.
+          # No --diff-filter here: deleting a config file also needs a full check.
+          all=$(git diff --name-only HEAD^1 HEAD)
+          if grep -qE '^(lychee\.toml|\.lycheeignore|\.github/workflows/link-check\.yaml)$' <<<"$all"; then
+            echo "args='./**/*.md'" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Deleted files have no links to check; a link elsewhere to a deleted
+          # file shows up in the full check on main.
+          md=$(git diff --name-only --diff-filter=AM HEAD^1 HEAD -- '*.md')
+          if [ -z "$md" ]; then
+            echo "args=" >> "$GITHUB_OUTPUT" # no Markdown changed: skip the check
+            exit 0
+          fi
+          # Past 100 files a full check costs little more, and it keeps the
+          # argument list well inside the step-output and ARG_MAX limits.
+          if [ "$(wc -l <<<"$md")" -gt 100 ]; then
+            echo "args='./**/*.md'" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Only plain path characters reach the action's arguments, and the
+          # ./ prefix keeps a name like -v.md from reading as a lychee flag.
+          # `|| true`: grep exits 1 when no name matches.
+          files=$(grep -E '^[A-Za-z0-9._/-]+\.md$' <<<"$md" | sed 's|^|./|' | tr '\n' ' ' || true)
+          echo "args=${files}" >> "$GITHUB_OUTPUT"
       - name: Check links
+        if: steps.pick.outputs.args != ''
         uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
         with:
           lycheeVersion: "v0.22.0"
-          args: --config lychee.toml './**/*.md'
+          # lychee-action runs `eval lychee ... ${ARGS}`, so this value IS
+          # parsed by a shell: that is why the glob is quoted, and why the step
+          # above passes only [A-Za-z0-9._/-] names (no shell metacharacters)
+          # with a ./ prefix. Unquoted on purpose: one argument per file.
+          args: --config lychee.toml ${{ steps.pick.outputs.args }}
