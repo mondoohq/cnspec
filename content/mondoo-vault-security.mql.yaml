@@ -1,0 +1,1629 @@
+# Copyright Mondoo, Inc. 2024, 2026
+# SPDX-License-Identifier: BUSL-1.1
+#
+# This policy has no Terraform, CloudFormation or Bicep variants yet, so it is
+# not listed in tfVariantPolicies or extraProviders of
+# validation/scans/iac_variants_test.go. Those lists drive the IaC fixture
+# suites and install each listed provider up front. Register the policy and the
+# vault provider there in the change that adds the first variant.
+#
+# The `vault` commands in the audit and cli remediation blocks are checked by
+# no validator. The Vault CLI is not a Cobra CLI: it has no `__complete`
+# command, which is what validation/remediation/commands/cobra.py walks, and
+# it publishes no other machine-readable grammar. Each command was run against
+# a Vault 2.0.0 server instead. Run a new or changed command the same way
+# before committing it.
+policies:
+  - summary: Secure HashiCorp Vault seal, storage, audit logging, and PKI certificate authorities, roles, and certificates
+    uid: mondoo-vault-security
+    name: Mondoo HashiCorp Vault Security
+    version: 1.0.0
+    license: BUSL-1.1
+    tags:
+      mondoo.com/category: security
+      mondoo.com/platform: vault,saas
+      mondoo.com/icon: hashicorp
+    require:
+      - provider: vault
+      # The certificates of the PKI engines are network.certificate.
+      - provider: network
+    authors:
+      - name: Mondoo, Inc.
+        email: hello@mondoo.com
+    docs:
+      desc: |
+        The Mondoo HashiCorp Vault Security policy assesses a Vault cluster through its HTTP API. It covers the state of the server and the certificate authorities that its PKI secrets engines operate, which is the cryptographic material most deployments depend on without ever inventorying it.
+
+        This policy provides security checks across key Vault areas:
+
+        - Seal state, storage backend, and the split of the root key
+        - Audit logging
+        - PKI certificate authorities, with key strength, signature algorithm, and remaining validity
+        - PKI roles, with the names, keys, and lifetimes they allow
+        - Revocation, with the CRL, the revocation addresses in certificates, and storage tidy
+        - Stored certificates that are still valid
+
+        The scan only reads and returns no secret values. It needs a Vault token with read access to the system and PKI paths, and with the `sudo` capability on `sys/audit` to list audit devices. A check whose data the token may not read reports an error, never a pass.
+
+        ## Scan a Vault cluster
+
+        ```bash
+        cnspec scan vault https://vault.example.com:8200 --token <token>
+        ```
+
+        Have suggestions for new checks in this policy? Visit our [cnspec repository](https://github.com/mondoohq/cnspec).
+    groups:
+      - title: Server
+        filters: asset.platform == "vault"
+        checks:
+          - uid: mondoo-vault-security-server-unsealed
+          - uid: mondoo-vault-security-server-durable-storage
+          - uid: mondoo-vault-security-server-key-shares-threshold
+          - uid: mondoo-vault-security-audit-device-enabled
+      - title: PKI Certificate Authorities
+        filters: asset.platform == "vault"
+        checks:
+          - uid: mondoo-vault-security-pki-issuer-strong-key
+          - uid: mondoo-vault-security-pki-issuer-strong-signature
+          - uid: mondoo-vault-security-pki-issuer-not-expiring
+          - uid: mondoo-vault-security-pki-root-no-roles
+      - title: PKI Roles
+        filters: asset.platform == "vault"
+        checks:
+          - uid: mondoo-vault-security-pki-role-restrict-names
+          - uid: mondoo-vault-security-pki-role-fixed-key-type
+          - uid: mondoo-vault-security-pki-role-max-ttl
+          - uid: mondoo-vault-security-pki-role-store-certificates
+      - title: PKI Revocation
+        filters: asset.platform == "vault"
+        checks:
+          - uid: mondoo-vault-security-pki-crl-enabled
+          - uid: mondoo-vault-security-pki-revocation-urls
+          - uid: mondoo-vault-security-pki-auto-tidy-enabled
+      - title: PKI Certificates
+        filters: asset.platform == "vault"
+        checks:
+          - uid: mondoo-vault-security-pki-certificate-strong-key
+          - uid: mondoo-vault-security-pki-certificate-strong-signature
+    scoring_system: highest impact
+queries:
+  # No Terraform variants: the seal state is runtime state of a server and has no configuration resource.
+  - uid: mondoo-vault-security-server-unsealed
+    title: Ensure the Vault server is initialized and unsealed
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: false
+      compliance/dora: false
+      compliance/hipaa: false
+      compliance/iso-27001-2022: false
+      compliance/nis-2: false
+      compliance/nist-csf-1: false
+      compliance/nist-csf-2: false
+      compliance/nist-sp-800-53-rev5: false
+      compliance/nist-sp-800-171: false
+      compliance/owasp-top-10-2025: false
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: false
+      compliance/vda-isa-5: false
+    mql: |
+      vault.initialized == true
+      vault.sealed == false
+    docs:
+      desc: |
+        This check verifies that the Vault server is able to serve requests.
+
+        A Vault server keeps its storage encrypted with a root key that it holds only in memory. Until that key is supplied the server is sealed. Operators supply it with key shares, or an auto unseal mechanism fetches it from a cloud KMS or an HSM. The check requires a server that is initialized and not sealed.
+
+        **Why this matters**
+
+        A sealed server answers no request for a secret and issues no certificate. Every application that renews a credential or a certificate through it starts failing as its leases run out, which is an outage that spreads over hours rather than all at once.
+
+        A server that is sealed unexpectedly is also a signal worth following up. Vault seals itself when its auto unseal key becomes unreachable, and an operator seals it deliberately as the emergency response to a suspected compromise.
+
+        A sealed server cannot be assessed any further, so every other finding for it stays open until it is unsealed.
+      audit: |-
+        ### Audit via CLI
+
+        1. Read the seal state:
+
+           ```bash
+           vault status -format=json | jq '{initialized, sealed}'
+           ```
+
+        If `initialized` is `true` and `sealed` is `false`, the check passes. Any other combination fails.
+      remediation:
+        - id: cli
+          desc: |-
+            To unseal the Vault server using the Vault CLI:
+
+            1. On a server with key shares, have each key holder run the command and enter one share until the threshold is reached:
+
+               ```bash
+               vault operator unseal
+               ```
+
+            2. On a server with auto unseal, restore access to the unseal key in the cloud KMS or HSM, then restart the Vault service.
+            3. Confirm that the server is unsealed:
+
+               ```bash
+               vault status
+               ```
+        # No Terraform remediation: unsealing is an operation on a running server that needs key shares or access to the unseal key, not a declared resource.
+    refs:
+      - url: https://developer.hashicorp.com/vault/docs/concepts/seal
+        title: Seal and unseal
+  # No Terraform variants: the storage backend is set in the server configuration file, which no Terraform resource of the Vault provider manages.
+  - uid: mondoo-vault-security-server-durable-storage
+    title: Ensure the Vault server uses durable storage
+    impact: 95
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: false
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-9
+      compliance/nis-2: false
+      compliance/nist-csf-1: nist-csf-1-pr-ip-1
+      compliance/nist-csf-2: nist-csf-2-pr-ps-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cm-6
+      compliance/nist-sp-800-171: nist-sp-800-171--3-4-2
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: pcidss-requirement-2-2-1
+      compliance/soc2-2017: soc2-control-cc7-1-1
+      compliance/vda-isa-5: false
+    mql: |
+      vault.storageType != empty
+      vault.storageType != "inmem"
+    docs:
+      desc: |
+        This check verifies that the Vault server keeps its data in a durable storage backend.
+
+        Vault writes every secret, policy, token and certificate authority key to its storage backend. The backend named `inmem` keeps all of it in the memory of the process. It is the backend of a server started in dev mode with `vault server -dev`. The check fails for that backend.
+
+        **Why this matters**
+
+        A dev mode server is built for a laptop. It starts unsealed, prints its root token to the log, protects the root key with a single unseal key, and loses everything it holds when the process stops. Anyone who can read the service log or the process arguments has the root token and with it every secret and every signing key on the server.
+
+        A certificate authority on such a server is gone after a restart. The certificates it issued stay valid, but they can no longer be revoked and no CRL can be published for them.
+
+        Integrated storage, called `raft`, is the backend HashiCorp recommends for production clusters.
+      audit: |-
+        ### Audit via CLI
+
+        1. Read the storage backend:
+
+           ```bash
+           vault status -format=json | jq -r '.storage_type'
+           ```
+
+        If the output is `inmem`, the check fails. Any other backend passes.
+      remediation:
+        - id: cli
+          desc: |-
+            To move the Vault server to durable storage using the Vault CLI:
+
+            1. Write a server configuration file that declares a durable storage backend and a TLS listener:
+
+               ```hcl
+               storage "raft" {
+                 path    = "/opt/vault/data"
+                 node_id = "vault-1"
+               }
+
+               listener "tcp" {
+                 address       = "0.0.0.0:8200"
+                 tls_cert_file = "/opt/vault/tls/vault.crt"
+                 tls_key_file  = "/opt/vault/tls/vault.key"
+               }
+
+               api_addr     = "https://vault.example.com:8200"
+               cluster_addr = "https://vault.example.com:8201"
+               ```
+
+            2. Start the server with that file instead of the dev mode flag:
+
+               ```bash
+               vault server -config=/etc/vault.d/vault.hcl
+               ```
+
+            3. Initialize the new server and store the key shares with separate holders:
+
+               ```bash
+               vault operator init -key-shares=5 -key-threshold=3
+               ```
+
+            4. Recreate the secrets engines, policies and certificate authorities on the new server. Data of a dev mode server cannot be migrated because it was never written to disk.
+        # No Terraform remediation: the storage backend is part of the server configuration file read at start, not a resource of the Vault Terraform provider.
+    refs:
+      - url: https://developer.hashicorp.com/vault/docs/concepts/dev-server
+        title: Dev server mode
+      - url: https://developer.hashicorp.com/vault/docs/configuration/storage/raft
+        title: Integrated storage
+  # No Terraform variants: key shares are created by an initialization or rekey operation and are not a declared resource.
+  - uid: mondoo-vault-security-server-key-shares-threshold
+    title: Ensure unsealing or recovery requires more than one key share
+    impact: 75
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-04
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-5-3
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-5
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-4
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-3-7-6
+      compliance/soc2-2017: soc2-control-cc5-1-6
+      compliance/vda-isa-5: vda-isa-5-5-1-1
+    mql: |
+      vault.sealThreshold >= 2
+      vault.sealShares > vault.sealThreshold
+    docs:
+      desc: |
+        This check verifies that no single key holder can unseal the Vault server or authorize a recovery operation alone.
+
+        Vault splits its root key, or with auto unseal its recovery key, into key shares. A number of shares called the threshold must be combined to use the key. The check requires a threshold of at least two and more shares than the threshold, so that losing one share does not lock everyone out.
+
+        **Why this matters**
+
+        With a threshold of one, a single share is the whole key. On a server with key shares its holder can unseal a stolen copy of the storage and read every secret in it. On a server with auto unseal its holder can generate a new root token alone, which grants unrestricted access to the running server.
+
+        A threshold above one means an attacker has to compromise several people or several storage locations at once, and that a single insider cannot act unobserved.
+
+        A threshold equal to the number of shares protects against a single holder but makes every share a single point of failure for availability.
+      audit: |-
+        ### Audit via CLI
+
+        1. Read the number of shares and the threshold:
+
+           ```bash
+           vault status -format=json | jq '{type, shares: .n, threshold: .t}'
+           ```
+
+        If `threshold` is 2 or higher and `shares` is higher than `threshold`, the check passes. Otherwise it fails.
+      remediation:
+        - id: cli
+          desc: |-
+            To split the key into more shares with a higher threshold using the Vault CLI:
+
+            1. Start a rekey operation. On a server with auto unseal add `-target=recovery` to every command in these steps:
+
+               ```bash
+               vault operator rekey -init -key-shares=5 -key-threshold=3
+               ```
+
+            2. Have the holders of the current shares each run the command and enter their share until the current threshold is reached:
+
+               ```bash
+               vault operator rekey
+               ```
+
+            3. Distribute the new shares to separate holders and destroy the old ones.
+            4. Confirm the new values:
+
+               ```bash
+               vault status -format=json | jq '{shares: .n, threshold: .t}'
+               ```
+        # No Terraform remediation: a rekey is an interactive operation that needs the current key shares and returns new ones, which must not pass through Terraform state.
+    refs:
+      - url: https://developer.hashicorp.com/vault/docs/commands/operator/rekey
+        title: operator rekey
+  # No Terraform variants: follow up work. The `vault_audit` resource declares an audit device, so a Terraform version of this check is possible.
+  - uid: mondoo-vault-security-audit-device-enabled
+    title: Ensure at least one audit device is enabled
+    impact: 90
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-log-08
+      compliance/dora: dora-art-10
+      compliance/hipaa: hipaa-security-ss164-312-b-audit-controls
+      compliance/iso-27001-2022: iso-27001-2022-a-8-15
+      compliance/nis-2: nis-2-21-2-b
+      compliance/nist-csf-1: nist-csf-1-pr-pt-1
+      compliance/nist-csf-2: nist-csf-2-pr-ps-04
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-au-12
+      compliance/nist-sp-800-171: nist-sp-800-171--3-3-3
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a09
+      compliance/pci-dss-4: pcidss-requirement-10-2-1
+      compliance/soc2-2017: soc2-control-cc7-2-1
+      compliance/vda-isa-5: vda-isa-5-5-2-4
+    mql: |
+      vault.auditDevices.length > 0
+    docs:
+      desc: |
+        This check verifies that the Vault server records the requests it receives.
+
+        An audit device writes every request and its response to a file, to syslog or to a socket, with secret values hashed. Without one Vault keeps no record at all. The check requires at least one enabled audit device.
+
+        **Why this matters**
+
+        Vault is where credentials for everything else are handed out. Without an audit device there is no record of who read a database password, who issued a certificate for which name, who changed a policy or who generated a root token. After an incident nobody can say which secrets were taken and have to be rotated, so all of them have to be.
+
+        An attacker with a stolen token can read secrets for weeks and leave no trace on the Vault side.
+
+        Vault lists audit devices only for a token that holds the `sudo` capability on `sys/audit`. A token without it cannot answer this question, and the check then reports an error instead of a result.
+
+        Vault refuses requests when every enabled audit device fails to write. Production clusters therefore enable two devices of different kinds.
+      audit: |-
+        ### Audit via CLI
+
+        1. List the audit devices:
+
+           ```bash
+           vault audit list -detailed
+           ```
+
+        If the output lists at least one device, the check passes. If it reads `No audit devices are enabled.`, the check fails.
+      remediation:
+        - id: cli
+          desc: |-
+            To enable an audit device using the Vault CLI:
+
+            1. Enable a file audit device. The directory must exist and be writable by the Vault service account:
+
+               ```bash
+               vault audit enable file file_path=/var/log/vault/audit.log
+               ```
+
+            2. Enable a second device of another kind so that a full disk does not stop Vault:
+
+               ```bash
+               vault audit enable syslog tag=vault facility=AUTH
+               ```
+
+            3. Confirm that the devices are listed:
+
+               ```bash
+               vault audit list -detailed
+               ```
+        - id: terraform
+          desc: |-
+            To enable an audit device with the `hashicorp/vault` Terraform provider, declare a `vault_audit` resource:
+
+            ```hcl
+            resource "vault_audit" "file" {
+              type = "file"
+
+              options = {
+                file_path = "/var/log/vault/audit.log"
+              }
+            }
+            ```
+    refs:
+      - url: https://developer.hashicorp.com/vault/docs/audit
+        title: Audit devices
+  # No Terraform variants: the key size of an existing certificate authority is a property of its certificate, which Terraform configuration does not reliably carry for imported issuers.
+  - uid: mondoo-vault-security-pki-issuer-strong-key
+    title: Ensure PKI certificate authorities use a strong key
+    impact: 85
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-10
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: false
+      compliance/nist-csf-2: false
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-12
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-10
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1
+      compliance/soc2-2017: soc2-control-cc6-1-11
+      compliance/vda-isa-5: vda-isa-5-5-1-1
+    props:
+      - uid: mondooVaultSecurityIssuerMinRsaBits
+        title: Minimum RSA key size of a certificate authority in bits
+        mql: "3072"
+    mql: |
+      vault.pkiEngines.all(
+        issuers.where(revoked == false).all(
+          certificate.publicKeyAlgorithm != "RSA" || certificate.publicKeyBits >= props.mondooVaultSecurityIssuerMinRsaBits
+        )
+      )
+      vault.pkiEngines.all(
+        issuers.where(revoked == false).all(
+          certificate.publicKeyAlgorithm != "ECDSA" || certificate.publicKeyBits >= 256
+        )
+      )
+    docs:
+      desc: |
+        This check verifies that the certificate authorities of every PKI secrets engine sign with a key that will stay strong for as long as they are trusted.
+
+        Each certificate authority in a PKI secrets engine is called an issuer. The check reads the public key of every issuer that is not revoked and requires an RSA key of at least 3072 bits or an elliptic curve key of at least 256 bits. The RSA minimum is adjustable.
+
+        **Why this matters**
+
+        Whoever recovers the private key of a certificate authority can issue a trusted certificate for any name below it and impersonate any service that relies on it. A CA certificate is typically valid for five to ten years, so its key has to withstand the attacks of the end of that period, not of today.
+
+        NIST SP 800-57 rates RSA 2048 at 112 bits of security and stops recommending it after 2030. BSI TR-02102 asks for at least 3000 bits for RSA. A CA created today with RSA 2048 is below both before it expires.
+
+        An issuer that the engine holds without its private key, such as an imported root that only completes the chain, is still assessed, because its key strength limits the trust of everything below it.
+      audit: |-
+        ### Audit via CLI
+
+        1. List the PKI secrets engines:
+
+           ```bash
+           vault secrets list -format=json | jq -r 'to_entries[] | select(.value.type == "pki") | .key'
+           ```
+
+        2. For each engine, list its issuers:
+
+           ```bash
+           vault list pki/issuers
+           ```
+
+        3. Read the key of each issuer from its certificate:
+
+           ```bash
+           vault read -field=certificate pki/issuer/<issuer_id> | openssl x509 -noout -text | grep 'Public-Key'
+           ```
+
+        If every issuer that is not revoked reports an RSA key of 3072 bits or more, or an elliptic curve key of 256 bits or more, the check passes. A smaller key fails.
+      remediation:
+        - id: cli
+          desc: |-
+            To replace a certificate authority that has a weak key using the Vault CLI:
+
+            1. Generate a new issuer with a strong key in the same engine. For an intermediate CA create a signing request with `pki/intermediate/generate/internal` and have the parent CA sign it instead:
+
+               ```bash
+               vault write pki/root/generate/internal common_name="Example Root CA 2026" issuer_name=root-2026 key_type=ec key_bits=384 ttl=87600h
+               ```
+
+            2. Make the new issuer the default, so that roles which name no issuer use it:
+
+               ```bash
+               vault write pki/config/issuers default=root-2026
+               ```
+
+            3. Distribute the new CA certificate to every system that has to trust it, then reissue the certificates below the old issuer.
+            4. Revoke the old issuer once nothing relies on it:
+
+               ```bash
+               vault write pki/issuer/<old_issuer_id>/revoke
+               ```
+        - id: terraform
+          desc: |-
+            To create a certificate authority with a strong key with the `hashicorp/vault` Terraform provider, declare a `vault_pki_secret_backend_root_cert` resource with an explicit key type and size:
+
+            ```hcl
+            resource "vault_mount" "pki" {
+              path                  = "pki"
+              type                  = "pki"
+              max_lease_ttl_seconds = 315360000
+            }
+
+            resource "vault_pki_secret_backend_root_cert" "root" {
+              backend     = vault_mount.pki.path
+              type        = "internal"
+              common_name = "Example Root CA 2026"
+              issuer_name = "root-2026"
+              key_type    = "ec"
+              key_bits    = 384
+              ttl         = "315360000"
+            }
+            ```
+    refs:
+      - url: https://developer.hashicorp.com/vault/api-docs/secret/pki
+        title: PKI secrets engine API
+      - url: https://developer.hashicorp.com/vault/docs/secrets/pki/rotation-primitives
+        title: PKI rotation primitives
+  # No Terraform variants: the signature algorithm is a property of the issued CA certificate and not an argument that a plan reliably shows for existing issuers.
+  - uid: mondoo-vault-security-pki-issuer-strong-signature
+    title: Ensure PKI CA certificates are not signed with SHA-1 or MD5
+    impact: 85
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-04
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: false
+      compliance/nist-csf-2: false
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-13
+      compliance/nist-sp-800-171: false
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1
+      compliance/soc2-2017: soc2-control-cc6-1-11
+      compliance/vda-isa-5: vda-isa-5-5-1-1
+    mql: |
+      vault.pkiEngines.all(
+        issuers.where(revoked == false).none(certificate.signingAlgorithm == /SHA-?1|MD5|MD2/i)
+      )
+    docs:
+      desc: |
+        This check verifies that no certificate authority of a PKI secrets engine carries a certificate signed with a broken hash algorithm.
+
+        The signature on a CA certificate is what binds its key to its name. The check reads the signature algorithm of the certificate of every issuer that is not revoked and fails for SHA-1, MD5 and MD2.
+
+        **Why this matters**
+
+        A signature made over a SHA-1 or MD5 hash can be transplanted onto different content with the same hash. Chosen prefix collisions were demonstrated for MD5 in 2008, when researchers forged an intermediate CA certificate that browsers trusted, and for SHA-1 in 2020 at a cost within reach of a funded attacker. A forged intermediate CA can issue certificates for any name.
+
+        Browsers and operating systems stopped accepting SHA-1 signatures in certificates in 2017, so such a chain also fails validation in current clients.
+
+        The signature on a self-signed root is not used to establish trust, but it shows how the CA was created, and the same settings usually produced the certificates below it.
+      audit: |-
+        ### Audit via CLI
+
+        1. List the PKI secrets engines:
+
+           ```bash
+           vault secrets list -format=json | jq -r 'to_entries[] | select(.value.type == "pki") | .key'
+           ```
+
+        2. For each engine, list its issuers:
+
+           ```bash
+           vault list pki/issuers
+           ```
+
+        3. Read the signature algorithm of each issuer certificate:
+
+           ```bash
+           vault read -field=certificate pki/issuer/<issuer_id> | openssl x509 -noout -text | grep 'Signature Algorithm'
+           ```
+
+        If no issuer that is not revoked reports an algorithm containing `sha1`, `md5` or `md2`, the check passes.
+      remediation:
+        - id: cli
+          desc: |-
+            To reissue a CA certificate with a strong signature using the Vault CLI:
+
+            1. For an intermediate CA, create a new signing request and have the parent CA sign it with SHA-256 or stronger:
+
+               ```bash
+               vault write -field=csr pki_int/intermediate/generate/internal common_name="Example Issuing CA 2026" key_type=ec key_bits=384 > issuing.csr
+               vault write -field=certificate pki/root/sign-intermediate csr=@issuing.csr signature_bits=384 ttl=43800h > issuing.pem
+               vault write pki_int/intermediate/set-signed certificate=@issuing.pem
+               ```
+
+            2. For a root CA, generate a new root. Vault signs it with SHA-256 unless `signature_bits` asks for more:
+
+               ```bash
+               vault write pki/root/generate/internal common_name="Example Root CA 2026" issuer_name=root-2026 key_type=ec key_bits=384 ttl=87600h
+               ```
+
+            3. Make the new issuer the default, reissue the certificates below the old one, and revoke the old issuer.
+        - id: terraform
+          desc: |-
+            To sign an intermediate CA with a strong hash with the `hashicorp/vault` Terraform provider, set `signature_bits` on the resource that signs it:
+
+            ```hcl
+            resource "vault_pki_secret_backend_intermediate_cert_request" "issuing" {
+              backend     = "pki_int"
+              type        = "internal"
+              common_name = "Example Issuing CA 2026"
+              key_type    = "ec"
+              key_bits    = 384
+            }
+
+            resource "vault_pki_secret_backend_root_sign_intermediate" "issuing" {
+              backend        = "pki"
+              csr            = vault_pki_secret_backend_intermediate_cert_request.issuing.csr
+              common_name    = "Example Issuing CA 2026"
+              signature_bits = 384
+              ttl            = "157680000"
+            }
+
+            resource "vault_pki_secret_backend_intermediate_set_signed" "issuing" {
+              backend     = "pki_int"
+              certificate = vault_pki_secret_backend_root_sign_intermediate.issuing.certificate
+            }
+            ```
+    refs:
+      - url: https://developer.hashicorp.com/vault/api-docs/secret/pki
+        title: PKI secrets engine API
+  # No Terraform variants: the remaining validity of a certificate depends on the current date and has no configuration analog.
+  - uid: mondoo-vault-security-pki-issuer-not-expiring
+    title: Ensure PKI certificate authorities are valid and not about to expire
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-12
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: false
+      compliance/nist-csf-2: false
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-12
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-10
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1
+      compliance/soc2-2017: soc2-control-cc6-1-11
+      compliance/vda-isa-5: vda-isa-5-5-1-1
+    props:
+      - uid: mondooVaultSecurityIssuerExpiryWarningDays
+        title: Days before the end of a certificate authority's validity at which the check fails
+        mql: "90"
+    mql: |
+      vault.pkiEngines.all(
+        issuers.where(revoked == false).all(
+          certificate.isExpired == false && certificate.expiresIn.days > props.mondooVaultSecurityIssuerExpiryWarningDays
+        )
+      )
+    docs:
+      desc: |
+        This check verifies that every certificate authority of a PKI secrets engine has enough validity left to be replaced in an orderly way.
+
+        The check reads the end of validity of the certificate of every issuer that is not revoked. It fails when a certificate has expired or expires within 90 days. The number of days is adjustable.
+
+        **Why this matters**
+
+        When a CA certificate expires, every certificate below it stops validating at the same moment, whatever its own end date says. Services that authenticate each other with those certificates lose their connections together, and the outage lasts until a new CA is trusted everywhere.
+
+        Replacing a CA is slow because the new certificate has to reach every trust store before the first certificate signed by it is used. Ninety days is a short window for that in most environments.
+
+        Vault refuses to issue a certificate that would outlive its issuer unless the issuer is configured to truncate or permit it, so issuance starts failing some time before the CA itself expires.
+      audit: |-
+        ### Audit via CLI
+
+        1. List the PKI secrets engines:
+
+           ```bash
+           vault secrets list -format=json | jq -r 'to_entries[] | select(.value.type == "pki") | .key'
+           ```
+
+        2. For each engine, list its issuers:
+
+           ```bash
+           vault list pki/issuers
+           ```
+
+        3. Read the end of validity of each issuer certificate:
+
+           ```bash
+           vault read -field=certificate pki/issuer/<issuer_id> | openssl x509 -noout -subject -enddate
+           ```
+
+        If every issuer that is not revoked has a `notAfter` date more than 90 days in the future, the check passes.
+      remediation:
+        - id: cli
+          desc: |-
+            To rotate a certificate authority before it expires using the Vault CLI:
+
+            1. Generate the successor in the same engine. For an intermediate CA create a signing request with `pki/intermediate/generate/internal` and have the parent CA sign it instead:
+
+               ```bash
+               vault write pki/root/generate/internal common_name="Example Root CA 2026" issuer_name=root-2026 key_type=ec key_bits=384 ttl=87600h
+               ```
+
+            2. Distribute the new CA certificate to every trust store while the old issuer is still valid.
+            3. Make the successor the default issuer:
+
+               ```bash
+               vault write pki/config/issuers default=root-2026
+               ```
+
+            4. Reissue the certificates below the old issuer, then remove it once it has expired:
+
+               ```bash
+               vault delete pki/issuer/<old_issuer_id>
+               ```
+        - id: terraform
+          desc: |-
+            To create the successor of a certificate authority with the `hashicorp/vault` Terraform provider, declare a second root certificate resource in the same mount and make it the default issuer:
+
+            ```hcl
+            resource "vault_pki_secret_backend_root_cert" "root_2026" {
+              backend     = "pki"
+              type        = "internal"
+              common_name = "Example Root CA 2026"
+              issuer_name = "root-2026"
+              key_type    = "ec"
+              key_bits    = 384
+              ttl         = "315360000"
+            }
+
+            resource "vault_pki_secret_backend_config_issuers" "pki" {
+              backend = "pki"
+              default = vault_pki_secret_backend_root_cert.root_2026.issuer_id
+            }
+            ```
+    refs:
+      - url: https://developer.hashicorp.com/vault/docs/secrets/pki/rotation-primitives
+        title: PKI rotation primitives
+  # No Terraform variants: follow up work. It needs the root certificate resource and the role resources of one mount to be correlated.
+  - uid: mondoo-vault-security-pki-root-no-roles
+    title: Ensure a root CA held in Vault does not issue through roles
+    impact: 65
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-11
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: false
+      compliance/nist-csf-2: false
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-12
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-10
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-1-11
+      compliance/vda-isa-5: vda-isa-5-5-1-1
+    mql: |
+      vault.pkiEngines.where(
+        issuers.any(keyId != "" && certificate.subject.dn == certificate.issuer.dn)
+      ).all(roles.length == 0)
+    docs:
+      desc: |
+        This check verifies that a root certificate authority is kept apart from day to day issuance.
+
+        A PKI secrets engine issues certificates through roles. The check looks at every engine that holds a self-signed CA certificate together with its private key, and requires that such an engine has no roles. An imported root certificate without its key is not counted, because it only completes the chain.
+
+        **Why this matters**
+
+        A root CA is the anchor of every certificate below it and cannot be revoked by anything above it. If its engine also serves certificate requests, the root key signs end entity certificates directly, or shares its engine with the intermediate that does. Every client allowed to request a certificate then holds access to the engine where the root key lives, and a mistake in one role or one policy path exposes the root.
+
+        With the root in an engine of its own, access to it can be limited to the rare moment an intermediate is signed, and a compromised intermediate can be revoked and replaced without touching any trust store.
+      audit: |-
+        ### Audit via CLI
+
+        1. List the PKI secrets engines:
+
+           ```bash
+           vault secrets list -format=json | jq -r 'to_entries[] | select(.value.type == "pki") | .key'
+           ```
+
+        2. For each engine, find issuers that are self-signed and have a key:
+
+           ```bash
+           vault read -format=json pki/issuer/<issuer_id> | jq '{issuer_name: .data.issuer_name, key_id: .data.key_id}'
+           vault read -field=certificate pki/issuer/<issuer_id> | openssl x509 -noout -subject -issuer
+           ```
+
+        3. For an engine with such an issuer, list its roles:
+
+           ```bash
+           vault list pki/roles
+           ```
+
+        If an engine holds an issuer whose subject equals its issuer and whose `key_id` is not empty, and the engine has any role, the check fails.
+      remediation:
+        - id: cli
+          desc: |-
+            To separate the root CA from issuance using the Vault CLI:
+
+            1. Mount a second PKI secrets engine for the issuing CA:
+
+               ```bash
+               vault secrets enable -path=pki_int -max-lease-ttl=43800h pki
+               ```
+
+            2. Create the issuing CA there and have the root sign it:
+
+               ```bash
+               vault write -field=csr pki_int/intermediate/generate/internal common_name="Example Issuing CA" key_type=ec key_bits=384 > issuing.csr
+               vault write -field=certificate pki/root/sign-intermediate csr=@issuing.csr ttl=43800h > issuing.pem
+               vault write pki_int/intermediate/set-signed certificate=@issuing.pem
+               ```
+
+            3. Recreate each role in the new engine, point the clients at it, then delete the roles from the engine of the root:
+
+               ```bash
+               vault delete pki/roles/<role_name>
+               ```
+        - id: terraform
+          desc: |-
+            To separate the root CA from issuance with the `hashicorp/vault` Terraform provider, declare a mount for the root without roles and attach the roles to a second mount:
+
+            ```hcl
+            resource "vault_mount" "pki" {
+              path = "pki"
+              type = "pki"
+            }
+
+            resource "vault_mount" "pki_int" {
+              path = "pki_int"
+              type = "pki"
+            }
+
+            resource "vault_pki_secret_backend_role" "web" {
+              backend          = vault_mount.pki_int.path
+              name             = "web"
+              allowed_domains  = ["example.com"]
+              allow_subdomains = true
+              key_type         = "ec"
+              key_bits         = 256
+              max_ttl          = "7776000"
+            }
+            ```
+    refs:
+      - url: https://developer.hashicorp.com/vault/docs/secrets/pki/considerations
+        title: PKI considerations
+  # No Terraform variants: follow up work. `vault_pki_secret_backend_role` carries `allow_any_name`, so a Terraform version of this check is possible.
+  - uid: mondoo-vault-security-pki-role-restrict-names
+    title: Ensure PKI roles do not issue certificates for any name
+    impact: 85
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-5-15
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-6
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-5
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    mql: |
+      vault.pkiEngines.all(roles.none(allowAnyName == true))
+    docs:
+      desc: |
+        This check verifies that every PKI role limits the names it issues certificates for.
+
+        A role decides which names a client may request. The role option `allow_any_name` switches that decision off, and the role then signs whatever common name and alternative names a request carries. The check fails for a role with that option set.
+
+        **Why this matters**
+
+        A certificate is an identity. A client that may use such a role can obtain a valid certificate for the name of another team's service, for an internal administration endpoint, or for a public domain, and present it wherever the CA is trusted. With mutual TLS in a service mesh that is direct impersonation of another workload.
+
+        Access to a role is usually granted broadly, to every instance of an application or every pipeline of a team, so the restriction on names inside the role is the control that keeps one compromised workload from becoming another.
+
+        A role that signs certificates for an intermediate CA or for a closed test environment may need the option. Accept the finding for that role rather than leaving it set elsewhere.
+      audit: |-
+        ### Audit via CLI
+
+        1. List the PKI secrets engines:
+
+           ```bash
+           vault secrets list -format=json | jq -r 'to_entries[] | select(.value.type == "pki") | .key'
+           ```
+
+        2. For each engine, list its roles:
+
+           ```bash
+           vault list pki/roles
+           ```
+
+        3. Read each role:
+
+           ```bash
+           vault read -format=json pki/roles/<role_name> | jq '.data | {allow_any_name, allowed_domains, allow_subdomains}'
+           ```
+
+        If any role reports `allow_any_name` as `true`, the check fails.
+      remediation:
+        - id: cli
+          desc: |-
+            To limit the names of a role using the Vault CLI:
+
+            1. Switch the option off and name the allowed domains. `vault patch` changes only the given fields:
+
+               ```bash
+               vault patch pki/roles/<role_name> allow_any_name=false allowed_domains=example.com allow_subdomains=true
+               ```
+
+            2. Confirm the change:
+
+               ```bash
+               vault read -format=json pki/roles/<role_name> | jq '.data | {allow_any_name, allowed_domains, allow_subdomains}'
+               ```
+        - id: terraform
+          desc: |-
+            To limit the names of a role with the `hashicorp/vault` Terraform provider, set `allowed_domains` on the `vault_pki_secret_backend_role` resource and leave `allow_any_name` off:
+
+            ```hcl
+            resource "vault_pki_secret_backend_role" "web" {
+              backend          = "pki_int"
+              name             = "web"
+              allow_any_name   = false
+              allowed_domains  = ["example.com"]
+              allow_subdomains = true
+            }
+            ```
+    refs:
+      - url: https://developer.hashicorp.com/vault/api-docs/secret/pki#create-update-role
+        title: Create or update a PKI role
+  # No Terraform variants: follow up work. `vault_pki_secret_backend_role` carries `key_type` and `key_bits`, so a Terraform version of this check is possible.
+  - uid: mondoo-vault-security-pki-role-fixed-key-type
+    title: Ensure PKI roles fix a key type and a sufficient key size
+    impact: 75
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-10
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: false
+      compliance/nist-csf-2: false
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-12
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-10
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-1-11
+      compliance/vda-isa-5: vda-isa-5-5-1-1
+    props:
+      - uid: mondooVaultSecurityCertificateMinRsaBits
+        title: Minimum RSA key size of an issued certificate in bits
+        mql: "2048"
+    mql: |
+      vault.pkiEngines.all(roles.none(keyType == "any"))
+      vault.pkiEngines.all(
+        roles.where(keyType == "rsa" && keyBits != 0).all(keyBits >= props.mondooVaultSecurityCertificateMinRsaBits)
+      )
+      props.mondooVaultSecurityCertificateMinRsaBits <= 2048 || vault.pkiEngines.all(
+        roles.where(keyType == "rsa").none(keyBits == 0)
+      )
+      vault.pkiEngines.all(
+        roles.where(keyType == "ec").all(keyBits == 0 || keyBits >= 256)
+      )
+    docs:
+      desc: |
+        This check verifies that every PKI role decides which keys it certifies.
+
+        A role names the key type and size of the certificates issued under it. With the key type `any` it makes no such decision and signs a request with whatever public key the request brings. The check fails for the key type `any`, for an RSA size below 2048 bits and for an elliptic curve below 256 bits. The RSA minimum is adjustable. A size of 0 stands for the default of the key type, which is 2048 bits for RSA and P-256 for elliptic curves, so an RSA role with size 0 fails once the minimum is raised above 2048.
+
+        **Why this matters**
+
+        When a client submits its own signing request, the role is the only place where the strength of the key is checked. A role that accepts anything will certify an RSA 1024 key, which has been within reach of well funded attackers for years, and the resulting certificate is trusted exactly like a strong one. Whoever factors that key can impersonate the service and decrypt recorded traffic that was protected without forward secrecy.
+
+        Fixing the key type also keeps an inventory predictable. A later move to a new algorithm becomes a change of a few roles and not a search through every certificate.
+
+        A role used only to sign intermediate CA requests needs the key type `any` when the intermediates differ. Accept the finding for that role.
+      audit: |-
+        ### Audit via CLI
+
+        1. List the PKI secrets engines:
+
+           ```bash
+           vault secrets list -format=json | jq -r 'to_entries[] | select(.value.type == "pki") | .key'
+           ```
+
+        2. For each engine, list its roles:
+
+           ```bash
+           vault list pki/roles
+           ```
+
+        3. Read each role:
+
+           ```bash
+           vault read -format=json pki/roles/<role_name> | jq '.data | {key_type, key_bits}'
+           ```
+
+        If any role reports `key_type` as `any`, an RSA `key_bits` between 1 and 2047, or an elliptic curve `key_bits` between 1 and 255, the check fails.
+      remediation:
+        - id: cli
+          desc: |-
+            To fix the key type and size of a role using the Vault CLI:
+
+            1. Set both on the role. `vault patch` changes only the given fields:
+
+               ```bash
+               vault patch pki/roles/<role_name> key_type=ec key_bits=256
+               ```
+
+            2. Confirm the change:
+
+               ```bash
+               vault read -format=json pki/roles/<role_name> | jq '.data | {key_type, key_bits}'
+               ```
+        - id: terraform
+          desc: |-
+            To fix the key type and size of a role with the `hashicorp/vault` Terraform provider, set `key_type` and `key_bits` on the `vault_pki_secret_backend_role` resource:
+
+            ```hcl
+            resource "vault_pki_secret_backend_role" "web" {
+              backend  = "pki_int"
+              name     = "web"
+              key_type = "ec"
+              key_bits = 256
+            }
+            ```
+    refs:
+      - url: https://developer.hashicorp.com/vault/api-docs/secret/pki#create-update-role
+        title: Create or update a PKI role
+  # No Terraform variants: follow up work. `vault_pki_secret_backend_role` carries `max_ttl`, so a Terraform version of this check is possible.
+  - uid: mondoo-vault-security-pki-role-max-ttl
+    title: Ensure PKI roles limit the lifetime of certificates
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-12
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: false
+      compliance/nist-csf-2: false
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-12
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-10
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-1-11
+      compliance/vda-isa-5: vda-isa-5-5-1-1
+    props:
+      - uid: mondooVaultSecurityCertificateMaxTtlSeconds
+        title: Longest lifetime a role may give a certificate, in seconds
+        mql: "34387200"
+    mql: |
+      vault.pkiEngines.all(
+        roles.all(maxTtlSeconds > 0 && maxTtlSeconds <= props.mondooVaultSecurityCertificateMaxTtlSeconds)
+      )
+    docs:
+      desc: |
+        This check verifies that every PKI role caps how long its certificates are valid.
+
+        A role carries a maximum lifetime, called `max_ttl`, that no certificate issued under it can exceed. A role without one falls back to the maximum of the mount, which is often set to many years to make room for the CA certificate. The check requires a maximum on the role itself of no more than 398 days. The limit is adjustable.
+
+        **Why this matters**
+
+        A certificate cannot be recalled, only revoked, and revocation works only where clients check it. In practice a leaked key stays usable until its certificate expires. A lifetime of five years means five years of exposure for a key copied from a decommissioned server or a container image.
+
+        Long lifetimes also freeze decisions. Every certificate issued for years under an old algorithm or an old CA has to be found and replaced by hand when either has to go.
+
+        Public certificate authorities are limited to 398 days by the browser root programs and are moving to far shorter periods. Vault is built for automated renewal, so internal certificates can be much shorter than that.
+      audit: |-
+        ### Audit via CLI
+
+        1. List the PKI secrets engines:
+
+           ```bash
+           vault secrets list -format=json | jq -r 'to_entries[] | select(.value.type == "pki") | .key'
+           ```
+
+        2. For each engine, list its roles:
+
+           ```bash
+           vault list pki/roles
+           ```
+
+        3. Read each role:
+
+           ```bash
+           vault read -format=json pki/roles/<role_name> | jq '.data | {ttl, max_ttl}'
+           ```
+
+        The values are in seconds. If any role reports a `max_ttl` of 0, or one above 34387200, the check fails.
+      remediation:
+        - id: cli
+          desc: |-
+            To cap the lifetime of the certificates of a role using the Vault CLI:
+
+            1. Set the maximum and a default below it. `vault patch` changes only the given fields:
+
+               ```bash
+               vault patch pki/roles/<role_name> max_ttl=2160h ttl=720h
+               ```
+
+            2. Confirm the change:
+
+               ```bash
+               vault read -format=json pki/roles/<role_name> | jq '.data | {ttl, max_ttl}'
+               ```
+        - id: terraform
+          desc: |-
+            To cap the lifetime of the certificates of a role with the `hashicorp/vault` Terraform provider, set `max_ttl` and `ttl` in seconds on the `vault_pki_secret_backend_role` resource:
+
+            ```hcl
+            resource "vault_pki_secret_backend_role" "web" {
+              backend = "pki_int"
+              name    = "web"
+              max_ttl = "7776000"
+              ttl     = "2592000"
+            }
+            ```
+    refs:
+      - url: https://developer.hashicorp.com/vault/api-docs/secret/pki#create-update-role
+        title: Create or update a PKI role
+  # No Terraform variants: follow up work. `vault_pki_secret_backend_role` carries `no_store`, so a Terraform version of this check is possible.
+  - uid: mondoo-vault-security-pki-role-store-certificates
+    title: Ensure PKI roles store the certificates they issue
+    impact: 50
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-21
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-5-9
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: false
+      compliance/nist-csf-2: false
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-12
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-10
+      compliance/owasp-top-10-2025: false
+      compliance/pci-dss-4: pcidss-requirement-4-2-1-1
+      compliance/soc2-2017: false
+      compliance/vda-isa-5: false
+    mql: |
+      vault.pkiEngines.all(roles.none(noStore == true))
+    docs:
+      desc: |
+        This check verifies that every certificate a PKI secrets engine issues leaves a record.
+
+        By default Vault stores each certificate it issues. The role option `no_store` switches that off. The check fails for a role with that option set.
+
+        **Why this matters**
+
+        A certificate that was not stored cannot be listed, so it appears in no inventory. Nobody can say how many certificates a role issued, for which names, with which keys, or which of them are still valid. During a migration to a new CA or a new algorithm these are the certificates that get missed.
+
+        It also cannot be revoked by serial number through Vault. If the key of such a certificate leaks, revocation needs the certificate itself, and if nobody kept it the only remedy is to wait for it to expire.
+
+        The option exists for workloads that request very short lived certificates in large numbers, where storing each one would slow the engine down. For such a role the short lifetime replaces revocation. Accept the finding there, and keep the lifetime of that role to hours.
+      audit: |-
+        ### Audit via CLI
+
+        1. List the PKI secrets engines:
+
+           ```bash
+           vault secrets list -format=json | jq -r 'to_entries[] | select(.value.type == "pki") | .key'
+           ```
+
+        2. For each engine, list its roles:
+
+           ```bash
+           vault list pki/roles
+           ```
+
+        3. Read each role:
+
+           ```bash
+           vault read -format=json pki/roles/<role_name> | jq '.data | {no_store, max_ttl}'
+           ```
+
+        If any role reports `no_store` as `true`, the check fails.
+      remediation:
+        - id: cli
+          desc: |-
+            To make a role store its certificates using the Vault CLI:
+
+            1. Switch the option off. `vault patch` changes only the given fields:
+
+               ```bash
+               vault patch pki/roles/<role_name> no_store=false
+               ```
+
+            2. Enable automatic tidy on the engine so that expired certificates are removed from storage:
+
+               ```bash
+               vault write pki/config/auto-tidy enabled=true tidy_cert_store=true tidy_revoked_certs=true
+               ```
+        - id: terraform
+          desc: |-
+            To make a role store its certificates with the `hashicorp/vault` Terraform provider, leave `no_store` off on the `vault_pki_secret_backend_role` resource:
+
+            ```hcl
+            resource "vault_pki_secret_backend_role" "web" {
+              backend  = "pki_int"
+              name     = "web"
+              no_store = false
+            }
+            ```
+    refs:
+      - url: https://developer.hashicorp.com/vault/api-docs/secret/pki#create-update-role
+        title: Create or update a PKI role
+  # No Terraform variants: follow up work. `vault_pki_secret_backend_crl_config` carries `disable`, so a Terraform version of this check is possible.
+  - uid: mondoo-vault-security-pki-crl-enabled
+    title: Ensure PKI engines with a certificate authority build a CRL
+    impact: 65
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-13
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: false
+      compliance/nist-csf-2: false
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-12
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-10
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1
+      compliance/soc2-2017: soc2-control-cc6-1-11
+      compliance/vda-isa-5: vda-isa-5-5-1-1
+    mql: |
+      vault.pkiEngines.where(issuers.length > 0).all(crlDisabled == false)
+    docs:
+      desc: |
+        This check verifies that every PKI secrets engine with a certificate authority publishes which certificates it has revoked.
+
+        Vault maintains a certificate revocation list for each issuer and rebuilds it when a certificate is revoked. The CRL setting `disable` switches that off. The check fails for an engine that has an issuer and has the CRL disabled.
+
+        **Why this matters**
+
+        Revoking a certificate in Vault only marks it in storage. Clients learn about it from the CRL, or from the OCSP responder that Vault serves from the same data. With the CRL disabled a revoked certificate never appears on a list, and every client that checks the CRL keeps accepting it.
+
+        Revocation is the response to a leaked key. If it has no effect, a stolen certificate stays usable until it expires, and the team that revoked it believes the incident is contained.
+
+        Disabling the CRL is sometimes done for engines that issue only very short lived certificates. That is a sound trade only when every role of the engine keeps lifetimes to hours.
+      audit: |-
+        ### Audit via CLI
+
+        1. List the PKI secrets engines:
+
+           ```bash
+           vault secrets list -format=json | jq -r 'to_entries[] | select(.value.type == "pki") | .key'
+           ```
+
+        2. For each engine, read the CRL settings:
+
+           ```bash
+           vault read -format=json pki/config/crl | jq '.data | {disable, expiry, ocsp_disable}'
+           ```
+
+        If an engine with at least one issuer reports `disable` as `true`, the check fails.
+      remediation:
+        - id: cli
+          desc: |-
+            To enable the CRL of a PKI secrets engine using the Vault CLI:
+
+            1. Switch CRL building back on:
+
+               ```bash
+               vault write pki/config/crl disable=false
+               ```
+
+            2. Confirm the change:
+
+               ```bash
+               vault read -format=json pki/config/crl | jq '.data.disable'
+               ```
+        - id: terraform
+          desc: |-
+            To enable the CRL of a PKI secrets engine with the `hashicorp/vault` Terraform provider, declare a `vault_pki_secret_backend_crl_config` resource with `disable` off:
+
+            ```hcl
+            resource "vault_pki_secret_backend_crl_config" "pki_int" {
+              backend = "pki_int"
+              expiry  = "72h"
+              disable = false
+            }
+            ```
+    refs:
+      - url: https://developer.hashicorp.com/vault/api-docs/secret/pki#set-revocation-configuration
+        title: Set revocation configuration
+  # No Terraform variants: follow up work. `vault_pki_secret_backend_config_urls` carries the URLs, so a Terraform version of this check is possible.
+  - uid: mondoo-vault-security-pki-revocation-urls
+    title: Ensure PKI engines with roles publish where to check revocation
+    impact: 55
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-13
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: false
+      compliance/nist-csf-2: false
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-12
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-10
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1
+      compliance/soc2-2017: soc2-control-cc6-1-11
+      compliance/vda-isa-5: vda-isa-5-5-1-1
+    mql: |
+      vault.pkiEngines.where(roles.length > 0 && crlDistributionPoints.length == 0 && ocspServers.length == 0).all(
+        roles.all(issuer.crlDistributionPoints.length > 0 || issuer.ocspServers.length > 0)
+      )
+    docs:
+      desc: |
+        This check verifies that the certificates a PKI secrets engine issues tell clients where to check whether they were revoked.
+
+        A certificate can carry the address of a CRL distribution point and of an OCSP responder. Vault writes these addresses into every certificate it issues, taking them from the URL settings of the engine or of the issuer. The check requires at least one of the two for every role: on the engine, or on the issuer the role issues from. An issuer that sets its own addresses overrides those of the engine.
+
+        **Why this matters**
+
+        A client that validates a certificate looks inside it for the place to ask about revocation. If the certificate names none, the client has nowhere to ask and treats the certificate as good. The CRL that Vault builds exists, but nothing points to it.
+
+        A revoked certificate then keeps working on every client that was not separately configured with the CRL address, which for internal services is most of them.
+
+        The addresses must be reachable by the clients without authentication. Vault serves the CRL and OCSP endpoints of an engine without a token for that reason.
+      audit: |-
+        ### Audit via CLI
+
+        1. List the PKI secrets engines:
+
+           ```bash
+           vault secrets list -format=json | jq -r 'to_entries[] | select(.value.type == "pki") | .key'
+           ```
+
+        2. For each engine with roles, read the URL settings:
+
+           ```bash
+           vault read -format=json pki/config/urls | jq '.data | {crl_distribution_points, ocsp_servers}'
+           ```
+
+        3. Read the same fields on the default issuer:
+
+           ```bash
+           vault read -format=json pki/issuer/default | jq '.data | {crl_distribution_points, ocsp_servers}'
+           ```
+
+        If both lists are empty in both places, the check fails.
+      remediation:
+        - id: cli
+          desc: |-
+            To publish the revocation addresses of a PKI secrets engine using the Vault CLI:
+
+            1. Set the URLs on the engine, using the address under which clients reach Vault and the path of the engine:
+
+               ```bash
+               vault write pki/config/urls crl_distribution_points="https://vault.example.com:8200/v1/pki/crl" ocsp_servers="https://vault.example.com:8200/v1/pki/ocsp"
+               ```
+
+            2. Confirm the change:
+
+               ```bash
+               vault read -format=json pki/config/urls | jq '.data | {crl_distribution_points, ocsp_servers}'
+               ```
+
+            Certificates issued before the change do not carry the addresses. Reissue the ones that matter.
+        - id: terraform
+          desc: |-
+            To publish the revocation addresses of a PKI secrets engine with the `hashicorp/vault` Terraform provider, declare a `vault_pki_secret_backend_config_urls` resource:
+
+            ```hcl
+            resource "vault_pki_secret_backend_config_urls" "pki_int" {
+              backend                 = "pki_int"
+              crl_distribution_points = ["https://vault.example.com:8200/v1/pki_int/crl"]
+              ocsp_servers            = ["https://vault.example.com:8200/v1/pki_int/ocsp"]
+            }
+            ```
+    refs:
+      - url: https://developer.hashicorp.com/vault/api-docs/secret/pki#set-urls
+        title: Set URLs
+  # No Terraform variants: follow up work. `vault_pki_secret_backend_config_auto_tidy` carries the settings, so a Terraform version of this check is possible.
+  - uid: mondoo-vault-security-pki-auto-tidy-enabled
+    title: Ensure PKI engines that store certificates tidy their storage
+    impact: 35
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: false
+      compliance/dora: false
+      compliance/hipaa: false
+      compliance/iso-27001-2022: false
+      compliance/nis-2: false
+      compliance/nist-csf-1: false
+      compliance/nist-csf-2: false
+      compliance/nist-sp-800-53-rev5: false
+      compliance/nist-sp-800-171: false
+      compliance/owasp-top-10-2025: false
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: false
+      compliance/vda-isa-5: false
+    mql: |
+      vault.pkiEngines.where(roles.any(noStore == false)).all(autoTidyEnabled == true && tidyCertStore == true)
+    docs:
+      desc: |
+        This check verifies that a PKI secrets engine removes expired certificates from its storage on its own.
+
+        Vault keeps every stored certificate until a tidy operation deletes the expired ones. Automatic tidy runs that operation on a schedule. The check requires an engine with a role that stores certificates to have automatic tidy enabled with removal of expired certificates switched on.
+
+        **Why this matters**
+
+        Without tidy the storage of the engine grows with every certificate ever issued, and the CRL keeps every revoked certificate long after it expired. On an engine that issues short lived certificates this reaches millions of entries. Listing the certificates slows down and eventually times out, the CRL becomes too large for clients to download, and Vault spends more memory and replication traffic on data nobody needs.
+
+        An inventory of valid certificates also has to read past every expired one, so the growth directly slows every review of what the engine has issued.
+      audit: |-
+        ### Audit via CLI
+
+        1. List the PKI secrets engines:
+
+           ```bash
+           vault secrets list -format=json | jq -r 'to_entries[] | select(.value.type == "pki") | .key'
+           ```
+
+        2. For each engine, read the automatic tidy settings:
+
+           ```bash
+           vault read -format=json pki/config/auto-tidy | jq '.data | {enabled, tidy_cert_store, tidy_revoked_certs, interval_duration}'
+           ```
+
+        If an engine with a role that stores certificates reports `enabled` or `tidy_cert_store` as `false`, the check fails.
+      remediation:
+        - id: cli
+          desc: |-
+            To enable automatic tidy on a PKI secrets engine using the Vault CLI:
+
+            1. Enable it with removal of expired certificates and of expired entries on the revocation list:
+
+               ```bash
+               vault write pki/config/auto-tidy enabled=true tidy_cert_store=true tidy_revoked_certs=true
+               ```
+
+            2. Confirm the change:
+
+               ```bash
+               vault read -format=json pki/config/auto-tidy | jq '.data | {enabled, tidy_cert_store, tidy_revoked_certs}'
+               ```
+        - id: terraform
+          desc: |-
+            To enable automatic tidy on a PKI secrets engine with the `hashicorp/vault` Terraform provider, declare a `vault_pki_secret_backend_config_auto_tidy` resource:
+
+            ```hcl
+            resource "vault_pki_secret_backend_config_auto_tidy" "pki_int" {
+              backend            = "pki_int"
+              enabled            = true
+              tidy_cert_store    = true
+              tidy_revoked_certs = true
+            }
+            ```
+    refs:
+      - url: https://developer.hashicorp.com/vault/api-docs/secret/pki#configure-automatic-tidying
+        title: Configure automatic tidying
+  # No Terraform variants: the check reads the certificates an engine has stored, which is runtime data with no configuration analog.
+  - uid: mondoo-vault-security-pki-certificate-strong-key
+    title: Ensure valid PKI certificates use a sufficient key size
+    impact: 75
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-04
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: false
+      compliance/nist-csf-2: false
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-12
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-10
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1
+      compliance/soc2-2017: soc2-control-cc6-1-11
+      compliance/vda-isa-5: vda-isa-5-5-1-1
+    props:
+      - uid: mondooVaultSecurityCertificateMinRsaBits
+        title: Minimum RSA key size of an issued certificate in bits
+        mql: "2048"
+    mql: |
+      vault.pkiEngines.all(
+        certificates.where(revoked == false && certificate.isExpired == false).all(
+          certificate.publicKeyAlgorithm != "RSA" || certificate.publicKeyBits >= props.mondooVaultSecurityCertificateMinRsaBits
+        )
+      )
+      vault.pkiEngines.all(
+        certificates.where(revoked == false && certificate.isExpired == false).all(
+          certificate.publicKeyAlgorithm != "ECDSA" || certificate.publicKeyBits >= 256
+        )
+      )
+    docs:
+      desc: |
+        This check verifies that no certificate still in use was issued for a key that is too weak.
+
+        The check reads every certificate stored by a PKI secrets engine that is neither revoked nor expired, and requires an RSA key of at least 2048 bits or an elliptic curve key of at least 256 bits. The RSA minimum is adjustable.
+
+        **Why this matters**
+
+        The certificate vouches for whoever holds the private key. An RSA 1024 key can be factored with resources available to a determined attacker, who can then impersonate the service to every client that trusts the CA and decrypt recorded sessions that did not use forward secrecy.
+
+        Such certificates usually come from a role that accepted the key a client submitted, so one finding here tends to mean a role that needs fixing as well.
+
+        Certificates issued under a role that does not store them are not covered, because Vault keeps no record of them.
+      audit: |-
+        ### Audit via CLI
+
+        1. List the PKI secrets engines:
+
+           ```bash
+           vault secrets list -format=json | jq -r 'to_entries[] | select(.value.type == "pki") | .key'
+           ```
+
+        2. For each engine, list the serial numbers of the stored certificates:
+
+           ```bash
+           vault list pki/certs
+           ```
+
+        3. For each serial number, read the revocation time, the end of validity and the key:
+
+           ```bash
+           vault read -format=json pki/cert/<serial> | jq '.data.revocation_time'
+           vault read -field=certificate pki/cert/<serial> | openssl x509 -noout -enddate -text | grep -E 'notAfter|Public-Key'
+           ```
+
+        If a certificate with a `revocation_time` of 0 and a `notAfter` date in the future reports an RSA key below 2048 bits or an elliptic curve key below 256 bits, the check fails.
+      remediation:
+        - id: cli
+          desc: |-
+            To replace a certificate using the Vault CLI:
+
+            1. Make sure the role fixes a sufficient key and that the issuer signs with SHA-256 or stronger, then issue a new certificate:
+
+               ```bash
+               vault write pki/issue/<role_name> common_name=www.example.com
+               ```
+
+            2. Deploy the new certificate, then revoke the old one:
+
+               ```bash
+               vault write pki/revoke serial_number=<serial>
+               ```
+        # No Terraform remediation: replacing a certificate means issuing a new one and revoking the old one by serial number, and the certificates found here were not necessarily issued through Terraform.
+    refs:
+      - url: https://developer.hashicorp.com/vault/api-docs/secret/pki#read-certificate
+        title: Read certificate
+  # No Terraform variants: the check reads the certificates an engine has stored, which is runtime data with no configuration analog.
+  - uid: mondoo-vault-security-pki-certificate-strong-signature
+    title: Ensure valid PKI certificates are not signed with SHA-1 or MD5
+    impact: 75
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-04
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: false
+      compliance/nist-csf-2: false
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-13
+      compliance/nist-sp-800-171: false
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1
+      compliance/soc2-2017: soc2-control-cc6-1-11
+      compliance/vda-isa-5: vda-isa-5-5-1-1
+    mql: |
+      vault.pkiEngines.all(
+        certificates.where(revoked == false && certificate.isExpired == false).none(
+          certificate.signingAlgorithm == /SHA-?1|MD5|MD2/i
+        )
+      )
+    docs:
+      desc: |
+        This check verifies that no certificate still in use carries a signature made with a broken hash algorithm.
+
+        The check reads every certificate stored by a PKI secrets engine that is neither revoked nor expired, and fails for a signature that uses SHA-1, MD5 or MD2.
+
+        **Why this matters**
+
+        The signature is what proves that the CA issued this certificate for this name and this key. With SHA-1 or MD5 an attacker can construct a second certificate with the same hash, for a different name or key, and attach the genuine signature to it. Collisions with a chosen prefix, which is what such a forgery needs, were shown for MD5 in 2008 and for SHA-1 in 2020.
+
+        Current TLS libraries, browsers and operating systems reject SHA-1 signatures in certificates, so these certificates also cause connection failures as clients are updated.
+
+        Certificates issued under a role that does not store them are not covered, because Vault keeps no record of them.
+      audit: |-
+        ### Audit via CLI
+
+        1. List the PKI secrets engines:
+
+           ```bash
+           vault secrets list -format=json | jq -r 'to_entries[] | select(.value.type == "pki") | .key'
+           ```
+
+        2. For each engine, list the serial numbers of the stored certificates:
+
+           ```bash
+           vault list pki/certs
+           ```
+
+        3. For each serial number, read the revocation time, the end of validity and the signature algorithm:
+
+           ```bash
+           vault read -format=json pki/cert/<serial> | jq '.data.revocation_time'
+           vault read -field=certificate pki/cert/<serial> | openssl x509 -noout -enddate -text | grep -E 'notAfter|Signature Algorithm'
+           ```
+
+        If a certificate with a `revocation_time` of 0 and a `notAfter` date in the future reports a signature algorithm containing `sha1`, `md5` or `md2`, the check fails.
+      remediation:
+        - id: cli
+          desc: |-
+            To replace a certificate using the Vault CLI:
+
+            1. Make sure the role fixes a sufficient key and that the issuer signs with SHA-256 or stronger, then issue a new certificate:
+
+               ```bash
+               vault write pki/issue/<role_name> common_name=www.example.com
+               ```
+
+            2. Deploy the new certificate, then revoke the old one:
+
+               ```bash
+               vault write pki/revoke serial_number=<serial>
+               ```
+        # No Terraform remediation: replacing a certificate means issuing a new one and revoking the old one by serial number, and the certificates found here were not necessarily issued through Terraform.
+    refs:
+      - url: https://developer.hashicorp.com/vault/api-docs/secret/pki#read-certificate
+        title: Read certificate
