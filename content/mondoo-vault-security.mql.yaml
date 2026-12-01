@@ -25,6 +25,8 @@ policies:
       mondoo.com/icon: hashicorp
     require:
       - provider: vault
+      # The certificates of the PKI engines are network.certificate.
+      - provider: network
     authors:
       - name: Mondoo, Inc.
         email: hello@mondoo.com
@@ -952,7 +954,10 @@ queries:
     mql: |
       vault.pkiEngines.all(roles.none(keyType == "any"))
       vault.pkiEngines.all(
-        roles.where(keyType == "rsa").all(keyBits == 0 || keyBits >= props.mondooVaultSecurityCertificateMinRsaBits)
+        roles.where(keyType == "rsa" && keyBits != 0).all(keyBits >= props.mondooVaultSecurityCertificateMinRsaBits)
+      )
+      props.mondooVaultSecurityCertificateMinRsaBits <= 2048 || vault.pkiEngines.all(
+        roles.where(keyType == "rsa").none(keyBits == 0)
       )
       vault.pkiEngines.all(
         roles.where(keyType == "ec").all(keyBits == 0 || keyBits >= 256)
@@ -961,7 +966,7 @@ queries:
       desc: |
         This check verifies that every PKI role decides which keys it certifies.
 
-        A role names the key type and size of the certificates issued under it. With the key type `any` it makes no such decision and signs a request with whatever public key the request brings. The check fails for the key type `any`, for an RSA size below 2048 bits and for an elliptic curve below 256 bits. The RSA minimum is adjustable. A size of 0 stands for the default of the key type, which is 2048 bits for RSA and P-256 for elliptic curves.
+        A role names the key type and size of the certificates issued under it. With the key type `any` it makes no such decision and signs a request with whatever public key the request brings. The check fails for the key type `any`, for an RSA size below 2048 bits and for an elliptic curve below 256 bits. The RSA minimum is adjustable. A size of 0 stands for the default of the key type, which is 2048 bits for RSA and P-256 for elliptic curves, so an RSA role with size 0 fails once the minimum is raised above 2048.
 
         **Why this matters**
 
@@ -1302,15 +1307,14 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-11
       compliance/vda-isa-5: vda-isa-5-5-1-1
     mql: |
-      vault.pkiEngines.where(roles.length > 0).all(
-        crlDistributionPoints.length > 0 || ocspServers.length > 0 ||
-        issuers.where(isDefault == true).any(crlDistributionPoints.length > 0 || ocspServers.length > 0)
+      vault.pkiEngines.where(roles.length > 0 && crlDistributionPoints.length == 0 && ocspServers.length == 0).all(
+        roles.all(issuer.crlDistributionPoints.length > 0 || issuer.ocspServers.length > 0)
       )
     docs:
       desc: |
         This check verifies that the certificates a PKI secrets engine issues tell clients where to check whether they were revoked.
 
-        A certificate can carry the address of a CRL distribution point and of an OCSP responder. Vault writes these addresses into every certificate it issues, taking them from the URL settings of the engine or of the issuer. The check requires an engine with roles to set at least one of the two, on the engine or on its default issuer.
+        A certificate can carry the address of a CRL distribution point and of an OCSP responder. Vault writes these addresses into every certificate it issues, taking them from the URL settings of the engine or of the issuer. The check requires at least one of the two for every role: on the engine, or on the issuer the role issues from. An issuer that sets its own addresses overrides those of the engine.
 
         **Why this matters**
 
