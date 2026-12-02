@@ -185,6 +185,13 @@ func newScanDispatcher(
 	scannedAssets *atomic.Int64,
 	resourceTracker *scanstats.ResourceTracker,
 ) *scanDispatcher {
+	// The cache keys on the bundle object, so it only helps when the assets
+	// share the job's bundle. Without one, each asset fetches its own bundle.
+	var bundleCache *bundleCompileCache
+	if job.Bundle != nil {
+		bundleCache = newBundleCompileCache()
+	}
+
 	return &scanDispatcher{
 		scanSem:         make(chan struct{}, parallelism),
 		connSem:         connSem,
@@ -199,7 +206,7 @@ func newScanDispatcher(
 		scannedAssets:   scannedAssets,
 		resourceTracker: resourceTracker,
 		providers:       newJobProviders(job, up, scanner.autoUpdate),
-		bundleCache:     newBundleCompileCache(),
+		bundleCache:     bundleCache,
 	}
 }
 
