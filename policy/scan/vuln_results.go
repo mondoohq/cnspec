@@ -53,6 +53,7 @@ func awaitVulnResult(ctx context.Context, upstream vulnResultFetcher, req *polic
 				return &policy.VulnAssessment{State: policy.VulnResultState_VULN_RESULT_STATE_READY}, resp.GetReport()
 			case policy.VulnResultState_VULN_RESULT_STATE_NOT_ASSESSED,
 				policy.VulnResultState_VULN_RESULT_STATE_UNSUPPORTED,
+				policy.VulnResultState_VULN_RESULT_STATE_SUPERSEDED,
 				policy.VulnResultState_VULN_RESULT_STATE_FAILED:
 				return &policy.VulnAssessment{State: resp.GetState(), Message: resp.GetMessage()}, nil
 			}

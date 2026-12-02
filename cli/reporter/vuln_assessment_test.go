@@ -90,6 +90,10 @@ func TestPrintVulnsWithoutReportIsNotAPass(t *testing.T) {
 			},
 			contains: []string{"Not assessed: vulnerability scanning is turned off for this space"},
 		},
+		"replaced by a newer scan": {
+			assessment: &policy.VulnAssessment{State: policy.VulnResultState_VULN_RESULT_STATE_SUPERSEDED},
+			contains:   []string{"Not assessed: a newer scan of this asset replaced this one"},
+		},
 		"ready without stats": {
 			assessment: &policy.VulnAssessment{State: policy.VulnResultState_VULN_RESULT_STATE_READY},
 			contains:   []string{"Not assessed: the vulnerability report has no statistics"},

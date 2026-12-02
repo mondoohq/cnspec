@@ -26,6 +26,11 @@ func vulnNotAssessedReason(a *policy.VulnAssessment) string {
 			msg = "vulnerabilities are not analyzed for this platform"
 		}
 		return msg
+	case policy.VulnResultState_VULN_RESULT_STATE_SUPERSEDED:
+		if msg == "" {
+			msg = "a newer scan of this asset replaced this one"
+		}
+		return msg
 	case policy.VulnResultState_VULN_RESULT_STATE_FAILED:
 		if msg == "" {
 			return "could not get vulnerability results"

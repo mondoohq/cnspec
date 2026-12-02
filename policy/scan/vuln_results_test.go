@@ -93,6 +93,7 @@ func TestAwaitVulnResultDecidedWithoutReport(t *testing.T) {
 	for _, state := range []policy.VulnResultState{
 		policy.VulnResultState_VULN_RESULT_STATE_NOT_ASSESSED,
 		policy.VulnResultState_VULN_RESULT_STATE_UNSUPPORTED,
+		policy.VulnResultState_VULN_RESULT_STATE_SUPERSEDED,
 		policy.VulnResultState_VULN_RESULT_STATE_FAILED,
 	} {
 		f := &fakeVulnFetcher{answers: func(int) (*policy.GetUploadVulnResultResp, error) {
