@@ -16,6 +16,7 @@ import (
 	"go.mondoo.com/mql/providers-sdk/v1/upstream/mvd"
 	"go.mondoo.com/ranger-rpc/codes"
 	"go.mondoo.com/ranger-rpc/status"
+	"google.golang.org/protobuf/types/known/durationpb"
 )
 
 type fakeVulnFetcher struct {
@@ -42,12 +43,11 @@ func TestAwaitVulnResultPollsUntilReady(t *testing.T) {
 		if call < 3 {
 			return &policy.GetUploadVulnResultResp{State: policy.VulnResultState_VULN_RESULT_STATE_PENDING}, nil
 		}
-		return &policy.GetUploadVulnResultResp{State: policy.VulnResultState_VULN_RESULT_STATE_READY, Report: report, NewerScan: true}, nil
+		return &policy.GetUploadVulnResultResp{State: policy.VulnResultState_VULN_RESULT_STATE_READY, Report: report}, nil
 	}}
 
 	assessment, got := awaitVulnResult(context.Background(), f, vulnReq, time.Minute)
 	assert.Equal(t, policy.VulnResultState_VULN_RESULT_STATE_READY, assessment.State)
-	assert.True(t, assessment.NewerScan)
 	assert.Same(t, report, got)
 	assert.Equal(t, int32(3), f.calls.Load())
 }
@@ -92,6 +92,7 @@ func TestAwaitVulnResultRetriesErrorsAndReportsTheLast(t *testing.T) {
 func TestAwaitVulnResultDecidedWithoutReport(t *testing.T) {
 	for _, state := range []policy.VulnResultState{
 		policy.VulnResultState_VULN_RESULT_STATE_NOT_ASSESSED,
+		policy.VulnResultState_VULN_RESULT_STATE_UNSUPPORTED,
 		policy.VulnResultState_VULN_RESULT_STATE_FAILED,
 	} {
 		f := &fakeVulnFetcher{answers: func(int) (*policy.GetUploadVulnResultResp, error) {
@@ -101,5 +102,41 @@ func TestAwaitVulnResultDecidedWithoutReport(t *testing.T) {
 		require.Nil(t, got)
 		assert.Equal(t, state, assessment.State)
 		assert.Equal(t, "why", assessment.Message)
+		assert.Equal(t, int32(1), f.calls.Load(), "%s is decided on the first answer", state)
 	}
+}
+
+func TestAwaitVulnResultStopsWhenEstimateExceedsTimeout(t *testing.T) {
+	fastPolling(t)
+	f := &fakeVulnFetcher{answers: func(int) (*policy.GetUploadVulnResultResp, error) {
+		return &policy.GetUploadVulnResultResp{
+			State:         policy.VulnResultState_VULN_RESULT_STATE_PENDING,
+			EstimatedWait: durationpb.New(10 * time.Minute),
+		}, nil
+	}}
+
+	assessment, got := awaitVulnResult(context.Background(), f, vulnReq, time.Minute)
+	assert.Nil(t, got)
+	assert.Equal(t, policy.VulnResultState_VULN_RESULT_STATE_PENDING, assessment.State)
+	assert.Equal(t, 10*time.Minute, assessment.EstimatedWait.AsDuration())
+	assert.Contains(t, assessment.Message, "in about 10m0s")
+	assert.Equal(t, int32(1), f.calls.Load(), "no polling once the estimate is past the timeout")
+}
+
+func TestAwaitVulnResultKeepsPollingWithinEstimate(t *testing.T) {
+	fastPolling(t)
+	report := &mvd.VulnReport{Stats: &mvd.ReportStats{Score: 98}}
+	f := &fakeVulnFetcher{answers: func(call int) (*policy.GetUploadVulnResultResp, error) {
+		if call < 2 {
+			return &policy.GetUploadVulnResultResp{
+				State:         policy.VulnResultState_VULN_RESULT_STATE_PENDING,
+				EstimatedWait: durationpb.New(time.Second),
+			}, nil
+		}
+		return &policy.GetUploadVulnResultResp{State: policy.VulnResultState_VULN_RESULT_STATE_READY, Report: report}, nil
+	}}
+
+	assessment, got := awaitVulnResult(context.Background(), f, vulnReq, time.Minute)
+	assert.Equal(t, policy.VulnResultState_VULN_RESULT_STATE_READY, assessment.State)
+	assert.Same(t, report, got)
 }

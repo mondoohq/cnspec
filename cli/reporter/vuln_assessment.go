@@ -18,6 +18,11 @@ func vulnNotAssessedReason(a *policy.VulnAssessment) string {
 		return msg
 	case policy.VulnResultState_VULN_RESULT_STATE_NOT_ASSESSED:
 		if msg == "" {
+			msg = "Mondoo Platform did not analyze this scan's vulnerabilities"
+		}
+		return msg
+	case policy.VulnResultState_VULN_RESULT_STATE_UNSUPPORTED:
+		if msg == "" {
 			msg = "vulnerabilities are not analyzed for this platform"
 		}
 		return msg

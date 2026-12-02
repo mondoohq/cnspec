@@ -6,7 +6,6 @@ package reporter
 import (
 	"bytes"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -16,7 +15,6 @@ import (
 	"go.mondoo.com/mql/providers-sdk/v1/inventory"
 	"go.mondoo.com/mql/providers-sdk/v1/upstream/mvd"
 	"go.mondoo.com/mql/utils/iox"
-	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 const vulnTestAssetMrn = "//assets.api.mondoo.app/spaces/s/assets/a"
@@ -79,11 +77,18 @@ func TestPrintVulnsWithoutReportIsNotAPass(t *testing.T) {
 		},
 		"platform not supported": {
 			assessment: &policy.VulnAssessment{
-				State:   policy.VulnResultState_VULN_RESULT_STATE_NOT_ASSESSED,
+				State:   policy.VulnResultState_VULN_RESULT_STATE_UNSUPPORTED,
 				Message: "platform vulnerabilities for terraform are not supported",
 			},
 			contains: []string{"Not assessed: platform vulnerabilities for terraform are not supported"},
 			noLink:   true,
+		},
+		"not assessed": {
+			assessment: &policy.VulnAssessment{
+				State:   policy.VulnResultState_VULN_RESULT_STATE_NOT_ASSESSED,
+				Message: "vulnerability scanning is turned off for this space",
+			},
+			contains: []string{"Not assessed: vulnerability scanning is turned off for this space"},
 		},
 		"ready without stats": {
 			assessment: &policy.VulnAssessment{State: policy.VulnResultState_VULN_RESULT_STATE_READY},
@@ -118,17 +123,6 @@ func TestPrintVulnsZeroFindingsIsAPass(t *testing.T) {
 	assert.Contains(t, out, "No advisories found")
 	assert.Contains(t, out, "Overall CVSS score: 0.0")
 	assert.NotContains(t, out, "Not assessed")
-}
-
-func TestPrintVulnsNewerScan(t *testing.T) {
-	newer := time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC)
-	report := &mvd.VulnReport{Stats: &mvd.ReportStats{Advisories: &mvd.ReportStatsAdvisories{}}}
-	out := renderVulns(t, vulnTestData(&policy.VulnAssessment{
-		State:         policy.VulnResultState_VULN_RESULT_STATE_READY,
-		NewerScan:     true,
-		NewerScanTime: timestamppb.New(newer),
-	}, report))
-	assert.Contains(t, out, "Results from a newer scan of this asset ("+newer.Local().Format(time.RFC3339)+")")
 }
 
 func TestPrintVulnsNothingToSay(t *testing.T) {

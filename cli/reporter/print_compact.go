@@ -863,15 +863,6 @@ func (r *defaultReporter) printVulns(assetMrn string) {
 		return
 	}
 
-	if assessment.GetNewerScan() {
-		note := "Results from a newer scan of this asset"
-		if t := assessment.GetNewerScanTime(); t != nil {
-			note += " (" + t.AsTime().Local().Format(time.RFC3339) + ")"
-		}
-		r.out(termenv.String(note).Foreground(r.Colors.Disabled).String())
-		r.out(NewLineCharacter)
-	}
-
 	r.printVulnList(vulnReport)
 	r.printVulnSummary(vulnReport)
 }
@@ -882,7 +873,8 @@ func (r *defaultReporter) printVulnsNotAssessed(assessment *policy.VulnAssessmen
 	line := ". Not assessed: " + vulnNotAssessedReason(assessment)
 	r.out(termenv.String(line).Foreground(r.Colors.Disabled).String())
 	r.out(NewLineCharacter)
-	if assetUrl != "" && assessment.GetState() != policy.VulnResultState_VULN_RESULT_STATE_NOT_ASSESSED {
+	// An unsupported platform has no results in the platform either.
+	if assetUrl != "" && assessment.GetState() != policy.VulnResultState_VULN_RESULT_STATE_UNSUPPORTED {
 		r.out("  See the results in Mondoo Platform: " + assetUrl)
 		r.out(NewLineCharacter)
 	}

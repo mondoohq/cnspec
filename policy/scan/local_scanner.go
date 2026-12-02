@@ -46,7 +46,6 @@ import (
 	"go.mondoo.com/ranger-rpc/codes"
 	"go.mondoo.com/ranger-rpc/status"
 	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 const (
@@ -169,9 +168,6 @@ func WithScanSource(source string) ScannerOption {
 	}
 }
 
-// WithActivityTrigger records how scans run by this scanner came to be:
-// started by a person, by a schedule, or by a remote request. It is reported
-// upstream when a scan starts so the platform can show assets being scanned.
 // WithVulnResults makes the scanner wait up to timeout per asset for the
 // upstream's vulnerability result for that asset's upload. Zero, the default,
 // skips the wait: the upload is processed either way, and only a reader of
@@ -182,6 +178,9 @@ func WithVulnResults(timeout time.Duration) ScannerOption {
 	}
 }
 
+// WithActivityTrigger records how scans run by this scanner came to be:
+// started by a person, by a schedule, or by a remote request. It is reported
+// upstream when a scan starts so the platform can show assets being scanned.
 func WithActivityTrigger(trigger policy.AssetActivityTrigger) ScannerOption {
 	return func(s *LocalScanner) {
 		s.activityTrigger = trigger
@@ -1174,10 +1173,8 @@ func (s *LocalScanner) upstreamServices(ctx context.Context, conf *upstream.Upst
 func (s *LocalScanner) RunAssetJob(job *AssetJob) {
 	log.Debug().Msgf("connecting to asset %s", job.Asset.HumanName())
 
-	// What the vulnerability result is asked for by: the bucket upload's
-	// session, filled in by the upload, or for results sent with
-	// StoreResults, the time this scan started.
-	scanStart := time.Now()
+	// The bucket upload fills in its session; the vulnerability result is
+	// asked for by it.
 	receipt := &sqlite.UploadReceipt{}
 	job.Ctx = sqlite.WithUploadReceipt(job.Ctx, receipt)
 
@@ -1217,12 +1214,20 @@ func (s *LocalScanner) RunAssetJob(job *AssetJob) {
 		return
 	}
 
+	// Results sent with StoreResults have no upload session, and the
+	// platform keeps no vulnerability result for them.
+	if receipt.SessionID == "" {
+		vulnReporter.AddVulnResult(job.Asset, &policy.VulnAssessment{
+			State:   policy.VulnResultState_VULN_RESULT_STATE_NOT_ASSESSED,
+			Message: "Mondoo Platform reports vulnerability results only for scans uploaded as a file",
+		}, nil)
+		return
+	}
+
 	req := &policy.GetUploadVulnResultReq{
 		UploadSessionId: receipt.SessionID,
 		ScopeMrn:        job.Asset.Mrn,
-	}
-	if receipt.SessionID == "" {
-		req.NotBefore = timestamppb.New(scanStart)
+		Platform:        job.Asset.Platform,
 	}
 	assessment, vulnReport := awaitVulnResult(job.Ctx, upstream, req, s.vulnResultsTimeout)
 	vulnReporter.AddVulnResult(job.Asset, assessment, vulnReport)
