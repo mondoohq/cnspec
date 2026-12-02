@@ -7,6 +7,7 @@ package cnspec.policy.v1;
 option go_package = "go.mondoo.com/cnspec/policy";
 
 import "google/protobuf/any.proto";
+import "google/protobuf/duration.proto";
 import "google/protobuf/timestamp.proto";
 import "llx/llx.proto";
 import "providers-sdk/v1/recording/mql_resources_explorer.proto";
@@ -1144,6 +1145,11 @@ message ReportCollection {
   // What became of each exception read from config for an asset (ADR-0006),
   // keyed by asset MRN. Local output, never sent upstream.
   map<string, ExceptionDecisions> exception_decisions = 8;
+  // How each asset's vulnerabilities were assessed, keyed by asset MRN. An
+  // asset with an entry in vuln_reports has one here too; an entry here
+  // without a report means the scan has no vulnerability data for the asset,
+  // and says why.
+  map<string, VulnAssessment> vuln_assessments = 9;
 }
 
 message FrameworkReport {
@@ -1418,6 +1424,14 @@ service PolicyResolver {
   // Unimplemented. Clients must treat any error here exactly like an
   // absent download_url: upload in full.
   rpc GetDownloadURL(GetDownloadURLReq) returns (GetDownloadURLResp) {}
+  // Returns the vulnerability result for one scan upload: the analysis of the
+  // packages that upload carried, as the platform stored it when it scored
+  // the upload. Never blocks: until the upload is scored it answers PENDING,
+  // and the client decides whether to ask again. Servers that predate this
+  // RPC answer NotFound (ranger's unknown-method response); in-process local
+  // services answer Unimplemented. Clients treat either as "not assessed",
+  // never as zero findings.
+  rpc GetUploadVulnResult(GetUploadVulnResultReq) returns (GetUploadVulnResultResp) {}
 
   rpc GetReport(EntityScoreReq) returns (Report) {}
   rpc GetFrameworkReport(EntityScoreReq) returns (FrameworkReport) {}
@@ -1682,6 +1696,68 @@ message ReportUploadCompletedReq {
   // Completion is still the scan signal in both outcomes — statistics ride
   // details exactly as for a full upload.
   bool unchanged = 4;
+}
+
+// VulnResultState is where an upload's vulnerability result stands.
+enum VulnResultState {
+  VULN_RESULT_STATE_UNSPECIFIED = 0;
+  // The upload is not scored yet. Ask again later; estimated_wait may say
+  // how long that will take.
+  VULN_RESULT_STATE_PENDING = 1;
+  // report holds the result.
+  VULN_RESULT_STATE_READY = 2;
+  // The upload was scored, but its vulnerabilities were not assessed, for
+  // example because vulnerability scanning is off for the space. Not zero
+  // findings; message says why.
+  VULN_RESULT_STATE_NOT_ASSESSED = 3;
+  // The result could not be computed; message says why.
+  VULN_RESULT_STATE_FAILED = 4;
+  // The asset's platform can never have a vulnerability report, so there is
+  // nothing to wait for. Answered on the first call, before the upload is
+  // processed. Not zero findings.
+  VULN_RESULT_STATE_UNSUPPORTED = 5;
+}
+
+// GetUploadVulnResultReq names one bucket upload. Results sent with
+// StoreResults have no upload session and no stored vulnerability result.
+message GetUploadVulnResultReq {
+  // The upload session GetUploadURL handed out for the scan. Empty asks for
+  // the asset's latest stored result, whichever scan it came from; it answers
+  // PENDING only when nothing is stored for the asset yet.
+  string upload_session_id = 1;
+  // The asset MRN the upload was made for.
+  string scope_mrn = 2;
+  // The asset's platform as the scan detected it. With it the server can
+  // answer UNSUPPORTED right away instead of PENDING until the upload is
+  // processed. Optional; without it an unsupported platform answers
+  // UNSUPPORTED once the upload is scored.
+  cnquery.providers.v1.Platform platform = 3;
+}
+
+message GetUploadVulnResultResp {
+  VulnResultState state = 1;
+  // Set when state is READY.
+  mondoo.mvd.v1.VulnReport report = 2;
+  // Why the state is NOT_ASSESSED, FAILED or UNSUPPORTED.
+  string message = 3;
+  // Set only with PENDING, when the server can estimate how long it will
+  // take to get to this upload. Unset means no estimate, not "soon". A
+  // client can stop waiting when the estimate is longer than it is willing
+  // to wait.
+  google.protobuf.Duration estimated_wait = 4;
+  // The upload this result belongs to.
+  string upload_session_id = 5;
+}
+
+// VulnAssessment is what a scan learned about an asset's vulnerabilities,
+// beside the report itself. It exists so that "no data" is never shown as
+// "no findings".
+message VulnAssessment {
+  // PENDING here means the client stopped waiting.
+  VulnResultState state = 1;
+  string message = 2;
+  // The server's last estimate of the remaining wait, when it gave one.
+  google.protobuf.Duration estimated_wait = 3;
 }
 
 // DownloadKind addresses the artifact GetDownloadURL serves. Kind-addressed
