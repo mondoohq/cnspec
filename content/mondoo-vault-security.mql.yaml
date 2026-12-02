@@ -11,13 +11,14 @@
 # no validator. The Vault CLI is not a Cobra CLI: it has no `__complete`
 # command, which is what validation/remediation/commands/cobra.py walks, and
 # it publishes no other machine-readable grammar. Each command was run against
-# a Vault 2.0.0 server instead. Run a new or changed command the same way
+# a Vault server instead: 2.0.0 for the checks of version 1.0.0, 2.2.2 for
+# those added later. Run a new or changed command the same way
 # before committing it.
 policies:
-  - summary: Secure HashiCorp Vault seal, storage, audit logging, and PKI certificate authorities, roles, and certificates
+  - summary: Secure HashiCorp Vault listeners, seal, audit logging, secrets engines, auth roles, and PKI certificate authorities
     uid: mondoo-vault-security
     name: Mondoo HashiCorp Vault Security
-    version: 1.0.0
+    version: 1.1.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -37,13 +38,16 @@ policies:
         This policy provides security checks across key Vault areas:
 
         - Seal state, storage backend, and the split of the root key
-        - Audit logging
+        - TLS on the API listeners, the raw storage endpoint, and rotation of the encryption key
+        - Audit logging, and the hashing of secrets in the audit log
+        - Deprecated secrets engines, versioning of KV engines, and keys of transit engines that can leave Vault
+        - AppRole, Kubernetes, and JWT roles, with what they accept and how long their tokens live
         - PKI certificate authorities, with key strength, signature algorithm, and remaining validity
         - PKI roles, with the names, keys, and lifetimes they allow
         - Revocation, with the CRL, the revocation addresses in certificates, and storage tidy
         - Stored certificates that are still valid
 
-        The scan only reads and returns no secret values. It needs a Vault token with read access to the system and PKI paths, and with the `sudo` capability on `sys/audit` to list audit devices. A check whose data the token may not read reports an error, never a pass.
+        The scan only reads and returns no secret values. It needs a Vault token, or a role of an AppRole, Kubernetes, or JWT auth method to log in with, whose policy grants read access to the system, engine, and auth method paths, and the `sudo` capability on `sys/audit` to list audit devices. A check whose data the token may not read reports an error, never a pass.
 
         ## Scan a Vault cluster
 
@@ -59,7 +63,24 @@ policies:
           - uid: mondoo-vault-security-server-unsealed
           - uid: mondoo-vault-security-server-durable-storage
           - uid: mondoo-vault-security-server-key-shares-threshold
+          - uid: mondoo-vault-security-server-listener-tls
+          - uid: mondoo-vault-security-server-raw-endpoint-disabled
+          - uid: mondoo-vault-security-server-encryption-key-rotation
           - uid: mondoo-vault-security-audit-device-enabled
+          - uid: mondoo-vault-security-audit-no-raw-logging
+      - title: Secrets Engines
+        filters: asset.platform == "vault"
+        checks:
+          - uid: mondoo-vault-security-secrets-engine-not-deprecated
+          - uid: mondoo-vault-security-kv-versioned
+          - uid: mondoo-vault-security-transit-key-not-exportable
+      - title: Auth Methods
+        filters: asset.platform == "vault"
+        checks:
+          - uid: mondoo-vault-security-approle-secret-id-required
+          - uid: mondoo-vault-security-kubernetes-role-bound
+          - uid: mondoo-vault-security-jwt-role-bound
+          - uid: mondoo-vault-security-auth-role-token-max-ttl
       - title: PKI Certificate Authorities
         filters: asset.platform == "vault"
         checks:
@@ -1627,3 +1648,877 @@ queries:
     refs:
       - url: https://developer.hashicorp.com/vault/api-docs/secret/pki#read-certificate
         title: Read certificate
+  # No Terraform variants: listeners are set in the server configuration file, which no Terraform resource of the Vault provider manages.
+  - uid: mondoo-vault-security-server-listener-tls
+    title: Ensure every TCP listener serves TLS 1.2 or later
+    impact: 85
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-2-ii-transmission-security-encryption
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-2
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-8
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-8
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-8-3-2
+      compliance/soc2-2017: soc2-control-cc6-7-2
+      compliance/vda-isa-5: vda-isa-5-5-1-2
+    mql: |
+      vault.listeners.where(type == "tcp").all(
+        tlsDisabled == false && tlsMinVersion != "tls10" && tlsMinVersion != "tls11"
+      )
+    docs:
+      desc: |
+        This check verifies that the Vault server encrypts every network connection to its API.
+
+        A `listener "tcp"` block in the server configuration file opens a network port for the API. TLS is on unless the block sets `tls_disable`, and its oldest accepted protocol version is `tls_min_version`, which defaults to `tls12`. The check fails for a TCP listener with TLS disabled, and for one that accepts TLS 1.0 or 1.1. Unix socket listeners are not network ports and are not checked.
+
+        **Why this matters**
+
+        Every request to Vault carries a token in the `X-Vault-Token` header, and most answers carry secrets: database passwords, issued certificates with their private keys, unwrapped data keys. Over a listener without TLS anyone on the network path reads them, and a captured token can be replayed until it expires.
+
+        TLS 1.0 and 1.1 lack the modern cipher suites and are deprecated by RFC 8996. Allowing them lets an attacker in the path force a downgrade.
+
+        A listener without TLS is sometimes run behind a load balancer that terminates TLS. The connection from the load balancer to Vault still crosses the network in clear text, so terminate TLS on Vault itself or re-encrypt to it.
+      audit: |-
+        ### Audit via CLI
+
+        1. Read the listener settings from the sanitized server configuration:
+
+           ```bash
+           vault read -format=json sys/config/state/sanitized | jq -c '.data.listeners[] | {type, config: (.config | {address, tls_disable, tls_min_version})}'
+           ```
+
+        If every `tcp` listener has no `tls_disable`, or a false one, and a `tls_min_version` of `null`, `tls12` or `tls13`, the check passes. If any `tcp` listener has `tls_disable` set to a true value such as `true` or `"1"`, or a `tls_min_version` of `tls10` or `tls11`, the check fails.
+      remediation:
+        - id: cli
+          desc: |-
+            To serve TLS on every TCP listener by editing the server configuration:
+
+            1. In the server configuration file, remove `tls_disable` from each `listener "tcp"` block, and set the certificate, the key and the oldest accepted version:
+
+               ```hcl
+               listener "tcp" {
+                 address         = "0.0.0.0:8200"
+                 tls_cert_file   = "/etc/vault.d/tls/vault.crt"
+                 tls_key_file    = "/etc/vault.d/tls/vault.key"
+                 tls_min_version = "tls12"
+               }
+               ```
+
+            2. Restart the Vault service on each node, one node at a time. A changed listener takes effect only after a restart, and each node has to be unsealed again:
+
+               ```bash
+               sudo systemctl restart vault
+               ```
+
+            3. Point clients at the `https` address, and confirm the change:
+
+               ```bash
+               vault read -format=json sys/config/state/sanitized | jq -c '.data.listeners[] | {type, config: (.config | {address, tls_disable, tls_min_version})}'
+               ```
+    refs:
+      - url: https://developer.hashicorp.com/vault/docs/configuration/listener/tcp
+        title: TCP listener
+      - url: https://developer.hashicorp.com/vault/api-docs/system/config-state
+        title: Sanitized configuration state
+  # No Terraform variants: raw_storage_endpoint is set in the server configuration file, which no Terraform resource of the Vault provider manages.
+  - uid: mondoo-vault-security-server-raw-endpoint-disabled
+    title: Ensure the raw storage endpoint is disabled
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: false
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-18
+      compliance/nis-2: false
+      compliance/nist-csf-1: nist-csf-1-pr-pt-3
+      compliance/nist-csf-2: nist-csf-2-pr-ps-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cm-7
+      compliance/nist-sp-800-171: nist-sp-800-171--3-4-6
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: pcidss-requirement-2-2-4
+      compliance/soc2-2017: false
+      compliance/vda-isa-5: false
+    mql: |
+      vault.rawStorageEndpoint == false
+    docs:
+      desc: |
+        This check verifies that Vault does not expose its storage backend through the API.
+
+        The `raw_storage_endpoint` setting of the server configuration file opens `sys/raw`, which reads, writes and deletes entries of the storage backend directly. It is meant for recovery by HashiCorp support and is off by default. The check requires it to be off.
+
+        **Why this matters**
+
+        `sys/raw` bypasses every mount, policy and audit decision that Vault normally makes. A token with `sudo` on it can read the keyring, rewrite policies stored under `sys/policy`, change the configuration of any auth method, or delete a secrets engine's data, and none of it goes through the engine that owns the data.
+
+        A root token or an overly broad policy is a bad finding on its own. With the raw endpoint open, it also becomes a way to tamper with Vault's internal state in ways that are hard to see and harder to undo.
+
+        Turn the setting on only for the duration of a support case, then off again.
+      audit: |-
+        ### Audit via CLI
+
+        1. Read the setting from the sanitized server configuration:
+
+           ```bash
+           vault read -format=json sys/config/state/sanitized | jq '.data.raw_storage_endpoint'
+           ```
+
+        If the output is `false`, the check passes. If it is `true`, the check fails.
+      remediation:
+        - id: cli
+          desc: |-
+            To disable the raw storage endpoint by editing the server configuration:
+
+            1. Remove `raw_storage_endpoint` from the server configuration file, or set it to `false`:
+
+               ```hcl
+               raw_storage_endpoint = false
+               ```
+
+            2. Restart the Vault service on each node, one node at a time, and unseal each node again:
+
+               ```bash
+               sudo systemctl restart vault
+               ```
+
+            3. Confirm the change:
+
+               ```bash
+               vault read -format=json sys/config/state/sanitized | jq '.data.raw_storage_endpoint'
+               ```
+    refs:
+      - url: https://developer.hashicorp.com/vault/docs/configuration#raw_storage_endpoint
+        title: Vault server configuration, raw_storage_endpoint
+      - url: https://developer.hashicorp.com/vault/api-docs/system/raw
+        title: /sys/raw
+  # No Terraform variants: the Vault Terraform provider has no resource for sys/rotate/config.
+  - uid: mondoo-vault-security-server-encryption-key-rotation
+    title: Ensure the encryption key of the keyring is rotated at least yearly
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-12
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-1
+      compliance/nist-csf-2: nist-csf-2-pr-ds-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-12
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-10
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-3-7-4
+      compliance/soc2-2017: soc2-control-cc6-1-11
+      compliance/vda-isa-5: vda-isa-5-5-1-1
+    props:
+      - uid: mondooVaultSecurityEncryptionKeyMaxAgeDays
+        title: Longest time the encryption key may be in use, in days
+        mql: "365"
+    mql: |
+      vault.encryptionKeyInstalledAt > time.now - props.mondooVaultSecurityEncryptionKeyMaxAgeDays * time.day || vault.encryptionKeyRotationIntervalSeconds > 0 && vault.encryptionKeyRotationIntervalSeconds <= props.mondooVaultSecurityEncryptionKeyMaxAgeDays * 86400
+    docs:
+      desc: |
+        This check verifies that the key Vault encrypts its storage with is replaced regularly.
+
+        Vault encrypts everything it writes to its storage backend with the current encryption key of its keyring. A rotation adds a new key that encrypts all new writes, while older keys stay in the keyring to decrypt older data. Vault rotates on its own after a number of encryptions, which a typical cluster never reaches, and can also rotate on a schedule set in `sys/rotate/config`. The check passes when the current key was installed within the last 365 days, or when a schedule of at most 365 days is configured. The number of days is adjustable.
+
+        **Why this matters**
+
+        Every secret, token and lease Vault holds is encrypted under this key. The more data and the more time one key covers, the more one leaked key exposes, for example one copied out of a memory dump or a core file of a Vault process.
+
+        A key that has never been rotated also means the rotation has never been exercised. Scheduled rotation is invisible to clients and costs nothing at run time.
+      audit: |-
+        ### Audit via CLI
+
+        1. Read when the current key was installed:
+
+           ```bash
+           vault operator key-status
+           ```
+
+        2. Read the rotation schedule:
+
+           ```bash
+           vault read sys/rotate/config
+           ```
+
+        If `Install Time` is within the last 365 days, or `interval` is set and at most `8760h`, the check passes. If the key is older and `interval` is `0`, the check fails.
+      remediation:
+        - id: cli
+          desc: |-
+            To rotate the encryption key on a schedule using the Vault CLI:
+
+            1. Rotate the key now:
+
+               ```bash
+               vault operator rotate
+               ```
+
+            2. Set a rotation schedule so it happens again without anyone remembering:
+
+               ```bash
+               vault write sys/rotate/config interval=2160h enabled=true
+               ```
+
+            3. Confirm the change:
+
+               ```bash
+               vault read sys/rotate/config
+               ```
+    refs:
+      - url: https://developer.hashicorp.com/vault/docs/internals/rotation
+        title: Key rotation
+      - url: https://developer.hashicorp.com/vault/api-docs/system/rotate-config
+        title: /sys/rotate/config
+  # No Terraform variants: follow up work. The `vault_audit` resource declares `options`, so a Terraform version of this check is possible.
+  - uid: mondoo-vault-security-audit-no-raw-logging
+    title: Ensure audit devices do not log secrets in plaintext
+    impact: 85
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-dsp-17
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-11
+      compliance/nis-2: false
+      compliance/nist-csf-1: nist-csf-1-pr-ds-5
+      compliance/nist-csf-2: nist-csf-2-pr-ds-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-5
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-12
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a09
+      compliance/pci-dss-4: pcidss-requirement-8-3-2
+      compliance/soc2-2017: false
+      compliance/vda-isa-5: vda-isa-5-4-1-3
+    mql: |
+      vault.auditDevices.none(options["log_raw"] == "true")
+    docs:
+      desc: |
+        This check verifies that no audit device writes secrets and tokens to its log in plaintext.
+
+        By default an audit device replaces every sensitive string in a request and its response with an HMAC, so the log shows that a secret was read without containing it. The `log_raw` option of an audit device turns that off. The check fails when any audit device has `log_raw` enabled.
+
+        **Why this matters**
+
+        An audit log with `log_raw` holds every token a client presented, every password read from a secrets engine, every private key a PKI role issued and every secret ID an AppRole handed out. Audit logs are shipped to log collectors, SIEMs and archives that are read by many more people than Vault administrators, and kept for years.
+
+        Whoever reads that log can then act as any client of Vault without touching Vault. The protection a hashed log gives is exactly what lets audit logs be collected widely.
+
+        Vault offers `vault audit-hash` and the `sys/audit-hash` endpoint to find a known value in a hashed log, so investigations do not need `log_raw`.
+      audit: |-
+        ### Audit via CLI
+
+        1. List the audit devices with their options:
+
+           ```bash
+           vault audit list -detailed -format=json | jq -c 'to_entries[] | {path: .key, log_raw: .value.options.log_raw}'
+           ```
+
+        If no device reports `log_raw` as `"true"`, the check passes. If any does, the check fails.
+      remediation:
+        - id: cli
+          desc: |-
+            To replace an audit device that logs in plaintext using the Vault CLI. The options of an audit device cannot be changed, so a new device takes its place:
+
+            1. Enable a new device at another path, without `log_raw`, so that logging never stops. A file device needs a file of its own, because two devices cannot write to the same file:
+
+               ```bash
+               vault audit enable -path=file-hashed file file_path=/var/log/vault/audit-hashed.log
+               ```
+
+            2. Disable the device that logs in plaintext:
+
+               ```bash
+               vault audit disable <path>
+               ```
+
+            3. Confirm the change:
+
+               ```bash
+               vault audit list -detailed -format=json | jq -c 'to_entries[] | {path: .key, log_raw: .value.options.log_raw}'
+               ```
+
+            4. Treat the tokens and secrets in the existing plaintext log as exposed. Revoke the tokens and rotate the secrets it contains, then delete the log and its copies.
+    refs:
+      - url: https://developer.hashicorp.com/vault/docs/audit#sensitive-information
+        title: Audit devices, sensitive information
+      - url: https://developer.hashicorp.com/vault/docs/commands/audit/enable
+        title: audit enable
+  # No Terraform variants: the deprecation status belongs to the plugin a mount runs, not to anything Terraform declares.
+  - uid: mondoo-vault-security-secrets-engine-not-deprecated
+    title: Ensure no secrets engine runs a deprecated plugin
+    impact: 65
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: false
+      compliance/dora: false
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-8
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: false
+      compliance/nist-csf-2: nist-csf-2-pr-ps-02
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sa-22
+      compliance/nist-sp-800-171: nist-sp-800-171--3-16-2
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a03
+      compliance/pci-dss-4: pcidss-requirement-12-3-4
+      compliance/soc2-2017: false
+      compliance/vda-isa-5: vda-isa-5-5-2-5
+    mql: |
+      vault.secretsEngines.none(deprecationStatus == "deprecated" || deprecationStatus == "pending-removal" || deprecationStatus == "removed")
+    docs:
+      desc: |
+        This check verifies that every secrets engine runs a plugin its vendor still supports.
+
+        Vault marks each builtin plugin with a deprecation status. A deprecated plugin still works but gets no new features, a plugin pending removal refuses to start unless an override is set, and a removed one is gone from the next release. The check fails when any secrets engine runs a plugin that is deprecated, pending removal or removed. The Active Directory engine `ad`, replaced by the LDAP engine, is one example.
+
+        **Why this matters**
+
+        A deprecated engine is on its way out of the product. It receives fewer fixes, its replacement gets the attention, and the upgrade that removes it turns a working engine into a mount that cannot start, together with every application that reads credentials from it.
+
+        Moving off a deprecated engine is a planned migration. Done before the removal, it can be tested. Done after, it is an outage.
+      audit: |-
+        ### Audit via CLI
+
+        1. List the secrets engines with their deprecation status:
+
+           ```bash
+           vault secrets list -detailed -format=json | jq -r 'to_entries[] | "\(.key) \(.value.type) \(.value.deprecation_status)"'
+           ```
+
+        If no engine reports `deprecated`, `pending-removal` or `removed`, the check passes. If any does, the check fails.
+      remediation:
+        - id: cli
+          desc: |-
+            To move off a deprecated secrets engine using the Vault CLI:
+
+            1. Read the upgrade guide of your Vault version for the engine's replacement. For the `ad` engine it is the LDAP engine:
+
+               ```bash
+               vault secrets enable ldap
+               ```
+
+            2. Configure the replacement, move the roles and the applications to it, and confirm that they read their credentials from the new engine.
+
+            3. Disable the deprecated engine. This deletes its data:
+
+               ```bash
+               vault secrets disable <path>
+               ```
+    refs:
+      - url: https://developer.hashicorp.com/vault/docs/updates/deprecation
+        title: Deprecation notices
+  # No Terraform variants: follow up work. `vault_mount` declares the `version` option, so a Terraform version of this check is possible.
+  - uid: mondoo-vault-security-kv-versioned
+    title: Ensure KV secrets engines keep secret versions
+    impact: 40
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: false
+      compliance/dora: false
+      compliance/hipaa: hipaa-security-ss164-312-c-1-integrity
+      compliance/iso-27001-2022: false
+      compliance/nis-2: false
+      compliance/nist-csf-1: false
+      compliance/nist-csf-2: nist-csf-2-pr-ds-01
+      compliance/nist-sp-800-53-rev5: false
+      compliance/nist-sp-800-171: false
+      compliance/owasp-top-10-2025: false
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: false
+      compliance/vda-isa-5: false
+    mql: |
+      vault.kvEngines.all(version >= 2)
+    docs:
+      desc: |
+        This check verifies that the key-value secrets engines keep earlier versions of the secrets they store.
+
+        The KV engine exists in two versions. Version 1 keeps only the current value of a secret, and a write or a delete replaces it for good. Version 2 keeps a number of earlier versions, deletes softly, and can require each write to name the version it replaces. The check requires every KV engine to be version 2.
+
+        **Why this matters**
+
+        In version 1, one mistaken or malicious write destroys a credential, and nothing in Vault records what it was. Rolling back means finding the value elsewhere, often by resetting the credential at its source while the applications that use it fail.
+
+        Version 2 turns the same write into a new version that can be read and restored, and its metadata shows when each version was written.
+      audit: |-
+        ### Audit via CLI
+
+        1. List the KV engines with their version:
+
+           ```bash
+           vault secrets list -format=json | jq -r 'to_entries[] | select(.value.type == "kv") | "\(.key) \(.value.options.version // "1")"'
+           ```
+
+        If every engine reports `2`, the check passes. If any reports `1`, the check fails.
+      remediation:
+        - id: cli
+          desc: |-
+            To upgrade a KV engine to version 2 using the Vault CLI:
+
+            1. Upgrade the engine in place. The engine is unavailable while Vault converts its data, and the paths that clients and policies use change, as described in the KV version 2 documentation:
+
+               ```bash
+               vault kv enable-versioning <path>
+               ```
+
+            2. Update the policies that grant access to the engine to the `<path>/data/` and `<path>/metadata/` paths of version 2.
+
+            3. Confirm the change:
+
+               ```bash
+               vault secrets list -format=json | jq -r 'to_entries[] | select(.value.type == "kv") | "\(.key) \(.value.options.version // "1")"'
+               ```
+        - id: terraform
+          desc: |-
+            To declare a KV engine of version 2 with the `hashicorp/vault` Terraform provider, set the `version` option on the `vault_mount` resource:
+
+            ```hcl
+            resource "vault_mount" "kv" {
+              path = "kv"
+              type = "kv"
+
+              options = {
+                version = "2"
+              }
+            }
+            ```
+    refs:
+      - url: https://developer.hashicorp.com/vault/docs/secrets/kv/kv-v2/upgrade
+        title: Upgrade a KV engine to version 2
+  # No Terraform variants: follow up work. `vault_transit_secret_backend_key` declares `exportable` and `allow_plaintext_backup`, so a Terraform version of this check is possible.
+  - uid: mondoo-vault-security-transit-key-not-exportable
+    title: Ensure transit keys cannot be exported
+    impact: 75
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: false
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-1
+      compliance/nist-csf-2: nist-csf-2-pr-ds-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-12
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-10
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-3-6-1-4
+      compliance/soc2-2017: soc2-control-cc6-1-11
+      compliance/vda-isa-5: vda-isa-5-5-1-1
+    mql: |
+      vault.transitEngines.all(
+        keys.all(exportable == false && allowPlaintextBackup == false)
+      )
+    docs:
+      desc: |
+        This check verifies that the keys of the transit secrets engines never leave Vault.
+
+        The transit engine encrypts, decrypts and signs data for applications while keeping the keys inside Vault. Two settings of a key let its material out: `exportable` allows the key to be read through the export endpoint, and `allow_plaintext_backup` allows a backup of the key that is not encrypted. Neither can be switched off again once set. The check fails for any transit key with either setting.
+
+        **Why this matters**
+
+        Encryption as a service exists so that applications never hold the key. Every ciphertext ever produced under a key can be decrypted by whoever has the key, and every signature can be forged.
+
+        An exported key sits in a file, a variable or a log outside of Vault's access policies, audit log and rotation. Revoking a token does not take it back, and rotating the key does not help with the ciphertexts made under the exported version.
+      audit: |-
+        ### Audit via CLI
+
+        1. List the keys of each transit engine:
+
+           ```bash
+           vault list transit/keys
+           ```
+
+        2. Read each key:
+
+           ```bash
+           vault read -format=json transit/keys/<key_name> | jq -c '.data | {name, exportable, allow_plaintext_backup}'
+           ```
+
+        If every key reports `false` for both, the check passes. If any key reports `true` for either, the check fails.
+      remediation:
+        - id: cli
+          desc: |-
+            To replace a transit key whose material can leave Vault using the Vault CLI. The two settings cannot be switched off, so the data moves to a new key:
+
+            1. Create a new key of the same type, without `exportable` or `allow_plaintext_backup`:
+
+               ```bash
+               vault write transit/keys/<new_key_name> type=aes256-gcm96
+               ```
+
+            2. Decrypt each ciphertext with the old key and encrypt it again with the new one, and move the applications to the new key.
+
+            3. Allow the old key to be deleted, and delete it:
+
+               ```bash
+               vault write transit/keys/<key_name>/config deletion_allowed=true
+               vault delete transit/keys/<key_name>
+               ```
+
+            4. Treat any copy of the old key that was exported as exposed.
+    refs:
+      - url: https://developer.hashicorp.com/vault/api-docs/secret/transit#create-key
+        title: Transit, create key
+  # No Terraform variants: follow up work. `vault_approle_auth_backend_role` declares `bind_secret_id` and `secret_id_ttl`, so a Terraform version of this check is possible.
+  - uid: mondoo-vault-security-approle-secret-id-required
+    title: Ensure AppRole roles require a secret ID that expires
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-14
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-d-person-or-entity-authentication
+      compliance/iso-27001-2022: iso-27001-2022-a-8-5
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-7
+      compliance/nist-csf-2: nist-csf-2-pr-aa-03
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-5
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-12
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-8-6-3
+      compliance/soc2-2017: soc2-control-cc6-1-4
+      compliance/vda-isa-5: vda-isa-5-4-1-2
+    mql: |
+      vault.authMethods.where(type == "approle").all(
+        roles.all(bindSecretId == true && secretIdTtlSeconds > 0)
+      )
+    docs:
+      desc: |
+        This check verifies that an application logging in with AppRole has to present a secret, and that the secret expires.
+
+        An AppRole login takes a role ID, which identifies the role and is not meant to be secret, and a secret ID. A role with `bind_secret_id` set to false accepts the role ID alone. `secret_id_ttl` sets how long a secret ID is valid, and `0` means forever. The check requires every AppRole role to bind a secret ID and to give it a lifetime.
+
+        **Why this matters**
+
+        A role ID is written into configuration files, container images and deployment manifests. On a role that does not require a secret ID, anyone who finds it gets a token with the role's policies. Bound networks on the role limit where that can happen from, but a role ID alone is still a credential that is not handled like one.
+
+        A secret ID without an expiry is a permanent password. It stays valid in the CI variable, the backup and the laptop it was copied to, long after the application it was made for is gone.
+      audit: |-
+        ### Audit via CLI
+
+        1. List the roles of each AppRole method:
+
+           ```bash
+           vault list auth/approle/role
+           ```
+
+        2. Read each role:
+
+           ```bash
+           vault read -format=json auth/approle/role/<role_name> | jq -c '.data | {bind_secret_id, secret_id_ttl}'
+           ```
+
+        If every role reports `bind_secret_id` as `true` and a `secret_id_ttl` above `0`, the check passes. Otherwise the check fails.
+      remediation:
+        - id: cli
+          desc: |-
+            To require an expiring secret ID on an AppRole role using the Vault CLI:
+
+            1. Update the role. A write to an existing role changes only the given fields:
+
+               ```bash
+               vault write auth/approle/role/<role_name> bind_secret_id=true secret_id_ttl=24h
+               ```
+
+            2. Issue secret IDs to the applications through a trusted orchestrator, such as a CI system or Vault Agent, and renew them before they expire.
+
+            3. Confirm the change:
+
+               ```bash
+               vault read -format=json auth/approle/role/<role_name> | jq -c '.data | {bind_secret_id, secret_id_ttl}'
+               ```
+        - id: terraform
+          desc: |-
+            To require an expiring secret ID with the `hashicorp/vault` Terraform provider, set `bind_secret_id` and `secret_id_ttl` in seconds on the `vault_approle_auth_backend_role` resource:
+
+            ```hcl
+            resource "vault_approle_auth_backend_role" "app" {
+              backend        = "approle"
+              role_name      = "app"
+              token_policies = ["app"]
+              bind_secret_id = true
+              secret_id_ttl  = 86400
+            }
+            ```
+    refs:
+      - url: https://developer.hashicorp.com/vault/api-docs/auth/approle#create-update-approle
+        title: Create or update an AppRole
+  # No Terraform variants: follow up work. `vault_kubernetes_auth_backend_role` declares the bound names and namespaces, so a Terraform version of this check is possible.
+  - uid: mondoo-vault-security-kubernetes-role-bound
+    title: Ensure Kubernetes auth roles accept named service accounts and namespaces
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-5-15
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-6
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-5
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-5
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    mql: |
+      vault.authMethods.where(type == "kubernetes").all(
+        roles.all(boundServiceAccountNames.none("*") && boundServiceAccountNamespaces.none("*"))
+      )
+    docs:
+      desc: |
+        This check verifies that only the intended workloads of a Kubernetes cluster can log in to Vault.
+
+        A role of the Kubernetes auth method accepts the token of a service account when the account's name is in `bound_service_account_names` and its namespace is in `bound_service_account_namespaces`. Either list may be `*`, which accepts every name or every namespace. The check fails for any role with `*` in either list.
+
+        **Why this matters**
+
+        Every pod in a cluster has a service account token, including pods of other teams, debug pods and pods an attacker starts after compromising one workload. A role that accepts any service account in a namespace hands the role's policies to every pod in that namespace. A role that accepts a service account name in any namespace does the same for anyone allowed to create a namespace and a service account of that name.
+
+        Naming the accounts and namespaces ties the role to one workload, so that a compromised neighbour does not get its secrets.
+      audit: |-
+        ### Audit via CLI
+
+        1. List the roles of each Kubernetes method:
+
+           ```bash
+           vault list auth/kubernetes/role
+           ```
+
+        2. Read each role:
+
+           ```bash
+           vault read -format=json auth/kubernetes/role/<role_name> | jq -c '.data | {bound_service_account_names, bound_service_account_namespaces}'
+           ```
+
+        If no role lists `*` in either field, the check passes. If any role does, the check fails.
+      remediation:
+        - id: cli
+          desc: |-
+            To bind a Kubernetes auth role to named service accounts and namespaces using the Vault CLI:
+
+            1. Update the role with the accounts and namespaces of the workload. A write to an existing role changes only the given fields:
+
+               ```bash
+               vault write auth/kubernetes/role/<role_name> bound_service_account_names=<service_account> bound_service_account_namespaces=<namespace>
+               ```
+
+            2. Confirm the change:
+
+               ```bash
+               vault read -format=json auth/kubernetes/role/<role_name> | jq -c '.data | {bound_service_account_names, bound_service_account_namespaces}'
+               ```
+        - id: terraform
+          desc: |-
+            To bind a Kubernetes auth role with the `hashicorp/vault` Terraform provider, list the accounts and namespaces on the `vault_kubernetes_auth_backend_role` resource:
+
+            ```hcl
+            resource "vault_kubernetes_auth_backend_role" "app" {
+              backend                          = "kubernetes"
+              role_name                        = "app"
+              bound_service_account_names      = ["app"]
+              bound_service_account_namespaces = ["app"]
+              token_policies                   = ["app"]
+            }
+            ```
+    refs:
+      - url: https://developer.hashicorp.com/vault/api-docs/auth/kubernetes#create-update-role
+        title: Kubernetes auth, create or update a role
+  # No Terraform variants: follow up work. `vault_jwt_auth_backend_role` declares `bound_subject` and `bound_claims`, so a Terraform version of this check is possible.
+  - uid: mondoo-vault-security-jwt-role-bound
+    title: Ensure JWT auth roles bind the subject or claims of the tokens they accept
+    impact: 90
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-14
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-d-person-or-entity-authentication
+      compliance/iso-27001-2022: iso-27001-2022-a-8-5
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-6
+      compliance/nist-csf-2: nist-csf-2-pr-aa-04
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-9
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-1
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-1-4
+      compliance/vda-isa-5: vda-isa-5-4-1-2
+    mql: |
+      vault.authMethods.where(type == "jwt" || type == "oidc").all(
+        roles.where(roleType == "jwt").all(boundSubject != "" || boundClaims.length > 0)
+      )
+    docs:
+      desc: |
+        This check verifies that a role of the JWT auth method accepts only the tokens of the workload it was made for.
+
+        The JWT method logs in with a token signed by a trusted issuer, such as the OIDC tokens that GitHub Actions, GitLab CI or a cloud provider issue to their jobs. A role of type `jwt` decides which of the issuer's tokens it accepts through `bound_subject` and `bound_claims`. The audience in `bound_audiences` only says the token was meant for Vault. The check fails for any `jwt` role that binds neither the subject nor a claim. Roles of type `oidc` log in people through a browser and are not checked.
+
+        **Why this matters**
+
+        An issuer like GitHub Actions signs tokens for every workflow of every repository on the platform, and all of them can carry the audience a role expects. A role that binds no subject or claim gives its policies to all of those workflows, including those in repositories an attacker creates for the purpose.
+
+        Binding the repository, the branch or the environment in `bound_claims`, or the exact subject, ties the role to the pipeline that is meant to deploy with it.
+      audit: |-
+        ### Audit via CLI
+
+        1. List the roles of each JWT method:
+
+           ```bash
+           vault list auth/jwt/role
+           ```
+
+        2. Read each role:
+
+           ```bash
+           vault read -format=json auth/jwt/role/<role_name> | jq -c '.data | {role_type, bound_subject, bound_claims}'
+           ```
+
+        If every role of type `jwt` has a non-empty `bound_subject` or `bound_claims`, the check passes. If any has neither, the check fails.
+      remediation:
+        - id: cli
+          desc: |-
+            To bind a JWT auth role to the tokens of one workload using the Vault CLI:
+
+            1. Write the claims the role must match to a file, for example the repository and branch of a GitHub Actions workflow:
+
+               ```json
+               {
+                 "role_type": "jwt",
+                 "bound_claims": {
+                   "repository": "<org>/<repo>",
+                   "ref": "refs/heads/main"
+                 }
+               }
+               ```
+
+               Replace `main` with the name of the branch that deploys. Keep `role_type` in the file: Vault takes a write without it to be for an `oidc` role and refuses it.
+
+            2. Update the role with the file. A write to an existing role changes only the given fields:
+
+               ```bash
+               vault write auth/jwt/role/<role_name> @claims.json
+               ```
+
+            3. Confirm the change:
+
+               ```bash
+               vault read -format=json auth/jwt/role/<role_name> | jq -c '.data | {role_type, bound_subject, bound_claims}'
+               ```
+        - id: terraform
+          desc: |-
+            To bind a JWT auth role with the `hashicorp/vault` Terraform provider, set `bound_claims` on the `vault_jwt_auth_backend_role` resource. Replace `example-org` and `app` with your organization and repository, and `main` with the name of the branch that deploys:
+
+            ```hcl
+            resource "vault_jwt_auth_backend_role" "deploy" {
+              backend         = "jwt"
+              role_name       = "deploy"
+              role_type       = "jwt"
+              user_claim      = "sub"
+              bound_audiences = ["https://github.com/example-org"]
+              bound_claims = {
+                repository = "example-org/app"
+                ref        = "refs/heads/main"
+              }
+              token_policies = ["deploy"]
+            }
+            ```
+    refs:
+      - url: https://developer.hashicorp.com/vault/api-docs/auth/jwt#create-update-role
+        title: JWT auth, create or update a role
+      - url: https://docs.github.com/en/actions/security-for-github-actions/security-hardening-your-deployments/configuring-openid-connect-in-hashicorp-vault
+        title: Configuring OpenID Connect in HashiCorp Vault
+  # No Terraform variants: follow up work. The role resources of the Vault provider declare the token lifetimes, so a Terraform version of this check is possible.
+  - uid: mondoo-vault-security-auth-role-token-max-ttl
+    title: Ensure tokens issued by auth roles expire within a day
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: false
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-5
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-1
+      compliance/nist-csf-2: nist-csf-2-pr-aa-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-12
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-11
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: false
+      compliance/vda-isa-5: false
+    props:
+      - uid: mondooVaultSecurityTokenMaxTtlSeconds
+        title: Longest lifetime of a token issued by an auth role, in seconds
+        mql: "86400"
+    mql: |
+      vault.authMethods.where(type == "approle" || type == "kubernetes" || type == "jwt" || type == "oidc").all(
+        roles.all(
+          tokenPeriodSeconds == 0 && tokenMaxTtlSeconds > 0 && tokenMaxTtlSeconds <= props.mondooVaultSecurityTokenMaxTtlSeconds || tokenExplicitMaxTtlSeconds > 0 && tokenExplicitMaxTtlSeconds <= props.mondooVaultSecurityTokenMaxTtlSeconds
+        )
+      )
+    docs:
+      desc: |
+        This check verifies that a token an application or a person gets by logging in stops working within a day.
+
+        Each role of the AppRole, Kubernetes, JWT and OIDC methods sets the lifetime of the tokens it issues. `token_ttl` is the initial lifetime, renewal extends it up to `token_max_ttl`, and a role without one falls back to the maximum of the method or of the system, which is 32 days by default. `token_period` issues periodic tokens that can be renewed forever, and `token_explicit_max_ttl` is a hard limit that applies even then. The check requires every role to cap its tokens at 24 hours with `token_max_ttl` and no period, or with `token_explicit_max_ttl`. The limit is adjustable.
+
+        **Why this matters**
+
+        Tokens leak through logs, crash dumps, environment variables of a CI job and the memory of a compromised host. A token is a bearer credential: whoever holds it acts with its policies until it expires or someone notices and revokes it.
+
+        A login is cheap for an application, so a short lifetime costs a renewal or a login now and then. A token that lives for a month, or that a periodic setting keeps alive forever, keeps an attacker in long after the compromise that leaked it was cleaned up.
+      audit: |-
+        ### Audit via CLI
+
+        1. List the AppRole, Kubernetes, JWT and OIDC methods:
+
+           ```bash
+           vault auth list -format=json | jq -r 'to_entries[] | select(.value.type == "approle" or .value.type == "kubernetes" or .value.type == "jwt" or .value.type == "oidc") | "\(.key) \(.value.type)"'
+           ```
+
+        2. For each method, list its roles and read each one:
+
+           ```bash
+           vault read -format=json auth/approle/role/<role_name> | jq -c '.data | {token_max_ttl, token_explicit_max_ttl, token_period}'
+           ```
+
+        The values are in seconds. If every role has a `token_max_ttl` above `0` and at most `86400` with a `token_period` of `0`, or a `token_explicit_max_ttl` above `0` and at most `86400`, the check passes. Otherwise the check fails.
+      remediation:
+        - id: cli
+          desc: |-
+            To cap the lifetime of the tokens of a role using the Vault CLI:
+
+            1. Update the role. A write to an existing role changes only the given fields:
+
+               ```bash
+               vault write auth/approle/role/<role_name> token_ttl=1h token_max_ttl=24h token_period=0
+               ```
+
+               The same fields exist on the roles of the Kubernetes, JWT and OIDC methods, under `auth/<path>/role/<role_name>`. A write to a JWT or OIDC role also has to repeat its `role_type`, for example `role_type=jwt`, or Vault takes it to be `oidc`.
+
+            2. Confirm the change:
+
+               ```bash
+               vault read -format=json auth/approle/role/<role_name> | jq -c '.data | {token_max_ttl, token_explicit_max_ttl, token_period}'
+               ```
+        - id: terraform
+          desc: |-
+            To cap the lifetime of the tokens of a role with the `hashicorp/vault` Terraform provider, set `token_ttl` and `token_max_ttl` in seconds on the role resource, here a `vault_approle_auth_backend_role`. `vault_kubernetes_auth_backend_role` and `vault_jwt_auth_backend_role` take the same arguments:
+
+            ```hcl
+            resource "vault_approle_auth_backend_role" "app" {
+              backend        = "approle"
+              role_name      = "app"
+              token_policies = ["app"]
+              token_ttl      = 3600
+              token_max_ttl  = 86400
+            }
+            ```
+    refs:
+      - url: https://developer.hashicorp.com/vault/docs/concepts/tokens#token-time-to-live-periodic-tokens-and-explicit-max-ttls
+        title: Token time-to-live, periodic tokens, and explicit max TTLs
