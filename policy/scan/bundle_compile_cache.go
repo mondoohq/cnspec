@@ -5,9 +5,7 @@ package scan
 
 import (
 	"context"
-	"sort"
-	"strconv"
-	"strings"
+	"reflect"
 	"sync"
 
 	"go.mondoo.com/cnspec/policy"
@@ -37,7 +35,7 @@ type bundleCompileCache struct {
 	compiling   bool
 	compileDone chan struct{}
 	bundle      *policy.Bundle
-	key         string
+	key         schemaKey
 	result      *policy.PolicyBundleMap
 }
 
@@ -45,28 +43,30 @@ func newBundleCompileCache() *bundleCompileCache {
 	return &bundleCompileCache{}
 }
 
-// schemaKey identifies the resource schema behind a compiler config. Loading a
-// provider changes the set of providers and the number of resources, and both
-// change the queries that compile.
-//
-// Provider versions are not part of the key because resources.ProviderInfo
-// carries only an id and a name. That is sufficient here: the cache lives for
-// one scan inside one process, and a provider cannot change version while the
-// process runs. The resource count catches a schema that gains resources
-// without gaining a provider, for example a resource extension.
-func schemaKey(schema resources.ResourcesSchema) string {
-	if schema == nil {
-		return ""
-	}
+// versionedSchema is a schema that can tell one state of itself from another,
+// as the providers' extensible schema does.
+type versionedSchema interface {
+	SchemaVersion() (object uintptr, version uint64)
+}
 
-	deps := schema.AllDependencies()
-	ids := make([]string, 0, len(deps))
-	for id := range deps {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
+// schemaKey identifies one state of a resource schema. It holds the schema
+// itself, not its address, so another schema cannot take its place. The
+// version changes whenever the schema's content is replaced, for example when
+// a provider is loaded or a resource gains a field.
+type schemaKey struct {
+	schema  versionedSchema
+	version uint64
+}
 
-	return strconv.Itoa(len(schema.AllResources())) + ":" + strings.Join(ids, ",")
+// keyFor returns the key of the schema's current state. A schema that cannot
+// say which state it is in is not cached.
+func keyFor(schema resources.ResourcesSchema) (schemaKey, bool) {
+	vs, ok := schema.(versionedSchema)
+	if !ok || reflect.ValueOf(vs).Kind() != reflect.Pointer {
+		return schemaKey{}, false
+	}
+	_, version := vs.SchemaVersion()
+	return schemaKey{schema: vs, version: version}, true
 }
 
 // copyBundleMap copies a compiled bundle map and attaches the given library.
@@ -127,9 +127,14 @@ func copyBundleMap(src *policy.PolicyBundleMap, library policy.Library) *policy.
 // Each caller gets its own map values and its own Library, so concurrent
 // assets do not write into shared bundle state.
 func (c *bundleCompileCache) compile(ctx context.Context, bundle *policy.Bundle, conf policy.BundleCompileConf) (*policy.PolicyBundleMap, error) {
-	key := schemaKey(conf.Schema)
-
 	for {
+		// The schema can change while waiting for another compile, so each
+		// attempt reads its current state.
+		key, ok := keyFor(conf.Schema)
+		if !ok {
+			return bundle.CloneVT().CompileExt(ctx, conf)
+		}
+
 		c.mu.Lock()
 		if c.result != nil && c.bundle == bundle && c.key == key {
 			res := c.result
@@ -150,26 +155,38 @@ func (c *bundleCompileCache) compile(ctx context.Context, bundle *policy.Bundle,
 
 		c.compiling = true
 		c.compileDone = make(chan struct{})
-		done := c.compileDone
 		c.mu.Unlock()
 
-		compiledBundle := bundle.CloneVT()
-		res, err := compiledBundle.CompileExt(ctx, conf)
-
-		c.mu.Lock()
-		if err == nil {
-			c.bundle = bundle
-			c.key = key
-			c.result = res
-		}
-		c.compiling = false
-		close(done)
-		c.compileDone = nil
-		c.mu.Unlock()
-
+		res, err := c.compileAndStore(ctx, bundle, conf, key)
 		if err != nil {
 			return nil, err
 		}
 		return copyBundleMap(res, conf.Library), nil
 	}
+}
+
+// compileAndStore compiles a private copy of the bundle and stores the result.
+// The in-flight state is released even if compiling panics, so waiting assets
+// are not blocked by an asset whose panic was recovered.
+func (c *bundleCompileCache) compileAndStore(ctx context.Context, bundle *policy.Bundle, conf policy.BundleCompileConf, key schemaKey) (res *policy.PolicyBundleMap, err error) {
+	defer func() {
+		c.mu.Lock()
+		if err == nil && res != nil {
+			c.bundle = bundle
+			c.key = key
+			c.result = res
+		}
+		c.compiling = false
+		close(c.compileDone)
+		c.compileDone = nil
+		c.mu.Unlock()
+	}()
+
+	res, err = bundle.CloneVT().CompileExt(ctx, conf)
+	if err == nil {
+		// CompileExt attaches the first caller's data lake. Callers get their
+		// own library from copyBundleMap, so the cache must not keep it alive.
+		res.Library = nil
+	}
+	return res, err
 }

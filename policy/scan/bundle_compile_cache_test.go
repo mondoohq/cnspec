@@ -74,15 +74,12 @@ func TestBundleCompileCache_LeavesSourceBundleUntouched(t *testing.T) {
 	bundle := testBundle(t)
 	conf := testCompileConf(t, runtime.Schema())
 
-	before, err := proto.Marshal(bundle)
+	before := bundle.CloneVT()
+
+	_, err := newBundleCompileCache().compile(context.Background(), bundle, conf)
 	require.NoError(t, err)
 
-	_, err = newBundleCompileCache().compile(context.Background(), bundle, conf)
-	require.NoError(t, err)
-
-	after, err := proto.Marshal(bundle)
-	require.NoError(t, err)
-	assert.Equal(t, before, after)
+	assert.True(t, proto.Equal(before, bundle), "compiling must not change the source bundle")
 }
 
 func TestBundleCompileCache_CarriesCallerLibrary(t *testing.T) {
@@ -190,14 +187,74 @@ func TestBundleCompileCache_RecompilesForNewBundle(t *testing.T) {
 	}
 }
 
-func TestSchemaKey(t *testing.T) {
-	assert.Equal(t, "", schemaKey(nil))
+// fakeSchema wraps a schema and controls the state it reports.
+type fakeSchema struct {
+	resources.ResourcesSchema
+	version uint64
+	panics  bool
+}
 
+func (f *fakeSchema) SchemaVersion() (uintptr, uint64) { return 1, f.version }
+
+func (f *fakeSchema) Lookup(resource string) *resources.ResourceInfo {
+	if f.panics {
+		panic("lookup failed")
+	}
+	return f.ResourcesSchema.Lookup(resource)
+}
+
+// unversionedSchema hides SchemaVersion from the wrapped schema.
+type unversionedSchema struct{ resources.ResourcesSchema }
+
+func TestBundleCompileCache_RecompilesWhenSchemaChanges(t *testing.T) {
 	runtime := testutils.Local()
-	key := schemaKey(runtime.Schema())
-	assert.NotEmpty(t, key)
-	// Stable across calls.
-	assert.Equal(t, key, schemaKey(runtime.Schema()))
+	schema := &fakeSchema{ResourcesSchema: runtime.Schema()}
+	bundle := testBundle(t)
+	c := newBundleCompileCache()
+
+	_, err := c.compile(context.Background(), bundle, testCompileConf(t, schema))
+	require.NoError(t, err)
+	first := c.result
+	_, err = c.compile(context.Background(), bundle, testCompileConf(t, schema))
+	require.NoError(t, err)
+	assert.Same(t, first, c.result, "the same schema state must reuse the result")
+
+	// A changed schema with the same resources, e.g. a resource that gained
+	// a field, must be compiled again.
+	schema.version++
+	_, err = c.compile(context.Background(), bundle, testCompileConf(t, schema))
+	require.NoError(t, err)
+	assert.NotSame(t, first, c.result, "a changed schema must be compiled again")
+}
+
+func TestBundleCompileCache_SkipsUnversionedSchema(t *testing.T) {
+	runtime := testutils.Local()
+	conf := testCompileConf(t, unversionedSchema{runtime.Schema()})
+	bundle := testBundle(t)
+	c := newBundleCompileCache()
+
+	for range 2 {
+		_, err := c.compile(context.Background(), bundle, conf)
+		require.NoError(t, err)
+	}
+	assert.Nil(t, c.result, "an unversioned schema must not be cached")
+}
+
+func TestBundleCompileCache_PanicReleasesWaiters(t *testing.T) {
+	runtime := testutils.Local()
+	schema := &fakeSchema{ResourcesSchema: runtime.Schema(), panics: true}
+	bundle := testBundle(t)
+	c := newBundleCompileCache()
+
+	assert.Panics(t, func() {
+		_, _ = c.compile(context.Background(), bundle, testCompileConf(t, schema))
+	})
+
+	schema.panics = false
+	res, err := c.compile(context.Background(), bundle, testCompileConf(t, schema))
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	assert.Nil(t, c.result.Library, "the cache must not keep a caller's library")
 }
 
 type fakeLibrary struct{}
