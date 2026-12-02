@@ -156,6 +156,9 @@ type scanDispatcher struct {
 	spaceMrn        string
 	scannedAssets   *atomic.Int64
 	resourceTracker *scanstats.ResourceTracker
+
+	// bundleCache reuses the compiled bundle across the assets of one scan.
+	bundleCache *bundleCompileCache
 }
 
 func newScanDispatcher(
@@ -172,6 +175,13 @@ func newScanDispatcher(
 	scannedAssets *atomic.Int64,
 	resourceTracker *scanstats.ResourceTracker,
 ) *scanDispatcher {
+	// The cache keys on the bundle object, so it only helps when the assets
+	// share the job's bundle. Without one, each asset fetches its own bundle.
+	var bundleCache *bundleCompileCache
+	if job.Bundle != nil {
+		bundleCache = newBundleCompileCache()
+	}
+
 	return &scanDispatcher{
 		scanSem:         make(chan struct{}, parallelism),
 		connSem:         connSem,
@@ -185,6 +195,7 @@ func newScanDispatcher(
 		spaceMrn:        spaceMrn,
 		scannedAssets:   scannedAssets,
 		resourceTracker: resourceTracker,
+		bundleCache:     bundleCache,
 	}
 }
 
@@ -293,6 +304,8 @@ func (d *scanDispatcher) scanSingleAsset(ctx context.Context, tracked *discovery
 		Reporter:         d.reporter,
 		ProgressReporter: p,
 		runtime:          runtime,
+
+		BundleCompileCache: d.bundleCache,
 	})
 
 	// Surface any recovered provider panics/crashes without treating the
