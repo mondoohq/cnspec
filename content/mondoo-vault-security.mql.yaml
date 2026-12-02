@@ -18,7 +18,7 @@ policies:
   - summary: Secure HashiCorp Vault listeners, seal, audit logging, secrets engines, auth roles, and PKI certificate authorities
     uid: mondoo-vault-security
     name: Mondoo HashiCorp Vault Security
-    version: 1.3.1
+    version: 1.4.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -45,6 +45,7 @@ policies:
         - Audit logging, and the hashing of secrets in the audit log
         - Deprecated secrets engines, versioning of KV engines, and keys of transit engines that can leave Vault
         - AppRole, Kubernetes, and JWT roles, with what they accept and how long their tokens live
+        - Token roles, with the policies and lifetimes of the tokens they create
         - ACL policies that grant the whole server or `sudo` on all system endpoints
         - PKI certificate authorities, with key strength, signature algorithm, and remaining validity
         - PKI roles, with the names, keys, and lifetimes they allow
@@ -82,6 +83,8 @@ policies:
           - uid: mondoo-vault-security-kubernetes-role-bound
           - uid: mondoo-vault-security-jwt-role-bound
           - uid: mondoo-vault-security-auth-role-token-max-ttl
+          - uid: mondoo-vault-security-token-role-policies-bounded
+          - uid: mondoo-vault-security-token-role-token-max-ttl
       - title: Policies
         checks:
           - uid: mondoo-vault-security-policy-no-server-wide-grants
@@ -759,11 +762,10 @@ queries:
     refs:
       - url: https://developer.hashicorp.com/vault/docs/secrets/pki/rotation-primitives
         title: PKI rotation primitives
-  # No Terraform variants: follow up work. It needs the root certificate resource and the role resources of one mount to be correlated.
+  # No terraform-hcl variant: `backend` is usually a reference to a `vault_mount`, which HCL leaves unresolved, so the root certificate and the roles of one mount cannot be paired. Plan and state carry the resolved mount path.
   - uid: mondoo-vault-security-pki-root-no-roles
     title: Ensure a root CA held in Vault does not issue through roles
     impact: 65
-    filters: asset.platform == "vault"
     tags:
       compliance/bsi-sys-1-5: false
       compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-11
@@ -779,10 +781,19 @@ queries:
       compliance/pci-dss-4: false
       compliance/soc2-2017: soc2-control-cc6-1-11
       compliance/vda-isa-5: vda-isa-5-5-1-1
-    mql: |
-      vault.pkiEngines.where(
-        issuers.any(keyId != "" && certificate.subject.dn == certificate.issuer.dn)
-      ).all(roles.length == 0)
+    variants:
+      - uid: mondoo-vault-security-pki-root-no-roles-vault
+        tags:
+          mondoo.com/filter-title: HashiCorp Vault
+          mondoo.com/filter-icon: hashicorp
+      - uid: mondoo-vault-security-pki-root-no-roles-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-vault-security-pki-root-no-roles-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
     docs:
       desc: |
         This check verifies that a root certificate authority is kept apart from day to day issuance.
@@ -869,6 +880,36 @@ queries:
     refs:
       - url: https://developer.hashicorp.com/vault/docs/secrets/pki/considerations
         title: PKI considerations
+  - uid: mondoo-vault-security-pki-root-no-roles-vault
+    filters: asset.platform == "vault"
+    mql: |
+      vault.pkiEngines.where(
+        issuers.any(keyId != "" && certificate.subject.dn == certificate.issuer.dn)
+      ).all(roles.length == 0)
+  # A vault_pki_secret_backend_root_cert generates the root and its key in the mount named by `backend`. A role whose
+  # mount is not known until apply is not paired with it; the state variant has no such gap.
+  - uid: mondoo-vault-security-pki-root-no-roles-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "vault_pki_secret_backend_root_cert")
+    mql: |
+      rootMounts = terraform.plan.resourceChanges
+        .where(type == "vault_pki_secret_backend_root_cert" && change.after["backend"] != empty)
+        .map(change.after["backend"])
+        .join("|")
+        .split("|")
+      terraform.plan.resourceChanges.where(type == "vault_pki_secret_backend_role" && change.after["backend"] != empty).none(
+        change.after["backend"].in(rootMounts)
+      )
+  - uid: mondoo-vault-security-pki-root-no-roles-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "vault_pki_secret_backend_root_cert")
+    mql: |
+      rootMounts = terraform.state.resources
+        .where(type == "vault_pki_secret_backend_root_cert")
+        .map(values["backend"])
+        .join("|")
+        .split("|")
+      terraform.state.resources.where(type == "vault_pki_secret_backend_role").none(
+        values["backend"].in(rootMounts)
+      )
   - uid: mondoo-vault-security-pki-role-restrict-names
     title: Ensure PKI roles do not issue certificates for any name
     impact: 85
@@ -2980,6 +3021,236 @@ queries:
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "vault_approle_auth_backend_role" || type == "vault_kubernetes_auth_backend_role" || type == "vault_jwt_auth_backend_role")
     mql: |
       terraform.state.resources.where(type == "vault_approle_auth_backend_role" || type == "vault_kubernetes_auth_backend_role" || type == "vault_jwt_auth_backend_role").all(values["token_period"] == empty && values["token_max_ttl"] > 0 && values["token_max_ttl"] <= props.mondooVaultSecurityTokenMaxTtlSeconds || values["token_period"] == 0 && values["token_max_ttl"] > 0 && values["token_max_ttl"] <= props.mondooVaultSecurityTokenMaxTtlSeconds || values["token_explicit_max_ttl"] > 0 && values["token_explicit_max_ttl"] <= props.mondooVaultSecurityTokenMaxTtlSeconds)
+  - uid: mondoo-vault-security-token-role-policies-bounded
+    title: Ensure token roles name the policies their tokens may carry
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-8-2
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-6
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-5
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-5
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    variants:
+      - uid: mondoo-vault-security-token-role-policies-bounded-vault
+        tags:
+          mondoo.com/filter-title: HashiCorp Vault
+          mondoo.com/filter-icon: hashicorp
+      - uid: mondoo-vault-security-token-role-policies-bounded-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-vault-security-token-role-policies-bounded-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-vault-security-token-role-policies-bounded-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+    docs:
+      desc: |
+        This check verifies that each role of the token auth method limits the policies of the tokens created with it.
+
+        A token role lets a client create tokens with `vault token create -role=<role_name>`, typically a CI system, an orchestrator such as Nomad, or a service that hands tokens to its jobs. `allowed_policies` and `allowed_policies_glob` list the policies such a token may carry. When both are empty, the token may carry any policy of the token that creates it, so a role used by an administrator's token creates administrator tokens. The check fails for a role that names no allowed policy, that allows `root`, or whose `allowed_policies_glob` is `*`. `disallowed_policies` alone does not pass, because it only removes names from an otherwise unlimited set.
+
+        **Why this matters**
+
+        A token role is a standing permission to mint tokens. With its policies named, the worst a stolen role or a misconfigured job can do is create tokens for the workloads the role was made for. Without them, what the role grants depends on who calls it, and nothing in the role shows that. A role that allows `root` mints tokens with unrestricted access to every path of the server, and an orphan root token survives the revocation of the token that created it.
+      audit: |-
+        ### Audit via CLI
+
+        1. List the token roles:
+
+           ```bash
+           vault list auth/token/roles
+           ```
+
+        2. Read each role:
+
+           ```bash
+           vault read -format=json auth/token/roles/<role_name> | jq -c '.data | {allowed_policies, allowed_policies_glob, disallowed_policies}'
+           ```
+
+        If every role lists at least one allowed policy or glob, none of them `root`, and no glob is `*`, the check passes. Otherwise it fails.
+      remediation:
+        - id: cli
+          desc: |-
+            To limit the policies of a token role using the Vault CLI:
+
+            1. Set the policies the role's tokens need. A write to an existing role changes only the given fields:
+
+               ```bash
+               vault write auth/token/roles/<role_name> allowed_policies=<policy_name> allowed_policies_glob=""
+               ```
+
+            2. Confirm the change:
+
+               ```bash
+               vault read -format=json auth/token/roles/<role_name> | jq -c '.data | {allowed_policies, allowed_policies_glob, disallowed_policies}'
+               ```
+        - id: terraform
+          desc: |-
+            To limit the policies of a token role with the `hashicorp/vault` Terraform provider, list them on the `vault_token_auth_backend_role` resource:
+
+            ```hcl
+            resource "vault_token_auth_backend_role" "ci" {
+              role_name        = "ci"
+              allowed_policies = ["ci"]
+            }
+            ```
+    refs:
+      - url: https://developer.hashicorp.com/vault/api-docs/auth/token#create-update-token-role
+        title: Token auth, create or update a token role
+  - uid: mondoo-vault-security-token-role-policies-bounded-vault
+    filters: asset.platform == "vault"
+    mql: |
+      vault.authMethods.where(type == "token").all(
+        roles.all(allowedPolicies.length > 0 || allowedPoliciesGlob.length > 0)
+      )
+      vault.authMethods.where(type == "token").all(
+        roles.all(allowedPolicies.none("root") && allowedPoliciesGlob.none("*"))
+      )
+  # Absent allowed_policies and allowed_policies_glob are empty: the role allows any policy of the token that creates it.
+  - uid: mondoo-vault-security-token-role-policies-bounded-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "vault_token_auth_backend_role")
+    mql: |
+      terraform.resources("vault_token_auth_backend_role").all(arguments["allowed_policies"] != empty || arguments["allowed_policies_glob"] != empty)
+      terraform.resources("vault_token_auth_backend_role").all(arguments["allowed_policies"] == empty || arguments["allowed_policies"].none(_ == "root"))
+      terraform.resources("vault_token_auth_backend_role").all(arguments["allowed_policies_glob"] == empty || arguments["allowed_policies_glob"].none(_ == "*"))
+  - uid: mondoo-vault-security-token-role-policies-bounded-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "vault_token_auth_backend_role")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "vault_token_auth_backend_role").all(change.after["allowed_policies"] != empty || change.after["allowed_policies_glob"] != empty)
+      terraform.plan.resourceChanges.where(type == "vault_token_auth_backend_role").all(change.after["allowed_policies"] == empty || change.after["allowed_policies"].none(_ == "root"))
+      terraform.plan.resourceChanges.where(type == "vault_token_auth_backend_role").all(change.after["allowed_policies_glob"] == empty || change.after["allowed_policies_glob"].none(_ == "*"))
+  - uid: mondoo-vault-security-token-role-policies-bounded-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "vault_token_auth_backend_role")
+    mql: |
+      terraform.state.resources.where(type == "vault_token_auth_backend_role").all(values["allowed_policies"] != empty || values["allowed_policies_glob"] != empty)
+      terraform.state.resources.where(type == "vault_token_auth_backend_role").all(values["allowed_policies"] == empty || values["allowed_policies"].none(_ == "root"))
+      terraform.state.resources.where(type == "vault_token_auth_backend_role").all(values["allowed_policies_glob"] == empty || values["allowed_policies_glob"].none(_ == "*"))
+  - uid: mondoo-vault-security-token-role-token-max-ttl
+    title: Ensure tokens created through token roles expire within a day
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: false
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-5
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-1
+      compliance/nist-csf-2: nist-csf-2-pr-aa-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-12
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-11
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: false
+      compliance/vda-isa-5: false
+    props:
+      - uid: mondooVaultSecurityTokenRoleMaxTtlSeconds
+        title: Longest lifetime of a token created through a token role, in seconds
+        mql: "86400"
+    variants:
+      - uid: mondoo-vault-security-token-role-token-max-ttl-vault
+        tags:
+          mondoo.com/filter-title: HashiCorp Vault
+          mondoo.com/filter-icon: hashicorp
+      - uid: mondoo-vault-security-token-role-token-max-ttl-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-vault-security-token-role-token-max-ttl-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-vault-security-token-role-token-max-ttl-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+    docs:
+      desc: |
+        This check verifies that a token created through a role of the token auth method stops working within a day.
+
+        A token role has no maximum TTL of its own. A token created through it can be renewed up to the maximum of the token method or of the system, which is 32 days by default, and a role with `token_period` creates periodic tokens that can be renewed forever. `token_explicit_max_ttl` is the hard limit that applies in both cases. The check requires every token role to set `token_explicit_max_ttl` to 24 hours or less. The limit is adjustable.
+
+        **Why this matters**
+
+        Tokens created through a role are usually handed to jobs, agents, and pipelines, which store them in files, environment variables, and logs. A token that can be renewed for weeks, or forever, stays usable long after the job that needed it has finished, and a leaked one keeps working until someone notices and revokes it. A hard limit on the lifetime bounds that window without anyone having to notice.
+      audit: |-
+        ### Audit via CLI
+
+        1. List the token roles:
+
+           ```bash
+           vault list auth/token/roles
+           ```
+
+        2. Read the lifetime settings of each role:
+
+           ```bash
+           vault read -format=json auth/token/roles/<role_name> | jq -c '.data | {token_explicit_max_ttl, token_period}'
+           ```
+
+        If every role sets `token_explicit_max_ttl` above 0 and at most 86400 seconds, the check passes. Otherwise it fails.
+      remediation:
+        - id: cli
+          desc: |-
+            To cap the lifetime of the tokens of a token role using the Vault CLI:
+
+            1. Set a hard limit on the role. A write to an existing role changes only the given fields, and tokens created before the change keep their limit:
+
+               ```bash
+               vault write auth/token/roles/<role_name> token_explicit_max_ttl=24h
+               ```
+
+            2. Confirm the change:
+
+               ```bash
+               vault read -format=json auth/token/roles/<role_name> | jq -c '.data | {token_explicit_max_ttl, token_period}'
+               ```
+        - id: terraform
+          desc: |-
+            To cap the lifetime of the tokens of a token role with the `hashicorp/vault` Terraform provider, set `token_explicit_max_ttl` in seconds on the `vault_token_auth_backend_role` resource:
+
+            ```hcl
+            resource "vault_token_auth_backend_role" "ci" {
+              role_name              = "ci"
+              allowed_policies       = ["ci"]
+              token_explicit_max_ttl = 86400
+            }
+            ```
+    refs:
+      - url: https://developer.hashicorp.com/vault/docs/concepts/tokens#token-time-to-live-periodic-tokens-and-explicit-max-ttls
+        title: Token time-to-live, periodic tokens, and explicit max TTLs
+  - uid: mondoo-vault-security-token-role-token-max-ttl-vault
+    filters: asset.platform == "vault"
+    mql: |
+      vault.authMethods.where(type == "token").all(
+        roles.all(tokenExplicitMaxTtlSeconds > 0 && tokenExplicitMaxTtlSeconds <= props.mondooVaultSecurityTokenRoleMaxTtlSeconds)
+      )
+  # An absent token_explicit_max_ttl is 0, no limit, and fails.
+  - uid: mondoo-vault-security-token-role-token-max-ttl-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "vault_token_auth_backend_role")
+    mql: |
+      terraform.resources("vault_token_auth_backend_role").all(arguments["token_explicit_max_ttl"] > 0 && arguments["token_explicit_max_ttl"] <= props.mondooVaultSecurityTokenRoleMaxTtlSeconds)
+  - uid: mondoo-vault-security-token-role-token-max-ttl-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "vault_token_auth_backend_role")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "vault_token_auth_backend_role").all(change.after["token_explicit_max_ttl"] > 0 && change.after["token_explicit_max_ttl"] <= props.mondooVaultSecurityTokenRoleMaxTtlSeconds)
+  - uid: mondoo-vault-security-token-role-token-max-ttl-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "vault_token_auth_backend_role")
+    mql: |
+      terraform.state.resources.where(type == "vault_token_auth_backend_role").all(values["token_explicit_max_ttl"] > 0 && values["token_explicit_max_ttl"] <= props.mondooVaultSecurityTokenRoleMaxTtlSeconds)
   # No Terraform variants: `vault_policy` holds the policy as one string of HCL, which a query cannot read path by path.
   - uid: mondoo-vault-security-policy-no-server-wide-grants
     title: Ensure no policy besides root grants the whole server or sudo on sys
