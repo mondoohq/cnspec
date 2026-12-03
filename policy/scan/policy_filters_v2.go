@@ -5,6 +5,7 @@ package scan
 
 import (
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/rs/zerolog/log"
@@ -110,5 +111,18 @@ func (s *localAssetScanner) policyFiltersV2(hub policy.PolicyHub) (executor.Asse
 func (s *localAssetScanner) updateFiltersV2(filters executor.AssetFilters, timeout time.Duration) ([]*policy.Mquery, error) {
 	queries, errs := executor.ExecuteFilterQueriesWithDependencies(s.job.Ctx, s.Runtime, filters, timeout)
 
-	return queries, errors.Join(errs...)
+	return queries, multipleErrors(errs)
+}
+
+// multipleErrors returns the given errors as one error, with the same text as
+// the error of UpdateFilters. It returns nil when there are no errors.
+func multipleErrors(errs []error) error {
+	if len(errs) == 0 {
+		return nil
+	}
+	w := strings.Builder{}
+	for i := range errs {
+		w.WriteString(errs[i].Error() + "\n")
+	}
+	return errors.New("received multiple errors: " + w.String())
 }
