@@ -67,6 +67,30 @@ func TestExecuteFilterQueries_Dependencies(t *testing.T) {
 		))
 	})
 
+	// The filter of a check that is in a unix group and in a windows group
+	// depends on the unix filter or the windows filter. The asset is Linux.
+	t.Run("a check filter of a unix group and a windows group runs on a unix asset", func(t *testing.T) {
+		assert.Equal(t, []string{"is-unix", "openssh-installed"}, matchedCodeIDs(t,
+			map[string]string{
+				"is-unix":           "asset.family.contains('unix')",
+				"is-windows":        "asset.family.contains('windows')",
+				"openssh-installed": "asset.platform != ''",
+			},
+			map[string][]string{"openssh-installed": {"is-unix", "is-windows"}},
+		))
+	})
+
+	t.Run("a check filter of a windows group and a macos group does not run on a unix asset", func(t *testing.T) {
+		assert.Empty(t, matchedCodeIDs(t,
+			map[string]string{
+				"is-windows":        "asset.family.contains('windows')",
+				"is-macos":          "asset.platform == 'macos'",
+				"openssh-installed": "asset.platform != ''",
+			},
+			map[string][]string{"openssh-installed": {"is-macos", "is-windows"}},
+		))
+	})
+
 	// A group filter that did not match, for any reason, cannot make its
 	// group match in the resolver. So its dependent filters do not run.
 	t.Run("a dependent filter does not run when a filter it depends on does not compile", func(t *testing.T) {

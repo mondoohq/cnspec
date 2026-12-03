@@ -66,6 +66,35 @@ func TestAssetFilterDependencies(t *testing.T) {
 			filterDependenciesOf(t, &Bundle{Policies: []*Policy{p}}, p.ComputedFilters))
 	})
 
+	// The same check, with the same filter, is in a unix group and in a
+	// windows group:
+	//
+	//	groups:
+	//	  - filters: asset.family.contains('unix')
+	//	    checks:
+	//	      - uid: sshd-01-unix
+	//	        filters: package("openssh").installed
+	//	  - filters: asset.family.contains('windows')
+	//	    checks:
+	//	      - uid: sshd-01-windows
+	//	        filters: package("openssh").installed
+	//
+	// Both checks have one and the same filter. It depends on the unix filter
+	// or the windows filter.
+	t.Run("the same check filter in a unix group and a windows group depends on both", func(t *testing.T) {
+		p := &Policy{
+			Mrn:             "p",
+			ComputedFilters: testFilter("is-unix", "is-windows", "openssh-installed"),
+			Groups: []*PolicyGroup{
+				{Filters: testFilter("is-unix"), Checks: []*Mquery{{Mrn: "sshd-01-unix", Filters: testFilter("openssh-installed")}}},
+				{Filters: testFilter("is-windows"), Checks: []*Mquery{{Mrn: "sshd-01-windows", Filters: testFilter("openssh-installed")}}},
+			},
+		}
+
+		assert.Equal(t, map[string][]string{"openssh-installed": {"is-unix", "is-windows"}},
+			filterDependenciesOf(t, &Bundle{Policies: []*Policy{p}}, p.ComputedFilters))
+	})
+
 	t.Run("a filter that is unconditional anywhere is unconditional", func(t *testing.T) {
 		dependent := &PolicyGroup{Filters: testFilter("is-a"), Queries: []*Mquery{{Mrn: "q1", Filters: testFilter("shared")}}}
 		for name, other := range map[string]*Policy{
