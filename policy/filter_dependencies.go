@@ -15,7 +15,7 @@ import (
 // query only matters when a filter of its group matches, because the resolver
 // looks at a group's checks and queries only after the group itself matched.
 //
-// GetAssetFilters reports these dependencies next to the filters. A client
+// GetPolicyFiltersV2 reports these dependencies next to the filters. A client
 // evaluates a dependent filter only when one of the filters it depends on
 // matched (see executor.ExecuteFilterQueriesWithDependencies).
 //

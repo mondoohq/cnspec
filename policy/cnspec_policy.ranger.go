@@ -26,7 +26,7 @@ type PolicyHub interface {
 	GetPolicy(context.Context, *Mrn) (*Policy, error)
 	DeletePolicy(context.Context, *Mrn) (*Empty, error)
 	GetPolicyFilters(context.Context, *Mrn) (*Mqueries, error)
-	GetAssetFilters(context.Context, *GetAssetFiltersReq) (*GetAssetFiltersResp, error)
+	GetPolicyFiltersV2(context.Context, *GetPolicyFiltersV2Req) (*GetPolicyFiltersV2Resp, error)
 	List(context.Context, *ListReq) (*Policies, error)
 	DefaultPolicies(context.Context, *DefaultPoliciesReq) (*URLs, error)
 	GetFramework(context.Context, *Mrn) (*Framework, error)
@@ -90,9 +90,9 @@ func (c *PolicyHubClient) GetPolicyFilters(ctx context.Context, in *Mrn) (*Mquer
 	err := c.DoClientRequest(ctx, c.httpclient, strings.Join([]string{c.prefix, "/GetPolicyFilters"}, ""), in, out)
 	return out, err
 }
-func (c *PolicyHubClient) GetAssetFilters(ctx context.Context, in *GetAssetFiltersReq) (*GetAssetFiltersResp, error) {
-	out := new(GetAssetFiltersResp)
-	err := c.DoClientRequest(ctx, c.httpclient, strings.Join([]string{c.prefix, "/GetAssetFilters"}, ""), in, out)
+func (c *PolicyHubClient) GetPolicyFiltersV2(ctx context.Context, in *GetPolicyFiltersV2Req) (*GetPolicyFiltersV2Resp, error) {
+	out := new(GetPolicyFiltersV2Resp)
+	err := c.DoClientRequest(ctx, c.httpclient, strings.Join([]string{c.prefix, "/GetPolicyFiltersV2"}, ""), in, out)
 	return out, err
 }
 func (c *PolicyHubClient) List(ctx context.Context, in *ListReq) (*Policies, error) {
@@ -143,18 +143,18 @@ func NewPolicyHubServer(handler PolicyHub, opts ...PolicyHubServerOption) http.H
 	service := ranger.Service{
 		Name: "PolicyHub",
 		Methods: map[string]ranger.Method{
-			"SetBundle":        srv.SetBundle,
-			"ValidateBundle":   srv.ValidateBundle,
-			"GetBundle":        srv.GetBundle,
-			"GetPolicy":        srv.GetPolicy,
-			"DeletePolicy":     srv.DeletePolicy,
-			"GetPolicyFilters": srv.GetPolicyFilters,
-			"GetAssetFilters":  srv.GetAssetFilters,
-			"List":             srv.List,
-			"DefaultPolicies":  srv.DefaultPolicies,
-			"GetFramework":     srv.GetFramework,
-			"DeleteFramework":  srv.DeleteFramework,
-			"ListFrameworks":   srv.ListFrameworks,
+			"SetBundle":          srv.SetBundle,
+			"ValidateBundle":     srv.ValidateBundle,
+			"GetBundle":          srv.GetBundle,
+			"GetPolicy":          srv.GetPolicy,
+			"DeletePolicy":       srv.DeletePolicy,
+			"GetPolicyFilters":   srv.GetPolicyFilters,
+			"GetPolicyFiltersV2": srv.GetPolicyFiltersV2,
+			"List":               srv.List,
+			"DefaultPolicies":    srv.DefaultPolicies,
+			"GetFramework":       srv.GetFramework,
+			"DeleteFramework":    srv.DeleteFramework,
+			"ListFrameworks":     srv.ListFrameworks,
 		},
 	}
 	return ranger.NewRPCServer(&service)
@@ -309,8 +309,8 @@ func (p *PolicyHubServer) GetPolicyFilters(ctx context.Context, reqBytes *[]byte
 	}
 	return p.handler.GetPolicyFilters(ctx, &req)
 }
-func (p *PolicyHubServer) GetAssetFilters(ctx context.Context, reqBytes *[]byte) (pb.Message, error) {
-	var req GetAssetFiltersReq
+func (p *PolicyHubServer) GetPolicyFiltersV2(ctx context.Context, reqBytes *[]byte) (pb.Message, error) {
+	var req GetPolicyFiltersV2Req
 	var err error
 
 	md, ok := metadata.FromIncomingContext(ctx)
@@ -331,7 +331,7 @@ func (p *PolicyHubServer) GetAssetFilters(ctx context.Context, reqBytes *[]byte)
 	if err != nil {
 		return nil, err
 	}
-	return p.handler.GetAssetFilters(ctx, &req)
+	return p.handler.GetPolicyFiltersV2(ctx, &req)
 }
 func (p *PolicyHubServer) List(ctx context.Context, reqBytes *[]byte) (pb.Message, error) {
 	var req ListReq

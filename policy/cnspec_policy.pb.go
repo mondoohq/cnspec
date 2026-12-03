@@ -8530,7 +8530,7 @@ func (x *Mqueries) GetItems() []*Mquery {
 	return nil
 }
 
-type GetAssetFiltersReq struct {
+type GetPolicyFiltersV2Req struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The MRN of the policy or of the asset whose filters are requested.
 	Mrn           string `protobuf:"bytes,1,opt,name=mrn,proto3" json:"mrn,omitempty"`
@@ -8538,20 +8538,20 @@ type GetAssetFiltersReq struct {
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *GetAssetFiltersReq) Reset() {
-	*x = GetAssetFiltersReq{}
+func (x *GetPolicyFiltersV2Req) Reset() {
+	*x = GetPolicyFiltersV2Req{}
 	mi := &file_cnspec_policy_proto_msgTypes[82]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *GetAssetFiltersReq) String() string {
+func (x *GetPolicyFiltersV2Req) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*GetAssetFiltersReq) ProtoMessage() {}
+func (*GetPolicyFiltersV2Req) ProtoMessage() {}
 
-func (x *GetAssetFiltersReq) ProtoReflect() protoreflect.Message {
+func (x *GetPolicyFiltersV2Req) ProtoReflect() protoreflect.Message {
 	mi := &file_cnspec_policy_proto_msgTypes[82]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -8563,19 +8563,19 @@ func (x *GetAssetFiltersReq) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use GetAssetFiltersReq.ProtoReflect.Descriptor instead.
-func (*GetAssetFiltersReq) Descriptor() ([]byte, []int) {
+// Deprecated: Use GetPolicyFiltersV2Req.ProtoReflect.Descriptor instead.
+func (*GetPolicyFiltersV2Req) Descriptor() ([]byte, []int) {
 	return file_cnspec_policy_proto_rawDescGZIP(), []int{82}
 }
 
-func (x *GetAssetFiltersReq) GetMrn() string {
+func (x *GetPolicyFiltersV2Req) GetMrn() string {
 	if x != nil {
 		return x.Mrn
 	}
 	return ""
 }
 
-type GetAssetFiltersResp struct {
+type GetPolicyFiltersV2Resp struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Every asset filter of the policy, the same as GetPolicyFilters returns.
 	Filters []*Mquery `protobuf:"bytes,1,rep,name=filters,proto3" json:"filters,omitempty"`
@@ -8587,20 +8587,20 @@ type GetAssetFiltersResp struct {
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *GetAssetFiltersResp) Reset() {
-	*x = GetAssetFiltersResp{}
+func (x *GetPolicyFiltersV2Resp) Reset() {
+	*x = GetPolicyFiltersV2Resp{}
 	mi := &file_cnspec_policy_proto_msgTypes[83]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *GetAssetFiltersResp) String() string {
+func (x *GetPolicyFiltersV2Resp) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*GetAssetFiltersResp) ProtoMessage() {}
+func (*GetPolicyFiltersV2Resp) ProtoMessage() {}
 
-func (x *GetAssetFiltersResp) ProtoReflect() protoreflect.Message {
+func (x *GetPolicyFiltersV2Resp) ProtoReflect() protoreflect.Message {
 	mi := &file_cnspec_policy_proto_msgTypes[83]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -8612,19 +8612,19 @@ func (x *GetAssetFiltersResp) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use GetAssetFiltersResp.ProtoReflect.Descriptor instead.
-func (*GetAssetFiltersResp) Descriptor() ([]byte, []int) {
+// Deprecated: Use GetPolicyFiltersV2Resp.ProtoReflect.Descriptor instead.
+func (*GetPolicyFiltersV2Resp) Descriptor() ([]byte, []int) {
 	return file_cnspec_policy_proto_rawDescGZIP(), []int{83}
 }
 
-func (x *GetAssetFiltersResp) GetFilters() []*Mquery {
+func (x *GetPolicyFiltersV2Resp) GetFilters() []*Mquery {
 	if x != nil {
 		return x.Filters
 	}
 	return nil
 }
 
-func (x *GetAssetFiltersResp) GetDependencies() []*FilterDependency {
+func (x *GetPolicyFiltersV2Resp) GetDependencies() []*FilterDependency {
 	if x != nil {
 		return x.Dependencies
 	}
@@ -12645,10 +12645,10 @@ const file_cnspec_policy_proto_rawDesc = "" +
 	"\x03Mrn\x12\x10\n" +
 	"\x03mrn\x18\x01 \x01(\tR\x03mrn\":\n" +
 	"\bMqueries\x12.\n" +
-	"\x05items\x18\x02 \x03(\v2\x18.cnspec.policy.v1.MqueryR\x05items\"&\n" +
-	"\x12GetAssetFiltersReq\x12\x10\n" +
-	"\x03mrn\x18\x01 \x01(\tR\x03mrn\"\x91\x01\n" +
-	"\x13GetAssetFiltersResp\x122\n" +
+	"\x05items\x18\x02 \x03(\v2\x18.cnspec.policy.v1.MqueryR\x05items\")\n" +
+	"\x15GetPolicyFiltersV2Req\x12\x10\n" +
+	"\x03mrn\x18\x01 \x01(\tR\x03mrn\"\x94\x01\n" +
+	"\x16GetPolicyFiltersV2Resp\x122\n" +
 	"\afilters\x18\x01 \x03(\v2\x18.cnspec.policy.v1.MqueryR\afilters\x12F\n" +
 	"\fdependencies\x18\x02 \x03(\v2\".cnspec.policy.v1.FilterDependencyR\fdependencies\"J\n" +
 	"\x10FilterDependency\x12\x17\n" +
@@ -13061,15 +13061,15 @@ const file_cnspec_policy_proto_rawDesc = "" +
 	"\x0fDateFilterField\x12\x17\n" +
 	"\x13FILTER_LAST_UPDATED\x10\x00\x12\x12\n" +
 	"\x0eFILTER_CREATED\x10\x01\x12\x17\n" +
-	"\x13FILTER_LAST_SCANNED\x10\x022\xed\x06\n" +
+	"\x13FILTER_LAST_SCANNED\x10\x022\xf6\x06\n" +
 	"\tPolicyHub\x12@\n" +
 	"\tSetBundle\x12\x18.cnspec.policy.v1.Bundle\x1a\x17.cnspec.policy.v1.Empty\"\x00\x12E\n" +
 	"\x0eValidateBundle\x12\x18.cnspec.policy.v1.Bundle\x1a\x17.cnspec.policy.v1.Empty\"\x00\x12>\n" +
 	"\tGetBundle\x12\x15.cnspec.policy.v1.Mrn\x1a\x18.cnspec.policy.v1.Bundle\"\x00\x12>\n" +
 	"\tGetPolicy\x12\x15.cnspec.policy.v1.Mrn\x1a\x18.cnspec.policy.v1.Policy\"\x00\x12@\n" +
 	"\fDeletePolicy\x12\x15.cnspec.policy.v1.Mrn\x1a\x17.cnspec.policy.v1.Empty\"\x00\x12G\n" +
-	"\x10GetPolicyFilters\x12\x15.cnspec.policy.v1.Mrn\x1a\x1a.cnspec.policy.v1.Mqueries\"\x00\x12`\n" +
-	"\x0fGetAssetFilters\x12$.cnspec.policy.v1.GetAssetFiltersReq\x1a%.cnspec.policy.v1.GetAssetFiltersResp\"\x00\x12?\n" +
+	"\x10GetPolicyFilters\x12\x15.cnspec.policy.v1.Mrn\x1a\x1a.cnspec.policy.v1.Mqueries\"\x00\x12i\n" +
+	"\x12GetPolicyFiltersV2\x12'.cnspec.policy.v1.GetPolicyFiltersV2Req\x1a(.cnspec.policy.v1.GetPolicyFiltersV2Resp\"\x00\x12?\n" +
 	"\x04List\x12\x19.cnspec.policy.v1.ListReq\x1a\x1a.cnspec.policy.v1.Policies\"\x00\x12Q\n" +
 	"\x0fDefaultPolicies\x12$.cnspec.policy.v1.DefaultPoliciesReq\x1a\x16.cnspec.policy.v1.URLs\"\x00\x12D\n" +
 	"\fGetFramework\x12\x15.cnspec.policy.v1.Mrn\x1a\x1b.cnspec.policy.v1.Framework\"\x00\x12C\n" +
@@ -13221,8 +13221,8 @@ var file_cnspec_policy_proto_goTypes = []any{
 	(*Empty)(nil),                               // 102: cnspec.policy.v1.Empty
 	(*Mrn)(nil),                                 // 103: cnspec.policy.v1.Mrn
 	(*Mqueries)(nil),                            // 104: cnspec.policy.v1.Mqueries
-	(*GetAssetFiltersReq)(nil),                  // 105: cnspec.policy.v1.GetAssetFiltersReq
-	(*GetAssetFiltersResp)(nil),                 // 106: cnspec.policy.v1.GetAssetFiltersResp
+	(*GetPolicyFiltersV2Req)(nil),               // 105: cnspec.policy.v1.GetPolicyFiltersV2Req
+	(*GetPolicyFiltersV2Resp)(nil),              // 106: cnspec.policy.v1.GetPolicyFiltersV2Resp
 	(*FilterDependency)(nil),                    // 107: cnspec.policy.v1.FilterDependency
 	(*ListReq)(nil),                             // 108: cnspec.policy.v1.ListReq
 	(*DefaultPoliciesReq)(nil),                  // 109: cnspec.policy.v1.DefaultPoliciesReq
@@ -13512,8 +13512,8 @@ var file_cnspec_policy_proto_depIdxs = []int32{
 	100, // 179: cnspec.policy.v1.AssetFindingsStats.score_stats:type_name -> cnspec.policy.v1.ScoreStats
 	97,  // 180: cnspec.policy.v1.AssetFindingsStats.risk_factors:type_name -> cnspec.policy.v1.RiskFactorsStats
 	38,  // 181: cnspec.policy.v1.Mqueries.items:type_name -> cnspec.policy.v1.Mquery
-	38,  // 182: cnspec.policy.v1.GetAssetFiltersResp.filters:type_name -> cnspec.policy.v1.Mquery
-	107, // 183: cnspec.policy.v1.GetAssetFiltersResp.dependencies:type_name -> cnspec.policy.v1.FilterDependency
+	38,  // 182: cnspec.policy.v1.GetPolicyFiltersV2Resp.filters:type_name -> cnspec.policy.v1.Mquery
+	107, // 183: cnspec.policy.v1.GetPolicyFiltersV2Resp.dependencies:type_name -> cnspec.policy.v1.FilterDependency
 	0,   // 184: cnspec.policy.v1.PolicyAssignment.action:type_name -> cnspec.policy.v1.Action
 	1,   // 185: cnspec.policy.v1.PolicyAssignment.scoring_system:type_name -> cnspec.policy.v1.ScoringSystem
 	190, // 186: cnspec.policy.v1.PolicyMutationDelta.policy_deltas:type_name -> cnspec.policy.v1.PolicyMutationDelta.PolicyDeltasEntry
@@ -13602,7 +13602,7 @@ var file_cnspec_policy_proto_depIdxs = []int32{
 	103, // 269: cnspec.policy.v1.PolicyHub.GetPolicy:input_type -> cnspec.policy.v1.Mrn
 	103, // 270: cnspec.policy.v1.PolicyHub.DeletePolicy:input_type -> cnspec.policy.v1.Mrn
 	103, // 271: cnspec.policy.v1.PolicyHub.GetPolicyFilters:input_type -> cnspec.policy.v1.Mrn
-	105, // 272: cnspec.policy.v1.PolicyHub.GetAssetFilters:input_type -> cnspec.policy.v1.GetAssetFiltersReq
+	105, // 272: cnspec.policy.v1.PolicyHub.GetPolicyFiltersV2:input_type -> cnspec.policy.v1.GetPolicyFiltersV2Req
 	108, // 273: cnspec.policy.v1.PolicyHub.List:input_type -> cnspec.policy.v1.ListReq
 	109, // 274: cnspec.policy.v1.PolicyHub.DefaultPolicies:input_type -> cnspec.policy.v1.DefaultPoliciesReq
 	103, // 275: cnspec.policy.v1.PolicyHub.GetFramework:input_type -> cnspec.policy.v1.Mrn
@@ -13638,7 +13638,7 @@ var file_cnspec_policy_proto_depIdxs = []int32{
 	46,  // 305: cnspec.policy.v1.PolicyHub.GetPolicy:output_type -> cnspec.policy.v1.Policy
 	102, // 306: cnspec.policy.v1.PolicyHub.DeletePolicy:output_type -> cnspec.policy.v1.Empty
 	104, // 307: cnspec.policy.v1.PolicyHub.GetPolicyFilters:output_type -> cnspec.policy.v1.Mqueries
-	106, // 308: cnspec.policy.v1.PolicyHub.GetAssetFilters:output_type -> cnspec.policy.v1.GetAssetFiltersResp
+	106, // 308: cnspec.policy.v1.PolicyHub.GetPolicyFiltersV2:output_type -> cnspec.policy.v1.GetPolicyFiltersV2Resp
 	47,  // 309: cnspec.policy.v1.PolicyHub.List:output_type -> cnspec.policy.v1.Policies
 	110, // 310: cnspec.policy.v1.PolicyHub.DefaultPolicies:output_type -> cnspec.policy.v1.URLs
 	66,  // 311: cnspec.policy.v1.PolicyHub.GetFramework:output_type -> cnspec.policy.v1.Framework

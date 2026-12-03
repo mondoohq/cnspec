@@ -1789,10 +1789,10 @@ func (s *localAssetScanner) runPolicy() (*policy.ResolvedPolicy, error) {
 		scandump.YAML(s.job.Ctx, "assetBundle", assetBundle)
 	}
 
-	var rawFilters *policy.GetAssetFiltersResp
-	err := s.retryUpstream("GetAssetFilters", func() error {
+	var rawFilters *policy.GetPolicyFiltersV2Resp
+	err := s.retryUpstream("GetPolicyFiltersV2", func() error {
 		var err error
-		rawFilters, err = hub.GetAssetFilters(s.job.Ctx, &policy.GetAssetFiltersReq{Mrn: s.job.Asset.Mrn})
+		rawFilters, err = hub.GetPolicyFiltersV2(s.job.Ctx, &policy.GetPolicyFiltersV2Req{Mrn: s.job.Asset.Mrn})
 		return err
 	})
 	if err != nil {
@@ -1889,13 +1889,13 @@ func (s *localAssetScanner) getReport(resolvedPolicy *policy.ResolvedPolicy) (*p
 }
 
 // FilterQueries returns all queries whose result is truthy
-func (s *localAssetScanner) FilterQueries(filters *policy.GetAssetFiltersResp, timeout time.Duration) ([]*policy.Mquery, []error) {
+func (s *localAssetScanner) FilterQueries(filters *policy.GetPolicyFiltersV2Resp, timeout time.Duration) ([]*policy.Mquery, []error) {
 	return executor.ExecuteFilterQueriesWithDependencies(s.job.Ctx, s.Runtime, filters.GetFilters(), filters.GetDependencies(), timeout)
 }
 
 // UpdateFilters takes a list of test filters and runs them against the backend
 // to return the matching ones
-func (s *localAssetScanner) UpdateFilters(filters *policy.GetAssetFiltersResp, timeout time.Duration) ([]*policy.Mquery, error) {
+func (s *localAssetScanner) UpdateFilters(filters *policy.GetPolicyFiltersV2Resp, timeout time.Duration) ([]*policy.Mquery, error) {
 	queries, errs := s.FilterQueries(filters, timeout)
 
 	var err error

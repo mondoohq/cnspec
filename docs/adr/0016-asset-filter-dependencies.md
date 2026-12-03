@@ -47,17 +47,17 @@ working as they are.
 
 ## Decision
 
-A new RPC, `GetAssetFilters`, returns the asset filters of a policy together with the
+A new RPC, `GetPolicyFiltersV2`, returns the asset filters of a policy together with the
 dependencies between them. A scan evaluates a dependent filter only when a filter it
 depends on matched.
 
 1. **The RPC.** `GetPolicyFilters` and its response stay exactly as they are.
 
    ```proto
-   rpc GetAssetFilters(GetAssetFiltersReq) returns (GetAssetFiltersResp) {}
+   rpc GetPolicyFiltersV2(GetPolicyFiltersV2Req) returns (GetPolicyFiltersV2Resp) {}
 
-   message GetAssetFiltersReq  { string mrn = 1; }
-   message GetAssetFiltersResp {
+   message GetPolicyFiltersV2Req  { string mrn = 1; }
+   message GetPolicyFiltersV2Resp {
      repeated Mquery filters = 1;                 // the same filters as GetPolicyFilters
      repeated FilterDependency dependencies = 2;
    }
@@ -68,8 +68,8 @@ depends on matched.
    ```
 
    A filter with no entry in `dependencies` is unconditional.
-2. **Migration.** A scan calls `GetAssetFilters`. A service from before this change
-   answers an unknown method with `NotFound`. `LocalServices.GetAssetFilters` then calls
+2. **Migration.** A scan calls `GetPolicyFiltersV2`. A service from before this change
+   answers an unknown method with `NotFound`. `LocalServices.GetPolicyFiltersV2` then calls
    `GetPolicyFilters` on the upstream and returns its filters without dependencies. A
    client from before this change keeps calling `GetPolicyFilters`. `GetPolicyFilters` can
    be retired when no supported client calls it.
@@ -100,7 +100,7 @@ depends on matched.
 7. **The resolver does not change.** A client sends the matched filters back for the
    resolution. They are the filters the service sent, unchanged.
 
-A service decides to implement `GetAssetFilters` with `AssetFilterDependencies`. cnspec's
+A service decides to implement `GetPolicyFiltersV2` with `AssetFilterDependencies`. cnspec's
 own local services return no dependencies yet, so a scan without a platform evaluates all
 filters as before.
 
@@ -126,7 +126,7 @@ calls from 275 to 0. The execution job of the resolved policy was identical.
 the list is built. It was not timed on a large bundle.
 
 The second evaluation step adds one more execution of the filter graph when at least one
-dependent filter applies. Against a service without `GetAssetFilters`, each asset scan
+dependent filter applies. Against a service without `GetPolicyFiltersV2`, each asset scan
 makes one extra call before it falls back.
 
 ## Consequences
@@ -178,9 +178,9 @@ makes one extra call before it falls back.
 
 ## References
 
-- [`policy/cnspec_policy.proto`](../../policy/cnspec_policy.proto): `GetAssetFilters`,
-  `GetAssetFiltersReq`, `GetAssetFiltersResp`, `FilterDependency`
-- [`policy/hub.go`](../../policy/hub.go): `LocalServices.GetAssetFilters`, with the
+- [`policy/cnspec_policy.proto`](../../policy/cnspec_policy.proto): `GetPolicyFiltersV2`,
+  `GetPolicyFiltersV2Req`, `GetPolicyFiltersV2Resp`, `FilterDependency`
+- [`policy/hub.go`](../../policy/hub.go): `LocalServices.GetPolicyFiltersV2`, with the
   fallback
 - [`policy/filter_dependencies.go`](../../policy/filter_dependencies.go):
   `Bundle.AssetFilterDependencies`

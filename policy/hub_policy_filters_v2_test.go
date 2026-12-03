@@ -18,11 +18,11 @@ import (
 // methods are used.
 type assetFiltersUpstream struct {
 	policy.PolicyHub
-	getAssetFilters func() (*policy.GetAssetFiltersResp, error)
+	getAssetFilters func() (*policy.GetPolicyFiltersV2Resp, error)
 	policyFilters   *policy.Mqueries
 }
 
-func (u *assetFiltersUpstream) GetAssetFilters(context.Context, *policy.GetAssetFiltersReq) (*policy.GetAssetFiltersResp, error) {
+func (u *assetFiltersUpstream) GetPolicyFiltersV2(context.Context, *policy.GetPolicyFiltersV2Req) (*policy.GetPolicyFiltersV2Resp, error) {
 	return u.getAssetFilters()
 }
 
@@ -30,24 +30,24 @@ func (u *assetFiltersUpstream) GetPolicyFilters(context.Context, *policy.Mrn) (*
 	return u.policyFilters, nil
 }
 
-func TestGetAssetFilters_Upstream(t *testing.T) {
+func TestGetPolicyFiltersV2_Upstream(t *testing.T) {
 	ctx := context.Background()
 	flat := &policy.Mqueries{Items: []*policy.Mquery{{CodeId: "group", Mql: "1 == 1"}, {CodeId: "query", Mql: "2 == 2"}}}
 
-	servicesWith := func(getAssetFilters func() (*policy.GetAssetFiltersResp, error)) *policy.LocalServices {
+	servicesWith := func(getAssetFilters func() (*policy.GetPolicyFiltersV2Resp, error)) *policy.LocalServices {
 		srv := overlayServices(t)
 		srv.Upstream = &policy.Services{PolicyHub: &assetFiltersUpstream{getAssetFilters: getAssetFilters, policyFilters: flat}}
 		return srv
 	}
 
 	t.Run("an upstream with the method answers with dependencies", func(t *testing.T) {
-		want := &policy.GetAssetFiltersResp{
+		want := &policy.GetPolicyFiltersV2Resp{
 			Filters:      flat.Items,
 			Dependencies: []*policy.FilterDependency{{CodeId: "query", DependsOn: []string{"group"}}},
 		}
-		srv := servicesWith(func() (*policy.GetAssetFiltersResp, error) { return want, nil })
+		srv := servicesWith(func() (*policy.GetPolicyFiltersV2Resp, error) { return want, nil })
 
-		got, err := srv.GetAssetFilters(ctx, &policy.GetAssetFiltersReq{Mrn: "asset1"})
+		got, err := srv.GetPolicyFiltersV2(ctx, &policy.GetPolicyFiltersV2Req{Mrn: "asset1"})
 		require.NoError(t, err)
 		assert.Same(t, want, got)
 	})
@@ -56,11 +56,11 @@ func TestGetAssetFilters_Upstream(t *testing.T) {
 	// NotFound. The filters then come from GetPolicyFilters, all unconditional.
 	for _, code := range []codes.Code{codes.NotFound, codes.Unimplemented} {
 		t.Run("an upstream without the method: "+code.String(), func(t *testing.T) {
-			srv := servicesWith(func() (*policy.GetAssetFiltersResp, error) {
+			srv := servicesWith(func() (*policy.GetPolicyFiltersV2Resp, error) {
 				return nil, status.Error(code, "method not defined")
 			})
 
-			got, err := srv.GetAssetFilters(ctx, &policy.GetAssetFiltersReq{Mrn: "asset1"})
+			got, err := srv.GetPolicyFiltersV2(ctx, &policy.GetPolicyFiltersV2Req{Mrn: "asset1"})
 			require.NoError(t, err)
 			assert.Equal(t, flat.Items, got.Filters)
 			assert.Empty(t, got.Dependencies)
@@ -68,22 +68,22 @@ func TestGetAssetFilters_Upstream(t *testing.T) {
 	}
 
 	t.Run("another upstream error is returned", func(t *testing.T) {
-		srv := servicesWith(func() (*policy.GetAssetFiltersResp, error) {
+		srv := servicesWith(func() (*policy.GetPolicyFiltersV2Resp, error) {
 			return nil, status.Error(codes.PermissionDenied, "no")
 		})
 
-		_, err := srv.GetAssetFilters(ctx, &policy.GetAssetFiltersReq{Mrn: "asset1"})
+		_, err := srv.GetPolicyFiltersV2(ctx, &policy.GetPolicyFiltersV2Req{Mrn: "asset1"})
 		require.Error(t, err)
 		assert.Equal(t, codes.PermissionDenied, status.Code(err))
 	})
 
 	t.Run("a request without an MRN is rejected", func(t *testing.T) {
-		_, err := overlayServices(t).GetAssetFilters(ctx, &policy.GetAssetFiltersReq{})
+		_, err := overlayServices(t).GetPolicyFiltersV2(ctx, &policy.GetPolicyFiltersV2Req{})
 		assert.Equal(t, codes.InvalidArgument, status.Code(err))
 	})
 }
 
-func TestGetAssetFilters_Local(t *testing.T) {
+func TestGetPolicyFiltersV2_Local(t *testing.T) {
 	ctx := context.Background()
 	srv := overlayServices(t)
 	_, err := srv.SetBundle(ctx, parseBundle(t, overlayBasePolicy))
@@ -93,7 +93,7 @@ func TestGetAssetFilters_Local(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, want.Items)
 
-	got, err := srv.GetAssetFilters(ctx, &policy.GetAssetFiltersReq{Mrn: "//policy.api.mondoo.app/policies/mondoo-aws-security"})
+	got, err := srv.GetPolicyFiltersV2(ctx, &policy.GetPolicyFiltersV2Req{Mrn: "//policy.api.mondoo.app/policies/mondoo-aws-security"})
 	require.NoError(t, err)
 	assert.Len(t, got.Filters, len(want.Items))
 	assert.Empty(t, got.Dependencies, "local services evaluate every filter")

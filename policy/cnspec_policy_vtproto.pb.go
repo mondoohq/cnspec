@@ -2532,11 +2532,11 @@ func (m *Mqueries) CloneMessageVT() proto.Message {
 	return m.CloneVT()
 }
 
-func (m *GetAssetFiltersReq) CloneVT() *GetAssetFiltersReq {
+func (m *GetPolicyFiltersV2Req) CloneVT() *GetPolicyFiltersV2Req {
 	if m == nil {
-		return (*GetAssetFiltersReq)(nil)
+		return (*GetPolicyFiltersV2Req)(nil)
 	}
-	r := new(GetAssetFiltersReq)
+	r := new(GetPolicyFiltersV2Req)
 	r.Mrn = m.Mrn
 	if len(m.unknownFields) > 0 {
 		r.unknownFields = make([]byte, len(m.unknownFields))
@@ -2545,15 +2545,15 @@ func (m *GetAssetFiltersReq) CloneVT() *GetAssetFiltersReq {
 	return r
 }
 
-func (m *GetAssetFiltersReq) CloneMessageVT() proto.Message {
+func (m *GetPolicyFiltersV2Req) CloneMessageVT() proto.Message {
 	return m.CloneVT()
 }
 
-func (m *GetAssetFiltersResp) CloneVT() *GetAssetFiltersResp {
+func (m *GetPolicyFiltersV2Resp) CloneVT() *GetPolicyFiltersV2Resp {
 	if m == nil {
-		return (*GetAssetFiltersResp)(nil)
+		return (*GetPolicyFiltersV2Resp)(nil)
 	}
-	r := new(GetAssetFiltersResp)
+	r := new(GetPolicyFiltersV2Resp)
 	if rhs := m.Filters; rhs != nil {
 		tmpContainer := make([]*Mquery, len(rhs))
 		for k, v := range rhs {
@@ -2575,7 +2575,7 @@ func (m *GetAssetFiltersResp) CloneVT() *GetAssetFiltersResp {
 	return r
 }
 
-func (m *GetAssetFiltersResp) CloneMessageVT() proto.Message {
+func (m *GetPolicyFiltersV2Resp) CloneMessageVT() proto.Message {
 	return m.CloneVT()
 }
 
@@ -11015,7 +11015,7 @@ func (m *Mqueries) MarshalToSizedBufferVT(dAtA []byte) (int, error) {
 	return len(dAtA) - i, nil
 }
 
-func (m *GetAssetFiltersReq) MarshalVT() (dAtA []byte, err error) {
+func (m *GetPolicyFiltersV2Req) MarshalVT() (dAtA []byte, err error) {
 	if m == nil {
 		return nil, nil
 	}
@@ -11028,12 +11028,12 @@ func (m *GetAssetFiltersReq) MarshalVT() (dAtA []byte, err error) {
 	return dAtA[:n], nil
 }
 
-func (m *GetAssetFiltersReq) MarshalToVT(dAtA []byte) (int, error) {
+func (m *GetPolicyFiltersV2Req) MarshalToVT(dAtA []byte) (int, error) {
 	size := m.SizeVT()
 	return m.MarshalToSizedBufferVT(dAtA[:size])
 }
 
-func (m *GetAssetFiltersReq) MarshalToSizedBufferVT(dAtA []byte) (int, error) {
+func (m *GetPolicyFiltersV2Req) MarshalToSizedBufferVT(dAtA []byte) (int, error) {
 	if m == nil {
 		return 0, nil
 	}
@@ -11055,7 +11055,7 @@ func (m *GetAssetFiltersReq) MarshalToSizedBufferVT(dAtA []byte) (int, error) {
 	return len(dAtA) - i, nil
 }
 
-func (m *GetAssetFiltersResp) MarshalVT() (dAtA []byte, err error) {
+func (m *GetPolicyFiltersV2Resp) MarshalVT() (dAtA []byte, err error) {
 	if m == nil {
 		return nil, nil
 	}
@@ -11068,12 +11068,12 @@ func (m *GetAssetFiltersResp) MarshalVT() (dAtA []byte, err error) {
 	return dAtA[:n], nil
 }
 
-func (m *GetAssetFiltersResp) MarshalToVT(dAtA []byte) (int, error) {
+func (m *GetPolicyFiltersV2Resp) MarshalToVT(dAtA []byte) (int, error) {
 	size := m.SizeVT()
 	return m.MarshalToSizedBufferVT(dAtA[:size])
 }
 
-func (m *GetAssetFiltersResp) MarshalToSizedBufferVT(dAtA []byte) (int, error) {
+func (m *GetPolicyFiltersV2Resp) MarshalToSizedBufferVT(dAtA []byte) (int, error) {
 	if m == nil {
 		return 0, nil
 	}
@@ -17293,7 +17293,7 @@ func (m *Mqueries) SizeVT() (n int) {
 	return n
 }
 
-func (m *GetAssetFiltersReq) SizeVT() (n int) {
+func (m *GetPolicyFiltersV2Req) SizeVT() (n int) {
 	if m == nil {
 		return 0
 	}
@@ -17307,7 +17307,7 @@ func (m *GetAssetFiltersReq) SizeVT() (n int) {
 	return n
 }
 
-func (m *GetAssetFiltersResp) SizeVT() (n int) {
+func (m *GetPolicyFiltersV2Resp) SizeVT() (n int) {
 	if m == nil {
 		return 0
 	}
@@ -39742,7 +39742,7 @@ func (m *Mqueries) UnmarshalVT(dAtA []byte) error {
 	}
 	return nil
 }
-func (m *GetAssetFiltersReq) UnmarshalVT(dAtA []byte) error {
+func (m *GetPolicyFiltersV2Req) UnmarshalVT(dAtA []byte) error {
 	l := len(dAtA)
 	iNdEx := 0
 	for iNdEx < l {
@@ -39765,10 +39765,10 @@ func (m *GetAssetFiltersReq) UnmarshalVT(dAtA []byte) error {
 		fieldNum := int32(wire >> 3)
 		wireType := int(wire & 0x7)
 		if wireType == 4 {
-			return fmt.Errorf("proto: GetAssetFiltersReq: wiretype end group for non-group")
+			return fmt.Errorf("proto: GetPolicyFiltersV2Req: wiretype end group for non-group")
 		}
 		if fieldNum <= 0 {
-			return fmt.Errorf("proto: GetAssetFiltersReq: illegal tag %d (wire type %d)", fieldNum, wire)
+			return fmt.Errorf("proto: GetPolicyFiltersV2Req: illegal tag %d (wire type %d)", fieldNum, wire)
 		}
 		switch fieldNum {
 		case 1:
@@ -39825,7 +39825,7 @@ func (m *GetAssetFiltersReq) UnmarshalVT(dAtA []byte) error {
 	}
 	return nil
 }
-func (m *GetAssetFiltersResp) UnmarshalVT(dAtA []byte) error {
+func (m *GetPolicyFiltersV2Resp) UnmarshalVT(dAtA []byte) error {
 	l := len(dAtA)
 	iNdEx := 0
 	for iNdEx < l {
@@ -39848,10 +39848,10 @@ func (m *GetAssetFiltersResp) UnmarshalVT(dAtA []byte) error {
 		fieldNum := int32(wire >> 3)
 		wireType := int(wire & 0x7)
 		if wireType == 4 {
-			return fmt.Errorf("proto: GetAssetFiltersResp: wiretype end group for non-group")
+			return fmt.Errorf("proto: GetPolicyFiltersV2Resp: wiretype end group for non-group")
 		}
 		if fieldNum <= 0 {
-			return fmt.Errorf("proto: GetAssetFiltersResp: illegal tag %d (wire type %d)", fieldNum, wire)
+			return fmt.Errorf("proto: GetPolicyFiltersV2Resp: illegal tag %d (wire type %d)", fieldNum, wire)
 		}
 		switch fieldNum {
 		case 1:
