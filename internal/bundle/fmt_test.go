@@ -259,3 +259,71 @@ queries:
 `
 	assert.Equal(t, expected, string(formatted))
 }
+
+func TestBundleFormatter_Mql(t *testing.T) {
+	data := `
+props:
+  - uid: bundleProp
+    mql: "1+1"
+policies:
+  - uid: p1
+    props:
+      - uid: policyProp
+        mql: "[1,2]"
+    groups:
+      - checks:
+          - uid: inline
+            mql: users.where(name=='root'){uid==0}
+    risk_factors:
+      - uid: rf
+        checks:
+          - uid: rfCheck
+            mql: asset.name!=''
+packs:
+  - uid: pack
+    queries:
+      - uid: packQuery
+        mql: packages.length>0
+    groups:
+      - queries:
+          - uid: packGroupQuery
+            mql: os.name!=empty
+queries:
+  - uid: q1
+    props:
+      - uid: queryProp
+        mql: "'a'+'b'"
+    mql: |
+      sshd.config.params['Ciphers'].split(',').all(_!='3des-cbc'&&_!='aes128-cbc'&&_!='aes192-cbc'&&_!='aes256-cbc')
+  - uid: unparseable
+    mql: |
+      a.b ==
+  - uid: variantParent
+    variants:
+      - uid: q1
+`
+
+	b, err := ParseYaml([]byte(data))
+	require.NoError(t, err)
+	_, err = FormatBundle(b, false)
+	require.NoError(t, err)
+
+	assert.Equal(t, "1 + 1", b.Props[0].Mql)
+	assert.Equal(t, "[1, 2]", b.Policies[0].Props[0].Mql)
+	assert.Equal(t, "users.where(name == 'root') { uid == 0 }", b.Policies[0].Groups[0].Checks[0].Mql)
+	assert.Equal(t, "asset.name != ''", b.Policies[0].RiskFactors[0].Checks[0].Mql)
+	assert.Equal(t, "packages.length > 0", b.Packs[0].Queries[0].Mql)
+	assert.Equal(t, "os.name != empty", b.Packs[0].Groups[0].Queries[0].Mql)
+	assert.Equal(t, "'a' + 'b'", b.Queries[0].Props[0].Mql)
+
+	// Long lines are broken, and the trailing newline of a block scalar is kept.
+	assert.Equal(t, `sshd.config.params['Ciphers']
+  .split(',')
+  .all(_ != '3des-cbc' && _ != 'aes128-cbc' && _ != 'aes192-cbc' && _ != 'aes256-cbc')
+`, b.Queries[0].Mql)
+
+	// A query that does not parse is left as written.
+	assert.Equal(t, "a.b ==\n", b.Queries[1].Mql)
+	// A variant parent has no MQL and stays empty.
+	assert.Equal(t, "", b.Queries[2].Mql)
+}
