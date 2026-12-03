@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-kubernetes-security
     name: Mondoo Kubernetes Cluster and Workload Security
-    version: 3.2.0
+    version: 4.0.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -61,7 +61,6 @@ policies:
           - uid: mondoo-kubernetes-security-api-server-strong-cipher-suites
           - uid: mondoo-kubernetes-security-api-server-client-ca-file
           - uid: mondoo-kubernetes-security-api-server-kubelet-client-cert
-          - uid: mondoo-kubernetes-security-api-server-kubelet-https
           - uid: mondoo-kubernetes-security-api-server-kubelet-ca
           - uid: mondoo-kubernetes-security-api-server-etcd-cert-files
           - uid: mondoo-kubernetes-security-api-server-service-account-lookup
@@ -177,7 +176,6 @@ policies:
           - uid: mondoo-kubernetes-security-deployment-readonlyrootfilesystem
           - uid: mondoo-kubernetes-security-deployment-runasnonroot
           - uid: mondoo-kubernetes-security-deployment-serviceaccount
-          - uid: mondoo-kubernetes-security-deployment-tiller
       - title: Kubernetes Jobs Security
         filters: asset.platform == "k8s-job"
         checks:
@@ -267,7 +265,6 @@ policies:
           - uid: mondoo-kubernetes-security-pod-readonlyrootfilesystem
           - uid: mondoo-kubernetes-security-pod-runasnonroot
           - uid: mondoo-kubernetes-security-pod-serviceaccount
-          - uid: mondoo-kubernetes-security-pod-tiller
       - title: Kubernetes Services Security
         filters: asset.platform == "k8s-service"
         checks:
@@ -12184,100 +12181,6 @@ queries:
     refs:
       - url: https://kubernetes.io/docs/concepts/security/pod-security-standards/
         title: Kubernetes Pod Security Standards
-  - uid: mondoo-kubernetes-security-deployment-tiller
-    title: Deployments should not run Tiller (Helm v2)
-    impact: 40
-    tags:
-      compliance/bsi-sys-1-5: false
-      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ccc-06
-      compliance/dora: dora-art-9
-      compliance/hipaa: false
-      compliance/iso-27001-2022: iso-27001-2022-a-8-9
-      compliance/nis-2: nis-2-21-2-e
-      compliance/nist-csf-1: nist-csf-1-pr-ip-1
-      compliance/nist-csf-2: nist-csf-2-pr-ps-01
-      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cm-7
-      compliance/nist-sp-800-171: nist-sp-800-171--3-4-6
-      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
-      compliance/pci-dss-4: pcidss-requirement-2-2-1
-      compliance/soc2-2017: soc2-control-cc6-8-1
-      compliance/vda-isa-5: vda-isa-5-5-2-1
-    mql: |
-      k8s.deployment.containers.none(imageName.contains("tiller"))
-    docs:
-      desc: |
-        This check verifies that the Deployment does not run Tiller, the server-side component of Helm v2.
-
-        Tiller is identified by its image, so this check fails when any container under `spec.template.spec` uses an image whose name contains `tiller`. The remediation is removal rather than reconfiguration.
-
-        **Why this matters**
-
-        Tiller ran inside the cluster with a service account that almost every installation bound to `cluster-admin`, because it had to create whatever a chart declared. That alone made it the highest value target in any cluster running it.
-
-        Its gRPC listener had no authentication or authorization of its own in the default configuration. Any workload that could reach Tiller's port on the Pod network could ask it to install a chart, and a chart can contain anything, including a privileged Pod or a ClusterRoleBinding granting the caller admin. In practice that turned any container compromise into a full cluster takeover with no credential involved.
-
-        Helm v2 and Tiller reached end of life in November 2020 and receive no security fixes. Helm v3 removed the server-side component entirely and acts through the caller's own kubeconfig credentials, so installing a chart uses the installer's permissions rather than a shared administrative identity.
-
-        There is no supported configuration in which Tiller should still be running. Migrate releases with `helm 2to3 convert`, then delete the Tiller workload and its ClusterRoleBinding, and look for stale release ConfigMaps or Secrets left behind in `kube-system`. Deleting the Pod achieves nothing while the Deployment exists, since the ReplicaSet recreates it within seconds; remove the Deployment together with its service account and ClusterRoleBinding.
-      audit: |
-        Verify there are no deployments running Tiller:
-
-        ```bash
-        kubectl get deployments -A -o=custom-columns="NAME:.metadata.name,IMAGE:.spec.template.spec.containers[*].image"
-        ```
-      remediation: |
-        Delete any deployments that are running Tiller.
-    refs:
-      - url: https://kubernetes.io/docs/concepts/security/pod-security-standards/
-        title: Kubernetes Pod Security Standards
-  - uid: mondoo-kubernetes-security-pod-tiller
-    title: Pods should not run Tiller (Helm v2)
-    impact: 40
-    tags:
-      compliance/bsi-sys-1-5: false
-      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ccc-06
-      compliance/dora: dora-art-9
-      compliance/hipaa: false
-      compliance/iso-27001-2022: iso-27001-2022-a-8-9
-      compliance/nis-2: nis-2-21-2-e
-      compliance/nist-csf-1: nist-csf-1-pr-ip-1
-      compliance/nist-csf-2: nist-csf-2-pr-ps-01
-      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cm-7
-      compliance/nist-sp-800-171: nist-sp-800-171--3-4-6
-      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
-      compliance/pci-dss-4: pcidss-requirement-2-2-1
-      compliance/soc2-2017: soc2-control-cc6-8-1
-      compliance/vda-isa-5: vda-isa-5-5-2-1
-    mql: |
-      k8s.pod.containers.none(imageName.contains("tiller"))
-      k8s.pod.initContainers.none(imageName.contains("tiller"))
-      k8s.pod.ephemeralContainers.none(imageName.contains("tiller"))
-    docs:
-      desc: |
-        This check verifies that the Pod does not run Tiller, the server-side component of Helm v2.
-
-        Tiller is identified by its image, so this check fails when any container, init container, or ephemeral container under `spec` uses an image whose name contains `tiller`. The remediation is removal rather than reconfiguration.
-
-        **Why this matters**
-
-        Tiller ran inside the cluster with a service account that almost every installation bound to `cluster-admin`, because it had to create whatever a chart declared. That alone made it the highest value target in any cluster running it.
-
-        Its gRPC listener had no authentication or authorization of its own in the default configuration. Any workload that could reach Tiller's port on the Pod network could ask it to install a chart, and a chart can contain anything, including a privileged Pod or a ClusterRoleBinding granting the caller admin. In practice that turned any container compromise into a full cluster takeover with no credential involved.
-
-        Helm v2 and Tiller reached end of life in November 2020 and receive no security fixes. Helm v3 removed the server-side component entirely and acts through the caller's own kubeconfig credentials, so installing a chart uses the installer's permissions rather than a shared administrative identity.
-
-        There is no supported configuration in which Tiller should still be running. Migrate releases with `helm 2to3 convert`, then delete the Tiller workload and its ClusterRoleBinding, and look for stale release ConfigMaps or Secrets left behind in `kube-system`. A Tiller Pod created directly stays deleted once removed, but check for a Deployment or an add-on manager that would recreate it before assuming the cluster is clean.
-      audit: |
-        Verify there are no pods running Tiller:
-
-        ```bash
-        kubectl get pods -A -o=custom-columns="NAMESPACE:.metadata.namespace,NAME:.metadata.name,IMAGE:.spec.containers[*].image"
-        ```
-      remediation: |
-        Delete any pods that are running Tiller.
-    refs:
-      - url: https://kubernetes.io/docs/concepts/security/pod-security-standards/
-        title: Kubernetes Pod Security Standards
   - uid: mondoo-kubernetes-security-deployment-k8s-dashboard
     title: Pods should not run Kubernetes dashboard
     impact: 40
@@ -14481,77 +14384,6 @@ queries:
         argv = " " + command.join(" ") + " " + args.join(" ") + " "
         argv == /\s--kubelet-client-certificate[=\s]\S/
         argv == /\s--kubelet-client-key[=\s]\S/
-      }
-  - uid: mondoo-kubernetes-security-api-server-kubelet-https
-    title: Ensure the kube-apiserver communicates with kubelets over HTTPS
-    impact: 90
-    tags:
-      compliance/bsi-sys-1-5: false
-      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-04
-      compliance/dora: dora-art-9
-      compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
-      compliance/iso-27001-2022: iso-27001-2022-a-8-24
-      compliance/nis-2: nis-2-21-2-h
-      compliance/nist-csf-1: nist-csf-1-pr-ds-2
-      compliance/nist-csf-2: nist-csf-2-pr-ds-02
-      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-8
-      compliance/nist-sp-800-171: nist-sp-800-171--3-13-8
-      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
-      compliance/pci-dss-4: pcidss-requirement-4-2-1
-      compliance/soc2-2017: soc2-control-cc6-7-2
-      compliance/vda-isa-5: vda-isa-5-5-1-2
-    variants:
-      - uid: mondoo-kubernetes-security-api-server-kubelet-https-linux
-        tags:
-          mondoo.com/filter-title: Kubernetes Node
-          mondoo.com/filter-icon: linux
-      - uid: mondoo-kubernetes-security-api-server-kubelet-https-k8s-pod
-        tags:
-          mondoo.com/filter-title: Kubernetes Pod
-          mondoo.com/filter-icon: kubernetes
-    docs:
-      desc: |
-        This check verifies that the API server contacts kubelets over HTTPS.
-
-        `--kubelet-https` on the API server controlled whether kubelet connections used HTTPS or plain HTTP. The check accepts the flag being absent, which is the modern behavior since it was removed and HTTPS became unconditional, or set explicitly to `true`.
-
-        **Why this matters**
-
-        The traffic on those connections is the most sensitive the cluster carries. `exec` and `attach` are interactive sessions inside containers, `logs` is application output that routinely includes tokens and query parameters, and `portforward` carries whatever the forwarded connection carries. Over HTTP all of it is readable to anyone on the path between the control plane and the node.
-
-        The API server's own credential to the kubelet travels on the same connection, so a plaintext session discloses it and lets it be replayed by whoever captured it.
-
-        Without TLS there is also no server authentication, so any host that can answer at the node's address receives the requests intended for the real kubelet. That includes whatever a cluster administrator types into an `exec` session while debugging an incident.
-
-        On any supported Kubernetes release the flag no longer exists and HTTPS is the only behavior, so a finding here means an old cluster or an inherited manifest that still sets `false`. Encryption alone is not sufficient in any case: pair it with `--kubelet-certificate-authority` so the API server verifies which kubelet answered.
-      audit: |
-        Inspect the API server `--kubelet-https` argument on each control plane node:
-
-        ```bash
-        kubectl -n kube-system get pod -l component=kube-apiserver -o yaml | grep kubelet-https
-        ```
-
-        On kubeadm clusters you can also run `ps -ef | grep kube-apiserver`. If `--kubelet-https` is absent (the default is `true`) or set to `true`, the check passes. If it is explicitly set to `false`, the check fails.
-      remediation: |
-        These flags apply to self-managed control planes only. On managed services such as EKS, GKE, and AKS the control plane is provider-managed and these flags cannot be changed. On kubeadm clusters the API server runs as a static pod: back up and edit `/etc/kubernetes/manifests/kube-apiserver.yaml`, and the kubelet automatically restarts the static pod when you save the file. Do not run `kubectl rollout restart` for the API server. After saving, watch `kubectl -n kube-system get pod -l component=kube-apiserver` or `crictl ps` to confirm it comes back, because a bad flag can stop the API server from starting and lock you out of the cluster.
-
-        Remove any `--kubelet-https=false` argument from the API server configuration and save the file so the kubelet restarts the static pod.
-    refs:
-      - url: https://kubernetes.io/docs/concepts/architecture/control-plane-node-communication/
-        title: Control Plane Node communication
-  - uid: mondoo-kubernetes-security-api-server-kubelet-https-linux
-    filters: asset.family.contains('linux') && processes.where(executable == /kube-apiserver/).list != []
-    mql: |
-      processes.where(executable == /kube-apiserver/).list {
-        flags["kubelet-https"] == null || flags["kubelet-https"] == "true"
-      }
-  - uid: mondoo-kubernetes-security-api-server-kubelet-https-k8s-pod
-    filters: asset.platform == "k8s-pod" && k8s.pod.containers.any(command.any(_ == /(^|\/)kube-apiserver$/))
-    mql: |
-      k8s.pod.containers.where(command.any(_ == /(^|\/)kube-apiserver$/)) {
-        argv = " " + command.join(" ") + " " + args.join(" ") + " "
-        // --kubelet-https defaults to true and the last occurrence wins.
-        argv.find(/\s--kubelet-https(=\S*)?/).last != /^\s--kubelet-https=(false|False|FALSE|f|F|0)$/
       }
   - uid: mondoo-kubernetes-security-api-server-kubelet-ca
     title: Ensure the kube-apiserver verifies kubelet certificates with a CA bundle
