@@ -12942,13 +12942,13 @@ queries:
       k8s.service.type != "LoadBalancer" ||
         k8s.service.networkExposures.none(internetExposed) ||
         k8s.service.ports.all(_["port"] == 80 || _["port"] == 443) ||
-        k8s.service.loadBalancerSourceRanges != empty && k8s.service.loadBalancerSourceRanges.none(_ == /\/0$/) ||
-        k8s.service.loadBalancerSourceRanges == empty && k8s.service.annotations["service.beta.kubernetes.io/load-balancer-source-ranges"] != empty && k8s.service.annotations["service.beta.kubernetes.io/load-balancer-source-ranges"].split(",").none(_ == /\/0\s*$/)
+        k8s.service.loadBalancerSourceRanges != empty && k8s.service.loadBalancerSourceRanges.none(_ == /^\s*[0-9.]+\/0*[0-7]\s*$/ || _ == /^\s*[0:]*:ffff:[0-9a-f.:]+\/0*([0-9]|[1-9][0-9]|10[0-3])\s*$/i || _ == /^\s*[0-9a-f:.]*:[0-9a-f:.]*\/0*([0-9]|1[0-5])\s*$/i && _ != /^\s*f[cd][0-9a-f]{0,2}:[0-9a-f:.]*\/0*([7-9]|1[0-5])\s*$/i) ||
+        k8s.service.loadBalancerSourceRanges == empty && k8s.service.annotations["service.beta.kubernetes.io/load-balancer-source-ranges"] != empty && k8s.service.annotations["service.beta.kubernetes.io/load-balancer-source-ranges"].split(",").none(_ == /^\s*[0-9.]+\/0*[0-7]\s*$/ || _ == /^\s*[0:]*:ffff:[0-9a-f.:]+\/0*([0-9]|[1-9][0-9]|10[0-3])\s*$/i || _ == /^\s*[0-9a-f:.]*:[0-9a-f:.]*\/0*([0-9]|1[0-5])\s*$/i && _ != /^\s*f[cd][0-9a-f]{0,2}:[0-9a-f:.]*\/0*([7-9]|1[0-5])\s*$/i)
     docs:
       desc: |
         This check verifies that an internet-facing `LoadBalancer` Service limits who can reach any port other than HTTP and HTTPS.
 
-        A `LoadBalancer` Service asks the cloud provider for a load balancer that forwards to the Service's Pods. The load balancer admits every source address unless the Service lists allowed client ranges in `spec.loadBalancerSourceRanges`, or in the older `service.beta.kubernetes.io/load-balancer-source-ranges` annotation when the field is empty. The check applies to load balancers that have been assigned a public address and are not declared internal through the AWS, Azure, or GKE internal load balancer annotations. Ports 80 and 443 are allowed from anywhere, because public web traffic is what most internet-facing load balancers exist to serve. Any other port fails while the allowed ranges are empty or include a `/0` range such as `0.0.0.0/0` or `::/0`.
+        A `LoadBalancer` Service asks the cloud provider for a load balancer that forwards to the Service's Pods. The load balancer admits every source address unless the Service lists allowed client ranges in `spec.loadBalancerSourceRanges`, or in the older `service.beta.kubernetes.io/load-balancer-source-ranges` annotation when the field is empty. The check applies to load balancers that have been assigned a public address and are not declared internal through the AWS, Azure, or GKE internal load balancer annotations. Ports 80 and 443 are allowed from anywhere, because public web traffic is what most internet-facing load balancers exist to serve. Any other port fails while the allowed ranges are empty or include an internet-wide range. An IPv4 range with a prefix of `/7` or shorter counts as internet-wide, as does an IPv6 range with a prefix of `/15` or shorter outside the private `fc00::/7` block, and an IPv4-mapped IPv6 range covering a `/7` or more of the IPv4 space. The largest block a single network holds is an IPv4 `/8`, so a shorter prefix spans many unrelated organizations, and a pair such as `0.0.0.0/1` and `128.0.0.0/1` admits every address just as `0.0.0.0/0` does.
 
         **Why this matters**
 
@@ -12966,7 +12966,7 @@ queries:
 
         1. Its address is a public IP or a public DNS name and no internal load balancer annotation is set.
         2. It exposes a port other than 80 or 443.
-        3. Its `ranges` are empty and its `annotation` is empty, or the ranges in effect include a `/0` range.
+        3. Its `ranges` are empty and its `annotation` is empty, or the ranges in effect include an internet-wide range: an IPv4 prefix of `/7` or shorter, an IPv6 prefix of `/15` or shorter outside `fc00::/7`, or an IPv4-mapped range such as `::ffff:0.0.0.0/96`. Leading zeros in the prefix count by their value, so `/00` is `/0`.
       remediation:
         - id: kubectl
           desc: |
