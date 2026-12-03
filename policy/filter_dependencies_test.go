@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 func testFilter(codeIDs ...string) *Filters {
@@ -23,8 +22,7 @@ func testFilter(codeIDs ...string) *Filters {
 // policy, the code IDs of the filters it depends on.
 func filterDependenciesOf(t *testing.T, b *Bundle, computed *Filters) map[string][]string {
 	t.Helper()
-	deps, err := b.AssetFilterDependencies(context.Background(), computed)
-	require.NoError(t, err)
+	deps := b.AssetFilterDependencies(context.Background(), computed)
 
 	res := map[string][]string{}
 	for _, d := range deps {
@@ -136,5 +134,35 @@ func TestAssetFilterDependencies(t *testing.T) {
 			"azure-tag":      {"is-azure"},
 			"variant-filter": {"is-azure"},
 		}, filterDependenciesOf(t, b, p.ComputedFilters))
+	})
+
+	t.Run("no dependencies at all when a query cannot be looked up", func(t *testing.T) {
+		// The variant is not in the bundle, so its filters are not known. A
+		// filter that looks dependent could also be used there.
+		p := &Policy{
+			Mrn:             "p",
+			ComputedFilters: testFilter("is-azure", "azure-tag", "other-tag"),
+			Groups: []*PolicyGroup{
+				{Filters: testFilter("is-azure"), Queries: []*Mquery{{Mrn: "q1", Filters: testFilter("other-tag")}}},
+				{Filters: testFilter("is-azure"), Queries: []*Mquery{{
+					Mrn: "q2", Filters: testFilter("azure-tag"), Variants: []*ObjectRef{{Mrn: "missing-variant"}},
+				}}},
+			},
+		}
+
+		assert.Empty(t, filterDependenciesOf(t, &Bundle{Policies: []*Policy{p}}, p.ComputedFilters))
+	})
+
+	t.Run("a group filter without a code ID gives no dependency", func(t *testing.T) {
+		p := &Policy{
+			Mrn:             "p",
+			ComputedFilters: testFilter("azure-tag"),
+			Groups: []*PolicyGroup{{
+				Filters: &Filters{Items: map[string]*Mquery{"0": {Mql: "not compiled"}}},
+				Queries: []*Mquery{{Mrn: "q1", Filters: testFilter("azure-tag")}},
+			}},
+		}
+
+		assert.Empty(t, filterDependenciesOf(t, &Bundle{Policies: []*Policy{p}}, p.ComputedFilters))
 	})
 }

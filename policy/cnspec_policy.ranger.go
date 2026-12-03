@@ -26,6 +26,7 @@ type PolicyHub interface {
 	GetPolicy(context.Context, *Mrn) (*Policy, error)
 	DeletePolicy(context.Context, *Mrn) (*Empty, error)
 	GetPolicyFilters(context.Context, *Mrn) (*Mqueries, error)
+	GetAssetFilters(context.Context, *GetAssetFiltersReq) (*GetAssetFiltersResp, error)
 	List(context.Context, *ListReq) (*Policies, error)
 	DefaultPolicies(context.Context, *DefaultPoliciesReq) (*URLs, error)
 	GetFramework(context.Context, *Mrn) (*Framework, error)
@@ -89,6 +90,11 @@ func (c *PolicyHubClient) GetPolicyFilters(ctx context.Context, in *Mrn) (*Mquer
 	err := c.DoClientRequest(ctx, c.httpclient, strings.Join([]string{c.prefix, "/GetPolicyFilters"}, ""), in, out)
 	return out, err
 }
+func (c *PolicyHubClient) GetAssetFilters(ctx context.Context, in *GetAssetFiltersReq) (*GetAssetFiltersResp, error) {
+	out := new(GetAssetFiltersResp)
+	err := c.DoClientRequest(ctx, c.httpclient, strings.Join([]string{c.prefix, "/GetAssetFilters"}, ""), in, out)
+	return out, err
+}
 func (c *PolicyHubClient) List(ctx context.Context, in *ListReq) (*Policies, error) {
 	out := new(Policies)
 	err := c.DoClientRequest(ctx, c.httpclient, strings.Join([]string{c.prefix, "/List"}, ""), in, out)
@@ -143,6 +149,7 @@ func NewPolicyHubServer(handler PolicyHub, opts ...PolicyHubServerOption) http.H
 			"GetPolicy":        srv.GetPolicy,
 			"DeletePolicy":     srv.DeletePolicy,
 			"GetPolicyFilters": srv.GetPolicyFilters,
+			"GetAssetFilters":  srv.GetAssetFilters,
 			"List":             srv.List,
 			"DefaultPolicies":  srv.DefaultPolicies,
 			"GetFramework":     srv.GetFramework,
@@ -301,6 +308,30 @@ func (p *PolicyHubServer) GetPolicyFilters(ctx context.Context, reqBytes *[]byte
 		return nil, err
 	}
 	return p.handler.GetPolicyFilters(ctx, &req)
+}
+func (p *PolicyHubServer) GetAssetFilters(ctx context.Context, reqBytes *[]byte) (pb.Message, error) {
+	var req GetAssetFiltersReq
+	var err error
+
+	md, ok := metadata.FromIncomingContext(ctx)
+	if !ok {
+		return nil, errors.New("could not access header")
+	}
+
+	switch md.First("Content-Type") {
+	case "application/protobuf", "application/octet-stream", "application/grpc+proto":
+		err = pb.Unmarshal(*reqBytes, &req)
+	default:
+		// handle case of empty object
+		if len(*reqBytes) > 0 {
+			err = jsonpb.UnmarshalOptions{DiscardUnknown: true}.Unmarshal(*reqBytes, &req)
+		}
+	}
+
+	if err != nil {
+		return nil, err
+	}
+	return p.handler.GetAssetFilters(ctx, &req)
 }
 func (p *PolicyHubServer) List(ctx context.Context, reqBytes *[]byte) (pb.Message, error) {
 	var req ListReq

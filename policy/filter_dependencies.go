@@ -6,17 +6,24 @@ package policy
 import (
 	"context"
 	"sort"
+
+	"github.com/rs/zerolog/log"
 )
 
 // An asset filter can depend on other asset filters: the filter of a check or
 // query only matters when a filter of its group matches, because the resolver
 // looks at a group's checks and queries only after the group itself matched.
 //
-// GetPolicyFilters reports these dependencies next to the filters
-// (Mqueries.Dependencies). A client evaluates a dependent filter only when one
-// of the filters it depends on matched (see executor.ExecuteFilterQueries). A
-// client that does not know about dependencies evaluates every filter, and
-// the resolver gives the same result.
+// GetAssetFilters reports these dependencies next to the filters. A client
+// evaluates a dependent filter only when it knows that none of the filters it
+// depends on matched is false, that is, it skips the filter only when every
+// filter it depends on was evaluated and did not match (see
+// executor.ExecuteFilterQueriesWithDependencies).
+//
+// Dependencies are best effort on both sides. A filter that is evaluated
+// without need costs time and changes nothing: the resolver ignores it. A
+// filter that is skipped by mistake hides a policy from the asset. So whenever
+// a dependency cannot be determined reliably, the filter is unconditional.
 
 // AssetFilterDependencies returns the dependencies between the given computed
 // asset filters of a policy in this bundle: each filter that is only used as
@@ -24,8 +31,10 @@ import (
 // IDs of those group filters. It looks at every policy in the bundle, so the
 // bundle must hold the policy and all policies it depends on.
 //
-// A filter without an entry is unconditional.
-func (b *Bundle) AssetFilterDependencies(ctx context.Context, computed *Filters) ([]*FilterDependency, error) {
+// A filter without an entry is unconditional. When a query of the bundle
+// cannot be looked up, the uses of its filters are not all known, so no
+// dependencies are returned at all.
+func (b *Bundle) AssetFilterDependencies(ctx context.Context, computed *Filters) []*FilterDependency {
 	queries := make(map[string]*Mquery, len(b.Queries))
 	for _, q := range b.Queries {
 		queries[q.Mrn] = q
@@ -41,7 +50,9 @@ func (b *Bundle) AssetFilterDependencies(ctx context.Context, computed *Filters)
 	all := filterDependencies{}
 	for _, p := range b.Policies {
 		if err := all.addPolicy(ctx, p, lookupQuery); err != nil {
-			return nil, err
+			log.Warn().Err(err).Str("policy", p.Mrn).
+				Msg("cannot determine the dependencies between asset filters, every filter is unconditional")
+			return nil
 		}
 	}
 
@@ -65,7 +76,7 @@ func (b *Bundle) AssetFilterDependencies(ctx context.Context, computed *Filters)
 		res = append(res, dep)
 	}
 	sort.Slice(res, func(i, j int) bool { return res[i].CodeId < res[j].CodeId })
-	return res, nil
+	return res
 }
 
 func allIn(codeIDs map[string]struct{}, other map[string]struct{}) bool {

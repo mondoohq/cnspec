@@ -5,7 +5,6 @@ package executor
 
 import (
 	"context"
-	"slices"
 	"time"
 
 	"github.com/rs/zerolog/log"
@@ -103,44 +102,51 @@ func ExecuteResolvedPolicy(ctx context.Context, runtime llx.Runtime, collectorSv
 	return err
 }
 
-// ExecuteFilterQueries runs the asset filters and returns the ones that match.
+// ExecuteFilterQueriesWithDependencies runs the asset filters and returns the
+// ones that match.
 //
-// A filter can depend on other filters (filters.Dependencies, see
+// A filter can depend on other filters (see
 // policy.Bundle.AssetFilterDependencies): the filter of a check or query only
-// matters when a filter of its group matches. Such a filter runs only after one
-// of the filters it depends on matched. So the asset does not evaluate, and
-// does not start providers for, the filters of groups that do not apply to it.
-func ExecuteFilterQueries(ctx context.Context, runtime llx.Runtime, filters *policy.Mqueries, timeout time.Duration) ([]*policy.Mquery, []error) {
-	dependsOn := make(map[string][]string, len(filters.GetDependencies()))
-	for _, d := range filters.GetDependencies() {
+// matters when a filter of its group matches. The unconditional filters run
+// first. A dependent filter is then skipped only when it is certain that it
+// does not matter: every filter it depends on was evaluated and did not match.
+// In every other case it runs, like it does without dependencies. So the asset
+// does not evaluate, and does not start providers for, the filters of groups
+// that do not apply to it.
+func ExecuteFilterQueriesWithDependencies(ctx context.Context, runtime llx.Runtime, filters []*policy.Mquery, dependencies []*policy.FilterDependency, timeout time.Duration) ([]*policy.Mquery, []error) {
+	dependsOn := make(map[string][]string, len(dependencies))
+	for _, d := range dependencies {
 		dependsOn[d.CodeId] = d.DependsOn
 	}
 
 	var unconditional, dependent []*policy.Mquery
-	for _, m := range filters.GetItems() {
+	for _, m := range filters {
 		if len(dependsOn[m.CodeId]) == 0 {
 			unconditional = append(unconditional, m)
 		} else {
 			dependent = append(dependent, m)
 		}
 	}
-
-	matched, errs := executeFilterQueries(ctx, runtime, unconditional, timeout)
 	if len(dependent) == 0 {
-		return matched, errs
+		return ExecuteFilterQueries(ctx, runtime, filters, timeout)
 	}
 
-	matchedCodeIDs := make(map[string]struct{}, len(matched))
-	for _, m := range matched {
-		matchedCodeIDs[m.CodeId] = struct{}{}
+	matched, notMatched, errs := executeFilterQueries(ctx, runtime, unconditional, timeout)
+
+	// A filter is known to be false only when its run finished with a result
+	// that is not a match. A filter that did not compile, that ended in an
+	// error or that has no final score has no known result. After a failed
+	// run, no result is known.
+	knownFalse := make(map[string]struct{}, len(notMatched))
+	if len(errs) == 0 {
+		for _, m := range notMatched {
+			knownFalse[m.CodeId] = struct{}{}
+		}
 	}
 
 	var applicable []*policy.Mquery
 	for _, m := range dependent {
-		if slices.ContainsFunc(dependsOn[m.CodeId], func(codeID string) bool {
-			_, ok := matchedCodeIDs[codeID]
-			return ok
-		}) {
+		if !allKnownFalse(dependsOn[m.CodeId], knownFalse) {
 			applicable = append(applicable, m)
 		}
 	}
@@ -153,11 +159,28 @@ func ExecuteFilterQueries(ctx context.Context, runtime llx.Runtime, filters *pol
 		return matched, errs
 	}
 
-	dependentMatched, dependentErrs := executeFilterQueries(ctx, runtime, applicable, timeout)
+	dependentMatched, _, dependentErrs := executeFilterQueries(ctx, runtime, applicable, timeout)
 	return append(matched, dependentMatched...), append(errs, dependentErrs...)
 }
 
-func executeFilterQueries(ctx context.Context, runtime llx.Runtime, queries []*policy.Mquery, timeout time.Duration) ([]*policy.Mquery, []error) {
+func allKnownFalse(codeIDs []string, knownFalse map[string]struct{}) bool {
+	for _, codeID := range codeIDs {
+		if _, ok := knownFalse[codeID]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// ExecuteFilterQueries runs the asset filters and returns the ones that match.
+func ExecuteFilterQueries(ctx context.Context, runtime llx.Runtime, queries []*policy.Mquery, timeout time.Duration) ([]*policy.Mquery, []error) {
+	matched, _, errs := executeFilterQueries(ctx, runtime, queries, timeout)
+	return matched, errs
+}
+
+// executeFilterQueries runs the given filters. It returns the ones that match
+// and the ones that are known not to match (see filterScoreTracker.notPassing).
+func executeFilterQueries(ctx context.Context, runtime llx.Runtime, queries []*policy.Mquery, timeout time.Duration) ([]*policy.Mquery, []*policy.Mquery, []error) {
 	log.Debug().Msg("executing filter queries")
 	queryMap := map[string]*policy.Mquery{}
 
@@ -200,11 +223,11 @@ func executeFilterQueries(ctx context.Context, runtime llx.Runtime, queries []*p
 	ge, err := builder.Build(runtime, "")
 	if err != nil {
 		errors = append(errors, err)
-		return nil, errors
+		return nil, nil, errors
 	}
 
 	if err := ge.Execute(); err != nil {
-		return nil, []error{err}
+		return nil, nil, []error{err}
 	}
 	log.Debug().Msg("finished executing filter queries")
 
@@ -213,15 +236,20 @@ func executeFilterQueries(ctx context.Context, runtime llx.Runtime, queries []*p
 	// Decided only now that execution has finished, so every provisional score
 	// has had the chance to be corrected. See filterScoreTracker.
 	passingFilterQueries := tracker.passing()
+	notPassingFilterQueries := tracker.notPassing()
 
 	filteredQueries := []*policy.Mquery{}
+	notMatched := []*policy.Mquery{}
 	for id, query := range queryMap {
 		if _, ok := passingFilterQueries[id]; ok {
 			filteredQueries = append(filteredQueries, query)
 		}
+		if _, ok := notPassingFilterQueries[id]; ok {
+			notMatched = append(notMatched, query)
+		}
 	}
 
-	return filteredQueries, errors
+	return filteredQueries, notMatched, errors
 }
 
 // filterScoreTracker records the scores the graph emits for filter queries and
@@ -277,6 +305,19 @@ func (t *filterScoreTracker) passing() map[string]struct{} {
 	res := make(map[string]struct{}, len(t.last))
 	for id, s := range t.last {
 		if s.ScoreCompletion == 100 && s.Value == 100 {
+			res[id] = struct{}{}
+		}
+	}
+	return res
+}
+
+// notPassing returns the queries whose FINAL score is a completed result that
+// is not a match. A query that ended in an error, or whose score is not
+// complete, is in neither passing nor notPassing: its result is not known.
+func (t *filterScoreTracker) notPassing() map[string]struct{} {
+	res := make(map[string]struct{}, len(t.last))
+	for id, s := range t.last {
+		if s.ScoreCompletion == 100 && s.Type == policy.ScoreType_Result && s.Value != 100 {
 			res[id] = struct{}{}
 		}
 	}

@@ -15,20 +15,21 @@ import (
 	"go.mondoo.com/mql/providers-sdk/v1/testutils"
 )
 
-// matchedCodeIDs runs a GetPolicyFilters response (filter code ID -> MQL, and
+// matchedCodeIDs runs a GetAssetFilters response (filter code ID -> MQL, and
 // dependent filter code ID -> the code IDs it depends on) and returns the code
 // IDs of the filters that matched.
 func matchedCodeIDs(t *testing.T, mql map[string]string, dependsOn map[string][]string) []string {
 	t.Helper()
-	filters := &policy.Mqueries{}
+	filters := []*policy.Mquery{}
 	for codeID, m := range mql {
-		filters.Items = append(filters.Items, &policy.Mquery{CodeId: codeID, Mql: m})
+		filters = append(filters, &policy.Mquery{CodeId: codeID, Mql: m})
 	}
+	dependencies := []*policy.FilterDependency{}
 	for codeID, deps := range dependsOn {
-		filters.Dependencies = append(filters.Dependencies, &policy.FilterDependency{CodeId: codeID, DependsOn: deps})
+		dependencies = append(dependencies, &policy.FilterDependency{CodeId: codeID, DependsOn: deps})
 	}
 
-	matched, errs := ExecuteFilterQueries(context.Background(), testutils.LinuxMock(), filters, 5*time.Second)
+	matched, errs := ExecuteFilterQueriesWithDependencies(context.Background(), testutils.LinuxMock(), filters, dependencies, 5*time.Second)
 	require.Empty(t, errs)
 
 	res := []string{}
@@ -70,6 +71,29 @@ func TestExecuteFilterQueries_Dependencies(t *testing.T) {
 		))
 	})
 
+	// A dependent filter is skipped only when it is certain that it does not
+	// matter. In every other case it runs.
+	t.Run("a dependent filter runs when a filter it depends on does not compile", func(t *testing.T) {
+		assert.Equal(t, []string{"query"}, matchedCodeIDs(t,
+			map[string]string{"group-does-not-compile": "thisresourcedoesnotexist.field == 1", "query": "2 == 2"},
+			map[string][]string{"query": {"group-does-not-compile"}},
+		))
+	})
+
+	t.Run("a dependent filter runs when a filter it depends on is not in the list", func(t *testing.T) {
+		assert.Equal(t, []string{"query"}, matchedCodeIDs(t,
+			map[string]string{"query": "2 == 2"},
+			map[string][]string{"query": {"not-in-the-list"}},
+		))
+	})
+
+	t.Run("a dependent filter runs when one of its dependencies is unknown and the other is false", func(t *testing.T) {
+		assert.Equal(t, []string{"query"}, matchedCodeIDs(t,
+			map[string]string{"group-does-not-match": "1 == 2", "query": "2 == 2"},
+			map[string][]string{"query": {"group-does-not-match", "not-in-the-list"}},
+		))
+	})
+
 	t.Run("without dependencies every filter runs", func(t *testing.T) {
 		assert.Equal(t, []string{"a", "c"}, matchedCodeIDs(t,
 			map[string]string{"a": "1 == 1", "b": "1 == 2", "c": "2 == 2"},
@@ -80,11 +104,10 @@ func TestExecuteFilterQueries_Dependencies(t *testing.T) {
 	t.Run("the matched filters are the ones the server sent, unchanged", func(t *testing.T) {
 		// The client sends them back for the resolution.
 		sent := &policy.Mquery{CodeId: "query", Mql: "2 == 2", Checksum: "sent-checksum"}
-		filters := &policy.Mqueries{
-			Items:        []*policy.Mquery{{CodeId: "group", Mql: "1 == 1"}, sent},
-			Dependencies: []*policy.FilterDependency{{CodeId: "query", DependsOn: []string{"group"}}},
-		}
-		matched, errs := ExecuteFilterQueries(context.Background(), testutils.LinuxMock(), filters, 5*time.Second)
+		matched, errs := ExecuteFilterQueriesWithDependencies(context.Background(), testutils.LinuxMock(),
+			[]*policy.Mquery{{CodeId: "group", Mql: "1 == 1"}, sent},
+			[]*policy.FilterDependency{{CodeId: "query", DependsOn: []string{"group"}}},
+			5*time.Second)
 		require.Empty(t, errs)
 		require.Len(t, matched, 2)
 		assert.Contains(t, matched, sent)

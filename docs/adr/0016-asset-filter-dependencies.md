@@ -47,16 +47,19 @@ working as they are.
 
 ## Decision
 
-`GetPolicyFilters` reports which filters depend on a group filter, in a new field next to
-the filters. A scan evaluates a dependent filter only after one of the filters it depends
-on matched.
+A new RPC, `GetAssetFilters`, returns the asset filters of a policy together with the
+dependencies between them. A scan skips a dependent filter only when it is certain that
+the filter does not matter.
 
-1. **The wire shape.** The response message `Mqueries` gets a second field:
+1. **The RPC.** `GetPolicyFilters` and its response stay exactly as they are.
 
    ```proto
-   message Mqueries {
-     repeated Mquery items = 2;                   // unchanged: the full flat list
-     repeated FilterDependency dependencies = 3;  // new
+   rpc GetAssetFilters(GetAssetFiltersReq) returns (GetAssetFiltersResp) {}
+
+   message GetAssetFiltersReq  { string mrn = 1; }
+   message GetAssetFiltersResp {
+     repeated Mquery filters = 1;                 // the same filters as GetPolicyFilters
+     repeated FilterDependency dependencies = 2;
    }
    message FilterDependency {
      string code_id = 1;              // the dependent filter
@@ -64,32 +67,47 @@ on matched.
    }
    ```
 
-   A filter with no entry is unconditional. The filters in `items` are exactly what they
-   were. `Mqueries` is used by `GetPolicyFilters` only.
-2. **Who computes it.** `Bundle.AssetFilterDependencies` takes the computed filters of a
-   policy and walks every policy in the bundle. The filter of a check or query (and of its
-   variants) depends on the filters of its group. The rules:
-   - A filter that is used in several groups depends on the filters of all of them.
-   - A filter that is unconditional anywhere is unconditional: as a group filter, in a
-     group without filters, or as a filter of a risk factor or of its checks and queries.
-   - A filter is unconditional when one of the filters it would depend on is not in the
-     list.
-3. **Who uses it.** `executor.ExecuteFilterQueries` takes the response. It runs the
-   unconditional filters first, then each dependent filter that has at least one matched
-   dependency. It returns the matched filters as the service sent them.
-4. **The resolver does not change.** A client sends the matched filters back for the
-   resolution, and they carry nothing new.
-5. **The data lake interface carries the response.** `DataLake.GetPolicyFilters` returns
-   `*Mqueries` instead of a list of filters, so an implementation can set the
-   dependencies.
+   A filter with no entry in `dependencies` is unconditional.
+2. **Migration.** A scan calls `GetAssetFilters`. A service from before this change
+   answers an unknown method with `NotFound`. `LocalServices.GetAssetFilters` then calls
+   `GetPolicyFilters` on the upstream and returns its filters without dependencies. A
+   client from before this change keeps calling `GetPolicyFilters`. `GetPolicyFilters` can
+   be retired when no supported client calls it.
+3. **Who computes the dependencies.** `Bundle.AssetFilterDependencies` takes the computed
+   filters of a policy and walks every policy in the bundle. The filter of a check or
+   query (and of its variants) depends on the filters of its group.
+4. **Who uses them.** `executor.ExecuteFilterQueriesWithDependencies` runs the
+   unconditional filters first, then the dependent filters that are not skipped.
+   `ExecuteFilterQueries` keeps its behaviour.
+5. **Dependencies are best effort, on both sides.** A filter that runs without need costs
+   time and changes nothing, because the resolver ignores it. A filter that is skipped by
+   mistake hides a policy from the asset. So every case that is not certain ends in "the
+   filter runs":
 
-The service that serves the filter list decides to call `AssetFilterDependencies`.
-cnspec's own local services do not call it yet, so a scan without a platform evaluates
-all filters as before.
+   | Case | Result |
+   |---|---|
+   | A filter is used in several groups | It depends on the filters of all of them |
+   | A filter is unconditional anywhere: a group filter, in a group without filters, or a filter of a risk factor or of its checks and queries | Unconditional |
+   | A group filter has no code ID | The filters of that group's checks and queries are unconditional |
+   | A filter it would depend on is not in the served list | Unconditional |
+   | A query or variant of the bundle cannot be looked up, so not every use of its filters is known | No dependencies at all |
+   | On the client: a filter it depends on did not compile, ended in an error, has no final score, or is not in the response | The dependent filter runs |
+   | On the client: the run of the unconditional filters failed | Every dependent filter runs |
+
+   The client skips a dependent filter only when every filter it depends on finished with
+   a result that is not a match.
+6. **The resolver does not change.** A client sends the matched filters back for the
+   resolution. They are the filters the service sent, unchanged.
+
+A service decides to implement `GetAssetFilters` with `AssetFilterDependencies`. cnspec's
+own local services return no dependencies yet, so a scan without a platform evaluates all
+filters as before.
 
 ## Security implications
 
-None — this decision does not change the threat model. A dependency can only stop a
+The new method returns the same filters as `GetPolicyFilters` for the same policy, so a
+service must put it behind the same authorization. Apart from that, this decision does
+not change the threat model. A dependency can only stop a
 filter from running. It cannot make a policy apply: the resolver still needs a matching
 group filter and a matching filter of the check or query. A wrong dependency could hide
 a policy from an asset, so the rules in the decision all fall back to "unconditional".
@@ -107,21 +125,22 @@ calls from 275 to 0. The execution job of the resolved policy was identical.
 the list is built. It was not timed on a large bundle.
 
 The second evaluation step adds one more execution of the filter graph when at least one
-dependent filter applies.
+dependent filter applies. Against a service without `GetAssetFilters`, each asset scan
+makes one extra call before it falls back.
 
 ## Consequences
 
 **Positive**
 - Filters of groups that do not match the asset are not evaluated. Existing policies get
   this without a change.
-- Both directions of version skew keep today's behaviour: a client that does not know
-  the field ignores it and evaluates every filter, and a service that does not send it
-  leaves every filter unconditional. The same holds for a cached response from before
-  the change.
+- Both directions of version skew keep today's behaviour. A client from before the
+  change calls `GetPolicyFilters`, which is untouched, also in what a service has cached
+  for it. A client with the change falls back to it on a service without the new method.
 
 **Negative**
-- `DataLake.GetPolicyFilters` and `executor.ExecuteFilterQueries` change their Go
-  signatures. Code that implements or calls them must follow.
+- Every implementation of the `PolicyHub` interface needs the new method.
+- A scan against a service without the method makes one extra call that fails, for each
+  asset, before it falls back.
 - The matched filters, and with them the filters checksum of a resolved policy, change
   for an asset once its client uses dependencies. Filters that matched without effect
   are no longer in the list.
@@ -137,11 +156,11 @@ dependent filter applies.
   client sends the matched filters back for the resolution, unchanged, so the new data
   reached the resolver of every client, also of one that does not know about
   dependencies. The resolver tried to compile it and the scan failed. A list cached by
-  one build and served by another failed the same way. A separate field keeps the filters
-  as they are, so neither case exists.
-- **A new RPC that returns the filters by group.** Rejected: it needs its own
-  authorization and its own cache on the service, and a client needs a fallback. A new
-  field on the existing response gives the same information.
+  one build and served by another failed the same way.
+- **A new field on `Mqueries`, the response of `GetPolicyFilters`.** This was the second
+  version. It works on the wire, because an older client ignores an unknown field. It was
+  dropped because `Mqueries` is a general list of queries that other code also uses, and
+  the field has no meaning there. A response message of its own states what it is for.
 - **Add the group's check to every query filter in the content.** Rejected: it fixes one
   policy at a time, it does not reach policies that customers wrote, and the next policy
   brings the shape back.
@@ -158,6 +177,6 @@ dependent filter applies.
 
 ## References
 
-- `policy/cnspec_policy.proto` (`Mqueries`, `FilterDependency`), `policy/filter_dependencies.go`,
-  `policy/executor/graph.go`
+- `policy/cnspec_policy.proto` (`GetAssetFilters`), `policy/hub.go`,
+  `policy/filter_dependencies.go`, `policy/executor/graph.go`
 - `policy/resolved_policy_builder.go` (`isGroupMatching`, `addPolicy`, `addQuery`)
