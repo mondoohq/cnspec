@@ -2532,34 +2532,17 @@ func (m *Mqueries) CloneMessageVT() proto.Message {
 	return m.CloneVT()
 }
 
-func (m *GetPolicyFiltersV2Req) CloneVT() *GetPolicyFiltersV2Req {
+func (m *PolicyFilters) CloneVT() *PolicyFilters {
 	if m == nil {
-		return (*GetPolicyFiltersV2Req)(nil)
+		return (*PolicyFilters)(nil)
 	}
-	r := new(GetPolicyFiltersV2Req)
-	r.Mrn = m.Mrn
-	if len(m.unknownFields) > 0 {
-		r.unknownFields = make([]byte, len(m.unknownFields))
-		copy(r.unknownFields, m.unknownFields)
-	}
-	return r
-}
-
-func (m *GetPolicyFiltersV2Req) CloneMessageVT() proto.Message {
-	return m.CloneVT()
-}
-
-func (m *GetPolicyFiltersV2Resp) CloneVT() *GetPolicyFiltersV2Resp {
-	if m == nil {
-		return (*GetPolicyFiltersV2Resp)(nil)
-	}
-	r := new(GetPolicyFiltersV2Resp)
-	if rhs := m.Filters; rhs != nil {
+	r := new(PolicyFilters)
+	if rhs := m.Items; rhs != nil {
 		tmpContainer := make([]*Mquery, len(rhs))
 		for k, v := range rhs {
 			tmpContainer[k] = v.CloneVT()
 		}
-		r.Filters = tmpContainer
+		r.Items = tmpContainer
 	}
 	if rhs := m.Dependencies; rhs != nil {
 		tmpContainer := make([]*FilterDependency, len(rhs))
@@ -2575,7 +2558,7 @@ func (m *GetPolicyFiltersV2Resp) CloneVT() *GetPolicyFiltersV2Resp {
 	return r
 }
 
-func (m *GetPolicyFiltersV2Resp) CloneMessageVT() proto.Message {
+func (m *PolicyFilters) CloneMessageVT() proto.Message {
 	return m.CloneVT()
 }
 
@@ -11015,7 +10998,7 @@ func (m *Mqueries) MarshalToSizedBufferVT(dAtA []byte) (int, error) {
 	return len(dAtA) - i, nil
 }
 
-func (m *GetPolicyFiltersV2Req) MarshalVT() (dAtA []byte, err error) {
+func (m *PolicyFilters) MarshalVT() (dAtA []byte, err error) {
 	if m == nil {
 		return nil, nil
 	}
@@ -11028,52 +11011,12 @@ func (m *GetPolicyFiltersV2Req) MarshalVT() (dAtA []byte, err error) {
 	return dAtA[:n], nil
 }
 
-func (m *GetPolicyFiltersV2Req) MarshalToVT(dAtA []byte) (int, error) {
+func (m *PolicyFilters) MarshalToVT(dAtA []byte) (int, error) {
 	size := m.SizeVT()
 	return m.MarshalToSizedBufferVT(dAtA[:size])
 }
 
-func (m *GetPolicyFiltersV2Req) MarshalToSizedBufferVT(dAtA []byte) (int, error) {
-	if m == nil {
-		return 0, nil
-	}
-	i := len(dAtA)
-	_ = i
-	var l int
-	_ = l
-	if m.unknownFields != nil {
-		i -= len(m.unknownFields)
-		copy(dAtA[i:], m.unknownFields)
-	}
-	if len(m.Mrn) > 0 {
-		i -= len(m.Mrn)
-		copy(dAtA[i:], m.Mrn)
-		i = protohelpers.EncodeVarint(dAtA, i, uint64(len(m.Mrn)))
-		i--
-		dAtA[i] = 0xa
-	}
-	return len(dAtA) - i, nil
-}
-
-func (m *GetPolicyFiltersV2Resp) MarshalVT() (dAtA []byte, err error) {
-	if m == nil {
-		return nil, nil
-	}
-	size := m.SizeVT()
-	dAtA = make([]byte, size)
-	n, err := m.MarshalToSizedBufferVT(dAtA[:size])
-	if err != nil {
-		return nil, err
-	}
-	return dAtA[:n], nil
-}
-
-func (m *GetPolicyFiltersV2Resp) MarshalToVT(dAtA []byte) (int, error) {
-	size := m.SizeVT()
-	return m.MarshalToSizedBufferVT(dAtA[:size])
-}
-
-func (m *GetPolicyFiltersV2Resp) MarshalToSizedBufferVT(dAtA []byte) (int, error) {
+func (m *PolicyFilters) MarshalToSizedBufferVT(dAtA []byte) (int, error) {
 	if m == nil {
 		return 0, nil
 	}
@@ -11094,19 +11037,19 @@ func (m *GetPolicyFiltersV2Resp) MarshalToSizedBufferVT(dAtA []byte) (int, error
 			i -= size
 			i = protohelpers.EncodeVarint(dAtA, i, uint64(size))
 			i--
-			dAtA[i] = 0x12
+			dAtA[i] = 0x1a
 		}
 	}
-	if len(m.Filters) > 0 {
-		for iNdEx := len(m.Filters) - 1; iNdEx >= 0; iNdEx-- {
-			size, err := m.Filters[iNdEx].MarshalToSizedBufferVT(dAtA[:i])
+	if len(m.Items) > 0 {
+		for iNdEx := len(m.Items) - 1; iNdEx >= 0; iNdEx-- {
+			size, err := m.Items[iNdEx].MarshalToSizedBufferVT(dAtA[:i])
 			if err != nil {
 				return 0, err
 			}
 			i -= size
 			i = protohelpers.EncodeVarint(dAtA, i, uint64(size))
 			i--
-			dAtA[i] = 0xa
+			dAtA[i] = 0x12
 		}
 	}
 	return len(dAtA) - i, nil
@@ -17293,28 +17236,14 @@ func (m *Mqueries) SizeVT() (n int) {
 	return n
 }
 
-func (m *GetPolicyFiltersV2Req) SizeVT() (n int) {
+func (m *PolicyFilters) SizeVT() (n int) {
 	if m == nil {
 		return 0
 	}
 	var l int
 	_ = l
-	l = len(m.Mrn)
-	if l > 0 {
-		n += 1 + l + protohelpers.SizeOfVarint(uint64(l))
-	}
-	n += len(m.unknownFields)
-	return n
-}
-
-func (m *GetPolicyFiltersV2Resp) SizeVT() (n int) {
-	if m == nil {
-		return 0
-	}
-	var l int
-	_ = l
-	if len(m.Filters) > 0 {
-		for _, e := range m.Filters {
+	if len(m.Items) > 0 {
+		for _, e := range m.Items {
 			l = e.SizeVT()
 			n += 1 + l + protohelpers.SizeOfVarint(uint64(l))
 		}
@@ -39742,7 +39671,7 @@ func (m *Mqueries) UnmarshalVT(dAtA []byte) error {
 	}
 	return nil
 }
-func (m *GetPolicyFiltersV2Req) UnmarshalVT(dAtA []byte) error {
+func (m *PolicyFilters) UnmarshalVT(dAtA []byte) error {
 	l := len(dAtA)
 	iNdEx := 0
 	for iNdEx < l {
@@ -39765,98 +39694,15 @@ func (m *GetPolicyFiltersV2Req) UnmarshalVT(dAtA []byte) error {
 		fieldNum := int32(wire >> 3)
 		wireType := int(wire & 0x7)
 		if wireType == 4 {
-			return fmt.Errorf("proto: GetPolicyFiltersV2Req: wiretype end group for non-group")
+			return fmt.Errorf("proto: PolicyFilters: wiretype end group for non-group")
 		}
 		if fieldNum <= 0 {
-			return fmt.Errorf("proto: GetPolicyFiltersV2Req: illegal tag %d (wire type %d)", fieldNum, wire)
+			return fmt.Errorf("proto: PolicyFilters: illegal tag %d (wire type %d)", fieldNum, wire)
 		}
 		switch fieldNum {
-		case 1:
+		case 2:
 			if wireType != 2 {
-				return fmt.Errorf("proto: wrong wireType = %d for field Mrn", wireType)
-			}
-			var stringLen uint64
-			for shift := uint(0); ; shift += 7 {
-				if shift >= 64 {
-					return protohelpers.ErrIntOverflow
-				}
-				if iNdEx >= l {
-					return io.ErrUnexpectedEOF
-				}
-				b := dAtA[iNdEx]
-				iNdEx++
-				stringLen |= uint64(b&0x7F) << shift
-				if b < 0x80 {
-					break
-				}
-			}
-			intStringLen := int(stringLen)
-			if intStringLen < 0 {
-				return protohelpers.ErrInvalidLength
-			}
-			postIndex := iNdEx + intStringLen
-			if postIndex < 0 {
-				return protohelpers.ErrInvalidLength
-			}
-			if postIndex > l {
-				return io.ErrUnexpectedEOF
-			}
-			m.Mrn = string(dAtA[iNdEx:postIndex])
-			iNdEx = postIndex
-		default:
-			iNdEx = preIndex
-			skippy, err := protohelpers.Skip(dAtA[iNdEx:])
-			if err != nil {
-				return err
-			}
-			if (skippy < 0) || (iNdEx+skippy) < 0 {
-				return protohelpers.ErrInvalidLength
-			}
-			if (iNdEx + skippy) > l {
-				return io.ErrUnexpectedEOF
-			}
-			m.unknownFields = append(m.unknownFields, dAtA[iNdEx:iNdEx+skippy]...)
-			iNdEx += skippy
-		}
-	}
-
-	if iNdEx > l {
-		return io.ErrUnexpectedEOF
-	}
-	return nil
-}
-func (m *GetPolicyFiltersV2Resp) UnmarshalVT(dAtA []byte) error {
-	l := len(dAtA)
-	iNdEx := 0
-	for iNdEx < l {
-		preIndex := iNdEx
-		var wire uint64
-		for shift := uint(0); ; shift += 7 {
-			if shift >= 64 {
-				return protohelpers.ErrIntOverflow
-			}
-			if iNdEx >= l {
-				return io.ErrUnexpectedEOF
-			}
-			b := dAtA[iNdEx]
-			iNdEx++
-			wire |= uint64(b&0x7F) << shift
-			if b < 0x80 {
-				break
-			}
-		}
-		fieldNum := int32(wire >> 3)
-		wireType := int(wire & 0x7)
-		if wireType == 4 {
-			return fmt.Errorf("proto: GetPolicyFiltersV2Resp: wiretype end group for non-group")
-		}
-		if fieldNum <= 0 {
-			return fmt.Errorf("proto: GetPolicyFiltersV2Resp: illegal tag %d (wire type %d)", fieldNum, wire)
-		}
-		switch fieldNum {
-		case 1:
-			if wireType != 2 {
-				return fmt.Errorf("proto: wrong wireType = %d for field Filters", wireType)
+				return fmt.Errorf("proto: wrong wireType = %d for field Items", wireType)
 			}
 			var msglen int
 			for shift := uint(0); ; shift += 7 {
@@ -39883,12 +39729,12 @@ func (m *GetPolicyFiltersV2Resp) UnmarshalVT(dAtA []byte) error {
 			if postIndex > l {
 				return io.ErrUnexpectedEOF
 			}
-			m.Filters = append(m.Filters, &Mquery{})
-			if err := m.Filters[len(m.Filters)-1].UnmarshalVT(dAtA[iNdEx:postIndex]); err != nil {
+			m.Items = append(m.Items, &Mquery{})
+			if err := m.Items[len(m.Items)-1].UnmarshalVT(dAtA[iNdEx:postIndex]); err != nil {
 				return err
 			}
 			iNdEx = postIndex
-		case 2:
+		case 3:
 			if wireType != 2 {
 				return fmt.Errorf("proto: wrong wireType = %d for field Dependencies", wireType)
 			}

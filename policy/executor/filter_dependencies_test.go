@@ -15,7 +15,7 @@ import (
 	"go.mondoo.com/mql/providers-sdk/v1/testutils"
 )
 
-// matchedCodeIDs runs a GetPolicyFiltersV2 response (filter code ID -> MQL, and
+// matchedCodeIDs runs a GetPolicyFilters response (filter code ID -> MQL, and
 // dependent filter code ID -> the code IDs it depends on) and returns the code
 // IDs of the filters that matched.
 func matchedCodeIDs(t *testing.T, mql map[string]string, dependsOn map[string][]string) []string {

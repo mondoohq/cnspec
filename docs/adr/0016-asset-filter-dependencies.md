@@ -47,19 +47,19 @@ working as they are.
 
 ## Decision
 
-A new RPC, `GetPolicyFiltersV2`, returns the asset filters of a policy together with the
-dependencies between them. A scan evaluates a dependent filter only when a filter it
-depends on matched.
+`GetPolicyFilters` returns the asset filters of a policy together with the dependencies
+between them, in a response message of its own. A scan with the feature evaluates a
+dependent filter only when a filter it depends on matched.
 
-1. **The RPC.** `GetPolicyFilters` and its response stay exactly as they are.
+1. **The response.** The RPC keeps its name and its request. Its response type changes
+   from `Mqueries` to `PolicyFilters`:
 
    ```proto
-   rpc GetPolicyFiltersV2(GetPolicyFiltersV2Req) returns (GetPolicyFiltersV2Resp) {}
+   rpc GetPolicyFilters(Mrn) returns (PolicyFilters) {}
 
-   message GetPolicyFiltersV2Req  { string mrn = 1; }
-   message GetPolicyFiltersV2Resp {
-     repeated Mquery filters = 1;                 // the same filters as GetPolicyFilters
-     repeated FilterDependency dependencies = 2;
+   message PolicyFilters {
+     repeated Mquery items = 2;                   // same field number as Mqueries.items
+     repeated FilterDependency dependencies = 3;  // new
    }
    message FilterDependency {
      string code_id = 1;              // the dependent filter
@@ -67,26 +67,26 @@ depends on matched.
    }
    ```
 
-   A filter with no entry in `dependencies` is unconditional.
-2. **Behind a server-controlled feature.** A scan calls `GetPolicyFiltersV2` only when the
-   mql feature `PolicyFiltersV2` is active for it. The feature is off by default. A
-   service sends it for a scope with the scan parameters, so it can be switched on for one
-   space at a time, and switched off again. Without it, the scan calls `GetPolicyFilters`
-   and evaluates every filter, exactly as before this change.
-3. **Fallback.** `LocalServices.GetPolicyFiltersV2` calls the upstream. When the upstream
-   answers an unknown method (`NotFound`) or `Unimplemented`, it calls `GetPolicyFilters`
-   on the upstream and returns the filters without dependencies. This covers a feature
-   that was switched on locally against a service without the method.
-   `GetPolicyFilters` can be retired when no supported client calls it.
+   A filter with no entry in `dependencies` is unconditional. `Mqueries` itself does not
+   change, because other code uses it as a plain list of queries.
+2. **It is compatible on the wire in both directions.** Protobuf sends field numbers, not
+   message names. A caller that still expects `Mqueries` reads `items` and ignores field
+   3. A caller that expects `PolicyFilters` reads an older answer, or an answer that a
+   service cached before the change, as filters without dependencies. Without
+   dependencies the two messages encode to the same bytes.
+   `TestPolicyFilters_WireCompatibleWithMqueries` pins all three statements.
+3. **Behind a server-controlled feature.** A scan uses the dependencies only when the mql
+   feature `PolicyFiltersV2` is active for it. The feature is off by default. A service
+   sends it for a scope with the scan parameters, so it can be switched on for one space
+   at a time, and switched off again. Without it, the scan evaluates every filter,
+   exactly as before this change, also when the answer carries dependencies.
 4. **Who computes the dependencies.** `Bundle.AssetFilterDependencies` takes the computed
    filters of a policy and walks every policy in the bundle. The filter of a check or
    query (and of its variants) depends on the filters of its group.
 5. **Who uses them.** `executor.ExecuteFilterQueriesWithDependencies` runs the
    unconditional filters first, then each dependent filter that has a matched dependency.
-   `ExecuteFilterQueries` is not changed.
-   The code of the new path is in files of its own. The existing scan path gains only the
-   feature check, and a scan with the feature runs `runPolicyV2`, which repeats the
-   resolve-and-run part of `runPolicy`. When `GetPolicyFilters` is retired, it replaces it.
+   `ExecuteFilterQueries` is not changed. In the scan, `matchingFilters` picks one of the
+   two by the feature.
 6. **The client's rule is exact.** A dependent filter runs only when a filter it depends
    on matched. The resolver matches a group only by a filter that the client sends back
    as matched. A group filter that did not match, for any reason (it is false, it did not
@@ -108,15 +108,14 @@ depends on matched.
 8. **The resolver does not change.** A client sends the matched filters back for the
    resolution. They are the filters the service sent, unchanged.
 
-A service decides to implement `GetPolicyFiltersV2` with `AssetFilterDependencies`. cnspec's
-own local services return no dependencies yet, so a scan without a platform evaluates all
-filters as before.
+A service decides to fill `dependencies`, with `AssetFilterDependencies`. cnspec's own
+local services do not fill it yet, so a scan without a platform evaluates all filters as
+before.
 
 ## Security implications
 
-The new method returns the same filters as `GetPolicyFilters` for the same policy, so a
-service must put it behind the same authorization. Apart from that, this decision does
-not change the threat model. A dependency can only stop a
+None — this decision does not change the threat model. The method, its request and its
+authorization are the same. A dependency can only stop a
 filter from running. It cannot make a policy apply: the resolver still needs a matching
 group filter and a matching filter of the check or query. A wrong dependency could hide
 a policy from an asset, so the rules in the decision all fall back to "unconditional".
@@ -134,19 +133,21 @@ calls from 275 to 0. The execution job of the resolved policy was identical.
 the list is built. It was not timed on a large bundle.
 
 The second evaluation step adds one more execution of the filter graph when at least one
-dependent filter applies. With the feature off, a scan makes the same calls as before.
+dependent filter applies. A scan makes the same calls as before, with or without the
+feature.
 
 ## Consequences
 
 **Positive**
 - Filters of groups that do not match the asset are not evaluated. Existing policies get
   this without a change.
-- Nothing changes for a scan until a service switches the feature on for its scope. A
-  client from before the change calls `GetPolicyFilters`, which is untouched, also in
-  what a service has cached for it.
+- Nothing changes for a scan until a service switches the feature on for its scope.
+- No new RPC: the authorization, the routing and the caching of `GetPolicyFilters` on a
+  service stay as they are.
 
 **Negative**
-- Every implementation of the `PolicyHub` interface needs the new method.
+- The Go return type of `GetPolicyFilters` changes. Every implementation and caller of the
+  `PolicyHub` interface outside this repository must follow.
 - The matched filters, and with them the filters checksum of a resolved policy, change
   for an asset once its client uses dependencies. Filters that matched without effect
   are no longer in the list.
@@ -164,9 +165,14 @@ dependent filter applies. With the feature off, a scan makes the same calls as b
   dependencies. The resolver tried to compile it and the scan failed. A list cached by
   one build and served by another failed the same way.
 - **A new field on `Mqueries`, the response of `GetPolicyFilters`.** This was the second
-  version. It works on the wire, because an older client ignores an unknown field. It was
-  dropped because `Mqueries` is a general list of queries that other code also uses, and
-  the field has no meaning there. A response message of its own states what it is for.
+  version. It is the same on the wire as the decision. It was dropped because `Mqueries`
+  is a general list of queries that other code also uses, and the field has no meaning
+  there. A response message of its own states what it is for.
+- **A new RPC, `GetPolicyFiltersV2`, with its own request and response.** This was the
+  third version. It keeps the old method untouched, but a service must give the new
+  method its own authorization and its own cache, a client needs a fallback for a service
+  without it, and the scan needs a second path. The compatible response message gives the
+  same result with none of that.
 - **Add the group's check to every query filter in the content.** Rejected: it fixes one
   policy at a time, it does not reach policies that customers wrote, and the next policy
   brings the shape back.
@@ -183,17 +189,14 @@ dependent filter applies. With the feature off, a scan makes the same calls as b
 
 ## References
 
-- [`policy/cnspec_policy.proto`](../../policy/cnspec_policy.proto): `GetPolicyFiltersV2`,
-  `GetPolicyFiltersV2Req`, `GetPolicyFiltersV2Resp`, `FilterDependency`
-- [`policy/hub_policy_filters_v2.go`](../../policy/hub_policy_filters_v2.go):
-  `LocalServices.GetPolicyFiltersV2`, with the fallback
+- [`policy/cnspec_policy.proto`](../../policy/cnspec_policy.proto): `GetPolicyFilters`,
+  `PolicyFilters`, `FilterDependency`
 - [`policy/filter_dependencies.go`](../../policy/filter_dependencies.go):
   `Bundle.AssetFilterDependencies`
-- [`policy/executor/filters_v2.go`](../../policy/executor/filters_v2.go):
+- [`policy/executor/filters_dependencies.go`](../../policy/executor/filters_dependencies.go):
   `ExecuteFilterQueriesWithDependencies`
-- [`policy/scan/policy_filters_v2.go`](../../policy/scan/policy_filters_v2.go):
-  `runPolicyV2`. The feature check that sends a scan there is in `runPolicy`,
-  [`policy/scan/local_scanner.go`](../../policy/scan/local_scanner.go).
+- [`policy/scan/policy_filters_dependencies.go`](../../policy/scan/policy_filters_dependencies.go):
+  `matchingFilters`, the feature gate
 - [`policy/resolved_policy_builder.go`](../../policy/resolved_policy_builder.go):
   `isGroupMatching`, `addPolicy`, `addQuery`
 - mql `features.yaml`: `PolicyFiltersV2` (mondoohq/mql#13038)
