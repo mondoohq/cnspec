@@ -109,8 +109,9 @@ depends on matched.
    resolution. They are the filters the service sent, unchanged.
 
 A service decides to implement `GetPolicyFiltersV2` with `AssetFilterDependencies`. cnspec's
-own local services return no dependencies yet, so a scan without a platform evaluates all
-filters as before.
+own local services do the same for a scan without a platform: they compute the
+dependencies from the bundle of the asset. Such a scan calls the method only when the
+`PolicyFiltersV2` feature is set, and it has no server to set it.
 
 ## Security implications
 
@@ -152,7 +153,7 @@ dependent filter applies. With the feature off, a scan makes the same calls as b
   are no longer in the list.
 
 **Follow-up**
-- Use dependencies in cnspec's local services, for scans without a platform.
+- Decide if a scan without a platform uses dependencies by default.
 - Time `AssetFilterDependencies` on a large bundle.
 
 ## Alternatives considered
