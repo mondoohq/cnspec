@@ -13131,7 +13131,7 @@ queries:
       compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: |
       k8s.ingress.rules.all(
-        k8s.ingress.manifest["spec"]["tls"].any(_["hosts"] == empty) ||
+        host == empty && k8s.ingress.manifest["spec"]["tls"].any(_["hosts"] == empty) ||
           host.in(k8s.ingress.tlsHosts) ||
           host.contains(".") && ("*" + host.find(/\..*$/)[0]).in(k8s.ingress.tlsHosts)
       )
@@ -13140,7 +13140,7 @@ queries:
       desc: |
         This check verifies that every hostname an Ingress routes is covered by a TLS certificate, so the ingress controller can serve it over HTTPS.
 
-        An Ingress lists the hostnames it routes under `spec.rules[].host` and the certificates it serves under `spec.tls`, where each entry names a Secret and the `hosts` that certificate is for. The controller terminates HTTPS only for a hostname that appears in a TLS entry. Every rule host must be named in a TLS entry, either exactly or through a wildcard such as `*.example.com`, which covers `app.example.com` but not `api.app.example.com`. A rule without a `host`, and a `spec.defaultBackend`, answer for every hostname, so they are covered only by a TLS entry that lists no `hosts`, which the Kubernetes API defines as the controller's wildcard default certificate.
+        An Ingress lists the hostnames it routes under `spec.rules[].host` and the certificates it serves under `spec.tls`, where each entry names a Secret and the `hosts` that certificate is for. The controller terminates HTTPS only for a hostname that appears in a TLS entry. Every rule host must be named in a TLS entry, either exactly or through a wildcard such as `*.example.com`, which covers `app.example.com` but not `api.app.example.com`. A rule without a `host`, and a `spec.defaultBackend`, answer for every hostname, so they are covered only by a TLS entry that lists no `hosts`, which the Kubernetes API defines as the controller's wildcard default certificate. That entry does not cover a named host. ingress-nginx serves a named host from a TLS entry without `hosts` only when that entry's certificate happens to name the host, which nothing in the Ingress declares, so a named host passes only when a TLS entry lists it.
 
         **Why this matters**
 
@@ -13156,15 +13156,16 @@ queries:
         kubectl get ingress -A -o json | jq -r '
           .items[]
           | [.spec.tls[]?.hosts[]?] as $tlsHosts
-          | select(any(.spec.tls[]?; (.hosts // []) == []) | not)
-          | select(.spec.defaultBackend != null or any(.spec.rules[]?;
-              .host == null
-              or ((.host as $h | any($tlsHosts[]; . == $h)) | not)
-              and ((.host | sub("^[^.]+"; "*")) as $w | any($tlsHosts[]; . == $w) | not)))
+          | any(.spec.tls[]?; (.hosts // []) == []) as $catchAll
+          | select(.spec.defaultBackend != null and ($catchAll | not) or any(.spec.rules[]?;
+              if .host == null then $catchAll | not
+              else ((.host as $h | any($tlsHosts[]; . == $h)) | not)
+                and ((.host | sub("^[^.]+"; "*")) as $w | any($tlsHosts[]; . == $w) | not)
+              end))
           | "\(.metadata.namespace)/\(.metadata.name)"'
         ```
 
-        If the command returns no output, every Ingress passes. Each listed `namespace/name` routes at least one hostname, a host-less rule, or a default backend that no TLS entry covers, and fails the check.
+        If the command returns no output, every Ingress passes. Each listed `namespace/name` routes at least one hostname, a host-less rule, or a default backend that no TLS entry covers, and fails the check. A TLS entry without `hosts` covers only host-less rules and the default backend, never a named host.
       remediation:
         - id: kubectl
           desc: |
@@ -13256,28 +13257,28 @@ queries:
       compliance/soc2-2017: soc2-control-cc7-1-1
       compliance/vda-isa-5: false
     mql: |
-      k8s.ingress.annotations.keys.none(/^nginx\.ingress\.kubernetes\.io\/(configuration|server|stream|auth|modsecurity)-snippet$/)
+      k8s.ingress.annotations.keys.none(/(^|\/)(configuration|server|stream|auth|modsecurity)-snippet$|^nginx\.org\/(server|location)-snippets$/)
     docs:
       desc: |
         This check verifies that an Ingress does not inject raw NGINX configuration into the ingress controller through snippet annotations.
 
-        The ingress-nginx controller accepts five annotations that copy their value verbatim into the generated `nginx.conf`: `nginx.ingress.kubernetes.io/configuration-snippet`, `server-snippet`, `stream-snippet`, `auth-snippet`, and `modsecurity-snippet`. No Ingress may carry any of them.
+        Two NGINX-based controllers copy snippet annotations verbatim into the generated `nginx.conf`. The ingress-nginx controller reads `configuration-snippet`, `server-snippet`, `stream-snippet`, `auth-snippet`, and `modsecurity-snippet` under the `nginx.ingress.kubernetes.io/` prefix, which its `--annotations-prefix` flag can change, so the check matches these names under any prefix. The NGINX Ingress Controller from F5 NGINX reads `nginx.org/server-snippets` and `nginx.org/location-snippets`. No Ingress may carry any of them.
 
         **Why this matters**
 
-        A snippet runs as configuration of the controller, not of the application behind the Ingress. The controller Pod runs with a service account that can list Secrets in every namespace it watches, so a snippet that reads that token or proxies to the Kubernetes API hands the Ingress author every TLS key and credential in the cluster. This is CVE-2021-25742, and it turns anyone with permission to create an Ingress in any namespace into a cluster-wide Secret reader.
+        A snippet runs as configuration of the controller, not of the application behind the Ingress. Both controllers run with a service account that can read Secrets in every namespace they watch, so a snippet that reads that token or proxies to the Kubernetes API hands the Ingress author every TLS key and credential in the cluster. For ingress-nginx this is CVE-2021-25742, and it turns anyone with permission to create an Ingress in any namespace into a cluster-wide Secret reader.
 
         Snippets also bypass the review every other annotation gets. A typed annotation does one thing; a snippet can add a `location` that serves files from the controller's filesystem, disable authentication configured elsewhere on the same server block, or proxy requests to internal addresses no route was meant to expose.
 
-        ingress-nginx has shipped with `allow-snippet-annotations` set to `false` since version 1.9, so an Ingress carrying a snippet either depends on a controller where an operator turned the protection back off, or has its snippet dropped so the behavior it expects never applies. Both are worth finding. Controllers other than ingress-nginx ignore these annotations, so an Ingress handled by one of them carries the risk only if it is later moved to an ingress-nginx class.
+        Both controllers disable snippets by default. ingress-nginx has shipped with `allow-snippet-annotations` set to `false` since version 1.9 and drops the annotation, and the F5 NGINX controller rejects the whole Ingress unless it runs with `-enable-snippets`. An Ingress carrying a snippet therefore either depends on a controller where an operator turned the protection back off, or does not apply as written. Both are worth finding. Controllers that are not based on NGINX ignore these annotations, so an Ingress handled by one of them carries the risk only if it is later moved to an NGINX class.
       audit: |
-        List every Ingress that carries an ingress-nginx snippet annotation:
+        List every Ingress that carries an NGINX snippet annotation:
 
         ```bash
         kubectl get ingress -A -o json | jq -r '
           .items[]
           | select(.metadata.annotations // {} | keys
-              | any(test("^nginx\\.ingress\\.kubernetes\\.io/(configuration|server|stream|auth|modsecurity)-snippet$")))
+              | any(test("(^|/)(configuration|server|stream|auth|modsecurity)-snippet$|^nginx\\.org/(server|location)-snippets$")))
           | "\(.metadata.namespace)/\(.metadata.name)"'
         ```
 
@@ -13287,26 +13288,32 @@ queries:
           desc: |
             To remove snippet annotations using kubectl:
 
-            1. Read what each snippet does, and find the typed ingress-nginx annotation or ConfigMap key that provides the same behavior, such as `nginx.ingress.kubernetes.io/custom-headers` for response headers.
+            1. Read what each snippet does, and find the typed annotation or ConfigMap key that provides the same behavior, such as `nginx.ingress.kubernetes.io/custom-headers` for response headers on ingress-nginx.
             2. Remove the snippet annotation. The trailing `-` deletes it.
             3. Disable snippets on the controller so they cannot be added back.
 
             ```bash
+            # ingress-nginx
             kubectl annotate ingress my-ingress -n my-namespace \
               nginx.ingress.kubernetes.io/configuration-snippet- \
               nginx.ingress.kubernetes.io/server-snippet-
 
             kubectl patch configmap ingress-nginx-controller -n ingress-nginx --type=merge \
               -p '{"data":{"allow-snippet-annotations":"false"}}'
+
+            # F5 NGINX Ingress Controller
+            kubectl annotate ingress my-ingress -n my-namespace \
+              nginx.org/server-snippets- \
+              nginx.org/location-snippets-
             ```
 
-            The controller ConfigMap name and namespace depend on how ingress-nginx was installed. Find them with `kubectl get configmap -A -l app.kubernetes.io/name=ingress-nginx`.
+            The ingress-nginx ConfigMap name and namespace depend on how it was installed. Find them with `kubectl get configmap -A -l app.kubernetes.io/name=ingress-nginx`. On the F5 NGINX controller, remove the `-enable-snippets` argument from the controller Deployment or DaemonSet.
         - id: manifest
           desc: |
             To replace a snippet with typed configuration in the Ingress manifest:
 
-            1. Delete every `*-snippet` key from `metadata.annotations`.
-            2. Express the same behavior with typed annotations. The example sets a response header that a `configuration-snippet` with `more_set_headers` would otherwise add. The controller applies a custom header only when its name is listed in the `global-allowed-response-headers` key of the controller ConfigMap.
+            1. Delete every snippet key from `metadata.annotations`.
+            2. Express the same behavior with typed annotations. The example sets a response header on ingress-nginx that a `configuration-snippet` with `more_set_headers` would otherwise add. The controller applies a custom header only when its name is listed in the `global-allowed-response-headers` key of the controller ConfigMap.
             3. Apply the manifest with `kubectl apply -f ingress.yaml`.
 
             ```yaml
@@ -13345,22 +13352,29 @@ queries:
             ```
         - id: helm
           desc: |
-            To keep snippets disabled on an ingress-nginx controller installed with Helm:
+            To keep snippets disabled on a controller installed with Helm:
 
-            1. Set `controller.allowSnippetAnnotations` to `false` in the chart values.
+            1. Set the chart value that controls snippets to `false`: `controller.allowSnippetAnnotations` for ingress-nginx, `controller.enableSnippets` for the F5 NGINX Ingress Controller.
             2. Upgrade the release.
 
             ```bash
+            # ingress-nginx
             helm upgrade ingress-nginx ingress-nginx/ingress-nginx -n ingress-nginx \
               --reuse-values --set controller.allowSnippetAnnotations=false
+
+            # F5 NGINX Ingress Controller
+            helm upgrade nginx-ingress oci://ghcr.io/nginx/charts/nginx-ingress -n nginx-ingress \
+              --reuse-values --set controller.enableSnippets=false
             ```
 
-            With snippets disabled, the controller drops every snippet annotation it finds, so one added later has no effect.
+            With snippets disabled, ingress-nginx drops every snippet annotation it finds and the F5 NGINX controller rejects any Ingress that carries one, so a snippet added later has no effect.
     refs:
       - url: https://github.com/kubernetes/ingress-nginx/issues/7837
         title: 'CVE-2021-25742: Ingress-nginx custom snippets allows retrieval of ingress-nginx serviceaccount token and secrets across all namespaces'
       - url: https://kubernetes.github.io/ingress-nginx/user-guide/nginx-configuration/configmap/#allow-snippet-annotations
         title: Ingress-NGINX ConfigMap - allow-snippet-annotations
+      - url: https://docs.nginx.com/nginx-ingress-controller/configuration/ingress-resources/advanced-configuration-with-snippets/
+        title: NGINX Ingress Controller - Advanced configuration with Snippets
   - uid: mondoo-kubernetes-security-api-server-authorization-mode
     title: Ensure the kube-apiserver enforces Node and RBAC authorization
     impact: 100
