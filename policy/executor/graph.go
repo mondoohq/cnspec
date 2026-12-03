@@ -102,7 +102,53 @@ func ExecuteResolvedPolicy(ctx context.Context, runtime llx.Runtime, collectorSv
 	return err
 }
 
+// ExecuteFilterQueries runs the asset filters and returns the ones that match.
+//
+// A filter can depend on other filters (see policy.Filters.AddComputedFilters):
+// the filter of a check or query only matters when a filter of its group
+// matches. Such a filter runs only after one of the filters it depends on
+// matched. So the asset does not evaluate, and does not start providers for,
+// the filters of groups that do not apply to it.
 func ExecuteFilterQueries(ctx context.Context, runtime llx.Runtime, queries []*policy.Mquery, timeout time.Duration) ([]*policy.Mquery, []error) {
+	var unconditional, dependent []*policy.Mquery
+	for _, m := range queries {
+		if len(m.Filters.GetItems()) == 0 {
+			unconditional = append(unconditional, m)
+		} else {
+			dependent = append(dependent, m)
+		}
+	}
+
+	matched, errs := executeFilterQueries(ctx, runtime, unconditional, timeout)
+	if len(dependent) == 0 {
+		return matched, errs
+	}
+
+	matchedCodeIDs := make(map[string]struct{}, len(matched))
+	for _, m := range matched {
+		matchedCodeIDs[m.CodeId] = struct{}{}
+	}
+
+	var applicable []*policy.Mquery
+	for _, m := range dependent {
+		if m.Filters.Supports(matchedCodeIDs) {
+			applicable = append(applicable, m)
+		}
+	}
+	log.Debug().
+		Int("unconditional", len(unconditional)).
+		Int("dependent", len(dependent)).
+		Int("dependentApplicable", len(applicable)).
+		Msg("filter queries by dependency")
+	if len(applicable) == 0 {
+		return matched, errs
+	}
+
+	dependentMatched, dependentErrs := executeFilterQueries(ctx, runtime, applicable, timeout)
+	return append(matched, dependentMatched...), append(errs, dependentErrs...)
+}
+
+func executeFilterQueries(ctx context.Context, runtime llx.Runtime, queries []*policy.Mquery, timeout time.Duration) ([]*policy.Mquery, []error) {
 	log.Debug().Msg("executing filter queries")
 	queryMap := map[string]*policy.Mquery{}
 

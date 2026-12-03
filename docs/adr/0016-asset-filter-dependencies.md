@@ -1,0 +1,137 @@
+# 0016. Asset filters that depend on their group's filters
+
+- **Status:** Proposed
+- **Date:** 2026-12-03
+- **Deciders:** @preslavgerchev
+- **Consulted / Informed:** cnspec policy owners; owners of the policy resolver
+
+## Context
+
+Before a scan runs any check, it evaluates the asset filters of every policy that is
+enabled for the asset. The list it evaluates is flat. It holds the filters of each
+policy group and, next to them, the filters of each check and query in those groups
+(`gatherLocalAssetFilters`, `policy/policy.go`).
+
+The resolver does not treat them as equals. It first asks if a group matches: one of the
+group's own filters must be true (`isGroupMatching`,
+`policy/resolved_policy_builder.go`). Only for a matching group does it look at the
+group's checks and queries, and at their filters. So the filter of a check or query only
+matters when a filter of its group is true.
+
+The evaluation ignores that. A filter such as
+
+```yaml
+groups:
+  - filters: asset.platform == "azure-postgresql-flexible-server"
+    queries:
+      - uid: owner
+        filters: azure.subscription.postgreSqlService.flexibleServer.tags["Owner"] != null
+```
+
+runs its query filter on every asset, with nothing in front of it. On an asset of
+another provider this has a cost and no effect on the result:
+
+- The runtime refuses the call when the resource's provider is not a dependency of the
+  asset's provider.
+- For a provider on the legacy cross-provider allowlist, the runtime starts that
+  provider. On a host scan this starts, for example, the azure provider, which then
+  tries to sign in.
+
+Measured on one scan of a macOS host with 17 providers installed: the scan evaluated
+759 filters, started the azure provider once and logged 275 refused cross-provider
+calls. All of that came from filters of groups that did not match the asset.
+
+Policy authors can avoid this by repeating the group's check in every query filter.
+That cannot be required of existing content, and policies that customers wrote must keep
+working as they are.
+
+## Decision
+
+An asset filter can carry the filters it depends on, and a scan evaluates a dependent
+filter only after one of them matched.
+
+1. **Where the dependency is stored.** An asset filter is an `Mquery`. Its own `Filters`
+   field is unused on a filter today. It now holds the code IDs of the group filters the
+   filter depends on. An empty field means the filter is unconditional. No message field
+   is added.
+2. **Who computes it.** `Bundle.AssetFiltersWithDependencies` takes the computed filters
+   of a policy and walks every policy in the bundle. The filter of a check or query
+   (and of its variants) depends on the filters of its group. The rules:
+   - A filter that is used in several groups depends on the filters of all of them.
+   - A filter that is unconditional anywhere is unconditional: as a group filter, in a
+     group without filters, or as a filter of a risk factor or of its checks and queries.
+   - A filter is unconditional when one of the filters it would depend on is not in the
+     list.
+   - The computed filters of the policy are not changed. A dependent filter is a copy.
+3. **Who uses it.** `executor.ExecuteFilterQueries` runs the unconditional filters
+   first. It then runs each dependent filter that has at least one matched dependency.
+4. **The resolver ignores it.** A client sends the matched filters back for the
+   resolution, unchanged. `LocalServices.resolve` clears the dependencies of the filters
+   it receives.
+
+The service that serves the filter list decides to call
+`AssetFiltersWithDependencies`. cnspec's own local services do not call it yet, so a scan
+without a platform evaluates all filters as before.
+
+## Security implications
+
+None — this decision does not change the threat model. A dependency can only stop a
+filter from running. It cannot make a policy apply: the resolver still needs a matching
+group filter and a matching filter of the check or query. A wrong dependency could hide
+a policy from an asset, so the rules in the decision all fall back to "unconditional".
+
+One effect is positive: a host scan no longer starts a cloud provider, with the
+credentials found on that host, for a filter of a group that does not apply to the host.
+
+## Performance implications
+
+Positive on the client. In the measured scan the filters evaluated went from 759 to 369,
+the provider starts through the allowlist from 1 to 0, and the refused cross-provider
+calls from 275 to 0. The execution job of the resolved policy was identical.
+
+`AssetFiltersWithDependencies` walks every group of every policy in the bundle each time
+the list is built. It was not timed on a large bundle.
+
+The second evaluation step adds one more execution of the filter graph when at least one
+dependent filter applies.
+
+## Consequences
+
+**Positive**
+- Filters of groups that do not match the asset are not evaluated. Existing policies get
+  this without a change.
+- Both directions of version skew keep today's behaviour: a client that does not know
+  about dependencies evaluates every filter, and a service that does not send them
+  leaves every filter unconditional.
+
+**Negative**
+- The `Filters` field of a filter `Mquery` now has a meaning. Code that copies a served
+  filter into a place where filters are compiled must clear it first. The resolver does.
+- The matched filters, and with them the filters checksum of a resolved policy, change
+  for an asset once its client uses dependencies. Filters that matched without effect
+  are no longer in the list.
+
+**Follow-up**
+- Use dependencies in cnspec's local services, for scans without a platform.
+- Time `AssetFiltersWithDependencies` on a large bundle.
+
+## Alternatives considered
+
+- **Add the group's check to every query filter in the content.** Rejected: it fixes one
+  policy at a time, it does not reach policies that customers wrote, and the next policy
+  brings the shape back.
+- **Combine the group filter and the query filter into one MQL expression.** Rejected:
+  a filter can be several statements, so the text cannot simply be joined, and the
+  resolver matches filters by code ID, so every combined filter would need a second
+  identity.
+- **Evaluate group filters first by sending the policy structure to the client.**
+  Rejected: the client would need the whole bundle to evaluate filters. The dependency
+  list carries the one fact that is needed.
+- **Refuse provider starts through the legacy allowlist during filter evaluation.**
+  Rejected for this problem: it treats one symptom, and a filter that legitimately needs
+  such a provider would change its result.
+
+## References
+
+- `policy/filter_dependencies.go`, `policy/executor/graph.go`, `policy/resolver.go`
+- `policy/resolved_policy_builder.go` (`isGroupMatching`, `addPolicy`, `addQuery`)
