@@ -5,6 +5,7 @@ package executor
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/rs/zerolog/log"
@@ -104,15 +105,20 @@ func ExecuteResolvedPolicy(ctx context.Context, runtime llx.Runtime, collectorSv
 
 // ExecuteFilterQueries runs the asset filters and returns the ones that match.
 //
-// A filter can depend on other filters (see policy.Filters.AddComputedFilters):
-// the filter of a check or query only matters when a filter of its group
-// matches. Such a filter runs only after one of the filters it depends on
-// matched. So the asset does not evaluate, and does not start providers for,
-// the filters of groups that do not apply to it.
-func ExecuteFilterQueries(ctx context.Context, runtime llx.Runtime, queries []*policy.Mquery, timeout time.Duration) ([]*policy.Mquery, []error) {
+// A filter can depend on other filters (filters.Dependencies, see
+// policy.Bundle.AssetFilterDependencies): the filter of a check or query only
+// matters when a filter of its group matches. Such a filter runs only after one
+// of the filters it depends on matched. So the asset does not evaluate, and
+// does not start providers for, the filters of groups that do not apply to it.
+func ExecuteFilterQueries(ctx context.Context, runtime llx.Runtime, filters *policy.Mqueries, timeout time.Duration) ([]*policy.Mquery, []error) {
+	dependsOn := make(map[string][]string, len(filters.GetDependencies()))
+	for _, d := range filters.GetDependencies() {
+		dependsOn[d.CodeId] = d.DependsOn
+	}
+
 	var unconditional, dependent []*policy.Mquery
-	for _, m := range queries {
-		if len(m.Filters.GetItems()) == 0 {
+	for _, m := range filters.GetItems() {
+		if len(dependsOn[m.CodeId]) == 0 {
 			unconditional = append(unconditional, m)
 		} else {
 			dependent = append(dependent, m)
@@ -131,7 +137,10 @@ func ExecuteFilterQueries(ctx context.Context, runtime llx.Runtime, queries []*p
 
 	var applicable []*policy.Mquery
 	for _, m := range dependent {
-		if m.Filters.Supports(matchedCodeIDs) {
+		if slices.ContainsFunc(dependsOn[m.CodeId], func(codeID string) bool {
+			_, ok := matchedCodeIDs[codeID]
+			return ok
+		}) {
 			applicable = append(applicable, m)
 		}
 	}

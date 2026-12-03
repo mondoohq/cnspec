@@ -15,19 +15,19 @@ import (
 	"go.mondoo.com/mql/providers-sdk/v1/testutils"
 )
 
-func dependentFilter(codeID string, mql string, dependsOn ...string) *policy.Mquery {
-	f := &policy.Mquery{CodeId: codeID, Mql: mql}
-	if len(dependsOn) != 0 {
-		f.Filters = &policy.Filters{Items: map[string]*policy.Mquery{}}
-		for _, d := range dependsOn {
-			f.Filters.Items[d] = &policy.Mquery{CodeId: d}
-		}
-	}
-	return f
-}
-
-func matchedCodeIDs(t *testing.T, filters ...*policy.Mquery) []string {
+// matchedCodeIDs runs a GetPolicyFilters response (filter code ID -> MQL, and
+// dependent filter code ID -> the code IDs it depends on) and returns the code
+// IDs of the filters that matched.
+func matchedCodeIDs(t *testing.T, mql map[string]string, dependsOn map[string][]string) []string {
 	t.Helper()
+	filters := &policy.Mqueries{}
+	for codeID, m := range mql {
+		filters.Items = append(filters.Items, &policy.Mquery{CodeId: codeID, Mql: m})
+	}
+	for codeID, deps := range dependsOn {
+		filters.Dependencies = append(filters.Dependencies, &policy.FilterDependency{CodeId: codeID, DependsOn: deps})
+	}
+
 	matched, errs := ExecuteFilterQueries(context.Background(), testutils.LinuxMock(), filters, 5*time.Second)
 	require.Empty(t, errs)
 
@@ -42,34 +42,53 @@ func matchedCodeIDs(t *testing.T, filters ...*policy.Mquery) []string {
 func TestExecuteFilterQueries_Dependencies(t *testing.T) {
 	t.Run("a dependent filter runs only when a filter it depends on matched", func(t *testing.T) {
 		assert.Equal(t, []string{"group-matches", "query-in-matching-group"}, matchedCodeIDs(t,
-			dependentFilter("group-matches", "1 == 1"),
-			dependentFilter("group-does-not-match", "1 == 2"),
-			dependentFilter("query-in-matching-group", "2 == 2", "group-matches"),
-			// This filter is true, but its group does not match, so it does not run.
-			dependentFilter("query-in-other-group", "3 == 3", "group-does-not-match"),
+			map[string]string{
+				"group-matches":           "1 == 1",
+				"group-does-not-match":    "1 == 2",
+				"query-in-matching-group": "2 == 2",
+				// This filter is true, but its group does not match, so it does not run.
+				"query-in-other-group": "3 == 3",
+			},
+			map[string][]string{
+				"query-in-matching-group": {"group-matches"},
+				"query-in-other-group":    {"group-does-not-match"},
+			},
 		))
 	})
 
 	t.Run("a dependent filter still has to match itself", func(t *testing.T) {
 		assert.Equal(t, []string{"group-matches"}, matchedCodeIDs(t,
-			dependentFilter("group-matches", "1 == 1"),
-			dependentFilter("query-in-matching-group", "2 == 3", "group-matches"),
+			map[string]string{"group-matches": "1 == 1", "query-in-matching-group": "2 == 3"},
+			map[string][]string{"query-in-matching-group": {"group-matches"}},
 		))
 	})
 
 	t.Run("one matching filter of several is enough", func(t *testing.T) {
 		assert.Equal(t, []string{"group-matches", "query-in-both-groups"}, matchedCodeIDs(t,
-			dependentFilter("group-matches", "1 == 1"),
-			dependentFilter("group-does-not-match", "1 == 2"),
-			dependentFilter("query-in-both-groups", "2 == 2", "group-does-not-match", "group-matches"),
+			map[string]string{"group-matches": "1 == 1", "group-does-not-match": "1 == 2", "query-in-both-groups": "2 == 2"},
+			map[string][]string{"query-in-both-groups": {"group-does-not-match", "group-matches"}},
 		))
 	})
 
-	t.Run("filters without dependencies all run", func(t *testing.T) {
+	t.Run("without dependencies every filter runs", func(t *testing.T) {
 		assert.Equal(t, []string{"a", "c"}, matchedCodeIDs(t,
-			dependentFilter("a", "1 == 1"),
-			dependentFilter("b", "1 == 2"),
-			dependentFilter("c", "2 == 2"),
+			map[string]string{"a": "1 == 1", "b": "1 == 2", "c": "2 == 2"},
+			nil,
 		))
+	})
+
+	t.Run("the matched filters are the ones the server sent, unchanged", func(t *testing.T) {
+		// The client sends them back for the resolution.
+		sent := &policy.Mquery{CodeId: "query", Mql: "2 == 2", Checksum: "sent-checksum"}
+		filters := &policy.Mqueries{
+			Items:        []*policy.Mquery{{CodeId: "group", Mql: "1 == 1"}, sent},
+			Dependencies: []*policy.FilterDependency{{CodeId: "query", DependsOn: []string{"group"}}},
+		}
+		matched, errs := ExecuteFilterQueries(context.Background(), testutils.LinuxMock(), filters, 5*time.Second)
+		require.Empty(t, errs)
+		require.Len(t, matched, 2)
+		assert.Contains(t, matched, sent)
+		assert.Nil(t, sent.Filters)
+		assert.Equal(t, "sent-checksum", sent.Checksum)
 	})
 }

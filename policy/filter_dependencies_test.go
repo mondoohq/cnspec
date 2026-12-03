@@ -5,7 +5,6 @@ package policy
 
 import (
 	"context"
-	"sort"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -20,33 +19,21 @@ func testFilter(codeIDs ...string) *Filters {
 	return res
 }
 
-// filterDependencies returns, for each computed filter of the policy, the
-// sorted code IDs of the filters it depends on.
-func filterDependencies(t *testing.T, policyMrn string, policies ...*Policy) map[string][]string {
+// filterDependenciesOf returns, for each dependent computed filter of the
+// policy, the code IDs of the filters it depends on.
+func filterDependenciesOf(t *testing.T, b *Bundle, computed *Filters) map[string][]string {
 	t.Helper()
-	b := &Bundle{Policies: policies}
-	var computed *Filters
-	for _, p := range policies {
-		if p.Mrn == policyMrn {
-			computed = p.ComputedFilters
-		}
-	}
-	filters, err := b.AssetFiltersWithDependencies(context.Background(), computed)
+	deps, err := b.AssetFilterDependencies(context.Background(), computed)
 	require.NoError(t, err)
 
 	res := map[string][]string{}
-	for _, f := range filters {
-		deps := []string{}
-		for k := range f.Filters.GetItems() {
-			deps = append(deps, k)
-		}
-		sort.Strings(deps)
-		res[f.CodeId] = deps
+	for _, d := range deps {
+		res[d.CodeId] = d.DependsOn
 	}
 	return res
 }
 
-func TestAssetFiltersWithDependencies(t *testing.T) {
+func TestAssetFilterDependencies(t *testing.T) {
 	t.Run("the filter of a check or query depends on its group", func(t *testing.T) {
 		p := &Policy{
 			Mrn:             "p",
@@ -62,14 +49,9 @@ func TestAssetFiltersWithDependencies(t *testing.T) {
 		}
 
 		assert.Equal(t, map[string][]string{
-			"is-azure":        {},
-			"azure-tag":       {"is-azure"},
-			"azure-check":     {"is-azure"},
-			"no-group-filter": {},
-		}, filterDependencies(t, "p", p))
-
-		// The policy's own filters stay as they were.
-		assert.Empty(t, p.ComputedFilters.Items["azure-tag"].Filters.GetItems())
+			"azure-tag":   {"is-azure"},
+			"azure-check": {"is-azure"},
+		}, filterDependenciesOf(t, &Bundle{Policies: []*Policy{p}}, p.ComputedFilters))
 	})
 
 	t.Run("a filter in two groups depends on both", func(t *testing.T) {
@@ -82,7 +64,8 @@ func TestAssetFiltersWithDependencies(t *testing.T) {
 			},
 		}
 
-		assert.Equal(t, []string{"is-a", "is-b"}, filterDependencies(t, "p", p)["shared"])
+		assert.Equal(t, map[string][]string{"shared": {"is-a", "is-b"}},
+			filterDependenciesOf(t, &Bundle{Policies: []*Policy{p}}, p.ComputedFilters))
 	})
 
 	t.Run("a filter that is unconditional anywhere is unconditional", func(t *testing.T) {
@@ -99,8 +82,8 @@ func TestAssetFiltersWithDependencies(t *testing.T) {
 
 			// in both orders: the unconditional use wins
 			top.Groups = []*PolicyGroup{dependent}
-			assert.Empty(t, filterDependencies(t, "p", top, other)["shared"], name)
-			assert.Empty(t, filterDependencies(t, "p", other, top)["shared"], name)
+			assert.Empty(t, filterDependenciesOf(t, &Bundle{Policies: []*Policy{top, other}}, top.ComputedFilters), name)
+			assert.Empty(t, filterDependenciesOf(t, &Bundle{Policies: []*Policy{other, top}}, top.ComputedFilters), name)
 		}
 	})
 
@@ -117,7 +100,8 @@ func TestAssetFiltersWithDependencies(t *testing.T) {
 			Groups:          []*PolicyGroup{{Policies: []*PolicyRef{{Mrn: "child"}}}},
 		}
 
-		assert.Equal(t, []string{"is-azure"}, filterDependencies(t, "space", space, child)["azure-tag"])
+		assert.Equal(t, map[string][]string{"azure-tag": {"is-azure"}},
+			filterDependenciesOf(t, &Bundle{Policies: []*Policy{space, child}}, space.ComputedFilters))
 	})
 
 	t.Run("a filter is unconditional when a filter it depends on is not served", func(t *testing.T) {
@@ -129,7 +113,7 @@ func TestAssetFiltersWithDependencies(t *testing.T) {
 			},
 		}
 
-		assert.Empty(t, filterDependencies(t, "p", p)["azure-tag"])
+		assert.Empty(t, filterDependenciesOf(t, &Bundle{Policies: []*Policy{p}}, p.ComputedFilters))
 	})
 
 	t.Run("a query that the group references by MRN", func(t *testing.T) {
@@ -148,14 +132,9 @@ func TestAssetFiltersWithDependencies(t *testing.T) {
 			},
 		}
 
-		filters, err := b.AssetFiltersWithDependencies(context.Background(), p.ComputedFilters)
-		require.NoError(t, err)
-		for _, f := range filters {
-			if f.CodeId == "is-azure" {
-				assert.Empty(t, f.Filters.GetItems())
-				continue
-			}
-			assert.Contains(t, f.Filters.GetItems(), "is-azure", f.CodeId)
-		}
+		assert.Equal(t, map[string][]string{
+			"azure-tag":      {"is-azure"},
+			"variant-filter": {"is-azure"},
+		}, filterDependenciesOf(t, b, p.ComputedFilters))
 	})
 }

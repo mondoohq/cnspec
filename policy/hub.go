@@ -315,7 +315,7 @@ func (s *LocalServices) GetPolicyFilters(ctx context.Context, mrn *Mrn) (*Mqueri
 		return nil, errors.New("failed to get policy filters: " + err.Error())
 	}
 
-	return &Mqueries{Items: filters}, nil
+	return filters, nil
 }
 
 // List all policies for a given owner

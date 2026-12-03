@@ -106,14 +106,14 @@ func (db *Db) GetRawPolicy(ctx context.Context, mrn string) (*policy.Policy, err
 }
 
 // GetPolicyFilters retrieves the list of asset filters for a policy (fast)
-func (db *Db) GetPolicyFilters(ctx context.Context, mrn string) ([]*policy.Mquery, error) {
+func (db *Db) GetPolicyFilters(ctx context.Context, mrn string) (*policy.Mqueries, error) {
 	r, err := db.GetRawPolicy(ctx, mrn)
 	if err != nil {
 		return nil, err
 	}
 
 	if r.ComputedFilters == nil || len(r.ComputedFilters.Items) == 0 {
-		return nil, nil
+		return &policy.Mqueries{}, nil
 	}
 
 	res := make([]*policy.Mquery, len(r.ComputedFilters.Items))
@@ -123,7 +123,7 @@ func (db *Db) GetPolicyFilters(ctx context.Context, mrn string) ([]*policy.Mquer
 		i++
 	}
 
-	return res, nil
+	return &policy.Mqueries{Items: res}, nil
 }
 
 // SetPolicy stores a given policy in the data lake

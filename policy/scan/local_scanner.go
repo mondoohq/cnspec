@@ -1802,7 +1802,7 @@ func (s *localAssetScanner) runPolicy() (*policy.ResolvedPolicy, error) {
 	logger.TraceJSON(rawFilters)
 	scandump.YAML(s.job.Ctx, "policyFilters", rawFilters)
 
-	filters, err := s.UpdateFilters(&policy.Mqueries{Items: rawFilters.Items}, 5*time.Second)
+	filters, err := s.UpdateFilters(rawFilters, 5*time.Second)
 	if err != nil {
 		return nil, err
 	}
@@ -1889,14 +1889,14 @@ func (s *localAssetScanner) getReport(resolvedPolicy *policy.ResolvedPolicy) (*p
 }
 
 // FilterQueries returns all queries whose result is truthy
-func (s *localAssetScanner) FilterQueries(queries []*policy.Mquery, timeout time.Duration) ([]*policy.Mquery, []error) {
-	return executor.ExecuteFilterQueries(s.job.Ctx, s.Runtime, queries, timeout)
+func (s *localAssetScanner) FilterQueries(filters *policy.Mqueries, timeout time.Duration) ([]*policy.Mquery, []error) {
+	return executor.ExecuteFilterQueries(s.job.Ctx, s.Runtime, filters, timeout)
 }
 
 // UpdateFilters takes a list of test filters and runs them against the backend
 // to return the matching ones
 func (s *localAssetScanner) UpdateFilters(filters *policy.Mqueries, timeout time.Duration) ([]*policy.Mquery, error) {
-	queries, errs := s.FilterQueries(filters.Items, timeout)
+	queries, errs := s.FilterQueries(filters, timeout)
 
 	var err error
 	if len(errs) != 0 {

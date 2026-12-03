@@ -17,8 +17,9 @@ import (
 // potential exposure to underlying data and reduces the surface for breaking
 // changes.
 type DataLake interface {
-	// GetPolicyFilters retrieves the list of asset filters for a policy (fast)
-	GetPolicyFilters(ctx context.Context, mrn string) ([]*Mquery, error)
+	// GetPolicyFilters retrieves the asset filters for a policy (fast), and
+	// optionally the dependencies between them (see Mqueries.Dependencies)
+	GetPolicyFilters(ctx context.Context, mrn string) (*Mqueries, error)
 
 	// QueryExists checks if the given MRN exists
 	QueryExists(ctx context.Context, mrn string) (bool, error)

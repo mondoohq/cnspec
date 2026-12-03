@@ -447,13 +447,6 @@ func checksumStrings(strings ...string) string {
 }
 
 func (s *LocalServices) resolve(ctx context.Context, policyMrn string, assetFilters []*Mquery) (*ResolvedPolicy, error) {
-	// A client sends back the asset filters it received, with their
-	// dependencies (see Bundle.AssetFiltersWithDependencies). Those only
-	// matter for the evaluation on the client, not for the resolution.
-	for _, f := range assetFilters {
-		f.Filters = nil
-	}
-
 	logCtx := logger.FromContext(ctx)
 	for i := range maxResolveRetry {
 		resolvedPolicy, err := s.tryResolve(ctx, policyMrn, assetFilters)

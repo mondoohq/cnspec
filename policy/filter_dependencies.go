@@ -5,31 +5,27 @@ package policy
 
 import (
 	"context"
-	"maps"
-
-	"google.golang.org/protobuf/proto"
+	"sort"
 )
 
 // An asset filter can depend on other asset filters: the filter of a check or
 // query only matters when a filter of its group matches, because the resolver
 // looks at a group's checks and queries only after the group itself matched.
 //
-// The dependency is stored in the filter's own Filters field, as the code IDs
-// of the group's filters. A filter with no entries there is unconditional.
-//
-// A client evaluates a dependent filter only when one of the filters it depends
-// on matched (see executor.ExecuteFilterQueries). A client that does not know
-// about dependencies evaluates every filter, and the resolver gives the same
-// result.
+// GetPolicyFilters reports these dependencies next to the filters
+// (Mqueries.Dependencies). A client evaluates a dependent filter only when one
+// of the filters it depends on matched (see executor.ExecuteFilterQueries). A
+// client that does not know about dependencies evaluates every filter, and
+// the resolver gives the same result.
 
-// AssetFiltersWithDependencies returns the given computed asset filters of a
-// policy in this bundle. A filter that is only used as the filter of checks
-// and queries inside groups with filters carries those group filters as its
-// dependencies. It looks at every policy in the bundle, so the bundle must
-// hold the policy and all policies it depends on.
+// AssetFilterDependencies returns the dependencies between the given computed
+// asset filters of a policy in this bundle: each filter that is only used as
+// the filter of checks and queries inside groups with filters, with the code
+// IDs of those group filters. It looks at every policy in the bundle, so the
+// bundle must hold the policy and all policies it depends on.
 //
-// The given filters are not changed. A dependent filter is a copy.
-func (b *Bundle) AssetFiltersWithDependencies(ctx context.Context, computed *Filters) ([]*Mquery, error) {
+// A filter without an entry is unconditional.
+func (b *Bundle) AssetFilterDependencies(ctx context.Context, computed *Filters) ([]*FilterDependency, error) {
 	queries := make(map[string]*Mquery, len(b.Queries))
 	for _, q := range b.Queries {
 		queries[q.Mrn] = q
@@ -42,43 +38,54 @@ func (b *Bundle) AssetFiltersWithDependencies(ctx context.Context, computed *Fil
 		return q, nil
 	}
 
-	all := &Filters{Items: map[string]*Mquery{}}
+	all := filterDependencies{}
 	for _, p := range b.Policies {
-		if err := all.addPolicyFilterDependencies(ctx, p, lookupQuery); err != nil {
+		if err := all.addPolicy(ctx, p, lookupQuery); err != nil {
 			return nil, err
 		}
 	}
 
-	res := make([]*Mquery, 0, len(computed.GetItems()))
+	served := make(map[string]struct{}, len(computed.GetItems()))
 	for _, f := range computed.GetItems() {
-		dependsOn := all.Items[f.CodeId].GetFilters()
-		if len(dependsOn.GetItems()) == 0 || !dependsOn.allIn(computed) {
-			res = append(res, f)
+		served[f.CodeId] = struct{}{}
+	}
+
+	res := []*FilterDependency{}
+	for codeID := range served {
+		dependsOn := all[codeID]
+		if len(dependsOn) == 0 || !allIn(dependsOn, served) {
 			continue
 		}
 
-		dependent := proto.Clone(f).(*Mquery)
-		dependent.Filters = dependsOn
-		res = append(res, dependent)
+		dep := &FilterDependency{CodeId: codeID}
+		for d := range dependsOn {
+			dep.DependsOn = append(dep.DependsOn, d)
+		}
+		sort.Strings(dep.DependsOn)
+		res = append(res, dep)
 	}
+	sort.Slice(res, func(i, j int) bool { return res[i].CodeId < res[j].CodeId })
 	return res, nil
 }
 
-// allIn says if every one of these filters is also in the other filters.
-func (s *Filters) allIn(other *Filters) bool {
-	for k := range s.Items {
-		if _, ok := other.Items[k]; !ok {
+func allIn(codeIDs map[string]struct{}, other map[string]struct{}) bool {
+	for k := range codeIDs {
+		if _, ok := other[k]; !ok {
 			return false
 		}
 	}
 	return true
 }
 
-// addPolicyFilterDependencies adds the local asset filters of a policy, like
+// filterDependencies holds, for each asset filter by code ID, the code IDs of
+// the filters it depends on. An empty set means the filter is unconditional.
+type filterDependencies map[string]map[string]struct{}
+
+// addPolicy adds the local asset filters of a policy, the same ones as
 // gatherLocalAssetFilters, and records which of them are dependent.
-func (s *Filters) addPolicyFilterDependencies(ctx context.Context, policy *Policy, lookupQuery func(ctx context.Context, mrn string) (*Mquery, error)) error {
+func (d filterDependencies) addPolicy(ctx context.Context, policy *Policy, lookupQuery func(ctx context.Context, mrn string) (*Mquery, error)) error {
 	for _, group := range policy.Groups {
-		s.addUnconditional(group.Filters)
+		d.addUnconditional(group.Filters)
 
 		groupQueryFilters := &Filters{Items: map[string]*Mquery{}}
 		for _, check := range group.Checks {
@@ -97,58 +104,57 @@ func (s *Filters) addPolicyFilterDependencies(ctx context.Context, policy *Polic
 				return err
 			}
 		}
-		s.addDependent(groupQueryFilters, group.Filters)
+		d.addDependent(groupQueryFilters, group.Filters)
 	}
 
 	for _, rf := range policy.RiskFactors {
-		s.addUnconditional(rf.Filters)
+		d.addUnconditional(rf.Filters)
 		for _, check := range rf.Checks {
-			s.addUnconditional(check.Filters)
+			d.addUnconditional(check.Filters)
 		}
 		for _, query := range rf.Queries {
-			s.addUnconditional(query.Filters)
+			d.addUnconditional(query.Filters)
 		}
 	}
 	return nil
 }
 
-// addUnconditional adds the given filters (or nil) as filters that do not
-// depend on any other filter, also when they were added as dependent before.
-func (s *Filters) addUnconditional(child *Filters) {
-	for _, f := range child.GetItems() {
-		s.Items[f.CodeId] = &Mquery{CodeId: f.CodeId}
+// addUnconditional records the given filters (or nil) as filters that do not
+// depend on any other filter, also when they were recorded as dependent before.
+func (d filterDependencies) addUnconditional(filters *Filters) {
+	for _, f := range filters.GetItems() {
+		d[f.CodeId] = map[string]struct{}{}
 	}
 }
 
-// addDependent adds the given filters as filters that only matter when one of
-// the group filters matches. Without group filters they are unconditional.
-func (s *Filters) addDependent(child *Filters, group *Filters) {
+// addDependent records the given filters as filters that only matter when one
+// of the group filters matches. Without group filters they are unconditional.
+func (d filterDependencies) addDependent(filters *Filters, group *Filters) {
 	if len(group.GetItems()) == 0 {
-		s.addUnconditional(child)
+		d.addUnconditional(filters)
 		return
 	}
-
-	dependsOn := make(map[string]*Mquery, len(group.Items))
-	for _, f := range group.Items {
-		if f.CodeId == "" {
+	for _, g := range group.Items {
+		if g.CodeId == "" {
 			// A client finds the filters it depends on by code ID. Without
 			// one, the dependency cannot be expressed.
-			s.addUnconditional(child)
+			d.addUnconditional(filters)
 			return
 		}
-		dependsOn[f.CodeId] = &Mquery{CodeId: f.CodeId}
 	}
 
-	for _, f := range child.Items {
-		existing, ok := s.Items[f.CodeId]
-		if !ok {
-			s.Items[f.CodeId] = &Mquery{CodeId: f.CodeId, Filters: &Filters{Items: maps.Clone(dependsOn)}}
-			continue
-		}
-		if len(existing.Filters.GetItems()) == 0 {
+	for _, f := range filters.Items {
+		dependsOn, ok := d[f.CodeId]
+		if ok && len(dependsOn) == 0 {
 			// Already unconditional somewhere else.
 			continue
 		}
-		maps.Copy(existing.Filters.Items, dependsOn)
+		if !ok {
+			dependsOn = map[string]struct{}{}
+			d[f.CodeId] = dependsOn
+		}
+		for _, g := range group.Items {
+			dependsOn[g.CodeId] = struct{}{}
+		}
 	}
 }
