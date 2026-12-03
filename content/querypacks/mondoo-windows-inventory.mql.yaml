@@ -59,7 +59,10 @@ packs:
 
                 Covers public and private IPs and hostnames plus the raw metadata dict carrying account or subscription, region, and instance type. Runs only on hosts that detect as a cloud instance; other hosts skip it.
             filters: cloud.provider != "Unknown"
-            mql: cloud { provider instance { publicHostname privateHostname publicIpv4 { ip } privateIpv4 { ip } metadata } }
+            mql: |-
+              cloud {
+                provider instance { publicHostname privateHostname publicIpv4 { ip } privateIpv4 { ip } metadata }
+              }
           - uid: mondoo-windows-computer-info
             title: Windows Computer/ System information
             docs:
@@ -73,7 +76,10 @@ packs:
 
                 Each account appears once as `DOMAIN\name`, however many sessions it holds. Network logons such as SMB or WinRM, services, and the `DWM-` and `UMFD-` accounts Windows creates for each desktop are not counted.
             mql: |
-              windows.logonSessions.where(logonType == 2 || logonType == 10 || logonType == 11).where(accountName != /^(DWM|UMFD)-[0-9]+$/).map(accountDomain + "\\" + accountName).unique
+              windows.logonSessions
+                .where(logonType == 2 || logonType == 10 || logonType == 11)
+                .where(accountName != /^(DWM|UMFD)-[0-9]+$/)
+                .map(accountDomain + "\\" + accountName).unique
       - uid: mondoo-windows-asset-inventory-identity-group
         title: Identity & Active Directory
         filters: asset.platform == "windows"
@@ -91,8 +97,16 @@ packs:
 
                 For example `CN=WEB01,OU=Servers,OU=Production,DC=corp,DC=example,DC=com`. Empty for computers that are not joined to a domain. Read from the registry, so no commands are run on the host.
             mql: |
-              if (registrykey.property(path: 'HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Group Policy\State\Machine', name: 'Distinguished-Name').exists) {
-                registrykey.property(path: 'HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Group Policy\State\Machine', name: 'Distinguished-Name').data
+              if (
+                registrykey.property(
+                  path: 'HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Group Policy\State\Machine',
+                  name: 'Distinguished-Name'
+                ).exists
+              ) {
+                registrykey.property(
+                  path: 'HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Group Policy\State\Machine',
+                  name: 'Distinguished-Name'
+                ).data
               }
           - uid: mondoo-windows-organizational-unit
             title: Active Directory Organizational Unit (OU)
@@ -122,12 +136,21 @@ packs:
               # The fields are assigned with '=' (which only creates local bindings) and then listed again as
               # bare references on their own lines; the bare references are what emit the values into the
               # result record. Both halves are required.
-              registrykey.property(path: 'HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Group Policy\State\Machine', name: 'Distinguished-Name') {
+              registrykey.property(
+                path: 'HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Group Policy\State\Machine',
+                name: 'Distinguished-Name'
+              ) {
                 PartOfDomain = exists
                 DistinguishedName = data
-                OrganizationalUnit = if (exists) { data.split(",").where(_.split("=")[0].downcase == "ou").map(_.split("=")[1]).first }
-                OUPath = if (exists && data.split(",").where(_.split("=")[0].downcase == "ou").length > 0) { data.split(",").where(_.split("=")[0].downcase == "ou").map(_.split("=")[1]).join("/") }
-                Domain = if (exists) { data.split(",").where(_.split("=")[0].downcase == "dc").map(_.split("=")[1]).join(".") }
+                OrganizationalUnit = if (exists) {
+                  data.split(",").where(_.split("=")[0].downcase == "ou").map(_.split("=")[1]).first
+                }
+                OUPath = if (exists && data.split(",").where(_.split("=")[0].downcase == "ou").length > 0) {
+                  data.split(",").where(_.split("=")[0].downcase == "ou").map(_.split("=")[1]).join("/")
+                }
+                Domain = if (exists) {
+                  data.split(",").where(_.split("=")[0].downcase == "dc").map(_.split("=")[1]).join(".")
+                }
                 PartOfDomain
                 DistinguishedName
                 OrganizationalUnit
@@ -168,7 +191,16 @@ packs:
             docs:
               desc: Scheduled tasks with run-as account, actions, and triggers.
             mql: |
-              windows.scheduledTasks { path name state enabled author principal { userId groupId logonType runLevel } actions { execute arguments workingDirectory } triggers { type enabled startBoundary } }
+              windows.scheduledTasks {
+                path
+                name
+                state
+                enabled
+                author
+                principal { userId groupId logonType runLevel }
+                actions { execute arguments workingDirectory }
+                triggers { type enabled startBoundary }
+              }
       - uid: mondoo-windows-asset-inventory-packages-group
         title: Packages & Features
         filters: asset.platform == "windows"
@@ -206,7 +238,9 @@ packs:
               desc: Returns the installed Microsoft Exchange Server version.
             filters: package('Microsoft Exchange Server').installed
             mql: |
-              powershell('(Get-Command ExSetup.exe | ForEach-Object { $_.FileVersionInfo } | Select-Object -First 1).FileVersion').stdout
+              powershell(
+                '(Get-Command ExSetup.exe | ForEach-Object { $_.FileVersionInfo } | Select-Object -First 1).FileVersion'
+              ).stdout
       - uid: mondoo-windows-asset-inventory-network-group
         title: Network
         filters: asset.platform == "windows"
@@ -225,7 +259,22 @@ packs:
 
                 Read from the IIS site bindings, one entry per HTTP and HTTPS binding. `process` is the System process, which holds the listeners of http.sys, or null when nothing listens on the port. `proxyTarget` stays empty, since IIS reverse proxy rules are not read.
             filters: mondoo.capabilities.contains("run-command")
-            mql: websites { name address port tls sources isDefault documentRoot proxyTarget file.path process { pid executable } certificates { fingerprints serial subject.commonName issuer.commonName sanExtension.dnsNames notAfter } }
+            mql: |-
+              websites {
+                name
+                address
+                port
+                tls
+                sources
+                isDefault
+                documentRoot
+                proxyTarget
+                file.path
+                process { pid executable }
+                certificates {
+                  fingerprints serial subject.commonName issuer.commonName sanExtension.dnsNames notAfter
+                }
+              }
           - uid: mondoo-windows-active-connections
             title: Active connections of the system
             docs:
@@ -236,7 +285,10 @@ packs:
             title: Network interfaces
             docs:
               desc: Interface MAC, MTU, flags, and per-address CIDR.
-            mql: network.interfaces { name mac vendor mtu flags active virtual ips { ip cidr subnet broadcast gateway } }
+            mql: |-
+              network.interfaces {
+                name mac vendor mtu flags active virtual ips { ip cidr subnet broadcast gateway }
+              }
           - uid: mondoo-windows-default-routes
             title: Default routes
             docs:
@@ -247,7 +299,9 @@ packs:
             docs:
               desc: Static hostname to IP mappings from the hosts file.
             mql: |
-              if (file("C:\\Windows\\System32\\drivers\\etc\\hosts").exists) { file("C:\\Windows\\System32\\drivers\\etc\\hosts").content }
+              if (file("C:\\Windows\\System32\\drivers\\etc\\hosts").exists) {
+                file("C:\\Windows\\System32\\drivers\\etc\\hosts").content
+              }
           - uid: mondoo-windows-network-neighbors
             title: ARP/NDP neighbor cache
             docs:
@@ -287,12 +341,53 @@ packs:
             title: Windows Firewall settings
             docs:
               desc: Returns Windows Firewall configuration and profile settings.
-            mql: windows.firewall { settings profiles { allowUnicastResponseToMulticast logIgnored enabled allowLocalFirewallRules allowLocalIPsecRules logAllowed logBlocked allowUserApps instanceID allowUserPorts name notifyOnListen logFileName enableStealthModeForIPsec defaultInboundAction logMaxSizeKilobytes defaultOutboundAction allowInboundRules } }
+            mql: |-
+              windows.firewall {
+                settings
+                profiles {
+                  allowUnicastResponseToMulticast
+                  logIgnored
+                  enabled
+                  allowLocalFirewallRules
+                  allowLocalIPsecRules
+                  logAllowed
+                  logBlocked
+                  allowUserApps
+                  instanceID
+                  allowUserPorts
+                  name
+                  notifyOnListen
+                  logFileName
+                  enableStealthModeForIPsec
+                  defaultInboundAction
+                  logMaxSizeKilobytes
+                  defaultOutboundAction
+                  allowInboundRules
+                }
+              }
           - uid: mondoo-windows-windows-firewall-rules
             title: Windows Firewall rules
             docs:
               desc: Lists all Windows Firewall rules with their configuration.
-            mql: windows.firewall.rules { edgeTraversalPolicy status instanceID enabled looseSourceMapping displayGroup policyStoreSource name enforcementStatus description direction displayName policyStoreSourceType primaryStatus localOnlyMapping action }
+            mql: |-
+              windows.firewall.rules {
+                edgeTraversalPolicy
+                status
+                instanceID
+                enabled
+                looseSourceMapping
+                displayGroup
+                policyStoreSource
+                name
+                enforcementStatus
+                description
+                direction
+                displayName
+                policyStoreSourceType
+                primaryStatus
+                localOnlyMapping
+                action
+              }
       - uid: mondoo-windows-asset-inventory-security-group
         title: Security & Audit Policy
         filters: asset.platform == "windows"
@@ -304,7 +399,21 @@ packs:
                 Recognized EDR and antivirus agents with health state.
 
                 `mode` and the signature fields are reported for Microsoft Defender Antivirus only and are null for other agents.
-            mql: edr.products { id name vendor category version running enabled healthy mode signatureAge signatureVersion detectedBy }
+            mql: |-
+              edr.products {
+                id
+                name
+                vendor
+                category
+                version
+                running
+                enabled
+                healthy
+                mode
+                signatureAge
+                signatureVersion
+                detectedBy
+              }
           - uid: mondoo-windows-security-products
             title: Installed Security Products
             docs:
@@ -316,13 +425,26 @@ packs:
             docs:
               desc: Returns BitLocker encryption status for all volumes.
             filters: windows.computerInfo['OsProductType'] == 1
-            mql: windows.bitlocker.volumes { deviceID driveLetter encryptionMethod version persistentVolumeID protectionStatus lockStatus conversionStatus }
+            mql: |-
+              windows.bitlocker.volumes {
+                deviceID
+                driveLetter
+                encryptionMethod
+                version
+                persistentVolumeID
+                protectionStatus
+                lockStatus
+                conversionStatus
+              }
           - uid: mondoo-windows-security-center-health
             title: Windows Security Health Information
             docs:
               desc: Windows Security Center health for each component.
             filters: windows.computerInfo['OsProductType'] == 1
-            mql: windows.security.health { autoUpdate internetSettings securityCenterService firewall uac antiVirus antiSpyware }
+            mql: |-
+              windows.security.health {
+                autoUpdate internetSettings securityCenterService firewall uac antiVirus antiSpyware
+              }
           - uid: mondoo-windows-windows-audit-policies
             title: Windows audit policies
             docs:
@@ -377,7 +499,21 @@ packs:
             docs:
               desc: Disks with size, bus type, partition style, and health.
             filters: mondoo.capabilities.contains("run-command")
-            mql: windows.disks { number friendlyName serialNumber size busType partitionStyle isBoot isSystem isOffline isReadOnly operationalStatus healthStatus }
+            mql: |-
+              windows.disks {
+                number
+                friendlyName
+                serialNumber
+                size
+                busType
+                partitionStyle
+                isBoot
+                isSystem
+                isOffline
+                isReadOnly
+                operationalStatus
+                healthStatus
+              }
           - uid: mondoo-windows-volumes
             title: Volumes
             docs:
