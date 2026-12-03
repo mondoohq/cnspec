@@ -68,23 +68,28 @@ depends on matched.
    ```
 
    A filter with no entry in `dependencies` is unconditional.
-2. **Migration.** A scan calls `GetPolicyFiltersV2`. A service from before this change
-   answers an unknown method with `NotFound`. `LocalServices.GetPolicyFiltersV2` then calls
-   `GetPolicyFilters` on the upstream and returns its filters without dependencies. A
-   client from before this change keeps calling `GetPolicyFilters`. `GetPolicyFilters` can
-   be retired when no supported client calls it.
-3. **Who computes the dependencies.** `Bundle.AssetFilterDependencies` takes the computed
+2. **Behind a server-controlled feature.** A scan calls `GetPolicyFiltersV2` only when the
+   mql feature `PolicyFiltersV2` is active for it. The feature is off by default. A
+   service sends it for a scope with the scan parameters, so it can be switched on for one
+   space at a time, and switched off again. Without it, the scan calls `GetPolicyFilters`
+   and evaluates every filter, exactly as before this change.
+3. **Fallback.** `LocalServices.GetPolicyFiltersV2` calls the upstream. When the upstream
+   answers an unknown method (`NotFound`) or `Unimplemented`, it calls `GetPolicyFilters`
+   on the upstream and returns the filters without dependencies. This covers a feature
+   that was switched on locally against a service without the method.
+   `GetPolicyFilters` can be retired when no supported client calls it.
+4. **Who computes the dependencies.** `Bundle.AssetFilterDependencies` takes the computed
    filters of a policy and walks every policy in the bundle. The filter of a check or
    query (and of its variants) depends on the filters of its group.
-4. **Who uses them.** `executor.ExecuteFilterQueriesWithDependencies` runs the
+5. **Who uses them.** `executor.ExecuteFilterQueriesWithDependencies` runs the
    unconditional filters first, then each dependent filter that has a matched dependency.
    `ExecuteFilterQueries` keeps its behaviour.
-5. **The client's rule is exact.** A dependent filter runs only when a filter it depends
+6. **The client's rule is exact.** A dependent filter runs only when a filter it depends
    on matched. The resolver matches a group only by a filter that the client sends back
    as matched. A group filter that did not match, for any reason (it is false, it did not
    compile, it ended in an error, or it is not in the response), cannot make its group
    match, so the filters of the group's checks and queries cannot matter.
-6. **The list of dependencies is best effort.** A filter that runs without need costs
+7. **The list of dependencies is best effort.** A filter that runs without need costs
    time and changes nothing. A filter that is listed as dependent by mistake hides a
    policy from the asset. So `AssetFilterDependencies` lists a dependency only when it is
    certain:
@@ -97,7 +102,7 @@ depends on matched.
    | A filter it would depend on is not in the given list of computed filters. A service can build that list in another way than from the bundle. | Unconditional |
    | A query or variant of the bundle cannot be looked up, so not every use of its filters is known | No dependencies at all |
 
-7. **The resolver does not change.** A client sends the matched filters back for the
+8. **The resolver does not change.** A client sends the matched filters back for the
    resolution. They are the filters the service sent, unchanged.
 
 A service decides to implement `GetPolicyFiltersV2` with `AssetFilterDependencies`. cnspec's
@@ -126,22 +131,19 @@ calls from 275 to 0. The execution job of the resolved policy was identical.
 the list is built. It was not timed on a large bundle.
 
 The second evaluation step adds one more execution of the filter graph when at least one
-dependent filter applies. Against a service without `GetPolicyFiltersV2`, each asset scan
-makes one extra call before it falls back.
+dependent filter applies. With the feature off, a scan makes the same calls as before.
 
 ## Consequences
 
 **Positive**
 - Filters of groups that do not match the asset are not evaluated. Existing policies get
   this without a change.
-- Both directions of version skew keep today's behaviour. A client from before the
-  change calls `GetPolicyFilters`, which is untouched, also in what a service has cached
-  for it. A client with the change falls back to it on a service without the new method.
+- Nothing changes for a scan until a service switches the feature on for its scope. A
+  client from before the change calls `GetPolicyFilters`, which is untouched, also in
+  what a service has cached for it.
 
 **Negative**
 - Every implementation of the `PolicyHub` interface needs the new method.
-- A scan against a service without the method makes one extra call that fails, for each
-  asset, before it falls back.
 - The matched filters, and with them the filters checksum of a resolved policy, change
   for an asset once its client uses dependencies. Filters that matched without effect
   are no longer in the list.
@@ -182,6 +184,9 @@ makes one extra call before it falls back.
   `GetPolicyFiltersV2Req`, `GetPolicyFiltersV2Resp`, `FilterDependency`
 - [`policy/hub.go`](../../policy/hub.go): `LocalServices.GetPolicyFiltersV2`, with the
   fallback
+- [`policy/scan/local_scanner.go`](../../policy/scan/local_scanner.go):
+  `fetchPolicyFilters`, the feature gate
+- mql `features.yaml`: `PolicyFiltersV2` (mondoohq/mql#13038)
 - [`policy/filter_dependencies.go`](../../policy/filter_dependencies.go):
   `Bundle.AssetFilterDependencies`
 - [`policy/executor/graph.go`](../../policy/executor/graph.go):

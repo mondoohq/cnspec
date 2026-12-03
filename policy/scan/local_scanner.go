@@ -1789,18 +1789,10 @@ func (s *localAssetScanner) runPolicy() (*policy.ResolvedPolicy, error) {
 		scandump.YAML(s.job.Ctx, "assetBundle", assetBundle)
 	}
 
-	var rawFilters *policy.GetPolicyFiltersV2Resp
-	err := s.retryUpstream("GetPolicyFiltersV2", func() error {
-		var err error
-		rawFilters, err = hub.GetPolicyFiltersV2(s.job.Ctx, &policy.GetPolicyFiltersV2Req{Mrn: s.job.Asset.Mrn})
-		return err
-	})
+	rawFilters, err := s.fetchPolicyFilters(hub)
 	if err != nil {
 		return nil, err
 	}
-	log.Debug().Str("asset", s.job.Asset.Mrn).Msg("client> got policy filters")
-	logger.TraceJSON(rawFilters)
-	scandump.YAML(s.job.Ctx, "policyFilters", rawFilters)
 
 	filters, err := s.UpdateFilters(rawFilters, 5*time.Second)
 	if err != nil {
@@ -1889,6 +1881,55 @@ func (s *localAssetScanner) getReport(resolvedPolicy *policy.ResolvedPolicy) (*p
 }
 
 // FilterQueries returns all queries whose result is truthy
+// fetchPolicyFilters gets the asset filters of the asset. The server switches
+// the PolicyFiltersV2 feature on for a scope. Without it, the scan gets and
+// evaluates the filters as it always did.
+func (s *localAssetScanner) fetchPolicyFilters(hub policy.PolicyHub) (*policy.GetPolicyFiltersV2Resp, error) {
+	if mql.GetFeatures(s.job.Ctx).IsActive(mql.PolicyFiltersV2) {
+		return s.policyFiltersV2(hub)
+	}
+	return s.policyFilters(hub)
+}
+
+// policyFilters gets the asset filters of the asset. Every filter is
+// unconditional.
+func (s *localAssetScanner) policyFilters(hub policy.PolicyHub) (*policy.GetPolicyFiltersV2Resp, error) {
+	var rawFilters *policy.Mqueries
+	err := s.retryUpstream("GetPolicyFilters", func() error {
+		var err error
+		rawFilters, err = hub.GetPolicyFilters(s.job.Ctx, &policy.Mrn{Mrn: s.job.Asset.Mrn})
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	log.Debug().Str("asset", s.job.Asset.Mrn).Msg("client> got policy filters")
+	logger.TraceJSON(rawFilters)
+	scandump.YAML(s.job.Ctx, "policyFilters", rawFilters)
+
+	return &policy.GetPolicyFiltersV2Resp{Filters: rawFilters.Items}, nil
+}
+
+// policyFiltersV2 gets the asset filters of the asset together with the
+// dependencies between them.
+func (s *localAssetScanner) policyFiltersV2(hub policy.PolicyHub) (*policy.GetPolicyFiltersV2Resp, error) {
+	var rawFilters *policy.GetPolicyFiltersV2Resp
+	err := s.retryUpstream("GetPolicyFiltersV2", func() error {
+		var err error
+		rawFilters, err = hub.GetPolicyFiltersV2(s.job.Ctx, &policy.GetPolicyFiltersV2Req{Mrn: s.job.Asset.Mrn})
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	log.Debug().Str("asset", s.job.Asset.Mrn).Int("dependencies", len(rawFilters.Dependencies)).
+		Msg("client> got policy filters with dependencies")
+	logger.TraceJSON(rawFilters)
+	scandump.YAML(s.job.Ctx, "policyFilters", rawFilters)
+
+	return rawFilters, nil
+}
+
 func (s *localAssetScanner) FilterQueries(filters *policy.GetPolicyFiltersV2Resp, timeout time.Duration) ([]*policy.Mquery, []error) {
 	return executor.ExecuteFilterQueriesWithDependencies(s.job.Ctx, s.Runtime, filters.GetFilters(), filters.GetDependencies(), timeout)
 }
