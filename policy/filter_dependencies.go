@@ -5,6 +5,7 @@ package policy
 
 import (
 	"context"
+	"errors"
 	"sort"
 
 	"github.com/rs/zerolog/log"
@@ -100,7 +101,13 @@ func (d filterDependencies) addPolicy(ctx context.Context, policy *Policy, looku
 
 		groupQueryFilters := &Filters{Items: map[string]*Mquery{}}
 		for _, check := range group.Checks {
-			if base, _ := lookupQuery(ctx, check.Mrn); base != nil { //nolint: errcheck
+			base, err := lookupQuery(ctx, check.Mrn)
+			if err != nil && !errors.Is(err, ErrQueryNotFound) {
+				return err
+			}
+			if base != nil {
+				// The group refers to a query of the bundle and can override
+				// parts of it. Without one, it defines the check itself.
 				check = check.Merge(base)
 			}
 			if err := groupQueryFilters.AddQueryFiltersFn(ctx, check, lookupQuery); err != nil {
@@ -108,7 +115,13 @@ func (d filterDependencies) addPolicy(ctx context.Context, policy *Policy, looku
 			}
 		}
 		for _, query := range group.Queries {
-			if base, _ := lookupQuery(ctx, query.Mrn); base != nil { //nolint: errcheck
+			base, err := lookupQuery(ctx, query.Mrn)
+			if err != nil && !errors.Is(err, ErrQueryNotFound) {
+				return err
+			}
+			if base != nil {
+				// The group refers to a query of the bundle and can override
+				// parts of it. Without one, it defines the query itself.
 				query = query.Merge(base)
 			}
 			if err := groupQueryFilters.AddQueryFiltersFn(ctx, query, lookupQuery); err != nil {

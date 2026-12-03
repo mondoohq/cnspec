@@ -177,6 +177,13 @@ makes one extra call before it falls back.
 
 ## References
 
-- `policy/cnspec_policy.proto` (`GetAssetFilters`), `policy/hub.go`,
-  `policy/filter_dependencies.go`, `policy/executor/graph.go`
-- `policy/resolved_policy_builder.go` (`isGroupMatching`, `addPolicy`, `addQuery`)
+- [`policy/cnspec_policy.proto`](../../policy/cnspec_policy.proto): `GetAssetFilters`,
+  `GetAssetFiltersReq`, `GetAssetFiltersResp`, `FilterDependency`
+- [`policy/hub.go`](../../policy/hub.go): `LocalServices.GetAssetFilters`, with the
+  fallback
+- [`policy/filter_dependencies.go`](../../policy/filter_dependencies.go):
+  `Bundle.AssetFilterDependencies`
+- [`policy/executor/graph.go`](../../policy/executor/graph.go):
+  `ExecuteFilterQueriesWithDependencies`
+- [`policy/resolved_policy_builder.go`](../../policy/resolved_policy_builder.go):
+  `isGroupMatching`, `addPolicy`, `addQuery`
