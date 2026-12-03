@@ -5,6 +5,7 @@ package scan
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -14,28 +15,28 @@ import (
 	"go.mondoo.com/mql/providers-sdk/v1/inventory"
 )
 
-// filtersHub records which of the two filter methods a scan calls.
-type filtersHub struct {
+var errStopAfterFilters = errors.New("stop the scan after it asked for the filters")
+
+// filtersUpstream is an upstream that records which of the two filter methods
+// a scan calls, and then stops the scan.
+type filtersUpstream struct {
 	policy.PolicyHub
 	calls []string
 }
 
-func (h *filtersHub) GetPolicyFilters(_ context.Context, req *policy.Mrn) (*policy.Mqueries, error) {
+func (h *filtersUpstream) GetPolicyFilters(_ context.Context, req *policy.Mrn) (*policy.Mqueries, error) {
 	h.calls = append(h.calls, "GetPolicyFilters "+req.Mrn)
-	return &policy.Mqueries{Items: []*policy.Mquery{{CodeId: "group"}, {CodeId: "query"}}}, nil
+	return nil, errStopAfterFilters
 }
 
-func (h *filtersHub) GetPolicyFiltersV2(_ context.Context, req *policy.GetPolicyFiltersV2Req) (*policy.GetPolicyFiltersV2Resp, error) {
+func (h *filtersUpstream) GetPolicyFiltersV2(_ context.Context, req *policy.GetPolicyFiltersV2Req) (*policy.GetPolicyFiltersV2Resp, error) {
 	h.calls = append(h.calls, "GetPolicyFiltersV2 "+req.Mrn)
-	return &policy.GetPolicyFiltersV2Resp{
-		Filters:      []*policy.Mquery{{CodeId: "group"}, {CodeId: "query"}},
-		Dependencies: []*policy.FilterDependency{{CodeId: "query", DependsOn: []string{"group"}}},
-	}, nil
+	return nil, errStopAfterFilters
 }
 
-func filtersScanner(features mql.Features) *localAssetScanner {
+func filtersScanner(features mql.Features, hub policy.PolicyHub) *localAssetScanner {
 	return &localAssetScanner{
-		services: &policy.LocalServices{},
+		services: &policy.LocalServices{Upstream: &policy.Services{PolicyHub: hub}},
 		job: &AssetJob{
 			Ctx:   mql.SetFeatures(context.Background(), features),
 			Asset: &inventory.Asset{Mrn: "asset1"},
@@ -45,30 +46,45 @@ func filtersScanner(features mql.Features) *localAssetScanner {
 
 // The server switches PolicyFiltersV2 on for a scope. Without the feature a
 // scan must not make the new call at all.
-func TestFetchPolicyFilters_FeatureGate(t *testing.T) {
-	t.Run("without the feature: GetPolicyFilters, no dependencies", func(t *testing.T) {
-		hub := &filtersHub{}
-		resp, err := filtersScanner(mql.DefaultFeatures).fetchPolicyFilters(hub)
-		require.NoError(t, err)
-
+func TestRunPolicy_PolicyFiltersV2FeatureGate(t *testing.T) {
+	t.Run("without the feature a scan calls GetPolicyFilters only", func(t *testing.T) {
+		hub := &filtersUpstream{}
+		_, err := filtersScanner(mql.DefaultFeatures, hub).runPolicy()
+		require.ErrorIs(t, err, errStopAfterFilters)
 		assert.Equal(t, []string{"GetPolicyFilters asset1"}, hub.calls)
-		assert.Len(t, resp.Filters, 2)
-		assert.Empty(t, resp.DependsOn)
 	})
 
-	t.Run("with the feature: GetPolicyFiltersV2, with dependencies", func(t *testing.T) {
-		hub := &filtersHub{}
+	t.Run("with the feature a scan calls GetPolicyFiltersV2 only", func(t *testing.T) {
+		hub := &filtersUpstream{}
 		features := append(mql.Features{}, mql.DefaultFeatures...)
 		features = append(features, byte(mql.PolicyFiltersV2))
-		resp, err := filtersScanner(features).fetchPolicyFilters(hub)
-		require.NoError(t, err)
-
+		_, err := filtersScanner(features, hub).runPolicy()
+		require.ErrorIs(t, err, errStopAfterFilters)
 		assert.Equal(t, []string{"GetPolicyFiltersV2 asset1"}, hub.calls)
-		assert.Len(t, resp.Filters, 2)
-		assert.Equal(t, map[string][]string{"query": {"group"}}, resp.DependsOn)
 	})
 
 	t.Run("the feature is off by default", func(t *testing.T) {
 		assert.False(t, mql.DefaultFeatures.IsActive(mql.PolicyFiltersV2))
 	})
+}
+
+// dependenciesUpstream answers GetPolicyFiltersV2 with one dependency.
+type dependenciesUpstream struct {
+	policy.PolicyHub
+}
+
+func (dependenciesUpstream) GetPolicyFiltersV2(context.Context, *policy.GetPolicyFiltersV2Req) (*policy.GetPolicyFiltersV2Resp, error) {
+	return &policy.GetPolicyFiltersV2Resp{
+		Filters:      []*policy.Mquery{{CodeId: "group"}, {CodeId: "query"}},
+		Dependencies: []*policy.FilterDependency{{CodeId: "query", DependsOn: []string{"group"}}},
+	}, nil
+}
+
+func TestPolicyFiltersV2_Dependencies(t *testing.T) {
+	s := filtersScanner(mql.DefaultFeatures, dependenciesUpstream{})
+	filters, err := s.policyFiltersV2(s.services)
+	require.NoError(t, err)
+
+	assert.Len(t, filters.Filters, 2)
+	assert.Equal(t, map[string][]string{"query": {"group"}}, filters.DependsOn)
 }

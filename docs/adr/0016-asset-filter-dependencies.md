@@ -83,7 +83,10 @@ depends on matched.
    query (and of its variants) depends on the filters of its group.
 5. **Who uses them.** `executor.ExecuteFilterQueriesWithDependencies` runs the
    unconditional filters first, then each dependent filter that has a matched dependency.
-   `ExecuteFilterQueries` keeps its behaviour.
+   `ExecuteFilterQueries` is not changed.
+   The code of the new path is in files of its own. The existing scan path gains only the
+   feature check, and a scan with the feature runs `runPolicyV2`, which repeats the
+   resolve-and-run part of `runPolicy`. When `GetPolicyFilters` is retired, it replaces it.
 6. **The client's rule is exact.** A dependent filter runs only when a filter it depends
    on matched. The resolver matches a group only by a filter that the client sends back
    as matched. A group filter that did not match, for any reason (it is false, it did not
@@ -182,14 +185,15 @@ dependent filter applies. With the feature off, a scan makes the same calls as b
 
 - [`policy/cnspec_policy.proto`](../../policy/cnspec_policy.proto): `GetPolicyFiltersV2`,
   `GetPolicyFiltersV2Req`, `GetPolicyFiltersV2Resp`, `FilterDependency`
-- [`policy/hub.go`](../../policy/hub.go): `LocalServices.GetPolicyFiltersV2`, with the
-  fallback
-- [`policy/scan/local_scanner.go`](../../policy/scan/local_scanner.go):
-  `fetchPolicyFilters`, the feature gate
-- mql `features.yaml`: `PolicyFiltersV2` (mondoohq/mql#13038)
+- [`policy/hub_policy_filters_v2.go`](../../policy/hub_policy_filters_v2.go):
+  `LocalServices.GetPolicyFiltersV2`, with the fallback
 - [`policy/filter_dependencies.go`](../../policy/filter_dependencies.go):
   `Bundle.AssetFilterDependencies`
-- [`policy/executor/graph.go`](../../policy/executor/graph.go):
+- [`policy/executor/filters_v2.go`](../../policy/executor/filters_v2.go):
   `ExecuteFilterQueriesWithDependencies`
+- [`policy/scan/policy_filters_v2.go`](../../policy/scan/policy_filters_v2.go):
+  `runPolicyV2`. The feature check that sends a scan there is in `runPolicy`,
+  [`policy/scan/local_scanner.go`](../../policy/scan/local_scanner.go).
 - [`policy/resolved_policy_builder.go`](../../policy/resolved_policy_builder.go):
   `isGroupMatching`, `addPolicy`, `addQuery`
+- mql `features.yaml`: `PolicyFiltersV2` (mondoohq/mql#13038)

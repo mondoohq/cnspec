@@ -1789,12 +1789,26 @@ func (s *localAssetScanner) runPolicy() (*policy.ResolvedPolicy, error) {
 		scandump.YAML(s.job.Ctx, "assetBundle", assetBundle)
 	}
 
-	rawFilters, err := s.fetchPolicyFilters(hub)
+	// The server switches PolicyFiltersV2 on for a scope. Without it, the scan
+	// gets and evaluates the filters as it always did.
+	if mql.GetFeatures(s.job.Ctx).IsActive(mql.PolicyFiltersV2) {
+		return s.runPolicyV2(hub, resolver)
+	}
+
+	var rawFilters *policy.Mqueries
+	err := s.retryUpstream("GetPolicyFilters", func() error {
+		var err error
+		rawFilters, err = hub.GetPolicyFilters(s.job.Ctx, &policy.Mrn{Mrn: s.job.Asset.Mrn})
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
+	log.Debug().Str("asset", s.job.Asset.Mrn).Msg("client> got policy filters")
+	logger.TraceJSON(rawFilters)
+	scandump.YAML(s.job.Ctx, "policyFilters", rawFilters)
 
-	filters, err := s.UpdateFilters(rawFilters, 5*time.Second)
+	filters, err := s.UpdateFilters(&policy.Mqueries{Items: rawFilters.Items}, 5*time.Second)
 	if err != nil {
 		return nil, err
 	}
@@ -1880,68 +1894,15 @@ func (s *localAssetScanner) getReport(resolvedPolicy *policy.ResolvedPolicy) (*p
 	return report, nil
 }
 
-// fetchPolicyFilters gets the asset filters of the asset. The server switches
-// the PolicyFiltersV2 feature on for a scope. Without it, the scan gets and
-// evaluates the filters as it always did.
-func (s *localAssetScanner) fetchPolicyFilters(hub policy.PolicyHub) (executor.AssetFilters, error) {
-	if mql.GetFeatures(s.job.Ctx).IsActive(mql.PolicyFiltersV2) {
-		return s.policyFiltersV2(hub)
-	}
-	return s.policyFilters(hub)
-}
-
-// policyFilters gets the asset filters of the asset. Every filter is
-// unconditional.
-func (s *localAssetScanner) policyFilters(hub policy.PolicyHub) (executor.AssetFilters, error) {
-	var rawFilters *policy.Mqueries
-	err := s.retryUpstream("GetPolicyFilters", func() error {
-		var err error
-		rawFilters, err = hub.GetPolicyFilters(s.job.Ctx, &policy.Mrn{Mrn: s.job.Asset.Mrn})
-		return err
-	})
-	if err != nil {
-		return executor.AssetFilters{}, err
-	}
-	log.Debug().Str("asset", s.job.Asset.Mrn).Msg("client> got policy filters")
-	logger.TraceJSON(rawFilters)
-	scandump.YAML(s.job.Ctx, "policyFilters", rawFilters)
-
-	return executor.AssetFilters{Filters: rawFilters.Items}, nil
-}
-
-// policyFiltersV2 gets the asset filters of the asset together with the
-// dependencies between them.
-func (s *localAssetScanner) policyFiltersV2(hub policy.PolicyHub) (executor.AssetFilters, error) {
-	var rawFilters *policy.GetPolicyFiltersV2Resp
-	err := s.retryUpstream("GetPolicyFiltersV2", func() error {
-		var err error
-		rawFilters, err = hub.GetPolicyFiltersV2(s.job.Ctx, &policy.GetPolicyFiltersV2Req{Mrn: s.job.Asset.Mrn})
-		return err
-	})
-	if err != nil {
-		return executor.AssetFilters{}, err
-	}
-	log.Debug().Str("asset", s.job.Asset.Mrn).Int("dependencies", len(rawFilters.Dependencies)).
-		Msg("client> got policy filters with dependencies")
-	logger.TraceJSON(rawFilters)
-	scandump.YAML(s.job.Ctx, "policyFilters", rawFilters)
-
-	dependsOn := make(map[string][]string, len(rawFilters.Dependencies))
-	for _, d := range rawFilters.Dependencies {
-		dependsOn[d.CodeId] = d.DependsOn
-	}
-	return executor.AssetFilters{Filters: rawFilters.Filters, DependsOn: dependsOn}, nil
-}
-
 // FilterQueries returns all queries whose result is truthy
-func (s *localAssetScanner) FilterQueries(filters executor.AssetFilters, timeout time.Duration) ([]*policy.Mquery, []error) {
-	return executor.ExecuteFilterQueriesWithDependencies(s.job.Ctx, s.Runtime, filters, timeout)
+func (s *localAssetScanner) FilterQueries(queries []*policy.Mquery, timeout time.Duration) ([]*policy.Mquery, []error) {
+	return executor.ExecuteFilterQueries(s.job.Ctx, s.Runtime, queries, timeout)
 }
 
 // UpdateFilters takes a list of test filters and runs them against the backend
 // to return the matching ones
-func (s *localAssetScanner) UpdateFilters(filters executor.AssetFilters, timeout time.Duration) ([]*policy.Mquery, error) {
-	queries, errs := s.FilterQueries(filters, timeout)
+func (s *localAssetScanner) UpdateFilters(filters *policy.Mqueries, timeout time.Duration) ([]*policy.Mquery, error) {
+	queries, errs := s.FilterQueries(filters.Items, timeout)
 
 	var err error
 	if len(errs) != 0 {
