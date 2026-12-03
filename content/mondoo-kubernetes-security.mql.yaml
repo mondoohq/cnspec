@@ -28,6 +28,7 @@ policies:
         - Host namespace isolation and read-only root filesystems
         - Resource requests and limits to prevent denial of service
         - Network policies and inter-pod traffic controls
+        - Gateway API route attachment, HTTPS redirects, and cross-namespace Secret references
         - Secret management and projected service account tokens
         - ImagePullPolicy, signed images, and registry trust
 
@@ -99,10 +100,16 @@ policies:
           - uid: mondoo-kubernetes-security-rbac-no-wildcard-rules
           - uid: mondoo-kubernetes-security-rbac-restrict-cluster-admin-bindings
           - uid: mondoo-kubernetes-security-rbac-no-cluster-wide-secret-read
+      - title: Kubernetes Gateways Security
+        filters: asset.platform == "k8s-gateway"
+        checks:
+          - uid: mondoo-kubernetes-security-gateway-restrict-route-namespaces
+          - uid: mondoo-kubernetes-security-gateway-redirect-http-to-https
       - title: Kubernetes Namespace Security
         filters: asset.platform == "k8s-namespace"
         checks:
           - uid: mondoo-kubernetes-security-namespace-enforces-pod-security
+          - uid: mondoo-kubernetes-security-referencegrant-named-secrets
       - title: Kubernetes CronJobs Security
         filters: asset.platform == "k8s-cronjob"
         checks:
@@ -15435,6 +15442,340 @@ queries:
         title: Kubernetes - RBAC Good Practices (Secrets)
       - url: https://kubernetes.io/docs/concepts/configuration/secret/
         title: Kubernetes - Secrets
+  - uid: mondoo-kubernetes-security-gateway-restrict-route-namespaces
+    title: Gateway listeners should not accept routes from all namespaces
+    impact: 75
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-5-15
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-6
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-5
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-1
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    mql: |
+      k8s.gateway.listeners.all(allowedRoutes.namespaces.from != "All" && allowedRoutes.namespaces.from != "Selector" || allowedRoutes.namespaces.from == "Selector" && allowedRoutes.namespaces.selector.matchLabels != empty || allowedRoutes.namespaces.from == "Selector" && allowedRoutes.namespaces.selector.matchExpressions != empty)
+    docs:
+      desc: |
+        This check verifies that every listener on a Gateway limits which namespaces may attach routes to it.
+
+        Each Gateway listener controls route attachment with `allowedRoutes.namespaces.from`. `Same`, the default, admits routes only from the Gateway's own namespace. `Selector` admits routes from namespaces whose labels match a label selector. `All` admits routes from every namespace in the cluster. The check fails when any listener sets `from: All`, and when a listener sets `from: Selector` with a selector that has neither `matchLabels` nor `matchExpressions`. An empty label selector matches every namespace, so `selector: {}` or a missing `selector` opens the listener exactly as wide as `All`.
+
+        **Why this matters**
+
+        A route attached to a listener publishes traffic through the Gateway's address. With `All`, anyone who can create an HTTPRoute in any namespace can publish through the Gateway, so a compromised CI service account or a developer with rights only in a sandbox namespace can expose an internal service to the internet or claim part of a hostname the Gateway serves.
+
+        Route precedence does not protect the existing routes. The Gateway API sends a request to the most specific match, so a new route with an exact path or a longer path prefix takes that traffic away from an older, broader route as soon as the Gateway accepts it. The attacker then receives the requests, cookies, and credentials meant for the production backend.
+
+        A shared Gateway that serves several teams should use `Selector` with a namespace label that only platform administrators can set. Keep the permission to label namespaces restricted, because whoever can add the label can attach routes.
+      audit: |
+        List the Gateways that have a listener accepting routes from all namespaces:
+
+        ```bash
+        kubectl get gateways -A -o json | jq -r '.items[] | select(any(.spec.listeners[]; .allowedRoutes.namespaces as $ns | $ns.from? == "All" or ($ns.from? == "Selector" and (($ns.selector.matchLabels // {}) | length) == 0 and (($ns.selector.matchExpressions // []) | length) == 0))) | .metadata.namespace + "/" + .metadata.name'
+        ```
+
+        The check passes when the command prints nothing. Each Gateway it prints has at least one listener with `allowedRoutes.namespaces.from` set to `All`, or set to `Selector` with an empty or missing `selector`.
+      remediation:
+        - id: kubectl
+          desc: |
+            To restrict route attachment using kubectl:
+
+            1. Label each namespace that is allowed to attach routes to the shared Gateway:
+
+               ```bash
+               kubectl label namespace <namespace> shared-gateway-access=true
+               ```
+
+            2. Open the Gateway for editing:
+
+               ```bash
+               kubectl edit gateway <gateway> -n <gateway-namespace>
+               ```
+
+            3. On every listener, replace `from: All` with `from: Same`, or with `from: Selector` and a `selector` whose `matchLabels` match the label from step 1. A `Selector` listener with an empty or missing `selector` admits every namespace, so it must name at least one label or expression.
+        - id: manifest
+          desc: |
+            To restrict route attachment in the Gateway manifest:
+
+            1. Set `allowedRoutes.namespaces.from` to `Selector` on each listener and match a namespace label that only platform administrators set.
+            2. Apply the manifest with `kubectl apply -f <file>.yaml`.
+
+            ```yaml
+            apiVersion: gateway.networking.k8s.io/v1
+            kind: Gateway
+            metadata:
+              name: shared-gateway
+              namespace: infra
+            spec:
+              gatewayClassName: example
+              listeners:
+                - name: https
+                  port: 443
+                  protocol: HTTPS
+                  tls:
+                    mode: Terminate
+                    certificateRefs:
+                      - name: shared-gateway-tls
+                  allowedRoutes:
+                    namespaces:
+                      from: Selector
+                      selector:
+                        matchLabels:
+                          shared-gateway-access: "true"
+            ```
+    refs:
+      - url: https://gateway-api.sigs.k8s.io/guides/multiple-ns/
+        title: 'Gateway API: Cross-Namespace Routing'
+      - url: https://gateway-api.sigs.k8s.io/concepts/security-model/
+        title: 'Gateway API: Security'
+  - uid: mondoo-kubernetes-security-gateway-redirect-http-to-https
+    title: Internet-facing Gateways should redirect plaintext HTTP to HTTPS
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-2
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-8
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-8
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1
+      compliance/soc2-2017: soc2-control-cc6-7-2
+      compliance/vda-isa-5: vda-isa-5-5-1-2
+    mql: |
+      k8s.gateway.networkExposures.all(internetExposed == false) || k8s.gateway.listeners.where(protocol == "HTTP").all(allowedRoutes.namespaces.from == null || allowedRoutes.namespaces.from == "Same")
+      k8s.gateway.networkExposures.all(internetExposed == false) || k8s.gateway.listeners.none(protocol == "HTTP") || k8s.httpRoutes.where(parentRefs.any(kind != "Service" && name == k8s.gateway.name && sectionName == null || kind != "Service" && name == k8s.gateway.name && sectionName.in(k8s.gateway.listeners.where(protocol == "HTTP").map(name).join(",").split(",")))).all(rules.all(filters.any(type == "RequestRedirect" && requestRedirect.scheme == "https")))
+      k8s.gateway.networkExposures.all(internetExposed == false) || k8s.gateway.listeners.none(protocol == "HTTP") || k8s.grpcRoutes.none(parentRefs.any(kind != "Service" && name == k8s.gateway.name && sectionName == null || kind != "Service" && name == k8s.gateway.name && sectionName.in(k8s.gateway.listeners.where(protocol == "HTTP").map(name).join(",").split(","))))
+    docs:
+      desc: |
+        This check verifies that an internet-facing Gateway serves application traffic only over TLS and that any plaintext HTTP listener on it does nothing but redirect clients to HTTPS.
+
+        A Gateway is internet-facing when an address it requests under `spec.addresses` or reports under `status.addresses` is a public IP address or a DNS hostname. On such a Gateway, every listener with `protocol: HTTP` must meet three conditions:
+
+        - It accepts routes only from the Gateway's own namespace, which is the default when `allowedRoutes` is not set.
+        - Every rule of every HTTPRoute attached to it carries a `RequestRedirect` filter with `scheme: https`.
+        - No GRPCRoute is attached to it.
+
+        A route is attached to the HTTP listener when its `parentRefs` names the Gateway together with that listener's `sectionName`, or names the Gateway with no `sectionName` at all, which binds the route to every listener. Gateways without a public address are not evaluated, so a manifest that requests no address passes until the controller assigns one in the live cluster.
+
+        **Why this matters**
+
+        Plaintext HTTP crosses the internet readable and writable by every network in the path. Session cookies, bearer tokens, and form posts sent to an HTTP listener can be captured on a public Wi-Fi network or by a compromised router, and an attacker in that position can rewrite responses, for example to inject script or strip links to HTTPS.
+
+        Clients still arrive on port 80 from old bookmarks and typed addresses, so the usual pattern is to keep an HTTP listener that answers every request with a redirect to HTTPS. That pattern is only safe while the listener carries nothing else. A single HTTPRoute that forwards to a backend on the HTTP listener, often one that omitted `sectionName` and so bound to every listener, serves the whole application in plaintext beside its HTTPS copy.
+
+        The listener has to accept routes from its own namespace only, because a listener open to other namespaces lets any of them attach a forwarding route later. Keep the redirect route beside the Gateway, and bind application routes to the HTTPS listener by its `sectionName`. Add a `Strict-Transport-Security` response header on the HTTPS routes so that browsers stop trying plaintext at all after their first visit.
+      audit: |
+        Audit each internet-facing Gateway using kubectl:
+
+        1. List the Gateways that have an HTTP listener, with their requested and assigned addresses:
+
+           ```bash
+           kubectl get gateways -A -o json | jq -r '.items[] | select(any(.spec.listeners[]; .protocol == "HTTP")) | [.metadata.namespace + "/" + .metadata.name, ([.spec.addresses[]?.value, .status.addresses[]?.value] | join(","))] | @tsv'
+           ```
+
+        2. For each Gateway with a public address, confirm its HTTP listeners do not set `allowedRoutes.namespaces.from` to `All` or `Selector`:
+
+           ```bash
+           kubectl get gateway <gateway> -n <namespace> -o json | jq '.spec.listeners[] | select(.protocol == "HTTP") | {name, allowedRoutes}'
+           ```
+
+        3. List the HTTPRoutes attached to the HTTP listener that have a rule without an HTTPS redirect:
+
+           ```bash
+           kubectl get httproutes -n <namespace> -o json | jq -r --arg gw <gateway> --arg l <http-listener> '.items[] | select(any(.spec.parentRefs[]; .name == $gw and ((.sectionName // $l) == $l))) | select(any(.spec.rules[]; any((.filters // [])[]; .type == "RequestRedirect" and .requestRedirect.scheme == "https") | not)) | .metadata.name'
+           ```
+
+        4. List the GRPCRoutes attached to the HTTP listener:
+
+           ```bash
+           kubectl get grpcroutes -n <namespace> -o json | jq -r --arg gw <gateway> --arg l <http-listener> '.items[] | select(any(.spec.parentRefs[]; .name == $gw and ((.sectionName // $l) == $l))) | .metadata.name'
+           ```
+
+        The check passes when steps 3 and 4 print nothing and step 2 shows no listener open to other namespaces.
+      remediation:
+        - id: kubectl
+          desc: |
+            To serve only redirects on the HTTP listener using kubectl:
+
+            1. Bind each application HTTPRoute to the HTTPS listener by name:
+
+               ```bash
+               kubectl patch httproute <route> -n <namespace> --type=merge -p '{"spec":{"parentRefs":[{"name":"<gateway>","sectionName":"https"}]}}'
+               ```
+
+            2. Move each GRPCRoute to the HTTPS listener the same way:
+
+               ```bash
+               kubectl patch grpcroute <route> -n <namespace> --type=merge -p '{"spec":{"parentRefs":[{"name":"<gateway>","sectionName":"https"}]}}'
+               ```
+
+            3. Create the redirect route shown in the manifest method and apply it with `kubectl apply -f http-to-https.yaml`.
+            4. Edit the Gateway with `kubectl edit gateway <gateway> -n <namespace>` and remove any `allowedRoutes` block from the HTTP listener, so that it falls back to accepting routes from its own namespace.
+        - id: manifest
+          desc: |
+            To redirect plaintext HTTP in the Gateway manifests:
+
+            1. Keep the HTTP listener without an `allowedRoutes` block, so that it only accepts routes from the Gateway's namespace.
+            2. Attach a single HTTPRoute to the HTTP listener whose rule redirects to HTTPS.
+            3. Bind every application route to the HTTPS listener with `sectionName`.
+            4. Apply the manifests with `kubectl apply -f <file>.yaml`.
+
+            ```yaml
+            apiVersion: gateway.networking.k8s.io/v1
+            kind: Gateway
+            metadata:
+              name: web
+              namespace: infra
+            spec:
+              gatewayClassName: example
+              listeners:
+                - name: http
+                  port: 80
+                  protocol: HTTP
+                - name: https
+                  port: 443
+                  protocol: HTTPS
+                  hostname: www.example.com
+                  tls:
+                    mode: Terminate
+                    certificateRefs:
+                      - name: www-example-com-tls
+            ---
+            apiVersion: gateway.networking.k8s.io/v1
+            kind: HTTPRoute
+            metadata:
+              name: http-to-https
+              namespace: infra
+            spec:
+              parentRefs:
+                - name: web
+                  sectionName: http
+              rules:
+                - filters:
+                    - type: RequestRedirect
+                      requestRedirect:
+                        scheme: https
+                        statusCode: 301
+            ---
+            apiVersion: gateway.networking.k8s.io/v1
+            kind: HTTPRoute
+            metadata:
+              name: app
+              namespace: infra
+            spec:
+              parentRefs:
+                - name: web
+                  sectionName: https
+              rules:
+                - backendRefs:
+                    - name: app
+                      port: 8080
+            ```
+    refs:
+      - url: https://gateway-api.sigs.k8s.io/guides/http-redirect-rewrite/
+        title: 'Gateway API: HTTP Path Redirects and Rewrites'
+      - url: https://gateway-api.sigs.k8s.io/guides/tls/
+        title: 'Gateway API: TLS Configuration'
+  - uid: mondoo-kubernetes-security-referencegrant-named-secrets
+    title: ReferenceGrants should name the Secrets they share
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-8-3
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-6
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-5
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-1
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    mql: |
+      k8s.referenceGrants.all(to.where(kind == "Secret").all(name != empty))
+    docs:
+      desc: |
+        This check verifies that every ReferenceGrant sharing Secrets with another namespace names each Secret it shares.
+
+        A ReferenceGrant lives in the namespace that owns the referenced objects. Its `from` list names the kinds and namespaces allowed to reference into that namespace, and its `to` list names the kinds that may be referenced, each optionally narrowed to one object with `name`. A `to` entry with `kind: Secret` and no `name` shares every Secret in the namespace. The check fails for any namespace that holds such a grant.
+
+        **Why this matters**
+
+        Gateways reference TLS certificate Secrets across namespaces through ReferenceGrants, commonly so that certificates can live in one namespace managed by the platform team. Without a `name`, anyone who can create or edit a Gateway in the source namespace can point a listener at any Secret in the target namespace. The Gateway controller then loads that certificate and private key and serves it, so a team trusted with one hostname can terminate TLS for every hostname whose certificate is stored there and present a valid certificate for traffic it should never see.
+
+        The grant also covers Secrets created later. Each certificate issued into the namespace after the grant was written becomes usable from the source namespace without anyone reviewing that change.
+
+        List each shared Secret as its own `to` entry with a `name`. Where a team needs many certificates, issue them into the team's own namespace instead of widening a grant on a shared one.
+      audit: |
+        List the ReferenceGrants that share every Secret in their namespace:
+
+        ```bash
+        kubectl get referencegrants -A -o json | jq -r '.items[] | select(any(.spec.to[]; .kind == "Secret" and ((.name // "") == ""))) | .metadata.namespace + "/" + .metadata.name'
+        ```
+
+        The check passes when the command prints nothing. Each ReferenceGrant it prints has a `to` entry for Secrets without a `name`.
+      remediation:
+        - id: kubectl
+          desc: |
+            To limit a ReferenceGrant to named Secrets using kubectl:
+
+            1. Find the Secrets the source namespace actually references, for example the `certificateRefs` on its Gateway listeners:
+
+               ```bash
+               kubectl get gateways -n <source-namespace> -o json | jq -r '.items[].spec.listeners[].tls.certificateRefs[]? | select(.namespace == "<target-namespace>") | .name'
+               ```
+
+            2. Open the ReferenceGrant for editing:
+
+               ```bash
+               kubectl edit referencegrant <grant> -n <target-namespace>
+               ```
+
+            3. Replace the `to` entry for Secrets with one entry per Secret printed in step 1, each with its `name`.
+        - id: manifest
+          desc: |
+            To limit a ReferenceGrant to named Secrets in its manifest:
+
+            1. Add one `to` entry per shared Secret, each with a `name`.
+            2. Apply the manifest with `kubectl apply -f <file>.yaml`.
+
+            ```yaml
+            apiVersion: gateway.networking.k8s.io/v1beta1
+            kind: ReferenceGrant
+            metadata:
+              name: allow-app-gateway-certificates
+              namespace: certificates
+            spec:
+              from:
+                - group: gateway.networking.k8s.io
+                  kind: Gateway
+                  namespace: app
+              to:
+                - group: ""
+                  kind: Secret
+                  name: www-example-com-tls
+            ```
+    refs:
+      - url: https://gateway-api.sigs.k8s.io/reference/api-types/referencegrant/
+        title: 'Gateway API: ReferenceGrant'
+      - url: https://gateway-api.sigs.k8s.io/concepts/security-model/
+        title: 'Gateway API: Security'
   - uid: mondoo-kubernetes-security-namespace-enforces-pod-security
     title: Namespaces should enforce Pod Security Standards admission
     impact: 100
