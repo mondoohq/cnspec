@@ -5,7 +5,6 @@ package executor
 
 import (
 	"context"
-	"slices"
 	"time"
 
 	"github.com/rs/zerolog/log"
@@ -103,28 +102,32 @@ func ExecuteResolvedPolicy(ctx context.Context, runtime llx.Runtime, collectorSv
 	return err
 }
 
+// AssetFilters are the asset filters of a scan, with the dependencies between
+// them.
+type AssetFilters struct {
+	Filters []*policy.Mquery
+	// DependsOn names, for a dependent filter by code ID, the code IDs of the
+	// filters it depends on: the filter of a check or query depends on the
+	// filters of its group (see policy.Bundle.AssetFilterDependencies). A
+	// filter without an entry is unconditional.
+	DependsOn map[string][]string
+}
+
 // ExecuteFilterQueriesWithDependencies runs the asset filters and returns the
 // ones that match.
 //
-// A filter can depend on other filters (see
-// policy.Bundle.AssetFilterDependencies): the filter of a check or query only
-// matters when a filter of its group matches. The unconditional filters run
-// first. A dependent filter runs only when a filter it depends on matched.
+// The unconditional filters run first. A dependent filter runs only when a
+// filter it depends on matched.
 //
 // That rule is exact, not a guess. The resolver matches a group only by a
 // filter the client sends back as matched. A group filter that did not match,
 // for any reason (it is false, it did not compile, it ended in an error, or it
 // is not in the list), cannot make its group match, so the filters of the
 // group's checks and queries cannot matter.
-func ExecuteFilterQueriesWithDependencies(ctx context.Context, runtime llx.Runtime, filters []*policy.Mquery, dependencies []*policy.FilterDependency, timeout time.Duration) ([]*policy.Mquery, []error) {
-	dependsOn := make(map[string][]string, len(dependencies))
-	for _, d := range dependencies {
-		dependsOn[d.CodeId] = d.DependsOn
-	}
-
+func ExecuteFilterQueriesWithDependencies(ctx context.Context, runtime llx.Runtime, filters AssetFilters, timeout time.Duration) ([]*policy.Mquery, []error) {
 	var unconditional, dependent []*policy.Mquery
-	for _, m := range filters {
-		if len(dependsOn[m.CodeId]) == 0 {
+	for _, m := range filters.Filters {
+		if len(filters.DependsOn[m.CodeId]) == 0 {
 			unconditional = append(unconditional, m)
 		} else {
 			dependent = append(dependent, m)
@@ -143,10 +146,7 @@ func ExecuteFilterQueriesWithDependencies(ctx context.Context, runtime llx.Runti
 
 	var applicable []*policy.Mquery
 	for _, m := range dependent {
-		if slices.ContainsFunc(dependsOn[m.CodeId], func(codeID string) bool {
-			_, ok := matchedCodeIDs[codeID]
-			return ok
-		}) {
+		if anyIn(filters.DependsOn[m.CodeId], matchedCodeIDs) {
 			applicable = append(applicable, m)
 		}
 	}
@@ -161,6 +161,15 @@ func ExecuteFilterQueriesWithDependencies(ctx context.Context, runtime llx.Runti
 
 	dependentMatched, dependentErrs := ExecuteFilterQueries(ctx, runtime, applicable, timeout)
 	return append(matched, dependentMatched...), append(errs, dependentErrs...)
+}
+
+func anyIn(codeIDs []string, set map[string]struct{}) bool {
+	for _, codeID := range codeIDs {
+		if _, ok := set[codeID]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 func ExecuteFilterQueries(ctx context.Context, runtime llx.Runtime, queries []*policy.Mquery, timeout time.Duration) ([]*policy.Mquery, []error) {

@@ -53,7 +53,7 @@ func TestFetchPolicyFilters_FeatureGate(t *testing.T) {
 
 		assert.Equal(t, []string{"GetPolicyFilters asset1"}, hub.calls)
 		assert.Len(t, resp.Filters, 2)
-		assert.Empty(t, resp.Dependencies)
+		assert.Empty(t, resp.DependsOn)
 	})
 
 	t.Run("with the feature: GetPolicyFiltersV2, with dependencies", func(t *testing.T) {
@@ -65,8 +65,7 @@ func TestFetchPolicyFilters_FeatureGate(t *testing.T) {
 
 		assert.Equal(t, []string{"GetPolicyFiltersV2 asset1"}, hub.calls)
 		assert.Len(t, resp.Filters, 2)
-		require.Len(t, resp.Dependencies, 1)
-		assert.Equal(t, "query", resp.Dependencies[0].CodeId)
+		assert.Equal(t, map[string][]string{"query": {"group"}}, resp.DependsOn)
 	})
 
 	t.Run("the feature is off by default", func(t *testing.T) {

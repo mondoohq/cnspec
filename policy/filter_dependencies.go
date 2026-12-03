@@ -6,7 +6,8 @@ package policy
 import (
 	"context"
 	"errors"
-	"sort"
+	"slices"
+	"strings"
 
 	"github.com/rs/zerolog/log"
 )
@@ -35,21 +36,14 @@ import (
 // cannot be looked up, the uses of its filters are not all known, so no
 // dependencies are returned at all.
 func (b *Bundle) AssetFilterDependencies(ctx context.Context, computed *Filters) []*FilterDependency {
-	queries := make(map[string]*Mquery, len(b.Queries))
+	queries := make(bundleQueries, len(b.Queries))
 	for _, q := range b.Queries {
 		queries[q.Mrn] = q
-	}
-	lookupQuery := func(_ context.Context, mrn string) (*Mquery, error) {
-		q, ok := queries[mrn]
-		if !ok {
-			return nil, ErrQueryNotFound
-		}
-		return q, nil
 	}
 
 	all := filterDependencies{}
 	for _, p := range b.Policies {
-		if err := all.addPolicy(ctx, p, lookupQuery); err != nil {
+		if err := all.addPolicy(ctx, p, queries.lookup); err != nil {
 			log.Warn().Err(err).Str("policy", p.Mrn).
 				Msg("cannot determine the dependencies between asset filters, every filter is unconditional")
 			return nil
@@ -72,11 +66,26 @@ func (b *Bundle) AssetFilterDependencies(ctx context.Context, computed *Filters)
 		for d := range dependsOn {
 			dep.DependsOn = append(dep.DependsOn, d)
 		}
-		sort.Strings(dep.DependsOn)
+		slices.Sort(dep.DependsOn)
 		res = append(res, dep)
 	}
-	sort.Slice(res, func(i, j int) bool { return res[i].CodeId < res[j].CodeId })
+	slices.SortFunc(res, compareFilterDependencies)
 	return res
+}
+
+func compareFilterDependencies(a, b *FilterDependency) int {
+	return strings.Compare(a.CodeId, b.CodeId)
+}
+
+// bundleQueries are the queries of a bundle by MRN.
+type bundleQueries map[string]*Mquery
+
+func (q bundleQueries) lookup(_ context.Context, mrn string) (*Mquery, error) {
+	query, ok := q[mrn]
+	if !ok {
+		return nil, ErrQueryNotFound
+	}
+	return query, nil
 }
 
 func allIn(codeIDs map[string]struct{}, other map[string]struct{}) bool {

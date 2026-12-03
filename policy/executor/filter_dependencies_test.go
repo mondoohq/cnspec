@@ -20,16 +20,12 @@ import (
 // IDs of the filters that matched.
 func matchedCodeIDs(t *testing.T, mql map[string]string, dependsOn map[string][]string) []string {
 	t.Helper()
-	filters := []*policy.Mquery{}
+	filters := AssetFilters{DependsOn: dependsOn}
 	for codeID, m := range mql {
-		filters = append(filters, &policy.Mquery{CodeId: codeID, Mql: m})
-	}
-	dependencies := []*policy.FilterDependency{}
-	for codeID, deps := range dependsOn {
-		dependencies = append(dependencies, &policy.FilterDependency{CodeId: codeID, DependsOn: deps})
+		filters.Filters = append(filters.Filters, &policy.Mquery{CodeId: codeID, Mql: m})
 	}
 
-	matched, errs := ExecuteFilterQueriesWithDependencies(context.Background(), testutils.LinuxMock(), filters, dependencies, 5*time.Second)
+	matched, errs := ExecuteFilterQueriesWithDependencies(context.Background(), testutils.LinuxMock(), filters, 5*time.Second)
 	require.Empty(t, errs)
 
 	res := []string{}
@@ -98,8 +94,10 @@ func TestExecuteFilterQueries_Dependencies(t *testing.T) {
 		// The client sends them back for the resolution.
 		sent := &policy.Mquery{CodeId: "query", Mql: "2 == 2", Checksum: "sent-checksum"}
 		matched, errs := ExecuteFilterQueriesWithDependencies(context.Background(), testutils.LinuxMock(),
-			[]*policy.Mquery{{CodeId: "group", Mql: "1 == 1"}, sent},
-			[]*policy.FilterDependency{{CodeId: "query", DependsOn: []string{"group"}}},
+			AssetFilters{
+				Filters:   []*policy.Mquery{{CodeId: "group", Mql: "1 == 1"}, sent},
+				DependsOn: map[string][]string{"query": {"group"}},
+			},
 			5*time.Second)
 		require.Empty(t, errs)
 		require.Len(t, matched, 2)
