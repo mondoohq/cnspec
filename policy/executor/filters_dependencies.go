@@ -36,31 +36,10 @@ type AssetFilters struct {
 // is not in the list), cannot make its group match, so the filters of the
 // group's checks and queries cannot matter.
 func ExecuteFilterQueriesWithDependencies(ctx context.Context, runtime llx.Runtime, filters AssetFilters, timeout time.Duration) ([]*policy.Mquery, []error) {
-	var unconditional, dependent []*policy.Mquery
-	for _, m := range filters.Filters {
-		if len(filters.DependsOn[m.CodeId]) == 0 {
-			unconditional = append(unconditional, m)
-		} else {
-			dependent = append(dependent, m)
-		}
-	}
-
+	unconditional, dependent := filters.byDependency()
 	matched, errs := ExecuteFilterQueries(ctx, runtime, unconditional, timeout)
-	if len(dependent) == 0 {
-		return matched, errs
-	}
 
-	matchedCodeIDs := make([]string, len(matched))
-	for i, m := range matched {
-		matchedCodeIDs[i] = m.CodeId
-	}
-
-	var applicable []*policy.Mquery
-	for _, m := range dependent {
-		if stringx.ContainsAnyOf(matchedCodeIDs, filters.DependsOn[m.CodeId]...) {
-			applicable = append(applicable, m)
-		}
-	}
+	applicable := filters.applicable(dependent, matched)
 	log.Debug().
 		Int("unconditional", len(unconditional)).
 		Int("dependent", len(dependent)).
@@ -72,4 +51,34 @@ func ExecuteFilterQueriesWithDependencies(ctx context.Context, runtime llx.Runti
 
 	dependentMatched, dependentErrs := ExecuteFilterQueries(ctx, runtime, applicable, timeout)
 	return append(matched, dependentMatched...), append(errs, dependentErrs...)
+}
+
+// byDependency splits the filters into the unconditional ones and the ones
+// that depend on other filters.
+func (f AssetFilters) byDependency() (unconditional, dependent []*policy.Mquery) {
+	for _, m := range f.Filters {
+		if len(f.DependsOn[m.CodeId]) == 0 {
+			unconditional = append(unconditional, m)
+		} else {
+			dependent = append(dependent, m)
+		}
+	}
+	return unconditional, dependent
+}
+
+// applicable returns the dependent filters for which a filter they depend on
+// is among the matched filters.
+func (f AssetFilters) applicable(dependent, matched []*policy.Mquery) []*policy.Mquery {
+	matchedCodeIDs := make([]string, len(matched))
+	for i, m := range matched {
+		matchedCodeIDs[i] = m.CodeId
+	}
+
+	var res []*policy.Mquery
+	for _, m := range dependent {
+		if stringx.ContainsAnyOf(matchedCodeIDs, f.DependsOn[m.CodeId]...) {
+			res = append(res, m)
+		}
+	}
+	return res
 }

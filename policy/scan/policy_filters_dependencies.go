@@ -30,22 +30,27 @@ func (s *localAssetScanner) matchingFilters(filters *policy.PolicyFilters, timeo
 // updateFiltersWithDependencies is UpdateFilters for filters that carry
 // dependencies.
 func (s *localAssetScanner) updateFiltersWithDependencies(filters *policy.PolicyFilters, timeout time.Duration) ([]*policy.Mquery, error) {
+	queries, errs := executor.ExecuteFilterQueriesWithDependencies(s.job.Ctx, s.Runtime, assetFilters(filters), timeout)
+	return queries, joinFilterErrors(errs)
+}
+
+func assetFilters(filters *policy.PolicyFilters) executor.AssetFilters {
 	dependsOn := make(map[string][]string, len(filters.Dependencies))
 	for _, d := range filters.Dependencies {
 		dependsOn[d.CodeId] = d.DependsOn
 	}
+	return executor.AssetFilters{Filters: filters.Items, DependsOn: dependsOn}
+}
 
-	queries, errs := executor.ExecuteFilterQueriesWithDependencies(s.job.Ctx, s.Runtime,
-		executor.AssetFilters{Filters: filters.Items, DependsOn: dependsOn}, timeout)
-
-	var err error
-	if len(errs) != 0 {
-		w := strings.Builder{}
-		for i := range errs {
-			w.WriteString(errs[i].Error() + "\n")
-		}
-		err = errors.New("received multiple errors: " + w.String())
+// joinFilterErrors returns the errors as one error, in the format of
+// UpdateFilters, or nil when there are none.
+func joinFilterErrors(errs []error) error {
+	if len(errs) == 0 {
+		return nil
 	}
-
-	return queries, err
+	w := strings.Builder{}
+	for i := range errs {
+		w.WriteString(errs[i].Error() + "\n")
+	}
+	return errors.New("received multiple errors: " + w.String())
 }

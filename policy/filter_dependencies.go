@@ -6,6 +6,7 @@ package policy
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 
@@ -36,10 +37,7 @@ import (
 // cannot be looked up, the uses of its filters are not all known, so no
 // dependencies are returned at all.
 func (b *Bundle) AssetFilterDependencies(ctx context.Context, computed *Filters) []*FilterDependency {
-	queries := make(bundleQueries, len(b.Queries))
-	for _, q := range b.Queries {
-		queries[q.Mrn] = q
-	}
+	queries := newBundleQueries(b.Queries)
 
 	all := filterDependencies{}
 	for _, p := range b.Policies {
@@ -49,36 +47,19 @@ func (b *Bundle) AssetFilterDependencies(ctx context.Context, computed *Filters)
 			return nil
 		}
 	}
-
-	served := make(map[string]struct{}, len(computed.GetItems()))
-	for _, f := range computed.GetItems() {
-		served[f.CodeId] = struct{}{}
-	}
-
-	res := []*FilterDependency{}
-	for codeID := range served {
-		dependsOn := all[codeID]
-		if len(dependsOn) == 0 || !allIn(dependsOn, served) {
-			continue
-		}
-
-		dep := &FilterDependency{CodeId: codeID}
-		for d := range dependsOn {
-			dep.DependsOn = append(dep.DependsOn, d)
-		}
-		slices.Sort(dep.DependsOn)
-		res = append(res, dep)
-	}
-	slices.SortFunc(res, compareFilterDependencies)
-	return res
-}
-
-func compareFilterDependencies(a, b *FilterDependency) int {
-	return strings.Compare(a.CodeId, b.CodeId)
+	return all.among(codeIDs(computed))
 }
 
 // bundleQueries are the queries of a bundle by MRN.
 type bundleQueries map[string]*Mquery
+
+func newBundleQueries(queries []*Mquery) bundleQueries {
+	res := make(bundleQueries, len(queries))
+	for _, q := range queries {
+		res[q.Mrn] = q
+	}
+	return res
+}
 
 func (q bundleQueries) lookup(_ context.Context, mrn string) (*Mquery, error) {
 	query, ok := q[mrn]
@@ -86,6 +67,19 @@ func (q bundleQueries) lookup(_ context.Context, mrn string) (*Mquery, error) {
 		return nil, ErrQueryNotFound
 	}
 	return query, nil
+}
+
+// queryLookup finds a query by MRN. It returns ErrQueryNotFound when there is
+// no such query.
+type queryLookup func(ctx context.Context, mrn string) (*Mquery, error)
+
+// codeIDs returns the code IDs of the given filters (or nil) as a set.
+func codeIDs(filters *Filters) map[string]struct{} {
+	res := make(map[string]struct{}, len(filters.GetItems()))
+	for _, f := range filters.GetItems() {
+		res[f.CodeId] = struct{}{}
+	}
+	return res
 }
 
 func allIn(codeIDs map[string]struct{}, other map[string]struct{}) bool {
@@ -97,58 +91,87 @@ func allIn(codeIDs map[string]struct{}, other map[string]struct{}) bool {
 	return true
 }
 
+func compareFilterDependencies(a, b *FilterDependency) int {
+	return strings.Compare(a.CodeId, b.CodeId)
+}
+
 // filterDependencies holds, for each asset filter by code ID, the code IDs of
 // the filters it depends on. An empty set means the filter is unconditional.
 type filterDependencies map[string]map[string]struct{}
 
+// among returns the dependencies between the given filters, sorted by code
+// ID. An unconditional filter has no entry. A filter that depends on a filter
+// outside of the given ones has no entry either: a client could never match
+// that dependency.
+func (d filterDependencies) among(filters map[string]struct{}) []*FilterDependency {
+	res := []*FilterDependency{}
+	for codeID := range filters {
+		dependsOn := d[codeID]
+		if len(dependsOn) == 0 || !allIn(dependsOn, filters) {
+			continue
+		}
+		res = append(res, &FilterDependency{
+			CodeId:    codeID,
+			DependsOn: slices.Sorted(maps.Keys(dependsOn)),
+		})
+	}
+	slices.SortFunc(res, compareFilterDependencies)
+	return res
+}
+
 // addPolicy adds the local asset filters of a policy, the same ones as
 // gatherLocalAssetFilters, and records which of them are dependent.
-func (d filterDependencies) addPolicy(ctx context.Context, policy *Policy, lookupQuery func(ctx context.Context, mrn string) (*Mquery, error)) error {
+func (d filterDependencies) addPolicy(ctx context.Context, policy *Policy, lookupQuery queryLookup) error {
 	for _, group := range policy.Groups {
-		d.addUnconditional(group.Filters)
-
-		groupQueryFilters := &Filters{Items: map[string]*Mquery{}}
-		for _, check := range group.Checks {
-			base, err := lookupQuery(ctx, check.Mrn)
-			if err != nil && !errors.Is(err, ErrQueryNotFound) {
-				return err
-			}
-			if base != nil {
-				// The group refers to a query of the bundle and can override
-				// parts of it. Without one, it defines the check itself.
-				check = check.Merge(base)
-			}
-			if err := groupQueryFilters.AddQueryFiltersFn(ctx, check, lookupQuery); err != nil {
-				return err
-			}
+		if err := d.addGroup(ctx, group, lookupQuery); err != nil {
+			return err
 		}
-		for _, query := range group.Queries {
-			base, err := lookupQuery(ctx, query.Mrn)
-			if err != nil && !errors.Is(err, ErrQueryNotFound) {
-				return err
-			}
-			if base != nil {
-				// The group refers to a query of the bundle and can override
-				// parts of it. Without one, it defines the query itself.
-				query = query.Merge(base)
-			}
-			if err := groupQueryFilters.AddQueryFiltersFn(ctx, query, lookupQuery); err != nil {
-				return err
-			}
-		}
-		d.addDependent(groupQueryFilters, group.Filters)
 	}
-
 	for _, rf := range policy.RiskFactors {
-		d.addUnconditional(rf.Filters)
-		for _, check := range rf.Checks {
-			d.addUnconditional(check.Filters)
-		}
-		for _, query := range rf.Queries {
-			d.addUnconditional(query.Filters)
-		}
+		d.addRiskFactor(rf)
 	}
 	return nil
+}
+
+// addGroup adds the filters of a group as unconditional, and the filters of
+// its checks and queries as dependent on them.
+func (d filterDependencies) addGroup(ctx context.Context, group *PolicyGroup, lookupQuery queryLookup) error {
+	d.addUnconditional(group.Filters)
+
+	queryFilters := &Filters{Items: map[string]*Mquery{}}
+	for _, query := range slices.Concat(group.Checks, group.Queries) {
+		merged, err := mergeBundleQuery(ctx, query, lookupQuery)
+		if err != nil {
+			return err
+		}
+		if err := queryFilters.AddQueryFiltersFn(ctx, merged, lookupQuery); err != nil {
+			return err
+		}
+	}
+	d.addDependent(queryFilters, group.Filters)
+	return nil
+}
+
+// mergeBundleQuery returns the check or query of a group, merged with the
+// query of the bundle it refers to: a group can override parts of that query.
+// Without a query in the bundle, the group defines the query itself.
+func mergeBundleQuery(ctx context.Context, query *Mquery, lookupQuery queryLookup) (*Mquery, error) {
+	base, err := lookupQuery(ctx, query.Mrn)
+	if err != nil && !errors.Is(err, ErrQueryNotFound) {
+		return nil, err
+	}
+	if base == nil {
+		return query, nil
+	}
+	return query.Merge(base), nil
+}
+
+// addRiskFactor adds every filter of a risk factor as unconditional.
+func (d filterDependencies) addRiskFactor(rf *RiskFactor) {
+	d.addUnconditional(rf.Filters)
+	for _, query := range slices.Concat(rf.Checks, rf.Queries) {
+		d.addUnconditional(query.Filters)
+	}
 }
 
 // addUnconditional records the given filters (or nil) as filters that do not
@@ -160,33 +183,42 @@ func (d filterDependencies) addUnconditional(filters *Filters) {
 }
 
 // addDependent records the given filters as filters that only matter when one
-// of the group filters matches. Without group filters they are unconditional.
+// of the group filters matches.
 func (d filterDependencies) addDependent(filters *Filters, group *Filters) {
-	if len(group.GetItems()) == 0 {
+	if !canBeDependedOn(group) {
 		d.addUnconditional(filters)
 		return
 	}
-	for _, g := range group.Items {
+	for _, f := range filters.Items {
+		d.addDependencies(f.CodeId, group)
+	}
+}
+
+// canBeDependedOn reports if other filters can depend on the given group
+// filters (or nil). There must be group filters, and each one needs a code ID,
+// because a client finds the filters it depends on by code ID.
+func canBeDependedOn(group *Filters) bool {
+	for _, g := range group.GetItems() {
 		if g.CodeId == "" {
-			// A client finds the filters it depends on by code ID. Without
-			// one, the dependency cannot be expressed.
-			d.addUnconditional(filters)
-			return
+			return false
 		}
 	}
+	return len(group.GetItems()) != 0
+}
 
-	for _, f := range filters.Items {
-		dependsOn, ok := d[f.CodeId]
-		if ok && len(dependsOn) == 0 {
-			// Already unconditional somewhere else.
-			continue
-		}
-		if !ok {
-			dependsOn = map[string]struct{}{}
-			d[f.CodeId] = dependsOn
-		}
-		for _, g := range group.Items {
-			dependsOn[g.CodeId] = struct{}{}
-		}
+// addDependencies records that a filter depends on the given group filters,
+// in addition to the ones it depends on already. A filter that is
+// unconditional somewhere else stays unconditional.
+func (d filterDependencies) addDependencies(codeID string, group *Filters) {
+	dependsOn, ok := d[codeID]
+	if ok && len(dependsOn) == 0 {
+		return
+	}
+	if !ok {
+		dependsOn = map[string]struct{}{}
+		d[codeID] = dependsOn
+	}
+	for _, g := range group.Items {
+		dependsOn[g.CodeId] = struct{}{}
 	}
 }
