@@ -799,6 +799,10 @@ const (
 	// nothing to wait for. Answered on the first call, before the upload is
 	// processed. Not zero findings.
 	VulnResultState_VULN_RESULT_STATE_UNSUPPORTED VulnResultState = 5
+	// A newer upload of the same asset took this upload's place, so this
+	// upload has no result of its own and never will. Ask with an empty
+	// upload_session_id for the asset's latest result. Not zero findings.
+	VulnResultState_VULN_RESULT_STATE_SUPERSEDED VulnResultState = 6
 )
 
 // Enum value maps for VulnResultState.
@@ -810,6 +814,7 @@ var (
 		3: "VULN_RESULT_STATE_NOT_ASSESSED",
 		4: "VULN_RESULT_STATE_FAILED",
 		5: "VULN_RESULT_STATE_UNSUPPORTED",
+		6: "VULN_RESULT_STATE_SUPERSEDED",
 	}
 	VulnResultState_value = map[string]int32{
 		"VULN_RESULT_STATE_UNSPECIFIED":  0,
@@ -818,6 +823,7 @@ var (
 		"VULN_RESULT_STATE_NOT_ASSESSED": 3,
 		"VULN_RESULT_STATE_FAILED":       4,
 		"VULN_RESULT_STATE_UNSUPPORTED":  5,
+		"VULN_RESULT_STATE_SUPERSEDED":   6,
 	}
 )
 
@@ -10114,7 +10120,7 @@ type GetUploadVulnResultResp struct {
 	State VulnResultState        `protobuf:"varint,1,opt,name=state,proto3,enum=cnspec.policy.v1.VulnResultState" json:"state,omitempty"`
 	// Set when state is READY.
 	Report *mvd.VulnReport `protobuf:"bytes,2,opt,name=report,proto3" json:"report,omitempty"`
-	// Why the state is NOT_ASSESSED, FAILED or UNSUPPORTED.
+	// Why the state is NOT_ASSESSED, FAILED, UNSUPPORTED or SUPERSEDED.
 	Message string `protobuf:"bytes,3,opt,name=message,proto3" json:"message,omitempty"`
 	// Set only with PENDING, when the server can estimate how long it will
 	// take to get to this upload. Unset means no estimate, not "soon". A
@@ -12846,14 +12852,15 @@ const file_cnspec_policy_proto_rawDesc = "" +
 	" UPLOAD_URL_KIND_SCAN_DATABASE_V0\x10\x01\x12&\n" +
 	"\"UPLOAD_URL_KIND_SERVERLESS_LOGS_V0\x10\x02\x12(\n" +
 	"$UPLOAD_URL_KIND_THIRD_PARTY_FINDINGS\x10\x03\x12(\n" +
-	"$UPLOAD_URL_KIND_CODE_INTELLIGENCE_V0\x10\x04*\xd5\x01\n" +
+	"$UPLOAD_URL_KIND_CODE_INTELLIGENCE_V0\x10\x04*\xf7\x01\n" +
 	"\x0fVulnResultState\x12!\n" +
 	"\x1dVULN_RESULT_STATE_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19VULN_RESULT_STATE_PENDING\x10\x01\x12\x1b\n" +
 	"\x17VULN_RESULT_STATE_READY\x10\x02\x12\"\n" +
 	"\x1eVULN_RESULT_STATE_NOT_ASSESSED\x10\x03\x12\x1c\n" +
 	"\x18VULN_RESULT_STATE_FAILED\x10\x04\x12!\n" +
-	"\x1dVULN_RESULT_STATE_UNSUPPORTED\x10\x05*N\n" +
+	"\x1dVULN_RESULT_STATE_UNSUPPORTED\x10\x05\x12 \n" +
+	"\x1cVULN_RESULT_STATE_SUPERSEDED\x10\x06*N\n" +
 	"\fDownloadKind\x12\x1d\n" +
 	"\x19DOWNLOAD_KIND_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x1bDOWNLOAD_KIND_SCAN_MANIFEST\x10\x01*\xb3\x01\n" +
