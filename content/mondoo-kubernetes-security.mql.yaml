@@ -15039,12 +15039,12 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-3
       compliance/vda-isa-5: vda-isa-5-4-2-1
     mql: |
-      k8s.gateway.listeners.all(allowedRoutes.namespaces.from != "All")
+      k8s.gateway.listeners.all(allowedRoutes.namespaces.from != "All" && allowedRoutes.namespaces.from != "Selector" || allowedRoutes.namespaces.from == "Selector" && allowedRoutes.namespaces.selector.matchLabels != empty || allowedRoutes.namespaces.from == "Selector" && allowedRoutes.namespaces.selector.matchExpressions != empty)
     docs:
       desc: |
         This check verifies that every listener on a Gateway limits which namespaces may attach routes to it.
 
-        Each Gateway listener controls route attachment with `allowedRoutes.namespaces.from`. `Same`, the default, admits routes only from the Gateway's own namespace. `Selector` admits routes from namespaces whose labels match a label selector. `All` admits routes from every namespace in the cluster. The check fails when any listener sets `from: All`.
+        Each Gateway listener controls route attachment with `allowedRoutes.namespaces.from`. `Same`, the default, admits routes only from the Gateway's own namespace. `Selector` admits routes from namespaces whose labels match a label selector. `All` admits routes from every namespace in the cluster. The check fails when any listener sets `from: All`, and when a listener sets `from: Selector` with a selector that has neither `matchLabels` nor `matchExpressions`. An empty label selector matches every namespace, so `selector: {}` or a missing `selector` opens the listener exactly as wide as `All`.
 
         **Why this matters**
 
@@ -15057,10 +15057,10 @@ queries:
         List the Gateways that have a listener accepting routes from all namespaces:
 
         ```bash
-        kubectl get gateways -A -o json | jq -r '.items[] | select(any(.spec.listeners[]; .allowedRoutes.namespaces.from? == "All")) | .metadata.namespace + "/" + .metadata.name'
+        kubectl get gateways -A -o json | jq -r '.items[] | select(any(.spec.listeners[]; .allowedRoutes.namespaces as $ns | $ns.from? == "All" or ($ns.from? == "Selector" and (($ns.selector.matchLabels // {}) | length) == 0 and (($ns.selector.matchExpressions // []) | length) == 0))) | .metadata.namespace + "/" + .metadata.name'
         ```
 
-        The check passes when the command prints nothing. Each Gateway it prints has at least one listener with `allowedRoutes.namespaces.from` set to `All`.
+        The check passes when the command prints nothing. Each Gateway it prints has at least one listener with `allowedRoutes.namespaces.from` set to `All`, or set to `Selector` with an empty or missing `selector`.
       remediation:
         - id: kubectl
           desc: |
@@ -15078,7 +15078,7 @@ queries:
                kubectl edit gateway <gateway> -n <gateway-namespace>
                ```
 
-            3. On every listener, replace `from: All` with `from: Same`, or with `from: Selector` and a `selector` that matches the label from step 1.
+            3. On every listener, replace `from: All` with `from: Same`, or with `from: Selector` and a `selector` whose `matchLabels` match the label from step 1. A `Selector` listener with an empty or missing `selector` admits every namespace, so it must name at least one label or expression.
         - id: manifest
           desc: |
             To restrict route attachment in the Gateway manifest:
