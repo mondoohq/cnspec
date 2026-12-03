@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-kubernetes-best-practices
     name: Mondoo Kubernetes Best Practices
-    version: 1.2.3
+    version: 1.3.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: best-practices
@@ -27,6 +27,7 @@ policies:
         - Container port configuration
         - Labeling standards for selection and ownership
         - Liveness, readiness, and startup probes
+        - Gateway API controller and listener status
 
         Learn more about scanning Kubernetes in the [cnspec Kubernetes documentation](https://mondoo.com/docs/cnspec/cloud/kubernetes).
 
@@ -108,6 +109,11 @@ policies:
         filters: asset.platform == "k8s-ingress"
         checks:
           - uid: mondoo-kubernetes-best-practices-ingress-cert-expiration
+      - title: Gateway Configuration
+        filters: asset.platform == "k8s-gateway"
+        checks:
+          - uid: mondoo-kubernetes-best-practices-gateway-programmed
+          - uid: mondoo-kubernetes-best-practices-gateway-listener-refs-resolved
     scoring_system: highest impact
 queries:
   - uid: mondoo-kubernetes-best-practices-pod-no-owner
@@ -2866,6 +2872,108 @@ queries:
         title: Kubernetes Ingress TLS
       - url: https://cert-manager.io/docs/
         title: cert-manager Documentation
+  - uid: mondoo-kubernetes-best-practices-gateway-programmed
+    title: Gateways should be programmed by their controller
+    impact: 50
+    mql: |
+      k8s.gateway.conditions.where(type == "Programmed").all(status == "True")
+    docs:
+      desc: |
+        This check verifies that the controller behind a Gateway reports it as programmed, meaning the data plane is configured and ready to receive traffic.
+
+        A Gateway API controller records its progress in the Gateway's `status.conditions`. `Accepted` says the controller took ownership of the Gateway, and `Programmed` says the configuration was pushed to the proxies or load balancer that carry the traffic. The check fails when the `Programmed` condition has a status other than `True`. A manifest that carries no status has no conditions to read and passes, so the check only reaches a verdict on a live cluster.
+
+        **Why this matters**
+
+        A Gateway that is not programmed does not route traffic, but nothing about the object itself says so. Routes attach to it, DNS may already point at it, and every request fails with a connection error or times out while the YAML looks correct.
+
+        The condition usually turns `False` for a reason that is easy to fix once seen: the GatewayClass names a controller that is not installed, a requested address cannot be assigned, or the cloud load balancer quota is exhausted. Its `reason` and `message` fields name the cause.
+
+        A Gateway created for a test and never cleaned up shows up here as well, which is a reason to delete it rather than leave a half-configured entry point behind.
+      audit: |
+        List the Gateways whose `Programmed` condition is not `True`:
+
+        ```bash
+        kubectl get gateways -A -o json | jq -r '.items[] | select(any(.status.conditions[]?; .type == "Programmed" and .status != "True")) | .metadata.namespace + "/" + .metadata.name'
+        ```
+
+        Inspect the `reason` and `message` of the condition for each Gateway it prints:
+
+        ```bash
+        kubectl get gateway <gateway> -n <namespace> -o jsonpath='{.status.conditions[?(@.type=="Programmed")]}'
+        ```
+      remediation:
+        - id: kubectl
+          desc: |
+            To get a Gateway programmed using kubectl:
+
+            1. Read the reason the controller reports:
+
+               ```bash
+               kubectl describe gateway <gateway> -n <namespace>
+               ```
+
+            2. Confirm the GatewayClass is accepted by an installed controller:
+
+               ```bash
+               kubectl get gatewayclass <gateway-class>
+               ```
+
+            3. Fix the cause named in the condition, such as a missing controller, an address that cannot be assigned, or a load balancer quota, then watch the condition turn `True`.
+            4. Delete the Gateway with `kubectl delete gateway <gateway> -n <namespace>` if it is no longer needed.
+    refs:
+      - url: https://gateway-api.sigs.k8s.io/reference/api-types/gateway/
+        title: 'Gateway API: Gateway'
+      - url: https://gateway-api.sigs.k8s.io/geps/gep-1364/
+        title: 'Gateway API: GEP-1364 Status and Conditions Update'
+  - uid: mondoo-kubernetes-best-practices-gateway-listener-refs-resolved
+    title: Gateway listeners should resolve their certificate and route references
+    impact: 50
+    mql: |
+      k8s.gateway.listenerStatus.all(conditions.where(type == "ResolvedRefs").all(status == "True"))
+    docs:
+      desc: |
+        This check verifies that each Gateway listener could resolve everything it references, such as its TLS certificate Secrets and the route kinds it allows.
+
+        A Gateway API controller reports one entry per listener under `status.listeners`, each with a `ResolvedRefs` condition. The condition turns `False` when a `certificateRefs` entry names a Secret that does not exist, holds no valid certificate, or sits in another namespace without a ReferenceGrant, and when `allowedRoutes.kinds` names a route kind the controller does not support. The check fails when any listener reports `ResolvedRefs` with a status other than `True`. A manifest that carries no status passes, so the check only reaches a verdict on a live cluster.
+
+        **Why this matters**
+
+        A listener that cannot resolve its references does not serve traffic, while the rest of the Gateway keeps working. An HTTPS listener with a broken certificate reference is therefore an outage on port 443 that stays invisible to anyone watching only the Gateway's overall status.
+
+        The common causes are routine changes: a certificate Secret renamed during a renewal, a cert-manager `Certificate` that failed to issue, or a ReferenceGrant removed while a Gateway still points across namespaces. The condition's `reason`, for example `InvalidCertificateRef` or `RefNotPermitted`, names which one.
+      audit: |
+        List the listeners that report unresolved references:
+
+        ```bash
+        kubectl get gateways -A -o json | jq -r '.items[] | (.metadata.namespace + "/" + .metadata.name) as $gw | .status.listeners[]? | select(any(.conditions[]; .type == "ResolvedRefs" and .status != "True")) | $gw + " " + .name'
+        ```
+
+        Read the `reason` and `message` on the listener's `ResolvedRefs` condition with `kubectl describe gateway <gateway> -n <namespace>`.
+      remediation:
+        - id: kubectl
+          desc: |
+            To resolve a listener's references using kubectl:
+
+            1. Read the reason the controller reports for the listener:
+
+               ```bash
+               kubectl describe gateway <gateway> -n <namespace>
+               ```
+
+            2. For `InvalidCertificateRef`, confirm the Secret exists and holds a certificate and key:
+
+               ```bash
+               kubectl get secret <secret> -n <secret-namespace> -o jsonpath='{.type}'
+               ```
+
+            3. For `RefNotPermitted`, create a ReferenceGrant in the Secret's namespace that names the Secret, or move the Secret into the Gateway's namespace.
+            4. For `InvalidRouteKinds`, remove the unsupported kind from the listener's `allowedRoutes.kinds`.
+    refs:
+      - url: https://gateway-api.sigs.k8s.io/geps/gep-1364/
+        title: 'Gateway API: GEP-1364 Status and Conditions Update'
+      - url: https://gateway-api.sigs.k8s.io/guides/tls/
+        title: 'Gateway API: TLS Configuration'
   - uid: mondoo-kubernetes-best-practices-control-plane-taint
     title: Control plane nodes should have a NoSchedule taint
     impact: 60
