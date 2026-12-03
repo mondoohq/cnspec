@@ -296,7 +296,7 @@ func (s *LocalServices) GetBundle(ctx context.Context, in *Mrn) (*Bundle, error)
 }
 
 // GetPolicyFilters retrieves the asset filter queries for a given policy
-func (s *LocalServices) GetPolicyFilters(ctx context.Context, mrn *Mrn) (*PolicyFilters, error) {
+func (s *LocalServices) GetPolicyFilters(ctx context.Context, mrn *Mrn) (*Mqueries, error) {
 	if len(mrn.GetMrn()) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "GetPolicyFilters> policy mrn is required")
 	}
@@ -315,7 +315,7 @@ func (s *LocalServices) GetPolicyFilters(ctx context.Context, mrn *Mrn) (*Policy
 		return nil, errors.New("failed to get policy filters: " + err.Error())
 	}
 
-	return &PolicyFilters{Items: filters}, nil
+	return &Mqueries{Items: filters}, nil
 }
 
 // List all policies for a given owner

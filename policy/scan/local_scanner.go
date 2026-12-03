@@ -1789,7 +1789,13 @@ func (s *localAssetScanner) runPolicy() (*policy.ResolvedPolicy, error) {
 		scandump.YAML(s.job.Ctx, "assetBundle", assetBundle)
 	}
 
-	var rawFilters *policy.PolicyFilters
+	// The server switches PolicyFiltersV2 on for a scope. Without it, the scan
+	// gets and evaluates the filters as it always did.
+	if mql.GetFeatures(s.job.Ctx).IsActive(mql.PolicyFiltersV2) {
+		return s.runPolicyV2(hub, resolver)
+	}
+
+	var rawFilters *policy.Mqueries
 	err := s.retryUpstream("GetPolicyFilters", func() error {
 		var err error
 		rawFilters, err = hub.GetPolicyFilters(s.job.Ctx, &policy.Mrn{Mrn: s.job.Asset.Mrn})
@@ -1802,7 +1808,7 @@ func (s *localAssetScanner) runPolicy() (*policy.ResolvedPolicy, error) {
 	logger.TraceJSON(rawFilters)
 	scandump.YAML(s.job.Ctx, "policyFilters", rawFilters)
 
-	filters, err := s.matchingFilters(rawFilters, 5*time.Second)
+	filters, err := s.UpdateFilters(&policy.Mqueries{Items: rawFilters.Items}, 5*time.Second)
 	if err != nil {
 		return nil, err
 	}
