@@ -16,15 +16,14 @@ import (
 // looks at a group's checks and queries only after the group itself matched.
 //
 // GetAssetFilters reports these dependencies next to the filters. A client
-// evaluates a dependent filter only when it knows that none of the filters it
-// depends on matched is false, that is, it skips the filter only when every
-// filter it depends on was evaluated and did not match (see
-// executor.ExecuteFilterQueriesWithDependencies).
+// evaluates a dependent filter only when one of the filters it depends on
+// matched (see executor.ExecuteFilterQueriesWithDependencies).
 //
-// Dependencies are best effort on both sides. A filter that is evaluated
-// without need costs time and changes nothing: the resolver ignores it. A
-// filter that is skipped by mistake hides a policy from the asset. So whenever
-// a dependency cannot be determined reliably, the filter is unconditional.
+// The list of dependencies is best effort. A filter that is evaluated without
+// need costs time and changes nothing: the resolver ignores it. A filter that
+// is listed as dependent by mistake hides a policy from the asset. So whenever
+// a dependency cannot be determined reliably here, the filter is
+// unconditional.
 
 // AssetFilterDependencies returns the dependencies between the given computed
 // asset filters of a policy in this bundle: each filter that is only used as

@@ -48,8 +48,8 @@ working as they are.
 ## Decision
 
 A new RPC, `GetAssetFilters`, returns the asset filters of a policy together with the
-dependencies between them. A scan skips a dependent filter only when it is certain that
-the filter does not matter.
+dependencies between them. A scan evaluates a dependent filter only when a filter it
+depends on matched.
 
 1. **The RPC.** `GetPolicyFilters` and its response stay exactly as they are.
 
@@ -77,26 +77,27 @@ the filter does not matter.
    filters of a policy and walks every policy in the bundle. The filter of a check or
    query (and of its variants) depends on the filters of its group.
 4. **Who uses them.** `executor.ExecuteFilterQueriesWithDependencies` runs the
-   unconditional filters first, then the dependent filters that are not skipped.
+   unconditional filters first, then each dependent filter that has a matched dependency.
    `ExecuteFilterQueries` keeps its behaviour.
-5. **Dependencies are best effort, on both sides.** A filter that runs without need costs
-   time and changes nothing, because the resolver ignores it. A filter that is skipped by
-   mistake hides a policy from the asset. So every case that is not certain ends in "the
-   filter runs":
+5. **The client's rule is exact.** A dependent filter runs only when a filter it depends
+   on matched. The resolver matches a group only by a filter that the client sends back
+   as matched. A group filter that did not match, for any reason (it is false, it did not
+   compile, it ended in an error, or it is not in the response), cannot make its group
+   match, so the filters of the group's checks and queries cannot matter.
+6. **The list of dependencies is best effort.** A filter that runs without need costs
+   time and changes nothing. A filter that is listed as dependent by mistake hides a
+   policy from the asset. So `AssetFilterDependencies` lists a dependency only when it is
+   certain:
 
    | Case | Result |
    |---|---|
    | A filter is used in several groups | It depends on the filters of all of them |
    | A filter is unconditional anywhere: a group filter, in a group without filters, or a filter of a risk factor or of its checks and queries | Unconditional |
    | A group filter has no code ID | The filters of that group's checks and queries are unconditional |
-   | A filter it would depend on is not in the served list | Unconditional |
+   | A filter it would depend on is not in the given list of computed filters. A service can build that list in another way than from the bundle. | Unconditional |
    | A query or variant of the bundle cannot be looked up, so not every use of its filters is known | No dependencies at all |
-   | On the client: a filter it depends on did not compile, ended in an error, has no final score, or is not in the response | The dependent filter runs |
-   | On the client: the run of the unconditional filters failed | Every dependent filter runs |
 
-   The client skips a dependent filter only when every filter it depends on finished with
-   a result that is not a match.
-6. **The resolver does not change.** A client sends the matched filters back for the
+7. **The resolver does not change.** A client sends the matched filters back for the
    resolution. They are the filters the service sent, unchanged.
 
 A service decides to implement `GetAssetFilters` with `AssetFilterDependencies`. cnspec's

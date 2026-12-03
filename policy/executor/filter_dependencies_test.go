@@ -71,26 +71,19 @@ func TestExecuteFilterQueries_Dependencies(t *testing.T) {
 		))
 	})
 
-	// A dependent filter is skipped only when it is certain that it does not
-	// matter. In every other case it runs.
-	t.Run("a dependent filter runs when a filter it depends on does not compile", func(t *testing.T) {
-		assert.Equal(t, []string{"query"}, matchedCodeIDs(t,
+	// A group filter that did not match, for any reason, cannot make its
+	// group match in the resolver. So its dependent filters do not run.
+	t.Run("a dependent filter does not run when a filter it depends on does not compile", func(t *testing.T) {
+		assert.Empty(t, matchedCodeIDs(t,
 			map[string]string{"group-does-not-compile": "thisresourcedoesnotexist.field == 1", "query": "2 == 2"},
 			map[string][]string{"query": {"group-does-not-compile"}},
 		))
 	})
 
-	t.Run("a dependent filter runs when a filter it depends on is not in the list", func(t *testing.T) {
-		assert.Equal(t, []string{"query"}, matchedCodeIDs(t,
+	t.Run("a dependent filter does not run when a filter it depends on is not in the list", func(t *testing.T) {
+		assert.Empty(t, matchedCodeIDs(t,
 			map[string]string{"query": "2 == 2"},
 			map[string][]string{"query": {"not-in-the-list"}},
-		))
-	})
-
-	t.Run("a dependent filter runs when one of its dependencies is unknown and the other is false", func(t *testing.T) {
-		assert.Equal(t, []string{"query"}, matchedCodeIDs(t,
-			map[string]string{"group-does-not-match": "1 == 2", "query": "2 == 2"},
-			map[string][]string{"query": {"group-does-not-match", "not-in-the-list"}},
 		))
 	})
 
