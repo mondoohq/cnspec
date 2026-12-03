@@ -1880,7 +1880,6 @@ func (s *localAssetScanner) getReport(resolvedPolicy *policy.ResolvedPolicy) (*p
 	return report, nil
 }
 
-// FilterQueries returns all queries whose result is truthy
 // fetchPolicyFilters gets the asset filters of the asset. The server switches
 // the PolicyFiltersV2 feature on for a scope. Without it, the scan gets and
 // evaluates the filters as it always did.
@@ -1930,6 +1929,7 @@ func (s *localAssetScanner) policyFiltersV2(hub policy.PolicyHub) (*policy.GetPo
 	return rawFilters, nil
 }
 
+// FilterQueries returns all queries whose result is truthy
 func (s *localAssetScanner) FilterQueries(filters *policy.GetPolicyFiltersV2Resp, timeout time.Duration) ([]*policy.Mquery, []error) {
 	return executor.ExecuteFilterQueriesWithDependencies(s.job.Ctx, s.Runtime, filters.GetFilters(), filters.GetDependencies(), timeout)
 }
