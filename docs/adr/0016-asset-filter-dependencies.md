@@ -134,49 +134,44 @@ depends on matched. It then asks for a resolution with the *V2 filter rules*, in
    it, it uses `GetPolicyFilters` and `UpdateFilters` as before. With the feature it also
    sets `policy_filters_v2` in the resolve request (point 6). The rest of `runPolicy` is
    the same for both.
-6. **The V2 filter rules.** A new field, `UpdateAssetJobsReq.policy_filters_v2`, asks
-   the resolver for these rules. Without it the resolver works as before (the V1 rules).
+6. **The V2 filter rules.** A new field, `policy_filters_v2` on `UpdateAssetJobsReq` and
+   `ResolveReq`, asks the resolver for these rules. Without it the resolver works as
+   before (the V1 rules).
 
    | | V1 rules | V2 rules |
    |---|---|---|
    | A group applies | it has no filters, or one of them matched | the same |
    | A check or query applies | it has no filters, or one of them matched; with variants, the first variant that applies | the same |
-   | The resolver looks at a policy | one of its computed filters matched | one of its computed filters matched, **or the policy has content without filters** |
-   | The resolver refuses the asset | no filter matched | no check or query applies to the asset |
+   | The resolver looks at a policy | one of its computed filters matched | **something in the policy applies** |
+   | The resolver refuses the asset | no filter matched | the resolved policy has no query to execute |
 
-   A policy has content without filters when the resolver adds something from it with
-   no matched filter: a check, query or variant without filters in a group without
-   filters, a risk factor without filters that has a check or query without filters, or
-   a policy like that in a group without filters (`hasContentWithoutFilters`,
+   With the V2 rules the resolver does not use the computed filters. It looks at a
+   policy when a group of it applies and a check, query or policy of that group
+   applies, or when a risk factor of it applies (`hasApplicableContent`,
    `policy/filter_rules.go`). It follows the steps of the resolver's `addPolicy`, so it
-   leaves out a rejected or expired group, an override, and a policy that is
-   deactivated.
+   leaves out a rejected or expired group and a policy that is deactivated.
 
-   With these rules a check runs when its group applies and the check applies. Nothing
-   else has an effect: not the filters of other checks, and not the policies around it.
-   So the filter of a check or query in a group that did not match has no effect at all,
-   and the client can skip it. That is the only rule the dependencies need.
+   So a check runs when its group applies and the check applies. Nothing else has an
+   effect: not the filters of other checks, and not the policies around it. The filter
+   of a check or query in a group that did not match has no effect at all, and the
+   client can skip it. That is the only rule the dependencies need. A scan that skipped
+   filters and a scan that ran every filter resolve to the same policy, so the
+   best-effort list of dependencies cannot change the result (point 7).
 
-   The two rules give different results in two cases, both with a policy that is not in
-   the content Mondoo ships (see Context):
-   - Content without filters now runs on an asset where no filter under its parent
-     matched. Before, it did not run there, or the resolver refused the asset.
-   - An asset to which no check or query applies is now refused, with the error that
-     an asset without a matched filter gets today. Before, such an asset got a policy
-     without checks when one of its filters matched: a group filter whose checks do not
-     apply, or the filter of a check in a group that did not match. This makes the
-     result the same for a scan that skipped filters and a scan that ran every filter,
-     so the best-effort list of dependencies cannot change it (point 7).
-
-   `Resolve` and `UpdateAssetJobs` read the same field (`ResolveReq.policy_filters_v2`).
+   The two sets of rules give different results in these cases:
+   - A check without filters, in a group without filters, now runs on an asset where
+     no filter under its parent matched. Before, it did not run there, or the resolver
+     refused the asset. No policy that Mondoo ships has this shape (see Context).
+   - An asset for which the resolved policy has no query to execute is now refused,
+     with the error that an asset without a matched filter gets today. Before, such an
+     asset got a policy without checks when one of its filters matched: a group filter
+     whose checks do not apply, or the filter of a check in a group that did not match.
+   - A policy that has a matched filter and nothing that applies no longer has a
+     reporting job. With the V1 rules a policy that the resolver cannot drop, such as
+     the policy of a space, got one.
 
    The resolved-policy cache has a key of its own for the V2 rules, because the same
    matched filters can resolve to another policy.
-
-   Two earlier versions of this change kept the V1 rules and made the dependencies
-   work around them (see Alternatives). A review found the first one wrong with a test
-   (2026-12-04), and the second one gave up the dependencies of every policy that has
-   content without filters.
 7. **The list of dependencies is best effort.** A filter that runs without need costs
    time and changes nothing. A filter that is listed as dependent by mistake hides a
    policy from the asset. So `AssetFilterDependencies` lists a dependency only when it is
@@ -206,7 +201,7 @@ not change the threat model. A dependency can only stop a filter from running. A
 dependency could hide a policy from an asset, so the rules in the decision all fall back
 to "unconditional".
 
-The V2 rules make content without filters run on more assets than before. That content
+The V2 rules make a check without filters run on more assets than before. That content
 is in a policy that is assigned to the asset, and its author gave it no filters, so it
 runs where the author said it runs. `policy_filters_v2` is set by the client. A client
 that sets it without need gets the V2 result for its own asset, nothing more.
@@ -226,9 +221,12 @@ the list is built. It was not timed on a large bundle.
 The second evaluation step adds one more execution of the filter graph when at least one
 dependent filter applies. With the feature off, a scan makes the same calls as before.
 
-With the V2 rules the resolver looks for content without filters in a policy whose
-computed filters did not match. It keeps the answer for each policy during one
-resolution. A resolution is cached, so this runs once for each set of matched filters.
+With the V2 rules the resolver walks the groups of a policy to decide if it looks at
+the policy, where the V1 rules read one list. It does that again for each policy below
+it, so the cost grows with the depth of the policies. A resolution that succeeds is
+cached, so this runs once for each set of matched filters. A refusal is not cached: an
+asset with no matched filter stops at once with the V1 rules, and is resolved on each
+scan with the V2 rules. This was not timed.
 
 ## Consequences
 
@@ -314,7 +312,7 @@ resolution. A resolution is cached, so this runs once for each set of matched fi
 - [`policy/resolved_policy_builder.go`](../../policy/resolved_policy_builder.go):
   `isGroupMatching`, `addPolicy`, `addQuery`
 - [`policy/filter_rules.go`](../../policy/filter_rules.go): the V1 and V2 filter rules,
-  `policyApplies`, `hasContentWithoutFilters`
+  `policyApplies`, `hasApplicableContent`
 - [`policy/filter_rules_test.go`](../../policy/filter_rules_test.go): the matrix of
   groups, checks and variants with and without filters
 - mql `features.yaml`: `PolicyFiltersV2` (mondoohq/mql#13038)

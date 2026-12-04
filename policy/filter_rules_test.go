@@ -573,3 +573,96 @@ func TestFilterRulesV2_SameAsV1WhenEveryCheckNeedsAFilter(t *testing.T) {
 		})
 	}
 }
+
+// reportingJobIDs returns what every reporting job of a resolved policy
+// reports on: policies, checks, queries and variants.
+func reportingJobIDs(rp *policy.ResolvedPolicy) []string {
+	res := []string{}
+	for _, job := range rp.CollectorJob.ReportingJobs {
+		res = append(res, job.QrId)
+	}
+	sort.Strings(res)
+	return res
+}
+
+// A policy of a space always has a reporting job when the resolver looks at
+// it, also when none of its checks apply. So these bundles show which
+// policies the resolver looks at.
+const spaceMrnPrefix = "//captain.api.mondoo.app/spaces/acme"
+
+func newSpaceScan(t *testing.T, runtime llx.Runtime, bundle string) filterRulesScan {
+	t.Helper()
+	assetMrn := "//test.sth/assets/" + t.Name()
+	srv := initResolver(t,
+		[]*testAsset{{asset: assetMrn, policies: []string{spaceMrnPrefix + "/policies/policy-one"}}},
+		[]*policy.Bundle{parseBundle(t, "owner_mrn: "+spaceMrnPrefix+"\n"+bundle)})
+	return filterRulesScan{srv: srv, runtime: runtime, assetMrn: assetMrn}
+}
+
+// With the V2 rules the resolver looks at a policy only when something in it
+// applies. A filter without an effect does not make a policy apply, so a scan
+// that skipped such a filter and a scan that ran it get the same policy.
+func TestFilterRulesV2_PoliciesTheResolverLooksAt(t *testing.T) {
+	runtime := testutils.LinuxMock()
+	scan := newSpaceScan(t, runtime, `
+policies:
+  - uid: policy-one
+    groups:
+      - policies:
+          - uid: custom-unix
+          - uid: custom-windows
+          - uid: custom-expired
+          - uid: custom-no-check
+  - uid: custom-unix
+    groups:
+      - filters: asset.family.contains('unix')
+        checks:
+          - uid: unix-check
+            mql: 1 == 1
+  # The group does not match. The filter of its check is true.
+  - uid: custom-windows
+    groups:
+      - filters: asset.family.contains('windows')
+        checks:
+          - uid: windows-check
+            filters: asset.platform != 'w'
+            mql: 2 == 2
+  - uid: custom-expired
+    groups:
+      - end_date: 1000
+        checks:
+          - uid: expired-check
+            mql: 3 == 3
+  # The group matches. Its check does not.
+  - uid: custom-no-check
+    groups:
+      - filters: asset.platform != 'n'
+        checks:
+          - uid: macos-check
+            filters: asset.platform == 'macos'
+            mql: 4 == 4
+`)
+	want := []string{
+		spaceMrnPrefix + "/policies/custom-unix",
+		spaceMrnPrefix + "/queries/unix-check",
+		"root",
+	}
+
+	skipped, err := scan.v2(t)
+	require.NoError(t, err)
+	everyFilter, err := scan.v2WithEveryFilter(t)
+	require.NoError(t, err)
+
+	assert.Subset(t, reportingJobIDs(skipped), want)
+	assert.Equal(t, reportingJobIDs(skipped), reportingJobIDs(everyFilter))
+	for _, id := range reportingJobIDs(everyFilter) {
+		assert.NotContains(t, id, "custom-windows")
+		assert.NotContains(t, id, "custom-expired")
+		assert.NotContains(t, id, "custom-no-check")
+	}
+
+	// With the V1 rules the true filter of the windows check is enough.
+	v1, err := scan.v1(t)
+	require.NoError(t, err)
+	assert.Contains(t, reportingJobIDs(v1), spaceMrnPrefix+"/policies/custom-windows")
+}

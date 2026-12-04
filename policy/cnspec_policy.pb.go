@@ -8640,7 +8640,9 @@ type FilterDependency struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The code ID of the dependent filter.
 	CodeId string `protobuf:"bytes,1,opt,name=code_id,json=codeId,proto3" json:"code_id,omitempty"`
-	// The code IDs of the filters it depends on. One match is enough.
+	// The code IDs of the filters it depends on. One match is enough. Each of
+	// them is an unconditional filter of the same response: a client does not
+	// follow a dependency on a dependent filter.
 	DependsOn     []string `protobuf:"bytes,2,rep,name=depends_on,json=dependsOn,proto3" json:"depends_on,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -9124,9 +9126,10 @@ type UpdateAssetJobsReq struct {
 	AssetMrn     string                 `protobuf:"bytes,1,opt,name=asset_mrn,json=assetMrn,proto3" json:"asset_mrn,omitempty"`
 	AssetFilters []*Mquery              `protobuf:"bytes,2,rep,name=asset_filters,json=assetFilters,proto3" json:"asset_filters,omitempty"`
 	// A client that got the asset filters from GetPolicyFiltersV2 sets this. The
-	// resolver then uses the V2 filter rules: content without filters applies
-	// to every asset, also when no filter of its policy matched, and an asset
-	// is refused when no check or query applies to it.
+	// resolver then uses the V2 filter rules: it looks at a policy when
+	// something in it applies, so a check without filters applies to every
+	// asset, and an asset is refused when the resolved policy has no query to
+	// execute.
 	PolicyFiltersV2 bool `protobuf:"varint,3,opt,name=policy_filters_v2,json=policyFiltersV2,proto3" json:"policy_filters_v2,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache

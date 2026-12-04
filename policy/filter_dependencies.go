@@ -4,8 +4,8 @@
 package policy
 
 import (
+	"maps"
 	"slices"
-	"strings"
 
 	"github.com/rs/zerolog/log"
 )
@@ -26,18 +26,17 @@ import (
 // a dependency cannot be determined reliably here, the filter is
 // unconditional.
 
-// AssetFilterDependencies returns the dependencies between the given computed
-// asset filters of a policy in this bundle: each filter that is only used as
-// the filter of checks and queries inside groups with filters, with the code
-// IDs of those group filters. It looks at every policy in the bundle, so the
-// bundle must hold the policy and all policies it depends on, each with its
-// computed filters.
+// AssetFilterDependencies returns the dependencies between the given asset
+// filters of a policy in this bundle: each filter that is only used as the
+// filter of checks and queries inside groups with filters, with the code IDs
+// of those group filters. It looks at every policy in the bundle, so the
+// bundle must hold the policy and all policies it depends on.
 //
 // A filter without an entry is unconditional. When a variant of a query
 // cannot be looked up, the uses of its filters are not all known, so no
 // dependencies are returned at all.
-func (b *Bundle) AssetFilterDependencies(computed *Filters) []*FilterDependency {
-	deps := newFilterDependencies(b.ToMap().Queries)
+func (b *Bundle) AssetFilterDependencies(filters []*Mquery) []*FilterDependency {
+	deps := &filterDependencies{queries: b.ToMap().Queries, dependsOn: map[string][]string{}}
 	for _, p := range b.Policies {
 		if err := deps.addPolicy(p); err != nil {
 			log.Debug().Err(err).Str("policy", p.Mrn).
@@ -45,7 +44,7 @@ func (b *Bundle) AssetFilterDependencies(computed *Filters) []*FilterDependency 
 			return nil
 		}
 	}
-	return deps.between(computed)
+	return deps.among(filters)
 }
 
 // filterDependencies collects how the asset filters of a bundle are used.
@@ -58,15 +57,8 @@ type filterDependencies struct {
 	dependsOn map[string][]string
 }
 
-func newFilterDependencies(queries map[string]*Mquery) *filterDependencies {
-	return &filterDependencies{
-		queries:   queries,
-		dependsOn: map[string][]string{},
-	}
-}
-
-// addPolicy adds the local asset filters of a policy. It reads the filters as
-// gatherLocalAssetFilters does.
+// addPolicy adds the asset filters of the groups and risk factors of a
+// policy. For the groups it reads them as gatherLocalAssetFilters does.
 func (d *filterDependencies) addPolicy(policy *Policy) error {
 	for _, group := range policy.Groups {
 		if err := d.addGroup(group); err != nil {
@@ -128,9 +120,10 @@ func (d *filterDependencies) isUnconditional(codeID string) bool {
 }
 
 // addDependent records that the given filters depend on the group filters. A
-// filter that is unconditional somewhere else stays unconditional.
+// filter that is unconditional somewhere else stays unconditional. In a group
+// without filters, the filters are unconditional.
 func (d *filterDependencies) addDependent(filters *Filters, groupFilters *Filters) {
-	if !canBeDependedOn(groupFilters) {
+	if len(groupFilters.GetItems()) == 0 {
 		d.addUnconditional(filters)
 		return
 	}
@@ -150,41 +143,29 @@ func (d *filterDependencies) addDependency(codeID string, dependsOn string) {
 	}
 }
 
-// canBeDependedOn reports if other filters can depend on the given group
-// filters (or nil). There must be group filters, and each one needs a code ID,
-// because a client finds the filters it depends on by code ID.
-func canBeDependedOn(groupFilters *Filters) bool {
-	for _, g := range groupFilters.GetItems() {
-		if g.CodeId == "" {
-			return false
-		}
-	}
-	return len(groupFilters.GetItems()) != 0
-}
-
-// between returns the dependencies between the given filters, sorted by code
+// among returns the dependencies between the given filters, sorted by code
 // ID. An unconditional filter has no entry. A filter that depends on a filter
 // outside of the given ones has no entry either: a client could never match
-// that dependency.
-func (d *filterDependencies) between(filters *Filters) []*FilterDependency {
+// that dependency. This is also the case for a group filter without a code
+// ID.
+func (d *filterDependencies) among(filters []*Mquery) []*FilterDependency {
 	given := codeIDs(filters)
 
 	res := []*FilterDependency{}
-	for codeID := range given {
+	for _, codeID := range slices.Sorted(maps.Keys(given)) {
 		dependsOn := d.dependsOn[codeID]
 		if len(dependsOn) == 0 || !hasAll(given, dependsOn) {
 			continue
 		}
 		res = append(res, &FilterDependency{CodeId: codeID, DependsOn: slices.Sorted(slices.Values(dependsOn))})
 	}
-	slices.SortFunc(res, compareFilterDependencies)
 	return res
 }
 
-// codeIDs returns the code IDs of the given filters (or nil) as a set.
-func codeIDs(filters *Filters) map[string]bool {
-	res := make(map[string]bool, len(filters.GetItems()))
-	for _, f := range filters.GetItems() {
+// codeIDs returns the code IDs of the given filters as a set.
+func codeIDs(filters []*Mquery) map[string]bool {
+	res := make(map[string]bool, len(filters))
+	for _, f := range filters {
 		res[f.CodeId] = true
 	}
 	return res
@@ -197,8 +178,4 @@ func hasAll(codeIDs map[string]bool, wanted []string) bool {
 		}
 	}
 	return true
-}
-
-func compareFilterDependencies(a, b *FilterDependency) int {
-	return strings.Compare(a.CodeId, b.CodeId)
 }

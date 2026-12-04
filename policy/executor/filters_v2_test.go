@@ -36,7 +36,7 @@ func matchedCodeIDs(t *testing.T, mql map[string]string, dependsOn map[string][]
 	return res
 }
 
-func TestExecuteFilterQueries_Dependencies(t *testing.T) {
+func TestExecuteFilterQueriesWithDependencies(t *testing.T) {
 	t.Run("a dependent filter runs only when a filter it depends on matched", func(t *testing.T) {
 		assert.Equal(t, []string{"group-matches", "query-in-matching-group"}, matchedCodeIDs(t,
 			map[string]string{

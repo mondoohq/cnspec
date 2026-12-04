@@ -21,7 +21,11 @@ func testFilter(codeIDs ...string) *Filters {
 // policy, the code IDs of the filters it depends on.
 func filterDependenciesOf(t *testing.T, b *Bundle, computed *Filters) map[string][]string {
 	t.Helper()
-	deps := b.AssetFilterDependencies(computed)
+	filters := []*Mquery{}
+	for _, f := range computed.GetItems() {
+		filters = append(filters, f)
+	}
+	deps := b.AssetFilterDependencies(filters)
 
 	res := map[string][]string{}
 	for _, d := range deps {

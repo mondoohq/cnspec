@@ -40,24 +40,23 @@ func buildResolvedPolicy(ctx context.Context, bundleMrn string, bundle *Bundle, 
 	disabledQuery.CodeId = cb.GetCodeV2().GetId()
 
 	builder := &resolvedPolicyBuilder{
-		bundleMrn:             bundleMrn,
-		bundleMap:             bundleMap,
-		assetFilters:          assetFilterMap,
-		policyFiltersV2:       policyFiltersV2,
-		contentWithoutFilters: map[string]bool{},
-		nodes:                 map[string]rpBuilderNode{},
-		reportsToEdges:        map[string][]string{},
-		reportsFromEdges:      map[string][]edgeImpact{},
-		policyScoringSystems:  map[string]ScoringSystem{},
-		actionOverrides:       map[string]Action{},
-		impactOverrides:       map[string]*Impact{},
-		riskMagnitudes:        map[string]*RiskMagnitude{},
-		propsCache:            NewPropsCache(),
-		queryTypes:            map[string]queryType{},
-		now:                   now,
-		disabledQuery:         disabledQuery,
-		riskDataQueryInfos:    map[string][]riskDataQueryRef{},
-		foldedOverrideMql:     map[string]string{},
+		bundleMrn:            bundleMrn,
+		bundleMap:            bundleMap,
+		assetFilters:         assetFilterMap,
+		policyFiltersV2:      policyFiltersV2,
+		nodes:                map[string]rpBuilderNode{},
+		reportsToEdges:       map[string][]string{},
+		reportsFromEdges:     map[string][]edgeImpact{},
+		policyScoringSystems: map[string]ScoringSystem{},
+		actionOverrides:      map[string]Action{},
+		impactOverrides:      map[string]*Impact{},
+		riskMagnitudes:       map[string]*RiskMagnitude{},
+		propsCache:           NewPropsCache(),
+		queryTypes:           map[string]queryType{},
+		now:                  now,
+		disabledQuery:        disabledQuery,
+		riskDataQueryInfos:   map[string][]riskDataQueryRef{},
+		foldedOverrideMql:    map[string]string{},
 	}
 
 	builder.gatherGlobalInfoFromPolicy(policyObj)
@@ -244,12 +243,9 @@ type resolvedPolicyBuilder struct {
 	// assetFilters is the asset filters that are used to select the policies and queries that are
 	// run
 	assetFilters map[string]struct{}
-	// policyFiltersV2 chooses the V2 filter rules: a policy with content
-	// without filters applies to every asset (see filter_rules.go)
+	// policyFiltersV2 chooses the V2 filter rules: a policy applies when
+	// something in it applies (see filter_rules.go)
 	policyFiltersV2 bool
-	// contentWithoutFilters holds the answer of hasContentWithoutFilters for
-	// each policy that was looked at
-	contentWithoutFilters map[string]bool
 	// policyScoringSystems is a map of the scoring systems for each policy
 	policyScoringSystems map[string]ScoringSystem
 	// actionOverrides is a map of the actions that are overridden by the policies

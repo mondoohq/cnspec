@@ -339,13 +339,9 @@ func (s *LocalServices) GetPolicyFiltersV2(ctx context.Context, req *GetPolicyFi
 		return nil, errors.New("failed to get the bundle of the policy filters: " + err.Error())
 	}
 
-	computed := &Filters{Items: make(map[string]*Mquery, len(filters))}
-	for _, f := range filters {
-		computed.Items[f.CodeId] = f
-	}
 	return &GetPolicyFiltersV2Resp{
 		Filters:      filters,
-		Dependencies: bundle.AssetFilterDependencies(computed),
+		Dependencies: bundle.AssetFilterDependencies(filters),
 	}, nil
 }
 
