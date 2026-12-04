@@ -130,13 +130,13 @@ func (s *LocalServices) Resolve(ctx context.Context, req *ResolveReq) (*Resolved
 		return s.Upstream.Resolve(ctx, req)
 	}
 
-	return s.resolve(ctx, req.PolicyMrn, req.AssetFilters, req.PolicyFiltersV2)
+	return s.resolve(ctx, req.PolicyMrn, req.AssetFilters)
 }
 
 // ResolveAndUpdateJobs will resolve an asset's policy and update its jobs
 func (s *LocalServices) ResolveAndUpdateJobs(ctx context.Context, req *UpdateAssetJobsReq) (*ResolvedPolicy, error) {
 	if s.Upstream == nil || s.Incognito {
-		res, err := s.resolve(ctx, req.AssetMrn, req.AssetFilters, req.PolicyFiltersV2)
+		res, err := s.resolve(ctx, req.AssetMrn, req.AssetFilters)
 		if err != nil {
 			return nil, err
 		}
@@ -174,7 +174,7 @@ func (s *LocalServices) ResolveAndUpdateJobs(ctx context.Context, req *UpdateAss
 // UpdateAssetJobs by recalculating them
 func (s *LocalServices) UpdateAssetJobs(ctx context.Context, req *UpdateAssetJobsReq) (*Empty, error) {
 	if s.Upstream == nil || s.Incognito {
-		return globalEmpty, s.updateAssetJobs(ctx, req.AssetMrn, req.AssetFilters, req.PolicyFiltersV2)
+		return globalEmpty, s.updateAssetJobs(ctx, req.AssetMrn, req.AssetFilters)
 	}
 
 	if _, err := s.Upstream.UpdateAssetJobs(ctx, req); err != nil {
@@ -182,9 +182,8 @@ func (s *LocalServices) UpdateAssetJobs(ctx context.Context, req *UpdateAssetJob
 	}
 
 	resolvedPolicy, err := s.Upstream.Resolve(ctx, &ResolveReq{
-		PolicyMrn:       req.AssetMrn,
-		AssetFilters:    req.AssetFilters,
-		PolicyFiltersV2: req.PolicyFiltersV2,
+		PolicyMrn:    req.AssetMrn,
+		AssetFilters: req.AssetFilters,
 	})
 	if err != nil {
 		return nil, errors.New("resolver> failed to resolve upstream jobs for caching: " + err.Error())
@@ -447,10 +446,10 @@ func checksumStrings(strings ...string) string {
 	return checksum2string(checksum)
 }
 
-func (s *LocalServices) resolve(ctx context.Context, policyMrn string, assetFilters []*Mquery, policyFiltersV2 bool) (*ResolvedPolicy, error) {
+func (s *LocalServices) resolve(ctx context.Context, policyMrn string, assetFilters []*Mquery) (*ResolvedPolicy, error) {
 	logCtx := logger.FromContext(ctx)
 	for i := range maxResolveRetry {
-		resolvedPolicy, err := s.tryResolve(ctx, policyMrn, assetFilters, policyFiltersV2)
+		resolvedPolicy, err := s.tryResolve(ctx, policyMrn, assetFilters)
 		if err != nil {
 			if !errors.Is(err, ErrRetryResolution) {
 				return nil, err
@@ -468,7 +467,7 @@ func (s *LocalServices) resolve(ctx context.Context, policyMrn string, assetFilt
 	return nil, errors.New("concurrent policy resolve")
 }
 
-func (s *LocalServices) tryResolve(ctx context.Context, bundleMrn string, assetFilters []*Mquery, policyFiltersV2 bool) (*ResolvedPolicy, error) {
+func (s *LocalServices) tryResolve(ctx context.Context, bundleMrn string, assetFilters []*Mquery) (*ResolvedPolicy, error) {
 	now := s.NowProvider()
 	conf := s.NewCompilerConfig()
 
@@ -488,11 +487,6 @@ func (s *LocalServices) tryResolve(ctx context.Context, bundleMrn string, assetF
 	allFiltersChecksum, err := ChecksumAssetFilters(assetFilters, conf)
 	if err != nil {
 		return nil, err
-	}
-	if policyFiltersV2 {
-		// The same filters can resolve to another policy with the V2 filter
-		// rules, so those have cache keys of their own.
-		allFiltersChecksum = checksumStrings(allFiltersChecksum, "policy-filters-v2")
 	}
 
 	// Exceptions from config files are per asset, so a resolution that applies
@@ -542,22 +536,14 @@ func (s *LocalServices) tryResolve(ctx context.Context, bundleMrn string, assetF
 		})
 	}
 
-	// With the V1 rules the resolver refuses an asset for which no filter
-	// matched. With the V2 rules a check without filters applies to that asset
-	// too, so the resolver looks first, and refuses the asset when the
-	// resolved policy has no query to execute.
-	if len(matchingFilters) == 0 && !policyFiltersV2 {
+	if len(matchingFilters) == 0 {
 		reportMiss("")
 		return nil, NewAssetMatchError(bundleMrn, "policies", "no-matching-policy", assetFilters, policyObj.ComputedFilters)
 	}
 
-	resolvedPolicy, err := buildResolvedPolicy(ctx, bundleMrn, bundle, matchingFilters, now, conf, policyFiltersV2)
+	resolvedPolicy, err := buildResolvedPolicy(ctx, bundleMrn, bundle, matchingFilters, now, conf)
 	if err != nil {
 		return nil, err
-	}
-	if policyFiltersV2 && len(resolvedPolicy.ExecutionJob.Queries) == 0 {
-		reportMiss("")
-		return nil, NewAssetMatchError(bundleMrn, "policies", "no-matching-policy", assetFilters, policyObj.ComputedFilters)
 	}
 	// The policy is resolved with the matching filters only, but it must be
 	// stored under the key the lookup above uses. Keyed by the matching filters,
@@ -724,8 +710,8 @@ func (s *LocalServices) cacheUpstreamJobs(ctx context.Context, assetMrn string, 
 	return nil
 }
 
-func (s *LocalServices) updateAssetJobs(ctx context.Context, assetMrn string, assetFilters []*Mquery, policyFiltersV2 bool) error {
-	resolvedPolicy, err := s.resolve(ctx, assetMrn, assetFilters, policyFiltersV2)
+func (s *LocalServices) updateAssetJobs(ctx context.Context, assetMrn string, assetFilters []*Mquery) error {
+	resolvedPolicy, err := s.resolve(ctx, assetMrn, assetFilters)
 	if err != nil {
 		return err
 	}

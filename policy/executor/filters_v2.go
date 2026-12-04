@@ -23,12 +23,12 @@ import (
 // The resolver matches a group only by a filter the client sends back as
 // matched. A group filter that did not match, for any reason (it is false, it
 // did not compile, it ended in an error, or it is not in the list), cannot
-// make its group match, so the filters of its checks and queries have no
-// effect.
+// make its group match, so the resolver adds none of its checks and queries.
 //
-// The caller must ask for the resolution with the V2 filter rules
-// (UpdateAssetJobsReq.PolicyFiltersV2). With the V1 rules, a filter that is
-// skipped here can decide if the resolver looks at a policy.
+// A filter that is skipped here is not among the matched filters. The
+// resolver also uses the matched filters to decide if it looks at a policy
+// and if it accepts the asset, so a skipped filter can change that (see
+// policy.Bundle.AssetFilterDependencies for the cases).
 func ExecuteFilterQueriesWithDependencies(ctx context.Context, runtime llx.Runtime, filters *policy.GetPolicyFiltersV2Resp, timeout time.Duration) ([]*policy.Mquery, []error) {
 	dependsOn := dependsOnByCodeID(filters.GetDependencies())
 	unconditional, dependent := byDependency(filters.GetFilters(), dependsOn)
