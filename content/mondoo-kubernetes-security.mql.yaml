@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-kubernetes-security
     name: Mondoo Kubernetes Cluster and Workload Security
-    version: 4.1.1
+    version: 4.2.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -108,6 +108,8 @@ policies:
           - uid: mondoo-kubernetes-security-rbac-no-wildcard-rules
           - uid: mondoo-kubernetes-security-rbac-restrict-cluster-admin-bindings
           - uid: mondoo-kubernetes-security-rbac-no-cluster-wide-secret-read
+          - uid: mondoo-kubernetes-security-rbac-aggregate-to-view-read-only
+          - uid: mondoo-kubernetes-security-rbac-aggregate-to-edit-admin-no-escalation
       - title: Kubernetes Gateways Security
         filters: asset.platform == "k8s-gateway"
         checks:
@@ -13351,14 +13353,11 @@ queries:
       compliance/vda-isa-5: false
     mql: |
       k8s.pod.usesUnconfinedAppArmor == false
-      k8s.pod.annotations.where(
-        key == /^container\.apparmor\.security\.beta\.kubernetes\.io\// && value == "unconfined"
-      ) == empty
     docs:
       desc: |
         This check verifies that no container in the Pod runs with AppArmor confinement turned off.
 
-        AppArmor is a Linux security module that restricts which files, mounts, and kernel interfaces a process may use. On nodes that run AppArmor, the container runtime applies its default profile to every container unless the Pod opts out. There are two ways to opt out, and the check fails on either: `securityContext.appArmorProfile.type: Unconfined` on the Pod or on any container under `spec`, or the older `container.apparmor.security.beta.kubernetes.io/<container>: unconfined` annotation in the Pod's metadata, which Kubernetes still honors.
+        AppArmor is a Linux security module that restricts which files, mounts, and kernel interfaces a process may use. On nodes that run AppArmor, the container runtime applies its default profile to every container unless the Pod opts out. There are two ways to opt out, and the check fails on either: `securityContext.appArmorProfile.type: Unconfined` on the Pod or on any container under `spec`, or an older `container.apparmor.security.beta.kubernetes.io/<container>` annotation in the Pod's metadata whose value is anything other than `runtime/default` or `localhost/<profile>`, such as `unconfined` or a misspelled profile name. Kubernetes still honors that annotation.
 
         **Why this matters**
 
@@ -13368,10 +13367,10 @@ queries:
 
         A workload that needs access the default profile denies should get a `Localhost` profile, loaded on each node, that permits that specific access instead of running unconfined. A Pod created directly is never recreated when its node fails, so fix the setting in whichever controller owns the durable copy of this workload as well.
       audit: |
-        List Pods where the Pod or any container sets an `Unconfined` AppArmor profile, or where the Pod metadata carries an `unconfined` AppArmor annotation:
+        List Pods where the Pod or any container sets an `Unconfined` AppArmor profile, or where the Pod metadata carries an AppArmor annotation set to anything other than `runtime/default` or a `localhost/` profile:
 
         ```bash
-        kubectl get pods -A -o json | jq -r '.items[] | .spec as $s | select(($s.securityContext.appArmorProfile.type == "Unconfined") or ([$s.containers[]?, $s.initContainers[]?, $s.ephemeralContainers[]?] | any(.securityContext.appArmorProfile.type == "Unconfined")) or ((.metadata.annotations // {}) | to_entries | any((.key | startswith("container.apparmor.security.beta.kubernetes.io/")) and .value == "unconfined"))) | .metadata.namespace + "/" + .metadata.name'
+        kubectl get pods -A -o json | jq -r '.items[] | .spec as $s | select(($s.securityContext.appArmorProfile.type == "Unconfined") or ([$s.containers[]?, $s.initContainers[]?, $s.ephemeralContainers[]?] | any(.securityContext.appArmorProfile.type == "Unconfined")) or ((.metadata.annotations // {}) | to_entries | any((.key | startswith("container.apparmor.security.beta.kubernetes.io/")) and (.value | . != "" and . != "runtime/default" and (startswith("localhost/") | not))))) | .metadata.namespace + "/" + .metadata.name'
         ```
 
         Every Pod listed fails. Empty output means every Pod passes.
@@ -13379,7 +13378,7 @@ queries:
         To keep every container in the Pod under AppArmor confinement:
 
         1. Remove `appArmorProfile` entries of type `Unconfined` from the Pod security context and from every container, init container, and ephemeral container under `spec`. Leaving the field unset applies the runtime default, and setting `type: RuntimeDefault` makes that explicit.
-        2. Remove any `container.apparmor.security.beta.kubernetes.io/<container>: unconfined` annotation from the Pod's metadata. On Kubernetes 1.30 and later, express AppArmor settings through `securityContext.appArmorProfile` instead of the annotation.
+        2. Remove any `container.apparmor.security.beta.kubernetes.io/<container>` annotation whose value is not `runtime/default` or `localhost/<profile>` from the Pod's metadata. On Kubernetes 1.30 and later, express AppArmor settings through `securityContext.appArmorProfile` instead of the annotation.
         3. If a container needs access the default profile denies, load a custom profile on every node that runs the workload and reference it with `type: Localhost` and `localhostProfile`.
         4. Test the change in staging first. AppArmor denials appear in the node's kernel log as `apparmor="DENIED"` entries naming the operation and path.
 
@@ -13393,7 +13392,7 @@ queries:
         metadata:
           name: example
           namespace: example-namespace
-          annotations: {} # <-- no container.apparmor.security.beta.kubernetes.io/* annotation set to unconfined
+          annotations: {} # <-- no container.apparmor.security.beta.kubernetes.io/* annotation other than runtime/default or localhost/<profile>
         spec:
           securityContext:
             appArmorProfile:
@@ -13427,14 +13426,11 @@ queries:
       compliance/vda-isa-5: false
     mql: |
       k8s.daemonset.usesUnconfinedAppArmor == false
-      k8s.daemonset.manifest.spec.template.metadata.annotations.where(
-        key == /^container\.apparmor\.security\.beta\.kubernetes\.io\// && value == "unconfined"
-      ) == empty
     docs:
       desc: |
         This check verifies that no container in the DaemonSet runs with AppArmor confinement turned off.
 
-        AppArmor is a Linux security module that restricts which files, mounts, and kernel interfaces a process may use. On nodes that run AppArmor, the container runtime applies its default profile to every container unless the Pod opts out. There are two ways to opt out, and the check fails on either: `securityContext.appArmorProfile.type: Unconfined` on the Pod or on any container under `spec.template.spec`, or the older `container.apparmor.security.beta.kubernetes.io/<container>: unconfined` annotation in the Pod template's metadata, which Kubernetes still honors.
+        AppArmor is a Linux security module that restricts which files, mounts, and kernel interfaces a process may use. On nodes that run AppArmor, the container runtime applies its default profile to every container unless the Pod opts out. There are two ways to opt out, and the check fails on either: `securityContext.appArmorProfile.type: Unconfined` on the Pod or on any container under `spec.template.spec`, or an older `container.apparmor.security.beta.kubernetes.io/<container>` annotation in the Pod template's metadata whose value is anything other than `runtime/default` or `localhost/<profile>`, such as `unconfined` or a misspelled profile name. Kubernetes still honors that annotation.
 
         **Why this matters**
 
@@ -13444,10 +13440,10 @@ queries:
 
         A workload that needs access the default profile denies should get a `Localhost` profile, loaded on each node, that permits that specific access instead of running unconfined. A DaemonSet runs one copy of its Pod on every eligible node, so a weak Pod template is repeated across the whole cluster rather than confined to one machine.
       audit: |
-        List DaemonSets where the Pod or any container sets an `Unconfined` AppArmor profile, or where the Pod metadata carries an `unconfined` AppArmor annotation:
+        List DaemonSets where the Pod or any container sets an `Unconfined` AppArmor profile, or where the Pod metadata carries an AppArmor annotation set to anything other than `runtime/default` or a `localhost/` profile:
 
         ```bash
-        kubectl get daemonsets -A -o json | jq -r '.items[] | .spec.template.spec as $s | select(($s.securityContext.appArmorProfile.type == "Unconfined") or ([$s.containers[]?, $s.initContainers[]?, $s.ephemeralContainers[]?] | any(.securityContext.appArmorProfile.type == "Unconfined")) or ((.spec.template.metadata.annotations // {}) | to_entries | any((.key | startswith("container.apparmor.security.beta.kubernetes.io/")) and .value == "unconfined"))) | .metadata.namespace + "/" + .metadata.name'
+        kubectl get daemonsets -A -o json | jq -r '.items[] | .spec.template.spec as $s | select(($s.securityContext.appArmorProfile.type == "Unconfined") or ([$s.containers[]?, $s.initContainers[]?, $s.ephemeralContainers[]?] | any(.securityContext.appArmorProfile.type == "Unconfined")) or ((.spec.template.metadata.annotations // {}) | to_entries | any((.key | startswith("container.apparmor.security.beta.kubernetes.io/")) and (.value | . != "" and . != "runtime/default" and (startswith("localhost/") | not))))) | .metadata.namespace + "/" + .metadata.name'
         ```
 
         Every DaemonSet listed fails. Empty output means every DaemonSet passes.
@@ -13455,7 +13451,7 @@ queries:
         To keep every container in the DaemonSet under AppArmor confinement:
 
         1. Remove `appArmorProfile` entries of type `Unconfined` from the Pod security context and from every container, init container, and ephemeral container under `spec.template.spec`. Leaving the field unset applies the runtime default, and setting `type: RuntimeDefault` makes that explicit.
-        2. Remove any `container.apparmor.security.beta.kubernetes.io/<container>: unconfined` annotation from the Pod template's metadata. On Kubernetes 1.30 and later, express AppArmor settings through `securityContext.appArmorProfile` instead of the annotation.
+        2. Remove any `container.apparmor.security.beta.kubernetes.io/<container>` annotation whose value is not `runtime/default` or `localhost/<profile>` from the Pod template's metadata. On Kubernetes 1.30 and later, express AppArmor settings through `securityContext.appArmorProfile` instead of the annotation.
         3. If a container needs access the default profile denies, load a custom profile on every node that runs the workload and reference it with `type: Localhost` and `localhostProfile`.
         4. Test the change in staging first. AppArmor denials appear in the node's kernel log as `apparmor="DENIED"` entries naming the operation and path.
 
@@ -13472,7 +13468,7 @@ queries:
         spec:
           template:
             metadata:
-              annotations: {} # <-- no container.apparmor.security.beta.kubernetes.io/* annotation set to unconfined
+              annotations: {} # <-- no container.apparmor.security.beta.kubernetes.io/* annotation other than runtime/default or localhost/<profile>
             spec:
               securityContext:
                 appArmorProfile:
@@ -13506,14 +13502,11 @@ queries:
       compliance/vda-isa-5: false
     mql: |
       k8s.replicaset.usesUnconfinedAppArmor == false
-      k8s.replicaset.manifest.spec.template.metadata.annotations.where(
-        key == /^container\.apparmor\.security\.beta\.kubernetes\.io\// && value == "unconfined"
-      ) == empty
     docs:
       desc: |
         This check verifies that no container in the ReplicaSet runs with AppArmor confinement turned off.
 
-        AppArmor is a Linux security module that restricts which files, mounts, and kernel interfaces a process may use. On nodes that run AppArmor, the container runtime applies its default profile to every container unless the Pod opts out. There are two ways to opt out, and the check fails on either: `securityContext.appArmorProfile.type: Unconfined` on the Pod or on any container under `spec.template.spec`, or the older `container.apparmor.security.beta.kubernetes.io/<container>: unconfined` annotation in the Pod template's metadata, which Kubernetes still honors.
+        AppArmor is a Linux security module that restricts which files, mounts, and kernel interfaces a process may use. On nodes that run AppArmor, the container runtime applies its default profile to every container unless the Pod opts out. There are two ways to opt out, and the check fails on either: `securityContext.appArmorProfile.type: Unconfined` on the Pod or on any container under `spec.template.spec`, or an older `container.apparmor.security.beta.kubernetes.io/<container>` annotation in the Pod template's metadata whose value is anything other than `runtime/default` or `localhost/<profile>`, such as `unconfined` or a misspelled profile name. Kubernetes still honors that annotation.
 
         **Why this matters**
 
@@ -13523,10 +13516,10 @@ queries:
 
         A workload that needs access the default profile denies should get a `Localhost` profile, loaded on each node, that permits that specific access instead of running unconfined. Most ReplicaSets are generated by a Deployment. Where that is the case, edit the Deployment's Pod template, because a direct edit to a generated ReplicaSet is overwritten on the next rollout.
       audit: |
-        List ReplicaSets where the Pod or any container sets an `Unconfined` AppArmor profile, or where the Pod metadata carries an `unconfined` AppArmor annotation:
+        List ReplicaSets where the Pod or any container sets an `Unconfined` AppArmor profile, or where the Pod metadata carries an AppArmor annotation set to anything other than `runtime/default` or a `localhost/` profile:
 
         ```bash
-        kubectl get replicasets -A -o json | jq -r '.items[] | .spec.template.spec as $s | select(($s.securityContext.appArmorProfile.type == "Unconfined") or ([$s.containers[]?, $s.initContainers[]?, $s.ephemeralContainers[]?] | any(.securityContext.appArmorProfile.type == "Unconfined")) or ((.spec.template.metadata.annotations // {}) | to_entries | any((.key | startswith("container.apparmor.security.beta.kubernetes.io/")) and .value == "unconfined"))) | .metadata.namespace + "/" + .metadata.name'
+        kubectl get replicasets -A -o json | jq -r '.items[] | .spec.template.spec as $s | select(($s.securityContext.appArmorProfile.type == "Unconfined") or ([$s.containers[]?, $s.initContainers[]?, $s.ephemeralContainers[]?] | any(.securityContext.appArmorProfile.type == "Unconfined")) or ((.spec.template.metadata.annotations // {}) | to_entries | any((.key | startswith("container.apparmor.security.beta.kubernetes.io/")) and (.value | . != "" and . != "runtime/default" and (startswith("localhost/") | not))))) | .metadata.namespace + "/" + .metadata.name'
         ```
 
         Every ReplicaSet listed fails. Empty output means every ReplicaSet passes.
@@ -13534,7 +13527,7 @@ queries:
         To keep every container in the ReplicaSet under AppArmor confinement:
 
         1. Remove `appArmorProfile` entries of type `Unconfined` from the Pod security context and from every container, init container, and ephemeral container under `spec.template.spec`. Leaving the field unset applies the runtime default, and setting `type: RuntimeDefault` makes that explicit.
-        2. Remove any `container.apparmor.security.beta.kubernetes.io/<container>: unconfined` annotation from the Pod template's metadata. On Kubernetes 1.30 and later, express AppArmor settings through `securityContext.appArmorProfile` instead of the annotation.
+        2. Remove any `container.apparmor.security.beta.kubernetes.io/<container>` annotation whose value is not `runtime/default` or `localhost/<profile>` from the Pod template's metadata. On Kubernetes 1.30 and later, express AppArmor settings through `securityContext.appArmorProfile` instead of the annotation.
         3. If a container needs access the default profile denies, load a custom profile on every node that runs the workload and reference it with `type: Localhost` and `localhostProfile`.
         4. Test the change in staging first. AppArmor denials appear in the node's kernel log as `apparmor="DENIED"` entries naming the operation and path.
 
@@ -13551,7 +13544,7 @@ queries:
         spec:
           template:
             metadata:
-              annotations: {} # <-- no container.apparmor.security.beta.kubernetes.io/* annotation set to unconfined
+              annotations: {} # <-- no container.apparmor.security.beta.kubernetes.io/* annotation other than runtime/default or localhost/<profile>
             spec:
               securityContext:
                 appArmorProfile:
@@ -13585,14 +13578,11 @@ queries:
       compliance/vda-isa-5: false
     mql: |
       k8s.job.usesUnconfinedAppArmor == false
-      k8s.job.manifest.spec.template.metadata.annotations.where(
-        key == /^container\.apparmor\.security\.beta\.kubernetes\.io\// && value == "unconfined"
-      ) == empty
     docs:
       desc: |
         This check verifies that no container in the Job runs with AppArmor confinement turned off.
 
-        AppArmor is a Linux security module that restricts which files, mounts, and kernel interfaces a process may use. On nodes that run AppArmor, the container runtime applies its default profile to every container unless the Pod opts out. There are two ways to opt out, and the check fails on either: `securityContext.appArmorProfile.type: Unconfined` on the Pod or on any container under `spec.template.spec`, or the older `container.apparmor.security.beta.kubernetes.io/<container>: unconfined` annotation in the Pod template's metadata, which Kubernetes still honors.
+        AppArmor is a Linux security module that restricts which files, mounts, and kernel interfaces a process may use. On nodes that run AppArmor, the container runtime applies its default profile to every container unless the Pod opts out. There are two ways to opt out, and the check fails on either: `securityContext.appArmorProfile.type: Unconfined` on the Pod or on any container under `spec.template.spec`, or an older `container.apparmor.security.beta.kubernetes.io/<container>` annotation in the Pod template's metadata whose value is anything other than `runtime/default` or `localhost/<profile>`, such as `unconfined` or a misspelled profile name. Kubernetes still honors that annotation.
 
         **Why this matters**
 
@@ -13602,10 +13592,10 @@ queries:
 
         A workload that needs access the default profile denies should get a `Localhost` profile, loaded on each node, that permits that specific access instead of running unconfined. Job Pods are kept after completion for log retrieval unless a TTL controller removes them, so a Pod that violated this control can sit on a node long after its work finished.
       audit: |
-        List Jobs where the Pod or any container sets an `Unconfined` AppArmor profile, or where the Pod metadata carries an `unconfined` AppArmor annotation:
+        List Jobs where the Pod or any container sets an `Unconfined` AppArmor profile, or where the Pod metadata carries an AppArmor annotation set to anything other than `runtime/default` or a `localhost/` profile:
 
         ```bash
-        kubectl get jobs -A -o json | jq -r '.items[] | .spec.template.spec as $s | select(($s.securityContext.appArmorProfile.type == "Unconfined") or ([$s.containers[]?, $s.initContainers[]?, $s.ephemeralContainers[]?] | any(.securityContext.appArmorProfile.type == "Unconfined")) or ((.spec.template.metadata.annotations // {}) | to_entries | any((.key | startswith("container.apparmor.security.beta.kubernetes.io/")) and .value == "unconfined"))) | .metadata.namespace + "/" + .metadata.name'
+        kubectl get jobs -A -o json | jq -r '.items[] | .spec.template.spec as $s | select(($s.securityContext.appArmorProfile.type == "Unconfined") or ([$s.containers[]?, $s.initContainers[]?, $s.ephemeralContainers[]?] | any(.securityContext.appArmorProfile.type == "Unconfined")) or ((.spec.template.metadata.annotations // {}) | to_entries | any((.key | startswith("container.apparmor.security.beta.kubernetes.io/")) and (.value | . != "" and . != "runtime/default" and (startswith("localhost/") | not))))) | .metadata.namespace + "/" + .metadata.name'
         ```
 
         Every Job listed fails. Empty output means every Job passes.
@@ -13613,7 +13603,7 @@ queries:
         To keep every container in the Job under AppArmor confinement:
 
         1. Remove `appArmorProfile` entries of type `Unconfined` from the Pod security context and from every container, init container, and ephemeral container under `spec.template.spec`. Leaving the field unset applies the runtime default, and setting `type: RuntimeDefault` makes that explicit.
-        2. Remove any `container.apparmor.security.beta.kubernetes.io/<container>: unconfined` annotation from the Pod template's metadata. On Kubernetes 1.30 and later, express AppArmor settings through `securityContext.appArmorProfile` instead of the annotation.
+        2. Remove any `container.apparmor.security.beta.kubernetes.io/<container>` annotation whose value is not `runtime/default` or `localhost/<profile>` from the Pod template's metadata. On Kubernetes 1.30 and later, express AppArmor settings through `securityContext.appArmorProfile` instead of the annotation.
         3. If a container needs access the default profile denies, load a custom profile on every node that runs the workload and reference it with `type: Localhost` and `localhostProfile`.
         4. Test the change in staging first. AppArmor denials appear in the node's kernel log as `apparmor="DENIED"` entries naming the operation and path.
 
@@ -13630,7 +13620,7 @@ queries:
         spec:
           template:
             metadata:
-              annotations: {} # <-- no container.apparmor.security.beta.kubernetes.io/* annotation set to unconfined
+              annotations: {} # <-- no container.apparmor.security.beta.kubernetes.io/* annotation other than runtime/default or localhost/<profile>
             spec:
               securityContext:
                 appArmorProfile:
@@ -13664,14 +13654,11 @@ queries:
       compliance/vda-isa-5: false
     mql: |
       k8s.deployment.usesUnconfinedAppArmor == false
-      k8s.deployment.manifest.spec.template.metadata.annotations.where(
-        key == /^container\.apparmor\.security\.beta\.kubernetes\.io\// && value == "unconfined"
-      ) == empty
     docs:
       desc: |
         This check verifies that no container in the Deployment runs with AppArmor confinement turned off.
 
-        AppArmor is a Linux security module that restricts which files, mounts, and kernel interfaces a process may use. On nodes that run AppArmor, the container runtime applies its default profile to every container unless the Pod opts out. There are two ways to opt out, and the check fails on either: `securityContext.appArmorProfile.type: Unconfined` on the Pod or on any container under `spec.template.spec`, or the older `container.apparmor.security.beta.kubernetes.io/<container>: unconfined` annotation in the Pod template's metadata, which Kubernetes still honors.
+        AppArmor is a Linux security module that restricts which files, mounts, and kernel interfaces a process may use. On nodes that run AppArmor, the container runtime applies its default profile to every container unless the Pod opts out. There are two ways to opt out, and the check fails on either: `securityContext.appArmorProfile.type: Unconfined` on the Pod or on any container under `spec.template.spec`, or an older `container.apparmor.security.beta.kubernetes.io/<container>` annotation in the Pod template's metadata whose value is anything other than `runtime/default` or `localhost/<profile>`, such as `unconfined` or a misspelled profile name. Kubernetes still honors that annotation.
 
         **Why this matters**
 
@@ -13681,10 +13668,10 @@ queries:
 
         A workload that needs access the default profile denies should get a `Localhost` profile, loaded on each node, that permits that specific access instead of running unconfined. The fix belongs in the Deployment's Pod template. A change made to a running Pod is discarded the moment the ReplicaSet recreates it.
       audit: |
-        List Deployments where the Pod or any container sets an `Unconfined` AppArmor profile, or where the Pod metadata carries an `unconfined` AppArmor annotation:
+        List Deployments where the Pod or any container sets an `Unconfined` AppArmor profile, or where the Pod metadata carries an AppArmor annotation set to anything other than `runtime/default` or a `localhost/` profile:
 
         ```bash
-        kubectl get deployments -A -o json | jq -r '.items[] | .spec.template.spec as $s | select(($s.securityContext.appArmorProfile.type == "Unconfined") or ([$s.containers[]?, $s.initContainers[]?, $s.ephemeralContainers[]?] | any(.securityContext.appArmorProfile.type == "Unconfined")) or ((.spec.template.metadata.annotations // {}) | to_entries | any((.key | startswith("container.apparmor.security.beta.kubernetes.io/")) and .value == "unconfined"))) | .metadata.namespace + "/" + .metadata.name'
+        kubectl get deployments -A -o json | jq -r '.items[] | .spec.template.spec as $s | select(($s.securityContext.appArmorProfile.type == "Unconfined") or ([$s.containers[]?, $s.initContainers[]?, $s.ephemeralContainers[]?] | any(.securityContext.appArmorProfile.type == "Unconfined")) or ((.spec.template.metadata.annotations // {}) | to_entries | any((.key | startswith("container.apparmor.security.beta.kubernetes.io/")) and (.value | . != "" and . != "runtime/default" and (startswith("localhost/") | not))))) | .metadata.namespace + "/" + .metadata.name'
         ```
 
         Every Deployment listed fails. Empty output means every Deployment passes.
@@ -13692,7 +13679,7 @@ queries:
         To keep every container in the Deployment under AppArmor confinement:
 
         1. Remove `appArmorProfile` entries of type `Unconfined` from the Pod security context and from every container, init container, and ephemeral container under `spec.template.spec`. Leaving the field unset applies the runtime default, and setting `type: RuntimeDefault` makes that explicit.
-        2. Remove any `container.apparmor.security.beta.kubernetes.io/<container>: unconfined` annotation from the Pod template's metadata. On Kubernetes 1.30 and later, express AppArmor settings through `securityContext.appArmorProfile` instead of the annotation.
+        2. Remove any `container.apparmor.security.beta.kubernetes.io/<container>` annotation whose value is not `runtime/default` or `localhost/<profile>` from the Pod template's metadata. On Kubernetes 1.30 and later, express AppArmor settings through `securityContext.appArmorProfile` instead of the annotation.
         3. If a container needs access the default profile denies, load a custom profile on every node that runs the workload and reference it with `type: Localhost` and `localhostProfile`.
         4. Test the change in staging first. AppArmor denials appear in the node's kernel log as `apparmor="DENIED"` entries naming the operation and path.
 
@@ -13709,7 +13696,7 @@ queries:
         spec:
           template:
             metadata:
-              annotations: {} # <-- no container.apparmor.security.beta.kubernetes.io/* annotation set to unconfined
+              annotations: {} # <-- no container.apparmor.security.beta.kubernetes.io/* annotation other than runtime/default or localhost/<profile>
             spec:
               securityContext:
                 appArmorProfile:
@@ -13743,14 +13730,11 @@ queries:
       compliance/vda-isa-5: false
     mql: |
       k8s.statefulset.usesUnconfinedAppArmor == false
-      k8s.statefulset.manifest.spec.template.metadata.annotations.where(
-        key == /^container\.apparmor\.security\.beta\.kubernetes\.io\// && value == "unconfined"
-      ) == empty
     docs:
       desc: |
         This check verifies that no container in the StatefulSet runs with AppArmor confinement turned off.
 
-        AppArmor is a Linux security module that restricts which files, mounts, and kernel interfaces a process may use. On nodes that run AppArmor, the container runtime applies its default profile to every container unless the Pod opts out. There are two ways to opt out, and the check fails on either: `securityContext.appArmorProfile.type: Unconfined` on the Pod or on any container under `spec.template.spec`, or the older `container.apparmor.security.beta.kubernetes.io/<container>: unconfined` annotation in the Pod template's metadata, which Kubernetes still honors.
+        AppArmor is a Linux security module that restricts which files, mounts, and kernel interfaces a process may use. On nodes that run AppArmor, the container runtime applies its default profile to every container unless the Pod opts out. There are two ways to opt out, and the check fails on either: `securityContext.appArmorProfile.type: Unconfined` on the Pod or on any container under `spec.template.spec`, or an older `container.apparmor.security.beta.kubernetes.io/<container>` annotation in the Pod template's metadata whose value is anything other than `runtime/default` or `localhost/<profile>`, such as `unconfined` or a misspelled profile name. Kubernetes still honors that annotation.
 
         **Why this matters**
 
@@ -13760,10 +13744,10 @@ queries:
 
         A workload that needs access the default profile denies should get a `Localhost` profile, loaded on each node, that permits that specific access instead of running unconfined. The fix belongs in the StatefulSet's Pod template. A change made to a running Pod is discarded the next time the StatefulSet recreates it.
       audit: |
-        List StatefulSets where the Pod or any container sets an `Unconfined` AppArmor profile, or where the Pod metadata carries an `unconfined` AppArmor annotation:
+        List StatefulSets where the Pod or any container sets an `Unconfined` AppArmor profile, or where the Pod metadata carries an AppArmor annotation set to anything other than `runtime/default` or a `localhost/` profile:
 
         ```bash
-        kubectl get statefulsets -A -o json | jq -r '.items[] | .spec.template.spec as $s | select(($s.securityContext.appArmorProfile.type == "Unconfined") or ([$s.containers[]?, $s.initContainers[]?, $s.ephemeralContainers[]?] | any(.securityContext.appArmorProfile.type == "Unconfined")) or ((.spec.template.metadata.annotations // {}) | to_entries | any((.key | startswith("container.apparmor.security.beta.kubernetes.io/")) and .value == "unconfined"))) | .metadata.namespace + "/" + .metadata.name'
+        kubectl get statefulsets -A -o json | jq -r '.items[] | .spec.template.spec as $s | select(($s.securityContext.appArmorProfile.type == "Unconfined") or ([$s.containers[]?, $s.initContainers[]?, $s.ephemeralContainers[]?] | any(.securityContext.appArmorProfile.type == "Unconfined")) or ((.spec.template.metadata.annotations // {}) | to_entries | any((.key | startswith("container.apparmor.security.beta.kubernetes.io/")) and (.value | . != "" and . != "runtime/default" and (startswith("localhost/") | not))))) | .metadata.namespace + "/" + .metadata.name'
         ```
 
         Every StatefulSet listed fails. Empty output means every StatefulSet passes.
@@ -13771,7 +13755,7 @@ queries:
         To keep every container in the StatefulSet under AppArmor confinement:
 
         1. Remove `appArmorProfile` entries of type `Unconfined` from the Pod security context and from every container, init container, and ephemeral container under `spec.template.spec`. Leaving the field unset applies the runtime default, and setting `type: RuntimeDefault` makes that explicit.
-        2. Remove any `container.apparmor.security.beta.kubernetes.io/<container>: unconfined` annotation from the Pod template's metadata. On Kubernetes 1.30 and later, express AppArmor settings through `securityContext.appArmorProfile` instead of the annotation.
+        2. Remove any `container.apparmor.security.beta.kubernetes.io/<container>` annotation whose value is not `runtime/default` or `localhost/<profile>` from the Pod template's metadata. On Kubernetes 1.30 and later, express AppArmor settings through `securityContext.appArmorProfile` instead of the annotation.
         3. If a container needs access the default profile denies, load a custom profile on every node that runs the workload and reference it with `type: Localhost` and `localhostProfile`.
         4. Test the change in staging first. AppArmor denials appear in the node's kernel log as `apparmor="DENIED"` entries naming the operation and path.
 
@@ -13788,7 +13772,7 @@ queries:
         spec:
           template:
             metadata:
-              annotations: {} # <-- no container.apparmor.security.beta.kubernetes.io/* annotation set to unconfined
+              annotations: {} # <-- no container.apparmor.security.beta.kubernetes.io/* annotation other than runtime/default or localhost/<profile>
             spec:
               securityContext:
                 appArmorProfile:
@@ -13822,14 +13806,11 @@ queries:
       compliance/vda-isa-5: false
     mql: |
       k8s.cronjob.usesUnconfinedAppArmor == false
-      k8s.cronjob.manifest.spec.jobTemplate.spec.template.metadata.annotations.where(
-        key == /^container\.apparmor\.security\.beta\.kubernetes\.io\// && value == "unconfined"
-      ) == empty
     docs:
       desc: |
         This check verifies that no container in the CronJob runs with AppArmor confinement turned off.
 
-        AppArmor is a Linux security module that restricts which files, mounts, and kernel interfaces a process may use. On nodes that run AppArmor, the container runtime applies its default profile to every container unless the Pod opts out. There are two ways to opt out, and the check fails on either: `securityContext.appArmorProfile.type: Unconfined` on the Pod or on any container under `spec.jobTemplate.spec.template.spec`, or the older `container.apparmor.security.beta.kubernetes.io/<container>: unconfined` annotation in the Pod template's metadata, which Kubernetes still honors.
+        AppArmor is a Linux security module that restricts which files, mounts, and kernel interfaces a process may use. On nodes that run AppArmor, the container runtime applies its default profile to every container unless the Pod opts out. There are two ways to opt out, and the check fails on either: `securityContext.appArmorProfile.type: Unconfined` on the Pod or on any container under `spec.jobTemplate.spec.template.spec`, or an older `container.apparmor.security.beta.kubernetes.io/<container>` annotation in the Pod template's metadata whose value is anything other than `runtime/default` or `localhost/<profile>`, such as `unconfined` or a misspelled profile name. Kubernetes still honors that annotation.
 
         **Why this matters**
 
@@ -13839,10 +13820,10 @@ queries:
 
         A workload that needs access the default profile denies should get a `Localhost` profile, loaded on each node, that permits that specific access instead of running unconfined. A CronJob mints a fresh Job at every schedule tick, so a weak Pod template is not a single exposure. It returns on every interval until the template itself is corrected.
       audit: |
-        List CronJobs where the Pod or any container sets an `Unconfined` AppArmor profile, or where the Pod metadata carries an `unconfined` AppArmor annotation:
+        List CronJobs where the Pod or any container sets an `Unconfined` AppArmor profile, or where the Pod metadata carries an AppArmor annotation set to anything other than `runtime/default` or a `localhost/` profile:
 
         ```bash
-        kubectl get cronjobs -A -o json | jq -r '.items[] | .spec.jobTemplate.spec.template.spec as $s | select(($s.securityContext.appArmorProfile.type == "Unconfined") or ([$s.containers[]?, $s.initContainers[]?, $s.ephemeralContainers[]?] | any(.securityContext.appArmorProfile.type == "Unconfined")) or ((.spec.jobTemplate.spec.template.metadata.annotations // {}) | to_entries | any((.key | startswith("container.apparmor.security.beta.kubernetes.io/")) and .value == "unconfined"))) | .metadata.namespace + "/" + .metadata.name'
+        kubectl get cronjobs -A -o json | jq -r '.items[] | .spec.jobTemplate.spec.template.spec as $s | select(($s.securityContext.appArmorProfile.type == "Unconfined") or ([$s.containers[]?, $s.initContainers[]?, $s.ephemeralContainers[]?] | any(.securityContext.appArmorProfile.type == "Unconfined")) or ((.spec.jobTemplate.spec.template.metadata.annotations // {}) | to_entries | any((.key | startswith("container.apparmor.security.beta.kubernetes.io/")) and (.value | . != "" and . != "runtime/default" and (startswith("localhost/") | not))))) | .metadata.namespace + "/" + .metadata.name'
         ```
 
         Every CronJob listed fails. Empty output means every CronJob passes.
@@ -13850,7 +13831,7 @@ queries:
         To keep every container in the CronJob under AppArmor confinement:
 
         1. Remove `appArmorProfile` entries of type `Unconfined` from the Pod security context and from every container, init container, and ephemeral container under `spec.jobTemplate.spec.template.spec`. Leaving the field unset applies the runtime default, and setting `type: RuntimeDefault` makes that explicit.
-        2. Remove any `container.apparmor.security.beta.kubernetes.io/<container>: unconfined` annotation from the Pod template's metadata. On Kubernetes 1.30 and later, express AppArmor settings through `securityContext.appArmorProfile` instead of the annotation.
+        2. Remove any `container.apparmor.security.beta.kubernetes.io/<container>` annotation whose value is not `runtime/default` or `localhost/<profile>` from the Pod template's metadata. On Kubernetes 1.30 and later, express AppArmor settings through `securityContext.appArmorProfile` instead of the annotation.
         3. If a container needs access the default profile denies, load a custom profile on every node that runs the workload and reference it with `type: Localhost` and `localhostProfile`.
         4. Test the change in staging first. AppArmor denials appear in the node's kernel log as `apparmor="DENIED"` entries naming the operation and path.
 
@@ -13869,7 +13850,7 @@ queries:
             spec:
               template:
                 metadata:
-                  annotations: {} # <-- no container.apparmor.security.beta.kubernetes.io/* annotation set to unconfined
+                  annotations: {} # <-- no container.apparmor.security.beta.kubernetes.io/* annotation other than runtime/default or localhost/<profile>
                 spec:
                   securityContext:
                     appArmorProfile:
@@ -15751,12 +15732,12 @@ queries:
       compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: |
       k8s.ingress.rules.all(
-        host == empty && k8s.ingress.manifest["spec"]["tls"].any(_["hosts"] == empty) ||
+        host == empty && k8s.ingress.tls.any(hosts == empty) ||
         host.in(k8s.ingress.tlsHosts) ||
         host.contains(".") && ("*" + host.find(/\..*$/)[0]).in(k8s.ingress.tlsHosts)
       )
       k8s.ingress.defaultBackend == empty ||
-      k8s.ingress.manifest["spec"]["tls"].any(_["hosts"] == empty)
+      k8s.ingress.tls.any(hosts == empty)
     docs:
       desc: |
         This check verifies that every hostname an Ingress routes is covered by a TLS certificate, so the ingress controller can serve it over HTTPS.
@@ -18008,6 +17989,252 @@ queries:
         title: Kubernetes - RBAC Good Practices (Secrets)
       - url: https://kubernetes.io/docs/concepts/configuration/secret/
         title: Kubernetes - Secrets
+  - uid: mondoo-kubernetes-security-rbac-aggregate-to-view-read-only
+    title: ClusterRoles aggregated into view should be read-only and exclude Secrets
+    impact: 85
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-8-3
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-6
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-5
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-1
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    props:
+      - uid: mondooKubernetesSecurityExcludedClusterRoles
+        title: Cluster roles to exclude from RBAC checks
+        mql: |
+          # Built-in cluster roles that use wildcards or read secrets by design, such as cluster-admin
+          return ["cluster-admin"]
+    mql: |
+      k8s.clusterroles
+        .where(
+          aggregationRule == empty &&
+          labels["rbac.authorization.k8s.io/aggregate-to-view"] == "true" ||
+          aggregationRule == empty &&
+          aggregatesInto.any(name == "view")
+        )
+        .where(name.in(props.mondooKubernetesSecurityExcludedClusterRoles) == false)
+        .all(canReadSecrets == false && hasWildcardRule == false && allowsPrivilegeEscalation == false)
+    docs:
+      desc: |
+        This check verifies that no ClusterRole aggregated into the built-in `view` role grants read access to Secrets, a wildcard rule, or a privilege escalation verb.
+
+        Kubernetes builds the user-facing `view`, `edit`, and `admin` ClusterRoles by aggregation. The `view` role has an `aggregationRule` that selects every ClusterRole labelled `rbac.authorization.k8s.io/aggregate-to-view: "true"`, and the control plane copies the rules of each selected role into `view`. Operators and Helm charts use the label to make their custom resources readable to everyone who holds `view`. The check evaluates each ClusterRole that carries the label, or that the cluster's `view` role selects, and fails when that role grants `get`, `list`, or `watch` on `secrets`, uses `*` in its verbs, API groups, or resources, or grants `escalate`, `bind`, or `impersonate`. ClusterRoles that aggregate other roles themselves are skipped, because their rules come from the roles they select, which are evaluated directly. Roles listed in the `mondooKubernetesSecurityExcludedClusterRoles` property are skipped as well.
+
+        **Why this matters**
+
+        `view` is the role clusters hand out most widely: to developers across namespaces, to dashboards, to monitoring and audit tooling, and through RoleBindings in every team namespace. Kubernetes deliberately leaves Secrets out of it, because Secrets hold service account tokens, registry credentials, and database passwords, and reading a service account token lets the reader act as that account. One ClusterRole that carries the aggregation label and reads Secrets adds that access to every subject bound to `view`, with no change to any binding and nothing in the `view` role's own manifest to review.
+
+        Aggregation also continues upward. The built-in `view` role is itself labelled to aggregate into `edit`, and `edit` into `admin`, so whatever reaches `view` also reaches the other two. A wildcard verb turns the read-only role into one that can create, patch, and delete, and `escalate`, `bind`, or `impersonate` lets holders grant themselves permissions they do not have.
+
+        A chart that needs Secret access for its own controller should grant it to that controller's ServiceAccount through a separate role, never through the aggregation label.
+      audit: |
+        List the ClusterRoles labelled to aggregate into `view` that read Secrets, use a wildcard, or grant an escalation verb:
+
+        ```bash
+        kubectl get clusterroles -l rbac.authorization.k8s.io/aggregate-to-view=true -o json | jq -r '.items[] | select(.aggregationRule == null) | select(any(.rules[]?; ((.resources // []) | index("secrets") or index("*")) and ((.verbs // []) | any(. == "get" or . == "list" or . == "watch" or . == "*")) or ((.verbs // []) + (.resources // []) + (.apiGroups // []) | index("*")) or ((.verbs // []) | any(. == "escalate" or . == "bind" or . == "impersonate")))) | .metadata.name'
+        ```
+
+        Then confirm which labels the `view` role selects, in case the selector was changed:
+
+        ```bash
+        kubectl get clusterrole view -o jsonpath='{.aggregationRule.clusterRoleSelectors}'
+        ```
+
+        The check passes when the first command prints nothing and the selector names only `rbac.authorization.k8s.io/aggregate-to-view: "true"`. Each name printed fails the check.
+      remediation:
+        - id: kubectl
+          desc: |
+            To stop a ClusterRole from adding Secret access or write access to `view` using kubectl:
+
+            1. Remove the aggregation label from the ClusterRole, which stops the control plane from copying its rules into `view`:
+
+               ```bash
+               kubectl label clusterrole <role-name> rbac.authorization.k8s.io/aggregate-to-view-
+               ```
+
+            2. If the role should still extend `view`, edit it so it grants only `get`, `list`, and `watch` on named resources other than `secrets`, then label it again:
+
+               ```bash
+               kubectl edit clusterrole <role-name>
+               kubectl label clusterrole <role-name> rbac.authorization.k8s.io/aggregate-to-view=true
+               ```
+
+            3. Grant any Secret access the software needs to its own ServiceAccount through a separate Role or ClusterRole that carries no aggregation label.
+
+            The control plane rewrites the rules of `view` after the label is removed, so subjects bound to `view` lose the access immediately.
+        - id: manifest
+          desc: |
+            To extend `view` with read-only access to custom resources only:
+
+            1. Keep `secrets`, wildcards, and the `escalate`, `bind`, and `impersonate` verbs out of any ClusterRole that carries the `aggregate-to-view` label.
+            2. Put Secret access in a separate role bound to the controller that needs it.
+            3. Apply the manifest with `kubectl apply -f <file>.yaml`.
+
+            ```yaml
+            apiVersion: rbac.authorization.k8s.io/v1
+            kind: ClusterRole
+            metadata:
+              name: widgets-view
+              labels:
+                rbac.authorization.k8s.io/aggregate-to-view: "true"
+            rules:
+              - apiGroups: ["example.com"]
+                resources: ["widgets"]
+                verbs: ["get", "list", "watch"]
+            ```
+        - id: helm
+          desc: |
+            To keep a chart's aggregated role read-only using Helm:
+
+            1. Render the chart and find the ClusterRoles it labels for aggregation:
+
+               ```bash
+               helm template <release> <chart> -f values.yaml | grep -B8 'aggregate-to-view'
+               ```
+
+            2. If a labelled role reads Secrets or uses a wildcard, turn off the chart's aggregated roles through its values, often a setting such as `rbac.aggregateClusterRoles` or `rbac.aggregateTo`, or override the role in a post-renderer.
+            3. Upgrade the release with `helm upgrade <release> <chart> -f values.yaml`.
+    refs:
+      - url: https://kubernetes.io/docs/reference/access-authn-authz/rbac/#aggregated-clusterroles
+        title: 'Kubernetes RBAC: Aggregated ClusterRoles'
+      - url: https://kubernetes.io/docs/reference/access-authn-authz/rbac/#user-facing-roles
+        title: 'Kubernetes RBAC: User-facing roles'
+      - url: https://kubernetes.io/docs/concepts/security/rbac-good-practices/
+        title: Role Based Access Control Good Practices
+  - uid: mondoo-kubernetes-security-rbac-aggregate-to-edit-admin-no-escalation
+    title: Roles aggregated into edit or admin should not use wildcards or escalate
+    impact: 85
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-8-2
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-6
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-5
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-1
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    props:
+      - uid: mondooKubernetesSecurityExcludedClusterRoles
+        title: Cluster roles to exclude from RBAC checks
+        mql: |
+          # Built-in cluster roles that use wildcards or read secrets by design, such as cluster-admin
+          return ["cluster-admin"]
+    mql: |
+      k8s.clusterroles
+        .where(
+          aggregationRule == empty &&
+          name != /^system:/ &&
+          name.in(props.mondooKubernetesSecurityExcludedClusterRoles) == false
+        )
+        .where(
+          labels["rbac.authorization.k8s.io/aggregate-to-edit"] == "true" ||
+          labels["rbac.authorization.k8s.io/aggregate-to-admin"] == "true" ||
+          aggregatesInto.any(name == "edit" || name == "admin")
+        )
+        .all(hasWildcardRule == false && allowsPrivilegeEscalation == false)
+    docs:
+      desc: |
+        This check verifies that no ClusterRole aggregated into the built-in `edit` or `admin` role uses a wildcard rule or grants a privilege escalation verb.
+
+        The `edit` and `admin` ClusterRoles are built by aggregation. `edit` selects every ClusterRole labelled `rbac.authorization.k8s.io/aggregate-to-edit: "true"` and `admin` every ClusterRole labelled `rbac.authorization.k8s.io/aggregate-to-admin: "true"`, and the control plane copies the selected rules into them. Charts and operators use these labels so that namespace editors and administrators can manage their custom resources. The check evaluates each ClusterRole that carries either label, or that the cluster's `edit` or `admin` role selects, and fails when that role uses `*` in its verbs, API groups, or resources, or grants `escalate` or `bind` on RBAC roles and bindings or `impersonate` on users, groups, or service accounts.
+
+        The check skips the ClusterRoles Kubernetes ships under the `system:` prefix, because the built-in `system:aggregate-to-edit` role grants `impersonate` on service accounts by design and the control plane reconciles it back. It also skips ClusterRoles that aggregate other roles themselves, such as `edit` and `view`, because their rules come from the roles they select, which are evaluated directly, and any role listed in the `mondooKubernetesSecurityExcludedClusterRoles` property.
+
+        **Why this matters**
+
+        `edit` and `admin` are bound in nearly every team namespace, usually through RoleBindings created by onboarding automation, so a rule added to them reaches every developer and every CI identity that deploys into a namespace. Nobody reviews those bindings when a chart is installed, and the change never appears in the `edit` or `admin` manifest.
+
+        A wildcard grants permissions that do not exist yet, so every API group or resource installed later is covered automatically, including ones that carry credentials. `escalate` and `bind` let a subject create or bind a role with more permissions than it holds, bypassing the RBAC escalation check, and `impersonate` on users or groups lets it act as any identity, including a cluster administrator. Aggregated into `admin`, either one turns every namespace administrator into a potential cluster administrator.
+
+        Grant broad rights a controller needs to the controller's own ServiceAccount through a separate role, and list deliberate exceptions in the excluded cluster roles property.
+      audit: |
+        List the ClusterRoles labelled to aggregate into `edit` or `admin` that use a wildcard or grant an escalation verb:
+
+        ```bash
+        kubectl get clusterroles -o json | jq -r '.items[] | select(.aggregationRule == null) | select(.metadata.name | startswith("system:") | not) | select((.metadata.labels // {}) as $l | $l["rbac.authorization.k8s.io/aggregate-to-edit"] == "true" or $l["rbac.authorization.k8s.io/aggregate-to-admin"] == "true") | select(any(.rules[]?; ((.verbs // []) + (.resources // []) + (.apiGroups // []) | index("*")) or ((.verbs // []) | any(. == "escalate" or . == "bind" or . == "impersonate")))) | .metadata.name'
+        ```
+
+        Then confirm which labels the `edit` and `admin` roles select:
+
+        ```bash
+        kubectl get clusterrole edit admin -o custom-columns=NAME:.metadata.name,SELECTORS:.aggregationRule.clusterRoleSelectors
+        ```
+
+        The check passes when the first command prints nothing and each role selects only its own `aggregate-to-edit` or `aggregate-to-admin` label. Each name printed fails the check.
+      remediation:
+        - id: kubectl
+          desc: |
+            To stop a ClusterRole from adding wildcard or escalation rights to `edit` and `admin` using kubectl:
+
+            1. Remove the aggregation labels from the ClusterRole:
+
+               ```bash
+               kubectl label clusterrole <role-name> rbac.authorization.k8s.io/aggregate-to-edit- rbac.authorization.k8s.io/aggregate-to-admin-
+               ```
+
+            2. If the role should still extend `edit` or `admin`, edit it to list the API groups, resources, and verbs it needs explicitly, without `escalate`, `bind`, or `impersonate`, then label it again:
+
+               ```bash
+               kubectl edit clusterrole <role-name>
+               kubectl label clusterrole <role-name> rbac.authorization.k8s.io/aggregate-to-admin=true
+               ```
+
+            3. Grant any broader rights the software needs to its own ServiceAccount through a separate role that carries no aggregation label.
+        - id: manifest
+          desc: |
+            To extend `edit` and `admin` with explicit permissions only:
+
+            1. List each API group, resource, and verb in the aggregated ClusterRole instead of `*`.
+            2. Leave out `escalate`, `bind`, and `impersonate`.
+            3. Apply the manifest with `kubectl apply -f <file>.yaml`.
+
+            ```yaml
+            apiVersion: rbac.authorization.k8s.io/v1
+            kind: ClusterRole
+            metadata:
+              name: widgets-edit
+              labels:
+                rbac.authorization.k8s.io/aggregate-to-edit: "true"
+                rbac.authorization.k8s.io/aggregate-to-admin: "true"
+            rules:
+              - apiGroups: ["example.com"]
+                resources: ["widgets"]
+                verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+            ```
+        - id: helm
+          desc: |
+            To keep a chart's aggregated roles explicit using Helm:
+
+            1. Render the chart and find the ClusterRoles it labels for aggregation:
+
+               ```bash
+               helm template <release> <chart> -f values.yaml | grep -B8 -E 'aggregate-to-(edit|admin)'
+               ```
+
+            2. If a labelled role uses a wildcard or an escalation verb, turn off the chart's aggregated roles through its values, often a setting such as `rbac.aggregateClusterRoles` or `rbac.aggregateTo`, or override the role in a post-renderer.
+            3. Upgrade the release with `helm upgrade <release> <chart> -f values.yaml`.
+    refs:
+      - url: https://kubernetes.io/docs/reference/access-authn-authz/rbac/#aggregated-clusterroles
+        title: 'Kubernetes RBAC: Aggregated ClusterRoles'
+      - url: https://kubernetes.io/docs/reference/access-authn-authz/rbac/#privilege-escalation-prevention-and-bootstrapping
+        title: 'Kubernetes RBAC: Privilege escalation prevention and bootstrapping'
+      - url: https://kubernetes.io/docs/concepts/security/rbac-good-practices/
+        title: Role Based Access Control Good Practices
   - uid: mondoo-kubernetes-security-gateway-restrict-route-namespaces
     title: Gateway listeners should not accept routes from all namespaces
     impact: 75
@@ -18134,27 +18361,49 @@ queries:
         .all(allowedRoutes.namespaces.from == null || allowedRoutes.namespaces.from == "Same")
       k8s.gateway.networkExposures.all(internetExposed == false) ||
       k8s.gateway.listeners.none(protocol == "HTTP") ||
-      k8s.httpRoutes
+      k8s.gateway.httpRoutes
         .where(
+          namespace == k8s.gateway.namespace &&
           parentRefs.any(
             kind != "Service" &&
             name == k8s.gateway.name &&
+            namespace == empty &&
             sectionName == null ||
             kind != "Service" &&
             name == k8s.gateway.name &&
+            namespace == empty &&
+            sectionName.in(k8s.gateway.listeners.where(protocol == "HTTP").map(name).join(",").split(",")) ||
+            kind != "Service" &&
+            name == k8s.gateway.name &&
+            namespace == k8s.gateway.namespace &&
+            sectionName == null ||
+            kind != "Service" &&
+            name == k8s.gateway.name &&
+            namespace == k8s.gateway.namespace &&
             sectionName.in(k8s.gateway.listeners.where(protocol == "HTTP").map(name).join(",").split(","))
           )
         )
         .all(rules.all(filters.any(type == "RequestRedirect" && requestRedirect.scheme == "https")))
       k8s.gateway.networkExposures.all(internetExposed == false) ||
       k8s.gateway.listeners.none(protocol == "HTTP") ||
-      k8s.grpcRoutes.none(
+      k8s.gateway.grpcRoutes.none(
+        namespace == k8s.gateway.namespace &&
         parentRefs.any(
           kind != "Service" &&
           name == k8s.gateway.name &&
+          namespace == empty &&
           sectionName == null ||
           kind != "Service" &&
           name == k8s.gateway.name &&
+          namespace == empty &&
+          sectionName.in(k8s.gateway.listeners.where(protocol == "HTTP").map(name).join(",").split(",")) ||
+          kind != "Service" &&
+          name == k8s.gateway.name &&
+          namespace == k8s.gateway.namespace &&
+          sectionName == null ||
+          kind != "Service" &&
+          name == k8s.gateway.name &&
+          namespace == k8s.gateway.namespace &&
           sectionName.in(k8s.gateway.listeners.where(protocol == "HTTP").map(name).join(",").split(","))
         )
       )
@@ -18168,7 +18417,7 @@ queries:
         - Every rule of every HTTPRoute attached to it carries a `RequestRedirect` filter with `scheme: https`.
         - No GRPCRoute is attached to it.
 
-        A route is attached to the HTTP listener when its `parentRefs` names the Gateway together with that listener's `sectionName`, or names the Gateway with no `sectionName` at all, which binds the route to every listener. Gateways without a public address are not evaluated, so a manifest that requests no address passes until the controller assigns one in the live cluster.
+        A route is attached to the HTTP listener when its `parentRefs` names the Gateway together with that listener's `sectionName`, or names the Gateway with no `sectionName` at all, which binds the route to every listener. Only routes the Gateway admits count, and a parentRef with a `namespace` names the Gateway only when that namespace is the Gateway's own, so a same-named Gateway in another namespace does not count. Gateways without a public address are not evaluated, so a manifest that requests no address passes until the controller assigns one in the live cluster.
 
         **Why this matters**
 
