@@ -554,8 +554,9 @@ func (s *LocalServices) tryResolve(ctx context.Context, bundleMrn string, assetF
 
 	resolvedPolicy, err := buildResolvedPolicy(ctx, bundleMrn, bundle, matchingFilters, now, conf)
 	if err != nil {
-		if policyFiltersV2 {
+		if policyFiltersV2 && status.Code(err) == codes.InvalidArgument {
 			// With the V2 rules the refusal of the asset comes from here.
+			// Other errors are failures of the build, not a miss.
 			reportMiss("")
 		}
 		return nil, err
