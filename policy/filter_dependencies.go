@@ -48,24 +48,20 @@ func (b *Bundle) AssetFilterDependencies(computed *Filters) []*FilterDependency 
 	return deps.between(computed)
 }
 
-// filterDependencies collects how the asset filters of a bundle are used:
-// which of them are unconditional, and which depend on group filters.
+// filterDependencies collects how the asset filters of a bundle are used.
 type filterDependencies struct {
 	// queries are the queries of the bundle by MRN.
 	queries map[string]*Mquery
-	// unconditional has the code ID of each filter that is used without a
-	// group filter in front of it.
-	unconditional map[string]bool
-	// dependsOn has, for the code ID of each other filter, the code IDs of the
-	// group filters it depends on.
+	// dependsOn has, for the code ID of each asset filter, the code IDs of the
+	// group filters it depends on. An empty list means that the filter is
+	// unconditional: it is used without a group filter in front of it.
 	dependsOn map[string][]string
 }
 
 func newFilterDependencies(queries map[string]*Mquery) *filterDependencies {
 	return &filterDependencies{
-		queries:       queries,
-		unconditional: map[string]bool{},
-		dependsOn:     map[string][]string{},
+		queries:   queries,
+		dependsOn: map[string][]string{},
 	}
 }
 
@@ -121,9 +117,14 @@ func (d *filterDependencies) addRiskFactor(rf *RiskFactor) {
 // when they were recorded as dependent before.
 func (d *filterDependencies) addUnconditional(filters *Filters) {
 	for _, f := range filters.GetItems() {
-		d.unconditional[f.CodeId] = true
-		delete(d.dependsOn, f.CodeId)
+		d.dependsOn[f.CodeId] = []string{}
 	}
+}
+
+// isUnconditional reports if the filter was recorded as unconditional.
+func (d *filterDependencies) isUnconditional(codeID string) bool {
+	dependsOn, recorded := d.dependsOn[codeID]
+	return recorded && len(dependsOn) == 0
 }
 
 // addDependent records that the given filters depend on the group filters. A
@@ -134,7 +135,7 @@ func (d *filterDependencies) addDependent(filters *Filters, groupFilters *Filter
 		return
 	}
 	for _, f := range filters.Items {
-		if d.unconditional[f.CodeId] {
+		if d.isUnconditional(f.CodeId) {
 			continue
 		}
 		for _, g := range groupFilters.Items {
