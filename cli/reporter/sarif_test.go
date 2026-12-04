@@ -829,10 +829,10 @@ func assertNoFindingLink(t *testing.T, result *sarif.Result) {
 // Mondoo console. They exist only for an asset the platform synchronized, which is
 // what gives the asset its console URL.
 func TestSarifPlatformLinks(t *testing.T) {
-	const assetURL = "https://console.mondoo.com/space/inventory/abc?spaceId=test"
-	const checkURL = "https://console.mondoo.com/space/inventory/abc/findings/" +
-		"%2F%2Fpolicy.api.mondoo.app%2Fqueries%2Ftest-check?spaceId=test"
-	const advisoryURL = "https://console.mondoo.com/space/inventory/abc/findings/USN-1234-1?spaceId=test"
+	const assetURL = "https://app.mondoo.com/space/inventory/abc?region=us&spaceId=test"
+	const checkURL = "https://app.mondoo.com/space/inventory/abc/check" +
+		"?checkMrn=%2F%2Fpolicy.api.mondoo.app%2Fqueries%2Ftest-check&region=us&spaceId=test"
+	const advisoryURL = "https://app.mondoo.com/space/inventory/abc/advisories/USN-1234-1?region=us&spaceId=test"
 
 	t.Run("synchronized asset", func(t *testing.T) {
 		run := toSarif(t, withPlatformURL(withAdvisoryAndPackage(reportfixture.Detailed()), assetURL)).Runs[0]

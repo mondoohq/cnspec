@@ -811,7 +811,7 @@ func vulnResult(ruleID string, advisory *mvd.Advisory, pkg *mvd.Package, ctx *sa
 	// that no advisory accounts for has no ID the console knows, so no link.
 	var findingURL string
 	if advisory != nil {
-		findingURL = reportdoc.FindingPlatformURL(ctx.asset, advisory.ID)
+		findingURL = reportdoc.AdvisoryPlatformURL(ctx.asset, advisory.ID)
 	}
 	text, markdown = appendFindingLink(text, markdown, findingURL)
 
