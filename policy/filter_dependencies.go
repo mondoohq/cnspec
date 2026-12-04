@@ -16,28 +16,15 @@ import (
 //
 // GetPolicyFiltersV2 reports these dependencies next to the filters. A client
 // evaluates a dependent filter only when one of the filters it depends on
-// matched (see executor.ExecuteFilterQueriesWithDependencies).
+// matched (see executor.ExecuteFilterQueriesWithDependencies). It then asks
+// for a resolution with the V2 filter rules (see filter_rules.go): a filter
+// that was skipped must not decide if the resolver looks at a policy.
 //
-// The list of dependencies is best effort. A filter that is listed as
-// dependent by mistake hides a check from the asset. So whenever a dependency
-// cannot be determined reliably here, the filter is unconditional.
-//
-// Known limits. The resolver is not changed, and it uses a matched filter in
-// two more places than the group. A filter that the client skipped is not
-// matched, so these results can differ from a scan that ran every filter:
-//
-//   - The resolver looks at a policy only when one of the policy's computed
-//     filters matched. A check without filters, in a group without filters,
-//     ran when the filter of another check under the same policy was true,
-//     also when the group of that other check did not match. When the client
-//     skips that filter and no other filter of the policy matched, the check
-//     without filters does not run.
-//   - The resolver refuses an asset for which no filter matched. An asset on
-//     which only dependent filters are true got a policy, usually without
-//     checks. It is now refused.
-//   - A policy that the resolver cannot drop, such as the policy of a space,
-//     had a reporting job without checks when its only matched filter was a
-//     dependent one. It has none now.
+// The list of dependencies is best effort. A filter that is evaluated without
+// need costs time and changes nothing: the resolver ignores it. A filter that
+// is listed as dependent by mistake hides a policy from the asset. So whenever
+// a dependency cannot be determined reliably here, the filter is
+// unconditional.
 
 // AssetFilterDependencies returns the dependencies between the given asset
 // filters of a policy in this bundle: each filter that is only used as the

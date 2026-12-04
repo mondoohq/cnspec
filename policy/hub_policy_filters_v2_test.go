@@ -167,7 +167,7 @@ func TestGetPolicyFiltersV2_Local(t *testing.T) {
 
 		want, err := srv.ResolveAndUpdateJobs(ctx, &policy.UpdateAssetJobsReq{AssetMrn: assetMrn, AssetFilters: all})
 		require.NoError(t, err)
-		got, err := srv.ResolveAndUpdateJobs(ctx, &policy.UpdateAssetJobsReq{AssetMrn: assetMrn, AssetFilters: applicable})
+		got, err := srv.ResolveAndUpdateJobs(ctx, &policy.UpdateAssetJobsReq{AssetMrn: assetMrn, AssetFilters: applicable, PolicyFiltersV2: true})
 		require.NoError(t, err)
 
 		require.Len(t, want.ExecutionJob.Queries, 2)

@@ -18,7 +18,7 @@ import (
 )
 
 // buildResolvedPolicy builds a resolved policy from a bundle
-func buildResolvedPolicy(ctx context.Context, bundleMrn string, bundle *Bundle, assetFilters []*Mquery, now time.Time, compilerConf mqlc.CompilerConfig) (*ResolvedPolicy, error) {
+func buildResolvedPolicy(ctx context.Context, bundleMrn string, bundle *Bundle, assetFilters []*Mquery, now time.Time, compilerConf mqlc.CompilerConfig, policyFiltersV2 bool) (*ResolvedPolicy, error) {
 	bundleMap := bundle.ToMap()
 	assetFilterMap := make(map[string]struct{}, len(assetFilters))
 	for _, f := range assetFilters {
@@ -43,6 +43,7 @@ func buildResolvedPolicy(ctx context.Context, bundleMrn string, bundle *Bundle, 
 		bundleMrn:            bundleMrn,
 		bundleMap:            bundleMap,
 		assetFilters:         assetFilterMap,
+		policyFiltersV2:      policyFiltersV2,
 		nodes:                map[string]rpBuilderNode{},
 		reportsToEdges:       map[string][]string{},
 		reportsFromEdges:     map[string][]edgeImpact{},
@@ -242,6 +243,9 @@ type resolvedPolicyBuilder struct {
 	// assetFilters is the asset filters that are used to select the policies and queries that are
 	// run
 	assetFilters map[string]struct{}
+	// policyFiltersV2 chooses the V2 filter rules: a policy applies when
+	// something in it applies (see filter_rules.go)
+	policyFiltersV2 bool
 	// policyScoringSystems is a map of the scoring systems for each policy
 	policyScoringSystems map[string]ScoringSystem
 	// actionOverrides is a map of the actions that are overridden by the policies
@@ -901,7 +905,7 @@ func (b *resolvedPolicyBuilder) addPolicy(policy *Policy) bool {
 		return false
 	}
 
-	if !b.anyFilterMatches(policy.ComputedFilters) {
+	if !b.policyApplies(policy) {
 		return false
 	}
 
