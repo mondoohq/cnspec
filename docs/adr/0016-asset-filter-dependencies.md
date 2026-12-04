@@ -302,7 +302,7 @@ resolution. A resolution is cached, so this runs once for each set of matched fi
 
 - [`policy/cnspec_policy.proto`](../../policy/cnspec_policy.proto): `GetPolicyFiltersV2`,
   `GetPolicyFiltersV2Req`, `GetPolicyFiltersV2Resp`, `FilterDependency`
-- [`policy/hub_policy_filters_v2.go`](../../policy/hub_policy_filters_v2.go):
+- [`policy/hub.go`](../../policy/hub.go):
   `LocalServices.GetPolicyFiltersV2`
 - [`policy/filter_dependencies.go`](../../policy/filter_dependencies.go):
   `Bundle.AssetFilterDependencies`

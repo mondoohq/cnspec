@@ -318,6 +318,37 @@ func (s *LocalServices) GetPolicyFilters(ctx context.Context, mrn *Mrn) (*Mqueri
 	return &Mqueries{Items: filters}, nil
 }
 
+// GetPolicyFiltersV2 retrieves the asset filter queries for a given policy
+// and the dependencies between them.
+func (s *LocalServices) GetPolicyFiltersV2(ctx context.Context, req *GetPolicyFiltersV2Req) (*GetPolicyFiltersV2Resp, error) {
+	if len(req.GetMrn()) == 0 {
+		return nil, status.Error(codes.InvalidArgument, "GetPolicyFiltersV2> policy mrn is required")
+	}
+
+	// If there is an upstream set, we should prefer using that always.
+	if s.Upstream != nil {
+		return s.Upstream.GetPolicyFiltersV2(ctx, req)
+	}
+
+	filters, err := s.DataLake.GetPolicyFilters(ctx, req.Mrn)
+	if err != nil {
+		return nil, errors.New("failed to get policy filters: " + err.Error())
+	}
+	bundle, err := s.DataLake.GetValidatedBundle(ctx, req.Mrn)
+	if err != nil {
+		return nil, errors.New("failed to get the bundle of the policy filters: " + err.Error())
+	}
+
+	computed := &Filters{Items: make(map[string]*Mquery, len(filters))}
+	for _, f := range filters {
+		computed.Items[f.CodeId] = f
+	}
+	return &GetPolicyFiltersV2Resp{
+		Filters:      filters,
+		Dependencies: bundle.AssetFilterDependencies(ctx, computed),
+	}, nil
+}
+
 // List all policies for a given owner
 func (s *LocalServices) List(ctx context.Context, filter *ListReq) (*Policies, error) {
 	if filter == nil {
