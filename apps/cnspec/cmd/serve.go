@@ -397,6 +397,17 @@ func logClientInfo(spaceMrn string, clientMrn string, serviceAccountMrn string) 
 	log.Info().Str("version", version).Str("space", spaceMrn).Str("service_account", serviceAccountMrn).Str("client", clientMrn).Msg("start cnspec")
 }
 
+// updateProvider installs the latest version of a provider. A provider that
+// is installed schema-only, without its binary, stays schema-only: a scan
+// installed it only to compile asset filters, and no asset of this agent
+// uses it. Its binary is installed when a scan starts the provider.
+func updateProvider(provider *providers.Provider) (*providers.Provider, error) {
+	if !provider.HasBinary {
+		return providers.InstallSchemaOnly(provider.Name, "")
+	}
+	return providers.Install(provider.Name, "")
+}
+
 func updateProviders() error {
 	log.Debug().Msg("checking for provider updates")
 	// force re-load from disk, in case it got updated outside the serve mode
@@ -416,7 +427,7 @@ func updateProviders() error {
 			return err
 		}
 		if latestVersion != provider.Version {
-			installed, err := providers.Install(provider.Name, "")
+			installed, err := updateProvider(provider)
 			if err != nil {
 				return err
 			}
