@@ -84,9 +84,10 @@ depends on matched.
 5. **Who uses them.** `executor.ExecuteFilterQueriesWithDependencies` runs the
    unconditional filters first, then each dependent filter that has a matched dependency.
    `ExecuteFilterQueries` is not changed.
-   The code of the new path is in files of its own. The existing scan path gains only the
-   feature check, and a scan with the feature runs `runPolicyV2`, which repeats the
-   resolve-and-run part of `runPolicy`. When `GetPolicyFilters` is retired, it replaces it.
+   `runPolicy` has the feature check. With the feature, it gets and evaluates the filters
+   with `policyFiltersV2` and `updateFiltersV2`, which are in a file of their own. Without
+   it, it uses `GetPolicyFilters` and `UpdateFilters` as before. The rest of `runPolicy`
+   is the same for both.
 6. **The client's rule is exact.** A dependent filter runs only when a filter it depends
    on matched. The resolver matches a group only by a filter that the client sends back
    as matched. A group filter that did not match, for any reason (it is false, it did not
@@ -198,7 +199,7 @@ dependent filter applies. With the feature off, a scan makes the same calls as b
 - [`policy/executor/filters_v2.go`](../../policy/executor/filters_v2.go):
   `ExecuteFilterQueriesWithDependencies`
 - [`policy/scan/policy_filters_v2.go`](../../policy/scan/policy_filters_v2.go):
-  `runPolicyV2`. The feature check that sends a scan there is in `runPolicy`,
+  `policyFiltersV2`, `updateFiltersV2`. The feature check that uses them is in `runPolicy`,
   [`policy/scan/local_scanner.go`](../../policy/scan/local_scanner.go).
 - [`policy/resolved_policy_builder.go`](../../policy/resolved_policy_builder.go):
   `isGroupMatching`, `addPolicy`, `addQuery`
