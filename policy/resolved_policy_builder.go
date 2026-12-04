@@ -13,12 +13,13 @@ import (
 
 	"github.com/cockroachdb/errors"
 	"github.com/rs/zerolog/log"
+	"go.mondoo.com/mql"
 	"go.mondoo.com/mql/llx"
 	"go.mondoo.com/mql/mqlc"
 )
 
 // buildResolvedPolicy builds a resolved policy from a bundle
-func buildResolvedPolicy(ctx context.Context, bundleMrn string, bundle *Bundle, assetFilters []*Mquery, now time.Time, compilerConf mqlc.CompilerConfig, policyFiltersV2 bool) (*ResolvedPolicy, error) {
+func buildResolvedPolicy(ctx context.Context, bundleMrn string, bundle *Bundle, assetFilters []*Mquery, now time.Time, compilerConf mqlc.CompilerConfig) (*ResolvedPolicy, error) {
 	bundleMap := bundle.ToMap()
 	assetFilterMap := make(map[string]struct{}, len(assetFilters))
 	for _, f := range assetFilters {
@@ -43,7 +44,7 @@ func buildResolvedPolicy(ctx context.Context, bundleMrn string, bundle *Bundle, 
 		bundleMrn:            bundleMrn,
 		bundleMap:            bundleMap,
 		assetFilters:         assetFilterMap,
-		policyFiltersV2:      policyFiltersV2,
+		policyFiltersV2:      mql.GetFeatures(ctx).IsActive(mql.PolicyFiltersV2),
 		nodes:                map[string]rpBuilderNode{},
 		reportsToEdges:       map[string][]string{},
 		reportsFromEdges:     map[string][]edgeImpact{},

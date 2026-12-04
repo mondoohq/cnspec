@@ -131,12 +131,19 @@ depends on matched. It then asks for a resolution with the *V2 filter rules*, in
    `ExecuteFilterQueries` is not changed.
    `runPolicy` has the feature check. With the feature, it gets and evaluates the filters
    with `matchingFiltersV2`, which is in a file of its own. Without
-   it, it uses `GetPolicyFilters` and `UpdateFilters` as before. With the feature it also
-   sets `policy_filters_v2` in the resolve request (point 6). The rest of `runPolicy` is
-   the same for both.
-6. **The V2 filter rules.** A new field, `policy_filters_v2` on `UpdateAssetJobsReq` and
-   `ResolveReq`, asks the resolver for these rules. Without it the resolver works as
-   before (the V1 rules).
+   it, it uses `GetPolicyFilters` and `UpdateFilters` as before. The rest of `runPolicy`
+   is the same for both, also the resolve request.
+6. **The V2 filter rules.** The resolver uses these rules when the mql feature
+   `PolicyFiltersV2` is active in the context of the resolve call. Without it the
+   resolver works as before (the V1 rules). There is no field on a request:
+   - a scan without a platform has the feature in its context, and the local resolver
+     reads it there;
+   - a service knows the scope it switched the feature on for, and sets the feature in
+     the context before it calls the resolver.
+
+   So the rules are a property of the scope, not of one client. A client from before
+   this change that scans in such a scope evaluates every filter and gets the V2
+   result too, which is the same result as for a client that skipped filters.
 
    | | V1 rules | V2 rules |
    |---|---|---|
@@ -205,8 +212,8 @@ to "unconditional".
 
 The V2 rules make a check without filters run on more assets than before. That content
 is in a policy that is assigned to the asset, and its author gave it no filters, so it
-runs where the author said it runs. `policy_filters_v2` is set by the client. A client
-that sets it without need gets the V2 result for its own asset, nothing more.
+runs where the author said it runs. A client cannot choose the rules: a service decides
+them for a scope.
 
 One effect is positive: a host scan no longer starts a cloud provider, with the
 credentials found on that host, for a filter of a group that does not apply to the host.
@@ -248,9 +255,12 @@ apply is not read. This was checked by reading the code, not by a test.
 
 **Negative**
 - Every implementation of the `PolicyHub` interface needs the new method.
-- A service that implements `GetPolicyFiltersV2` must also pass `policy_filters_v2` on
-  to the resolver. With dependencies and the V1 rules, content without filters can be
-  lost.
+- A service that sends the feature to clients must also set it in the context of its
+  resolver for the same scope. With dependencies and the V1 rules, a check without
+  filters can be lost.
+- A service decides the rules when it resolves, and a client got its feature at the
+  start of the scan. When the feature is switched off for a scope between the two, that
+  one scan skipped filters and is resolved with the V1 rules.
 - With the feature on, the result changes for a policy with content without filters
   (point 6). A comparison of the two paths on a service must expect that.
 - The matched filters, and with them the filters checksum of a resolved policy, change

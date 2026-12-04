@@ -26,9 +26,9 @@ import (
 // make its group match, so the filters of its checks and queries have no
 // effect.
 //
-// The caller must ask for the resolution with the V2 filter rules
-// (UpdateAssetJobsReq.PolicyFiltersV2). With the V1 rules, a filter that is
-// skipped here can decide if the resolver looks at a policy.
+// The matched filters must be resolved with the V2 filter rules (the mql
+// feature PolicyFiltersV2 in the context of the resolver). With the V1 rules,
+// a filter that is skipped here can decide if the resolver looks at a policy.
 func ExecuteFilterQueriesWithDependencies(ctx context.Context, runtime llx.Runtime, filters *policy.GetPolicyFiltersV2Resp, timeout time.Duration) ([]*policy.Mquery, []error) {
 	dependsOn := dependsOnByCodeID(filters.GetDependencies())
 	unconditional, dependent := byDependency(filters.GetFilters(), dependsOn)

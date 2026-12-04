@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/cnspec/policy/executor"
+	"go.mondoo.com/mql"
 	"go.mondoo.com/mql/providers-sdk/v1/testutils"
 	"go.mondoo.com/ranger-rpc/codes"
 	"go.mondoo.com/ranger-rpc/status"
@@ -167,7 +168,7 @@ func TestGetPolicyFiltersV2_Local(t *testing.T) {
 
 		want, err := srv.ResolveAndUpdateJobs(ctx, &policy.UpdateAssetJobsReq{AssetMrn: assetMrn, AssetFilters: all})
 		require.NoError(t, err)
-		got, err := srv.ResolveAndUpdateJobs(ctx, &policy.UpdateAssetJobsReq{AssetMrn: assetMrn, AssetFilters: applicable, PolicyFiltersV2: true})
+		got, err := srv.ResolveAndUpdateJobs(mql.WithFeature(ctx, mql.PolicyFiltersV2), &policy.UpdateAssetJobsReq{AssetMrn: assetMrn, AssetFilters: applicable})
 		require.NoError(t, err)
 
 		require.Len(t, want.ExecutionJob.Queries, 2)

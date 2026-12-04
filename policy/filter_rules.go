@@ -4,7 +4,9 @@
 package policy
 
 // The resolver has two sets of rules to decide if a policy applies to an
-// asset. A resolve request chooses the V2 rules with policy_filters_v2.
+// asset. It uses the V2 rules when the mql feature PolicyFiltersV2 is active
+// in the context of the resolve call. A scan has the feature in its context.
+// A service sets it for the scope it switched the feature on for.
 //
 // V1 rules: addPolicy looks at a policy when one of its computed filters
 // matched. The computed filters of a policy are its own filters and those of

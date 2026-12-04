@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/cnspec/policy/executor"
+	"go.mondoo.com/mql"
 	"go.mondoo.com/mql/llx"
 	"go.mondoo.com/mql/providers-sdk/v1/testutils"
 	"go.mondoo.com/ranger-rpc/codes"
@@ -45,6 +46,11 @@ func newFilterRulesScanOfBundle(t *testing.T, runtime llx.Runtime, bundle string
 	return filterRulesScan{srv: srv, runtime: runtime, assetMrn: assetMrn}
 }
 
+// v2Rules returns a context in which the resolver uses the V2 filter rules.
+func v2Rules(ctx context.Context) context.Context {
+	return mql.WithFeature(ctx, mql.PolicyFiltersV2)
+}
+
 // v1 does what a scan does without the PolicyFiltersV2 feature: it runs every
 // filter and resolves with the matched ones.
 func (s filterRulesScan) v1(t *testing.T) (*policy.ResolvedPolicy, error) {
@@ -68,9 +74,7 @@ func (s filterRulesScan) v2(t *testing.T) (*policy.ResolvedPolicy, error) {
 	matched, errs := executor.ExecuteFilterQueriesWithDependencies(ctx, s.runtime, resp, 5*time.Second)
 	require.Empty(t, errs)
 
-	return s.srv.ResolveAndUpdateJobs(ctx, &policy.UpdateAssetJobsReq{
-		AssetMrn: s.assetMrn, AssetFilters: matched, PolicyFiltersV2: true,
-	})
+	return s.srv.ResolveAndUpdateJobs(v2Rules(ctx), &policy.UpdateAssetJobsReq{AssetMrn: s.assetMrn, AssetFilters: matched})
 }
 
 // v2WithEveryFilter resolves with the V2 filter rules after it ran every
@@ -83,9 +87,7 @@ func (s filterRulesScan) v2WithEveryFilter(t *testing.T) (*policy.ResolvedPolicy
 	matched, errs := executor.ExecuteFilterQueries(ctx, s.runtime, resp.Filters, 5*time.Second)
 	require.Empty(t, errs)
 
-	return s.srv.ResolveAndUpdateJobs(ctx, &policy.UpdateAssetJobsReq{
-		AssetMrn: s.assetMrn, AssetFilters: matched, PolicyFiltersV2: true,
-	})
+	return s.srv.ResolveAndUpdateJobs(v2Rules(ctx), &policy.UpdateAssetJobsReq{AssetMrn: s.assetMrn, AssetFilters: matched})
 }
 
 // resolvedQueries returns the UIDs of the checks, queries and variants that a
@@ -550,12 +552,12 @@ policies:
 		ctx := context.Background()
 		_, err := scan.srv.UpdateAssetJobs(ctx, &policy.UpdateAssetJobsReq{AssetMrn: scan.assetMrn})
 		requireNoPolicyForAsset(t, err)
-		_, err = scan.srv.UpdateAssetJobs(ctx, &policy.UpdateAssetJobsReq{AssetMrn: scan.assetMrn, PolicyFiltersV2: true})
+		_, err = scan.srv.UpdateAssetJobs(v2Rules(ctx), &policy.UpdateAssetJobsReq{AssetMrn: scan.assetMrn})
 		require.NoError(t, err)
 
 		_, err = scan.srv.Resolve(ctx, &policy.ResolveReq{PolicyMrn: scan.assetMrn})
 		requireNoPolicyForAsset(t, err)
-		rp, err := scan.srv.Resolve(ctx, &policy.ResolveReq{PolicyMrn: scan.assetMrn, PolicyFiltersV2: true})
+		rp, err := scan.srv.Resolve(v2Rules(ctx), &policy.ResolveReq{PolicyMrn: scan.assetMrn})
 		require.NoError(t, err)
 		assert.Equal(t, []string{"always-check"}, resolvedQueries(rp))
 	})
