@@ -40,24 +40,24 @@ func buildResolvedPolicy(ctx context.Context, bundleMrn string, bundle *Bundle, 
 	disabledQuery.CodeId = cb.GetCodeV2().GetId()
 
 	builder := &resolvedPolicyBuilder{
-		bundleMrn:            bundleMrn,
-		bundleMap:            bundleMap,
-		assetFilters:         assetFilterMap,
-		rules:                rules,
-		openPolicies:         map[string]bool{},
-		nodes:                map[string]rpBuilderNode{},
-		reportsToEdges:       map[string][]string{},
-		reportsFromEdges:     map[string][]edgeImpact{},
-		policyScoringSystems: map[string]ScoringSystem{},
-		actionOverrides:      map[string]Action{},
-		impactOverrides:      map[string]*Impact{},
-		riskMagnitudes:       map[string]*RiskMagnitude{},
-		propsCache:           NewPropsCache(),
-		queryTypes:           map[string]queryType{},
-		now:                  now,
-		disabledQuery:        disabledQuery,
-		riskDataQueryInfos:   map[string][]riskDataQueryRef{},
-		foldedOverrideMql:    map[string]string{},
+		bundleMrn:             bundleMrn,
+		bundleMap:             bundleMap,
+		assetFilters:          assetFilterMap,
+		rules:                 rules,
+		contentWithoutFilters: map[string]bool{},
+		nodes:                 map[string]rpBuilderNode{},
+		reportsToEdges:        map[string][]string{},
+		reportsFromEdges:      map[string][]edgeImpact{},
+		policyScoringSystems:  map[string]ScoringSystem{},
+		actionOverrides:       map[string]Action{},
+		impactOverrides:       map[string]*Impact{},
+		riskMagnitudes:        map[string]*RiskMagnitude{},
+		propsCache:            NewPropsCache(),
+		queryTypes:            map[string]queryType{},
+		now:                   now,
+		disabledQuery:         disabledQuery,
+		riskDataQueryInfos:    map[string][]riskDataQueryRef{},
+		foldedOverrideMql:     map[string]string{},
 	}
 
 	builder.gatherGlobalInfoFromPolicy(policyObj)
@@ -247,8 +247,9 @@ type resolvedPolicyBuilder struct {
 	// rules says if a policy with content without filters applies to every
 	// asset
 	rules filterRules
-	// openPolicies holds the answer of isOpen for each policy that was looked at
-	openPolicies map[string]bool
+	// contentWithoutFilters holds the answer of hasContentWithoutFilters for
+	// each policy that was looked at
+	contentWithoutFilters map[string]bool
 	// policyScoringSystems is a map of the scoring systems for each policy
 	policyScoringSystems map[string]ScoringSystem
 	// actionOverrides is a map of the actions that are overridden by the policies

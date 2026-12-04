@@ -141,14 +141,15 @@ depends on matched. It then asks for a resolution with the *V2 filter rules*, in
    | A group applies | it has no filters, or one of them matched | the same |
    | A check or query applies | it has no filters, or one of them matched; with variants, the first variant that applies | the same |
    | The resolver looks at a policy | one of its computed filters matched | one of its computed filters matched, **or the policy has content without filters** |
-   | The resolver refuses the asset | no filter matched | nothing applies to the asset |
+   | The resolver refuses the asset | no filter matched | no check or query applies to the asset |
 
    A policy has content without filters when the resolver adds something from it with
    no matched filter: a check, query or variant without filters in a group without
    filters, a risk factor without filters that has a check or query without filters, or
-   a policy like that in a group without filters (`isOpen`, `policy/filter_rules.go`). It
-   follows the steps of `addPolicy`, so it leaves out a rejected or expired group and an
-   override.
+   a policy like that in a group without filters (`hasContentWithoutFilters`,
+   `policy/filter_rules.go`). It follows the steps of the resolver's `addPolicy`, so it
+   leaves out a rejected or expired group, an override, and a policy that is
+   deactivated.
 
    With these rules a check runs when its group applies and the check applies. Nothing
    else has an effect: not the filters of other checks, and not the policies around it.
@@ -159,9 +160,14 @@ depends on matched. It then asks for a resolution with the *V2 filter rules*, in
    the content Mondoo ships (see Context):
    - Content without filters now runs on an asset where no filter under its parent
      matched. Before, it did not run there, or the resolver refused the asset.
-   - An asset where only the filter of a check matched, in a group that did not match,
-     is now refused ("asset doesn't support any policies"). Before, it got a policy
-     without checks.
+   - An asset to which no check or query applies is now refused, with the error that
+     an asset without a matched filter gets today. Before, such an asset got a policy
+     without checks when one of its filters matched: a group filter whose checks do not
+     apply, or the filter of a check in a group that did not match. This makes the
+     result the same for a scan that skipped filters and a scan that ran every filter,
+     so the best-effort list of dependencies cannot change it (point 7).
+
+   `Resolve` and `UpdateAssetJobs` read the same field (`ResolveReq.policy_filters_v2`).
 
    The resolved-policy cache has a key of its own for the V2 rules, because the same
    matched filters can resolve to another policy.
@@ -307,7 +313,7 @@ resolution. A resolution is cached, so this runs once for each set of matched fi
 - [`policy/resolved_policy_builder.go`](../../policy/resolved_policy_builder.go):
   `isGroupMatching`, `addPolicy`, `addQuery`
 - [`policy/filter_rules.go`](../../policy/filter_rules.go): the V1 and V2 filter rules,
-  `policyApplies`, `isOpen`
+  `policyApplies`, `hasContentWithoutFilters`
 - [`policy/filter_rules_test.go`](../../policy/filter_rules_test.go): the matrix of
   groups, checks and variants with and without filters
 - mql `features.yaml`: `PolicyFiltersV2` (mondoohq/mql#13038)

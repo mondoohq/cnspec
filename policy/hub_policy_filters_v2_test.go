@@ -155,11 +155,9 @@ func TestGetPolicyFiltersV2_Local(t *testing.T) {
 		assert.ElementsMatch(t, matchedMqls(flat.Items), matchedMqls(resp.Filters))
 	})
 
-	dependsOn := map[string][]string{}
 	t.Run("each check filter depends on the filter of its groups", func(t *testing.T) {
 		got := map[string][]string{}
 		for _, d := range resp.Dependencies {
-			dependsOn[d.CodeId] = d.DependsOn
 			got[mqlOf[d.CodeId]] = mqls(d.DependsOn)
 		}
 		assert.Equal(t, map[string][]string{
@@ -173,8 +171,7 @@ func TestGetPolicyFiltersV2_Local(t *testing.T) {
 		runtime := testutils.LinuxMock()
 		all, errs := executor.ExecuteFilterQueries(ctx, runtime, resp.Filters, 5*time.Second)
 		require.Empty(t, errs)
-		applicable, errs := executor.ExecuteFilterQueriesWithDependencies(ctx, runtime,
-			executor.AssetFilters{Filters: resp.Filters, DependsOn: dependsOn}, 5*time.Second)
+		applicable, errs := executor.ExecuteFilterQueriesWithDependencies(ctx, runtime, executor.NewAssetFilters(resp), 5*time.Second)
 		require.Empty(t, errs)
 
 		// The windows check's filter is true on this asset. Only the scan

@@ -24,6 +24,15 @@ type AssetFilters struct {
 	DependsOn map[string][]string
 }
 
+// NewAssetFilters returns the asset filters of a GetPolicyFiltersV2 response.
+func NewAssetFilters(resp *policy.GetPolicyFiltersV2Resp) AssetFilters {
+	dependsOn := make(map[string][]string, len(resp.GetDependencies()))
+	for _, d := range resp.GetDependencies() {
+		dependsOn[d.CodeId] = d.DependsOn
+	}
+	return AssetFilters{Filters: resp.GetFilters(), DependsOn: dependsOn}
+}
+
 // ExecuteFilterQueriesWithDependencies runs the asset filters and returns the
 // ones that match.
 //
@@ -37,8 +46,8 @@ type AssetFilters struct {
 // effect.
 //
 // The caller must ask for the resolution with the V2 filter rules
-// (UpdateAssetJobsReq.PolicyFiltersV2). With the earlier rules, a filter that
-// is skipped here can decide if the resolver looks at a policy.
+// (UpdateAssetJobsReq.PolicyFiltersV2). With the V1 rules, a filter that is
+// skipped here can decide if the resolver looks at a policy.
 func ExecuteFilterQueriesWithDependencies(ctx context.Context, runtime llx.Runtime, filters AssetFilters, timeout time.Duration) ([]*policy.Mquery, []error) {
 	unconditional, dependent := filters.byDependency()
 	matched, errs := ExecuteFilterQueries(ctx, runtime, unconditional, timeout)

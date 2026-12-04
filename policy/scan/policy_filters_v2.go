@@ -35,13 +35,7 @@ func (s *localAssetScanner) matchingFiltersV2(hub policy.PolicyHub, timeout time
 	logger.TraceJSON(rawFilters)
 	scandump.YAML(s.job.Ctx, "policyFilters", rawFilters)
 
-	dependsOn := make(map[string][]string, len(rawFilters.Dependencies))
-	for _, d := range rawFilters.Dependencies {
-		dependsOn[d.CodeId] = d.DependsOn
-	}
-	filters := executor.AssetFilters{Filters: rawFilters.Filters, DependsOn: dependsOn}
-
-	matching, errs := executor.ExecuteFilterQueriesWithDependencies(s.job.Ctx, s.Runtime, filters, timeout)
+	matching, errs := executor.ExecuteFilterQueriesWithDependencies(s.job.Ctx, s.Runtime, executor.NewAssetFilters(rawFilters), timeout)
 	return matching, multipleErrors(errs)
 }
 

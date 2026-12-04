@@ -9059,11 +9059,13 @@ func (x *PolicyDelta) GetScoringSystem() ScoringSystem {
 }
 
 type ResolveReq struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	PolicyMrn     string                 `protobuf:"bytes,1,opt,name=policy_mrn,json=policyMrn,proto3" json:"policy_mrn,omitempty"`
-	AssetFilters  []*Mquery              `protobuf:"bytes,2,rep,name=asset_filters,json=assetFilters,proto3" json:"asset_filters,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	PolicyMrn    string                 `protobuf:"bytes,1,opt,name=policy_mrn,json=policyMrn,proto3" json:"policy_mrn,omitempty"`
+	AssetFilters []*Mquery              `protobuf:"bytes,2,rep,name=asset_filters,json=assetFilters,proto3" json:"asset_filters,omitempty"`
+	// Asks for the V2 filter rules, see UpdateAssetJobsReq.
+	PolicyFiltersV2 bool `protobuf:"varint,3,opt,name=policy_filters_v2,json=policyFiltersV2,proto3" json:"policy_filters_v2,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *ResolveReq) Reset() {
@@ -9110,13 +9112,21 @@ func (x *ResolveReq) GetAssetFilters() []*Mquery {
 	return nil
 }
 
+func (x *ResolveReq) GetPolicyFiltersV2() bool {
+	if x != nil {
+		return x.PolicyFiltersV2
+	}
+	return false
+}
+
 type UpdateAssetJobsReq struct {
 	state        protoimpl.MessageState `protogen:"open.v1"`
 	AssetMrn     string                 `protobuf:"bytes,1,opt,name=asset_mrn,json=assetMrn,proto3" json:"asset_mrn,omitempty"`
 	AssetFilters []*Mquery              `protobuf:"bytes,2,rep,name=asset_filters,json=assetFilters,proto3" json:"asset_filters,omitempty"`
 	// A client that got the asset filters from GetPolicyFiltersV2 sets this. The
 	// resolver then uses the V2 filter rules: content without filters applies
-	// to every asset, also when no filter of its policy matched.
+	// to every asset, also when no filter of its policy matched, and an asset
+	// is refused when no check or query applies to it.
 	PolicyFiltersV2 bool `protobuf:"varint,3,opt,name=policy_filters_v2,json=policyFiltersV2,proto3" json:"policy_filters_v2,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
@@ -12702,12 +12712,13 @@ const file_cnspec_policy_proto_rawDesc = "" +
 	"\x1aPolicyAssignmentActionType\x12\a\n" +
 	"\x03ADD\x10\x00\x12\n" +
 	"\n" +
-	"\x06DELETE\x10\x01\"j\n" +
+	"\x06DELETE\x10\x01\"\x96\x01\n" +
 	"\n" +
 	"ResolveReq\x12\x1d\n" +
 	"\n" +
 	"policy_mrn\x18\x01 \x01(\tR\tpolicyMrn\x12=\n" +
-	"\rasset_filters\x18\x02 \x03(\v2\x18.cnspec.policy.v1.MqueryR\fassetFilters\"\x9c\x01\n" +
+	"\rasset_filters\x18\x02 \x03(\v2\x18.cnspec.policy.v1.MqueryR\fassetFilters\x12*\n" +
+	"\x11policy_filters_v2\x18\x03 \x01(\bR\x0fpolicyFiltersV2\"\x9c\x01\n" +
 	"\x12UpdateAssetJobsReq\x12\x1b\n" +
 	"\tasset_mrn\x18\x01 \x01(\tR\bassetMrn\x12=\n" +
 	"\rasset_filters\x18\x02 \x03(\v2\x18.cnspec.policy.v1.MqueryR\fassetFilters\x12*\n" +

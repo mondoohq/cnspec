@@ -57,12 +57,22 @@ func (s filterRulesScan) v2(t *testing.T) (*policy.ResolvedPolicy, error) {
 	ctx := context.Background()
 	resp, err := s.srv.GetPolicyFiltersV2(ctx, &policy.GetPolicyFiltersV2Req{Mrn: s.assetMrn})
 	require.NoError(t, err)
-	dependsOn := map[string][]string{}
-	for _, d := range resp.Dependencies {
-		dependsOn[d.CodeId] = d.DependsOn
-	}
-	matched, errs := executor.ExecuteFilterQueriesWithDependencies(ctx, s.runtime,
-		executor.AssetFilters{Filters: resp.Filters, DependsOn: dependsOn}, 5*time.Second)
+	matched, errs := executor.ExecuteFilterQueriesWithDependencies(ctx, s.runtime, executor.NewAssetFilters(resp), 5*time.Second)
+	require.Empty(t, errs)
+
+	return s.srv.ResolveAndUpdateJobs(ctx, &policy.UpdateAssetJobsReq{
+		AssetMrn: s.assetMrn, AssetFilters: matched, PolicyFiltersV2: true,
+	})
+}
+
+// v2WithEveryFilter resolves with the V2 filter rules after it ran every
+// filter. This is a scan that got no dependencies: the list is best effort.
+func (s filterRulesScan) v2WithEveryFilter(t *testing.T) (*policy.ResolvedPolicy, error) {
+	t.Helper()
+	ctx := context.Background()
+	resp, err := s.srv.GetPolicyFiltersV2(ctx, &policy.GetPolicyFiltersV2Req{Mrn: s.assetMrn})
+	require.NoError(t, err)
+	matched, errs := executor.ExecuteFilterQueries(ctx, s.runtime, resp.Filters, 5*time.Second)
 	require.Empty(t, errs)
 
 	return s.srv.ResolveAndUpdateJobs(ctx, &policy.UpdateAssetJobsReq{
@@ -84,11 +94,14 @@ func resolvedQueries(rp *policy.ResolvedPolicy) []string {
 	return res
 }
 
+// requireNoPolicyForAsset checks that the resolver refused the asset. The
+// text of the error says "doesn't support" when the scan matched no filter,
+// and "isn't supported by" when it did.
 func requireNoPolicyForAsset(t *testing.T, err error) {
 	t.Helper()
 	require.Error(t, err)
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
-	assert.Contains(t, err.Error(), "asset doesn't support any policies")
+	assert.Regexp(t, "asset (doesn't support|isn't supported by) any policies", err.Error())
 }
 
 // filterKind is what a group, check or variant of the matrix has as filters.
@@ -191,6 +204,19 @@ policies:
 	},
 }
 
+// requireResolvedQueries checks that the scan resolves to the wanted queries.
+// The resolver refuses an asset to which no check or query applies.
+func requireResolvedQueries(t *testing.T, want []string, scan func(*testing.T) (*policy.ResolvedPolicy, error)) {
+	t.Helper()
+	rp, err := scan(t)
+	if len(want) == 0 {
+		requireNoPolicyForAsset(t, err)
+		return
+	}
+	require.NoError(t, err)
+	assert.Equal(t, want, resolvedQueries(rp))
+}
+
 // Every combination of a group and two checks in it, each with no filters, a
 // filter that matches or a filter that does not match, for a policy in three
 // places. A check runs when its group applies and the check applies. Nothing
@@ -222,16 +248,11 @@ func TestFilterRulesV2_Matrix(t *testing.T) {
 						}
 						sort.Strings(want)
 
-						rp, err := newFilterRulesScan(t, runtime, bundle).v2(t)
-						// The resolver refuses an asset to which nothing applies. A
-						// group whose filter matched applies, also when none of its
-						// checks do: the result is then a policy without checks.
-						if len(want) == 0 && group != filterMatches {
-							requireNoPolicyForAsset(t, err)
-							return
-						}
-						require.NoError(t, err)
-						assert.Equal(t, want, resolvedQueries(rp))
+						scan := newFilterRulesScan(t, runtime, bundle)
+						requireResolvedQueries(t, want, scan.v2)
+						// The dependencies are best effort. A scan that ran every
+						// filter must get the same result.
+						requireResolvedQueries(t, want, scan.v2WithEveryFilter)
 					})
 				}
 			}
@@ -243,14 +264,14 @@ func TestFilterRulesV2_Matrix(t *testing.T) {
 // variant that applies.
 func TestFilterRulesV2_VariantMatrix(t *testing.T) {
 	runtime := testutils.LinuxMock()
-	placement := matrixPlacements[2]
 
-	for _, group := range filterKinds {
-		for _, first := range filterKinds {
-			for _, second := range filterKinds {
-				name := "group with " + string(group) + "/first variant with " + string(first) + "/second variant with " + string(second)
-				t.Run(name, func(t *testing.T) {
-					bundle := placement.policies + `
+	for _, placement := range matrixPlacements {
+		for _, group := range filterKinds {
+			for _, first := range filterKinds {
+				for _, second := range filterKinds {
+					name := placement.name + "/group with " + string(group) + "/first variant with " + string(first) + "/second variant with " + string(second)
+					t.Run(name, func(t *testing.T) {
+						bundle := placement.policies + `
   - uid: tested
     groups:
 ` + "      - title: the group\n" + group.yaml("        ", "group") + `        checks:
@@ -265,20 +286,21 @@ queries:
   - uid: second-variant
 ` + second.yaml("    ", "second-variant") + `    mql: 2 == 2
 `
-					want := append([]string{}, placement.alwaysResolved...)
-					switch {
-					case !group.applies():
-					case first.applies():
-						want = append(want, "check-with-variants", "first-variant")
-					case second.applies():
-						want = append(want, "check-with-variants", "second-variant")
-					}
-					sort.Strings(want)
+						want := append([]string{}, placement.alwaysResolved...)
+						switch {
+						case !group.applies():
+						case first.applies():
+							want = append(want, "check-with-variants", "first-variant")
+						case second.applies():
+							want = append(want, "check-with-variants", "second-variant")
+						}
+						sort.Strings(want)
 
-					rp, err := newFilterRulesScan(t, runtime, bundle).v2(t)
-					require.NoError(t, err)
-					assert.Equal(t, want, resolvedQueries(rp))
-				})
+						scan := newFilterRulesScan(t, runtime, bundle)
+						requireResolvedQueries(t, want, scan.v2)
+						requireResolvedQueries(t, want, scan.v2WithEveryFilter)
+					})
+				}
 			}
 		}
 	}
@@ -441,6 +463,93 @@ policies:
 
 		_, err = scan.v2(t)
 		requireNoPolicyForAsset(t, err)
+		_, err = scan.v2WithEveryFilter(t)
+		requireNoPolicyForAsset(t, err)
+	})
+
+	// Content that the resolver does not add is not content for every asset:
+	// an expired group, a policy that is deactivated, and a child policy in a
+	// group that does not match.
+	for name, bundle := range map[string]string{
+		"an expired group": `
+policies:
+  - uid: policy-one
+    groups:
+      - end_date: 1000
+        checks:
+          - uid: always-check
+            mql: 2 == 2
+`,
+		"a deactivated policy": `
+policies:
+  - uid: policy-one
+    groups:
+      - policies:
+          - uid: tested
+            action: 2
+  - uid: tested
+    groups:
+      - checks:
+          - uid: always-check
+            mql: 2 == 2
+`,
+		"a policy in a group that does not match": `
+policies:
+  - uid: policy-one
+    groups:
+      - filters: asset.family.contains('windows')
+        policies:
+          - uid: tested
+  - uid: tested
+    groups:
+      - checks:
+          - uid: always-check
+            mql: 2 == 2
+`,
+	} {
+		t.Run(name+" is not content for every asset", func(t *testing.T) {
+			scan := newFilterRulesScan(t, runtime, bundle)
+			_, err := scan.v1(t)
+			requireNoPolicyForAsset(t, err)
+			_, err = scan.v2(t)
+			requireNoPolicyForAsset(t, err)
+		})
+	}
+
+	t.Run("a data query without filters", func(t *testing.T) {
+		rp, err := newFilterRulesScan(t, runtime, filterRulesParentWith(windowsCheckDoesNotApply, `
+  - uid: tested
+    groups:
+      - queries:
+          - uid: always-query
+            mql: asset.name
+`)).v2(t)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"always-query", "unix-check"}, resolvedQueries(rp))
+	})
+
+	// UpdateAssetJobs and Resolve follow the same rules as
+	// ResolveAndUpdateJobs.
+	t.Run("the other resolve calls have the V2 rules too", func(t *testing.T) {
+		scan := newFilterRulesScan(t, runtime, `
+policies:
+  - uid: policy-one
+    groups:
+      - checks:
+          - uid: always-check
+            mql: 2 == 2
+`)
+		ctx := context.Background()
+		_, err := scan.srv.UpdateAssetJobs(ctx, &policy.UpdateAssetJobsReq{AssetMrn: scan.assetMrn})
+		requireNoPolicyForAsset(t, err)
+		_, err = scan.srv.UpdateAssetJobs(ctx, &policy.UpdateAssetJobsReq{AssetMrn: scan.assetMrn, PolicyFiltersV2: true})
+		require.NoError(t, err)
+
+		_, err = scan.srv.Resolve(ctx, &policy.ResolveReq{PolicyMrn: scan.assetMrn})
+		requireNoPolicyForAsset(t, err)
+		rp, err := scan.srv.Resolve(ctx, &policy.ResolveReq{PolicyMrn: scan.assetMrn, PolicyFiltersV2: true})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"always-check"}, resolvedQueries(rp))
 	})
 }
 
