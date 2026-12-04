@@ -169,9 +169,9 @@ func (d *filterDependencies) between(filters *Filters) []*FilterDependency {
 	given := codeIDs(filters)
 
 	res := []*FilterDependency{}
-	for _, codeID := range given {
+	for codeID := range given {
 		dependsOn := d.dependsOn[codeID]
-		if len(dependsOn) == 0 || !containsAll(given, dependsOn) {
+		if len(dependsOn) == 0 || !hasAll(given, dependsOn) {
 			continue
 		}
 		res = append(res, &FilterDependency{CodeId: codeID, DependsOn: slices.Sorted(slices.Values(dependsOn))})
@@ -180,18 +180,18 @@ func (d *filterDependencies) between(filters *Filters) []*FilterDependency {
 	return res
 }
 
-// codeIDs returns the code IDs of the given filters (or nil).
-func codeIDs(filters *Filters) []string {
-	res := make([]string, 0, len(filters.GetItems()))
+// codeIDs returns the code IDs of the given filters (or nil) as a set.
+func codeIDs(filters *Filters) map[string]bool {
+	res := make(map[string]bool, len(filters.GetItems()))
 	for _, f := range filters.GetItems() {
-		res = append(res, f.CodeId)
+		res[f.CodeId] = true
 	}
 	return res
 }
 
-func containsAll(codeIDs []string, wanted []string) bool {
+func hasAll(codeIDs map[string]bool, wanted []string) bool {
 	for _, w := range wanted {
-		if !slices.Contains(codeIDs, w) {
+		if !codeIDs[w] {
 			return false
 		}
 	}
