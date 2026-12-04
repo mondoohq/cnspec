@@ -752,3 +752,55 @@ func TestFilterRulesV2_Testdata(t *testing.T) {
 		})
 	}
 }
+
+// exceptionFor returns the exceptions of a config file for the asset of the
+// scan: one group of the given type for the check asset-has-name.
+func exceptionFor(scan filterRulesScan, groupType policy.GroupType) map[string][]*policy.PolicyGroup {
+	return map[string][]*policy.PolicyGroup{
+		scan.assetMrn: {{Type: groupType, Checks: []*policy.Mquery{{Mrn: queryMrn("asset-has-name")}}}},
+	}
+}
+
+// An exception for a check without filters has the same effect with the V1
+// and the V2 rules. The asset has a policy for Linux that matches, and
+// company-baseline with the check without filters asset-has-name.
+func TestFilterRulesV2_Exceptions(t *testing.T) {
+	runtime := testutils.LinuxMock()
+	x86, err := os.ReadFile("testdata/filter-rules/09-policy-without-filters-under-a-parent-x86.mql.yaml")
+	require.NoError(t, err)
+	arm, err := os.ReadFile("testdata/filter-rules/10-policy-without-filters-under-a-parent-arm.mql.yaml")
+	require.NoError(t, err)
+
+	for name, groupType := range map[string]policy.GroupType{"disabled": policy.GroupType_DISABLE, "ignored": policy.GroupType_IGNORED} {
+		t.Run("a check without filters that is "+name, func(t *testing.T) {
+			// On x86 the V1 rules reach the check too, so the two rules must
+			// agree on the whole resolved policy.
+			scan := newFilterRulesScanOfBundle(t, runtime, string(x86))
+			scan.srv.AssetExceptions = exceptionFor(scan, groupType)
+			v1, err := scan.v1(t)
+			require.NoError(t, err)
+			v2, err := scan.v2(t)
+			require.NoError(t, err)
+			assert.Equal(t, v1.ExecutionJob.Checksum, v2.ExecutionJob.Checksum)
+			assert.Equal(t, reportingJobIDs(v1), reportingJobIDs(v2))
+
+			// The exception has an effect: the execution job is not the one
+			// of a scan without exceptions.
+			plain, err := newFilterRulesScanOfBundle(t, runtime, string(x86)).v2(t)
+			require.NoError(t, err)
+			if groupType == policy.GroupType_DISABLE {
+				assert.NotEqual(t, plain.ExecutionJob.Checksum, v2.ExecutionJob.Checksum)
+			}
+			assert.NotEqual(t, plain.CollectorJob.Checksum, v2.CollectorJob.Checksum)
+
+			// On arm the V1 rules do not reach the check. The V2 rules do, and
+			// the exception applies to it in the same way.
+			armScan := newFilterRulesScanOfBundle(t, runtime, string(arm))
+			armScan.srv.AssetExceptions = exceptionFor(armScan, groupType)
+			armV2, err := armScan.v2(t)
+			require.NoError(t, err)
+			assert.Equal(t, v2.ExecutionJob.Checksum, armV2.ExecutionJob.Checksum)
+			assert.Equal(t, resolvedQueries(v2), resolvedQueries(armV2))
+		})
+	}
+}
