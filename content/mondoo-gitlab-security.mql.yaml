@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-gitlab-security
     name: Mondoo GitLab Security
-    version: 1.10.0
+    version: 1.11.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -26,6 +26,7 @@ policies:
         - Member access and role assignments
         - Branch protection and merge request controls
         - Repository sharing and forking restrictions
+        - Instance-wide sign-in, sign-up, token, runner, and outbound request settings on GitLab Self-Managed and GitLab Dedicated
 
         Learn more about scanning GitLab in the [cnspec GitLab documentation](https://mondoo.com/docs/cnspec/saas/gitlab).
 
@@ -84,6 +85,17 @@ policies:
         checks:
           - uid: mondoo-gitlab-security-continuous-vulnerability-scanning
           - uid: mondoo-gitlab-security-secret-push-protection
+      - title: Instance
+        checks:
+          - uid: mondoo-gitlab-security-instance-require-two-factor
+          - uid: mondoo-gitlab-security-instance-admins-require-two-factor
+          - uid: mondoo-gitlab-security-instance-admin-mode
+          - uid: mondoo-gitlab-security-instance-signup-restricted
+          - uid: mondoo-gitlab-security-instance-block-local-network-requests
+          - uid: mondoo-gitlab-security-instance-default-visibility-private
+          - uid: mondoo-gitlab-security-instance-access-token-expiry-required
+          - uid: mondoo-gitlab-security-instance-runner-registration-token-disabled
+          - uid: mondoo-gitlab-security-instance-ci-job-token-allowlist-enforced
     scoring_system: highest impact
 queries:
   - uid: mondoo-gitlab-security-private-group
@@ -220,7 +232,7 @@ queries:
     impact: 90
     tags:
       compliance/bsi-sys-1-5: false
-      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-02
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-14
       compliance/dora: dora-art-9
       compliance/hipaa: hipaa-security-ss164-312-d-person-or-entity-authentication
       compliance/iso-27001-2022: iso-27001-2022-a-8-5
@@ -1968,7 +1980,7 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-6-3-3
       compliance/soc2-2017: soc2-control-cc7-1-1
       compliance/vda-isa-5: vda-isa-5-5-2-1
-    filters: gitlab.namespace.plan == "ultimate"
+    filters: asset.platform == "gitlab-project" && gitlab.namespace.plan.in(["ultimate", "gold", "opensource", "ultimate_trial", "ultimate_trial_paid_customer"])
     mql: |
       gitlab.project.securitySettings.continuousVulnerabilityScansEnabled == true
     docs:
@@ -2576,7 +2588,7 @@ queries:
         .where(type == "gitlab_project_push_rules")
         .all(values.member_check == true)
   # No Terraform variants: secret push protection is a GitLab Ultimate-only setting, gated at
-  # runtime on gitlab.namespace.plan == "ultimate". A gitlab_project Terraform resource carries no
+  # runtime on the namespace's Ultimate-tier plans. A gitlab_project Terraform resource carries no
   # subscription-tier information, so an HCL/plan/state variant would assert the Ultimate-only
   # pre_receive_secret_detection_enabled attribute on every gitlab_project and raise false positives
   # for Free and Premium namespaces where the feature does not apply.
@@ -2598,7 +2610,7 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-8-6-2
       compliance/soc2-2017: false
       compliance/vda-isa-5: vda-isa-5-5-2-1
-    filters: asset.platform == "gitlab-project" && gitlab.namespace.plan == "ultimate"
+    filters: asset.platform == "gitlab-project" && gitlab.namespace.plan.in(["ultimate", "gold", "opensource", "ultimate_trial", "ultimate_trial_paid_customer"])
     mql: |
       gitlab.project.preReceiveSecretDetectionEnabled == true
     docs:
@@ -3637,6 +3649,8 @@ queries:
         With the role set to Developer, every developer who may run a pipeline on a branch can override those values, including through a pipeline trigger token they own. On a protected branch, the pipeline runs with that branch's protected variables and protected runners, so the override executes with production credentials while the merge request review and the code owners never see the change.
 
         GitLab.com sets new projects in new namespaces to No one allowed. Projects created earlier and GitLab Self-Managed instances often still allow Developer. Where a workflow needs inputs at run time, declare them as pipeline inputs with `spec:inputs`, which constrain type and allowed values, and keep pipeline variables restricted.
+
+        On GitLab 17.1 to 17.7, the minimum role takes effect only while the separate **Restrict user-defined variables** setting is also turned on. A project on those versions can show Maintainer while every developer can still override variables, so the check also requires that setting. GitLab 17.8 and later derive it from the minimum role and report it as on for every role except Developer.
       audit: |
         ### Audit via Console
 
@@ -3652,10 +3666,10 @@ queries:
         Query the setting with the `glab` CLI. The attribute is only returned to project Owners and administrators:
 
         ```bash
-        glab api projects/PROJECT_ID | jq '.ci_pipeline_variables_minimum_override_role'
+        glab api projects/PROJECT_ID | jq '{ci_pipeline_variables_minimum_override_role, restrict_user_defined_variables}'
         ```
 
-        A passing project returns `"no_one_allowed"`, `"owner"`, or `"maintainer"`. A failing project returns `"developer"`.
+        A passing project returns `"no_one_allowed"`, `"owner"`, or `"maintainer"` together with `restrict_user_defined_variables` set to `true`. A failing project returns `"developer"`, or returns `false` for `restrict_user_defined_variables`, which on GitLab 17.1 to 17.7 leaves the minimum role without effect.
       remediation:
         - id: gitlab
           desc: |
@@ -3675,6 +3689,12 @@ queries:
             ```bash
             glab api --method PUT projects/PROJECT_ID \
               -f ci_pipeline_variables_minimum_override_role=no_one_allowed
+            ```
+
+            On GitLab 17.1 to 17.7, also turn on the restriction the minimum role depends on:
+
+            ```bash
+            glab api --method PUT projects/PROJECT_ID -F restrict_user_defined_variables=true
             ```
 
             For more details, see the [Projects API](https://docs.gitlab.com/api/projects/#update-a-project).
@@ -3699,9 +3719,11 @@ queries:
     filters: asset.platform == "gitlab-project"
     mql: |
       gitlab.project.ciPipelineVariablesMinimumOverrideRole.in(["no_one_allowed", "maintainer", "owner"])
+      gitlab.project.restrictUserDefinedVariables == true
   # The default for an omitted attribute depends on the deployment and on when the namespace was
   # created (no_one_allowed for new GitLab.com namespaces, developer for many existing projects),
-  # so only an explicit restricted value passes.
+  # so only an explicit restricted value passes. gitlab_project has no restrict_user_defined_variables
+  # argument (gitlabhq/gitlab 19.6), so the Terraform versions check the minimum role alone.
   - uid: mondoo-gitlab-security-pipeline-variables-restricted-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "gitlab_project")
     mql: |
@@ -4305,7 +4327,7 @@ queries:
       desc: |
         This check verifies that every external status check signs the merge request data GitLab sends to its service.
 
-        An external status check sends merge request data to an outside service, which reports back whether the merge request passes. Each check is configured under Project settings, Merge requests, Status checks, where the **HMAC shared secret** field makes GitLab sign every request with that secret. The check requires a shared secret on every status check. External status checks are a GitLab Ultimate feature, so the check applies only to projects in Ultimate namespaces.
+        An external status check sends merge request data to an outside service, which reports back whether the merge request passes. Each check is configured under Project settings, Merge requests, Status checks, where the **HMAC shared secret** field makes GitLab sign every request with that secret. The check requires a shared secret on every status check. External status checks are a GitLab Ultimate feature, so a project on another tier has none and passes.
 
         **Why this matters**
 
@@ -4382,7 +4404,7 @@ queries:
       - url: https://docs.gitlab.com/user/project/merge_requests/status_checks/
         title: GitLab External Status Checks
   - uid: mondoo-gitlab-security-external-status-checks-hmac-gitlab
-    filters: asset.platform == "gitlab-project" && gitlab.namespace.plan == "ultimate"
+    filters: asset.platform == "gitlab-project"
     mql: |
       gitlab.project.externalStatusChecks.all(hmac == true)
   # The state records hmac as GitLab reports it. The plan does not know hmac before the status
@@ -4423,7 +4445,7 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-6-5-1
       compliance/soc2-2017: soc2-control-cc8-1-8
       compliance/vda-isa-5: vda-isa-5-5-2-1
-    filters: asset.platform == "gitlab-project" && gitlab.namespace.plan == "ultimate"
+    filters: asset.platform == "gitlab-project"
     mql: |
       gitlab.project.externalStatusChecks == empty ||
       gitlab.project.onlyAllowMergeIfAllStatusChecksPassed == true
@@ -4431,7 +4453,7 @@ queries:
       desc: |
         This check verifies that a project with external status checks blocks merging until every status check has passed.
 
-        External status checks send merge request data to outside services, such as a compliance or scanning service, which report back whether the merge request passes. GitLab calls the setting that makes those results binding **Status checks must succeed**, under Project settings, Merge requests. The check requires it to be selected on every project that has at least one status check, and passes projects without status checks. External status checks are a GitLab Ultimate feature, so the check applies only to projects in Ultimate namespaces.
+        External status checks send merge request data to outside services, such as a compliance or scanning service, which report back whether the merge request passes. GitLab calls the setting that makes those results binding **Status checks must succeed**, under Project settings, Merge requests. The check requires it to be selected on every project that has at least one status check, and passes projects without status checks. External status checks are a GitLab Ultimate feature, so a project on another tier has none and passes.
 
         **Why this matters**
 
@@ -4830,3 +4852,1174 @@ queries:
       terraform.state.resources
         .where(type == "gitlab_project_pages_settings")
         .all(values.force_https != false)
+  - uid: mondoo-gitlab-security-instance-require-two-factor
+    title: Ensure two-factor authentication is required for all users on the instance
+    impact: 90
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-14
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-d-person-or-entity-authentication
+      compliance/iso-27001-2022: iso-27001-2022-a-8-5
+      compliance/nis-2: nis-2-21-2-j
+      compliance/nist-csf-1: nist-csf-1-pr-ac-7
+      compliance/nist-csf-2: nist-csf-2-pr-aa-03
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-2
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-3
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-8-4-2
+      compliance/soc2-2017: soc2-control-cc6-1-4
+      compliance/vda-isa-5: vda-isa-5-4-1-2
+    variants:
+      - uid: mondoo-gitlab-security-instance-require-two-factor-gitlab
+        tags:
+          mondoo.com/filter-title: GitLab Instance
+          mondoo.com/filter-icon: gitlab
+      - uid: mondoo-gitlab-security-instance-require-two-factor-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-gitlab-security-instance-require-two-factor-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-gitlab-security-instance-require-two-factor-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+    docs:
+      desc: |
+        This check verifies that every user on the GitLab instance has to set up two-factor authentication to keep using their account.
+
+        GitLab calls the setting **Enforce two-factor authentication**, under Admin, Settings, General, Sign-in restrictions. It is off by default, and the check requires it to be selected. The **Two-factor grace period** next to it sets how many hours a user can postpone the setup.
+
+        **Why this matters**
+
+        A GitLab account reaches source code, CI/CD variables, and the right to start pipelines that run with deployment credentials. A password alone protects all of that against phishing, password reuse, and credential stuffing, and none of those need any access to the instance beforehand.
+
+        The group setting **All users in this group must set up two-factor authentication** only covers members of the groups that turn it on. Users outside those groups keep signing in with a password, including users with personal projects and users who were given access to a single project. The instance setting closes that gap for every account at once.
+
+        Where every user signs in through an identity provider that enforces multi-factor authentication and password sign-in is turned off, the identity provider already covers this. On any instance that still accepts GitLab passwords, enforce two-factor authentication in GitLab itself and keep the grace period short.
+      audit: |
+        ### Audit via Console
+
+        1. In GitLab, in the upper-right corner, select **Admin**.
+        2. In the left sidebar, select **Settings** > **General**.
+        3. Expand **Sign-in restrictions**.
+        4. Check whether **Enforce two-factor authentication** is selected.
+
+        A passing instance has **Enforce two-factor authentication** selected. A failing instance has it cleared.
+
+        ### Audit via CLI
+
+        Query the application settings with the `glab` CLI, authenticated as an administrator:
+
+        ```bash
+        glab api application/settings | jq '.require_two_factor_authentication'
+        ```
+
+        A passing instance returns `true`. A failing instance returns `false`.
+      remediation:
+        - id: gitlab
+          desc: |
+            To require two-factor authentication for every user using the GitLab web UI:
+
+            1. In the upper-right corner, select **Admin**.
+            2. In the left sidebar, select **Settings** > **General**.
+            3. Expand **Sign-in restrictions**.
+            4. Select **Enforce two-factor authentication**.
+            5. In **Two-factor grace period**, enter the number of hours users may postpone the setup.
+            6. Select **Save changes**.
+
+            For more details, see [Enforce 2FA for all users](https://docs.gitlab.com/security/two_factor_authentication/#enforce-2fa-for-all-users).
+        - id: cli
+          desc: |
+            To require two-factor authentication for every user using the `glab` CLI:
+
+            ```bash
+            glab api --method PUT application/settings \
+              -F require_two_factor_authentication=true \
+              -F two_factor_grace_period=48
+            ```
+
+            For more details, see the [Application settings API](https://docs.gitlab.com/api/settings/#update-application-settings).
+        - id: terraform
+          desc: |
+            To require two-factor authentication for every user using Terraform:
+
+            ```hcl
+            resource "gitlab_application_settings" "this" {
+              require_two_factor_authentication = true
+              two_factor_grace_period           = 48
+            }
+            ```
+
+            For more details, see the Terraform [GitLab Provider](https://registry.terraform.io/providers/gitlabhq/gitlab/latest/docs/resources/application_settings).
+    refs:
+      - url: https://docs.gitlab.com/security/two_factor_authentication/
+        title: Enforce Two-Factor Authentication
+      - url: https://docs.gitlab.com/api/settings/
+        title: GitLab Application Settings API
+  - uid: mondoo-gitlab-security-instance-require-two-factor-gitlab
+    filters: asset.platform == "gitlab-instance"
+    mql: |
+      gitlab.settings.requireTwoFactorAuthentication == true
+  # GitLab defaults require_two_factor_authentication to false, so an omitted attribute fails.
+  - uid: mondoo-gitlab-security-instance-require-two-factor-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "gitlab_application_settings")
+    mql: |
+      terraform.resources("gitlab_application_settings").all(
+        arguments["require_two_factor_authentication"] == true
+      )
+  - uid: mondoo-gitlab-security-instance-require-two-factor-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "gitlab_application_settings")
+    mql: |
+      terraform.plan.resourceChanges
+        .where(type == "gitlab_application_settings")
+        .all(
+          change.after.require_two_factor_authentication == true
+        )
+  - uid: mondoo-gitlab-security-instance-require-two-factor-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "gitlab_application_settings")
+    mql: |
+      terraform.state.resources
+        .where(type == "gitlab_application_settings")
+        .all(
+          values.require_two_factor_authentication == true
+        )
+  - uid: mondoo-gitlab-security-instance-admins-require-two-factor
+    title: Ensure administrators on the instance must use two-factor authentication
+    impact: 90
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-14
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-d-person-or-entity-authentication
+      compliance/iso-27001-2022: iso-27001-2022-a-8-5
+      compliance/nis-2: nis-2-21-2-j
+      compliance/nist-csf-1: nist-csf-1-pr-ac-7
+      compliance/nist-csf-2: nist-csf-2-pr-aa-03
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-2
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-3
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-8-4-1
+      compliance/soc2-2017: soc2-control-cc6-1-4
+      compliance/vda-isa-5: vda-isa-5-4-1-2
+    variants:
+      - uid: mondoo-gitlab-security-instance-admins-require-two-factor-gitlab
+        tags:
+          mondoo.com/filter-title: GitLab Instance
+          mondoo.com/filter-icon: gitlab
+      - uid: mondoo-gitlab-security-instance-admins-require-two-factor-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-gitlab-security-instance-admins-require-two-factor-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-gitlab-security-instance-admins-require-two-factor-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+    docs:
+      desc: |
+        This check verifies that administrator accounts on the GitLab instance have to use two-factor authentication.
+
+        GitLab calls the setting **Enforce two-factor authentication for administrators**, under Admin, Settings, General, Sign-in restrictions. It is off by default. The check passes when it is selected, or when **Enforce two-factor authentication** is selected for every user, which includes administrators.
+
+        **Why this matters**
+
+        An administrator can read every project on the instance, impersonate any user, change sign-in and runner settings, and add system hooks that receive events from every project. Taking over one administrator account is therefore taking over the instance, including every CI/CD variable and every deployment credential stored in it.
+
+        Requiring two-factor authentication for all users is the stronger setting, but rolling it out to every account takes time on a large instance. The administrator setting lets the accounts with the most reach be protected first, without waiting for that rollout.
+
+        Pair it with Admin Mode, so that administrator rights also need a fresh authentication rather than staying active for the whole session.
+      audit: |
+        ### Audit via Console
+
+        1. In GitLab, in the upper-right corner, select **Admin**.
+        2. In the left sidebar, select **Settings** > **General**.
+        3. Expand **Sign-in restrictions**.
+        4. Check whether **Enforce two-factor authentication for administrators** or **Enforce two-factor authentication** is selected.
+
+        A passing instance has either setting selected. A failing instance has both cleared.
+
+        ### Audit via CLI
+
+        Query the application settings with the `glab` CLI, authenticated as an administrator:
+
+        ```bash
+        glab api application/settings | jq '{require_admin_two_factor_authentication, require_two_factor_authentication}'
+        ```
+
+        A passing instance returns `true` for at least one of the two attributes. A failing instance returns `false` for both.
+      remediation:
+        - id: gitlab
+          desc: |
+            To require two-factor authentication for administrators using the GitLab web UI:
+
+            1. In the upper-right corner, select **Admin**.
+            2. In the left sidebar, select **Settings** > **General**.
+            3. Expand **Sign-in restrictions**.
+            4. Select **Enforce two-factor authentication for administrators**.
+            5. In **Two-factor grace period**, enter the number of hours administrators may postpone the setup.
+            6. Select **Save changes**.
+
+            For more details, see [Enforce 2FA for administrators](https://docs.gitlab.com/security/two_factor_authentication/#enforce-2fa-for-administrators).
+        - id: cli
+          desc: |
+            To require two-factor authentication for administrators using the `glab` CLI:
+
+            ```bash
+            glab api --method PUT application/settings \
+              -F require_admin_two_factor_authentication=true
+            ```
+
+            For more details, see the [Application settings API](https://docs.gitlab.com/api/settings/#update-application-settings).
+        - id: terraform
+          desc: |
+            To require two-factor authentication for administrators using Terraform:
+
+            ```hcl
+            resource "gitlab_application_settings" "this" {
+              require_admin_two_factor_authentication = true
+            }
+            ```
+
+            For more details, see the Terraform [GitLab Provider](https://registry.terraform.io/providers/gitlabhq/gitlab/latest/docs/resources/application_settings).
+    refs:
+      - url: https://docs.gitlab.com/security/two_factor_authentication/
+        title: Enforce Two-Factor Authentication
+      - url: https://docs.gitlab.com/api/settings/
+        title: GitLab Application Settings API
+  - uid: mondoo-gitlab-security-instance-admins-require-two-factor-gitlab
+    filters: asset.platform == "gitlab-instance"
+    mql: |
+      gitlab.settings.requireAdminTwoFactorAuthentication == true || gitlab.settings.requireTwoFactorAuthentication == true
+  # Both attributes default to false, so an omitted attribute fails. Requiring two-factor authentication for every user also covers administrators.
+  - uid: mondoo-gitlab-security-instance-admins-require-two-factor-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "gitlab_application_settings")
+    mql: |
+      terraform.resources("gitlab_application_settings").all(
+        arguments["require_admin_two_factor_authentication"] == true || arguments["require_two_factor_authentication"] == true
+      )
+  - uid: mondoo-gitlab-security-instance-admins-require-two-factor-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "gitlab_application_settings")
+    mql: |
+      terraform.plan.resourceChanges
+        .where(type == "gitlab_application_settings")
+        .all(
+          change.after.require_admin_two_factor_authentication == true || change.after.require_two_factor_authentication == true
+        )
+  - uid: mondoo-gitlab-security-instance-admins-require-two-factor-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "gitlab_application_settings")
+    mql: |
+      terraform.state.resources
+        .where(type == "gitlab_application_settings")
+        .all(
+          values.require_admin_two_factor_authentication == true || values.require_two_factor_authentication == true
+        )
+  - uid: mondoo-gitlab-security-instance-admin-mode
+    title: Ensure administrators must re-authenticate to use administrator rights
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-10
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-2
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-6
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-6
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: false
+    variants:
+      - uid: mondoo-gitlab-security-instance-admin-mode-gitlab
+        tags:
+          mondoo.com/filter-title: GitLab Instance
+          mondoo.com/filter-icon: gitlab
+      - uid: mondoo-gitlab-security-instance-admin-mode-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-gitlab-security-instance-admin-mode-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-gitlab-security-instance-admin-mode-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+    docs:
+      desc: |
+        This check verifies that administrators on the GitLab instance work without administrator rights until they re-authenticate.
+
+        GitLab calls this **Admin Mode**, and turns it on with **Enable Admin Mode** under Admin, Settings, General, Sign-in restrictions. With it on, an administrator account behaves like a regular account and has to select **Enter Admin Mode** and authenticate again before it can open the Admin area or act on projects it is not a member of. The administrator session ends after six hours or when it is turned off. Admin Mode is off by default, and the check requires it to be on.
+
+        **Why this matters**
+
+        Without Admin Mode, an administrator account holds administrator rights in every request of every session. A stolen session cookie, a cross-site request forgery, or a personal access token leaked from a laptop carries those rights with it, and the person holding the account usually needs none of them for their everyday work in projects.
+
+        With Admin Mode on, the stolen session does not include administrator rights unless the administrator had entered Admin Mode in it, and a personal access token needs the separate `admin_mode` scope to call administrator APIs. That keeps the rights that can take over the instance out of the credentials that are most often exposed.
+
+        Tokens used by automation that manages the instance need the `admin_mode` scope once this is turned on. Issue them to dedicated accounts rather than adding the scope to personal tokens.
+      audit: |
+        ### Audit via Console
+
+        1. In GitLab, in the upper-right corner, select **Admin**.
+        2. In the left sidebar, select **Settings** > **General**.
+        3. Expand **Sign-in restrictions**.
+        4. Check whether **Enable Admin Mode** is selected.
+
+        A passing instance has **Enable Admin Mode** selected. A failing instance has it cleared.
+
+        ### Audit via CLI
+
+        Query the application settings with the `glab` CLI, authenticated as an administrator. With Admin Mode on, the token needs the `admin_mode` scope:
+
+        ```bash
+        glab api application/settings | jq '.admin_mode'
+        ```
+
+        A passing instance returns `true`. A failing instance returns `false`.
+      remediation:
+        - id: gitlab
+          desc: |
+            To turn on Admin Mode using the GitLab web UI:
+
+            1. In the upper-right corner, select **Admin**.
+            2. In the left sidebar, select **Settings** > **General**.
+            3. Expand **Sign-in restrictions**.
+            4. Select **Enable Admin Mode**.
+            5. Select **Save changes**.
+
+            Before saving, add the `admin_mode` scope to the access tokens that automation uses to manage the instance, or those jobs lose access to administrator APIs.
+
+            For more details, see [Admin Mode](https://docs.gitlab.com/administration/settings/sign_in_restrictions/#admin-mode).
+        - id: cli
+          desc: |
+            To turn on Admin Mode using the `glab` CLI:
+
+            ```bash
+            glab api --method PUT application/settings -F admin_mode=true
+            ```
+
+            For more details, see the [Application settings API](https://docs.gitlab.com/api/settings/#update-application-settings).
+        - id: terraform
+          desc: |
+            To turn on Admin Mode using Terraform:
+
+            ```hcl
+            resource "gitlab_application_settings" "this" {
+              admin_mode = true
+            }
+            ```
+
+            For more details, see the Terraform [GitLab Provider](https://registry.terraform.io/providers/gitlabhq/gitlab/latest/docs/resources/application_settings).
+    refs:
+      - url: https://docs.gitlab.com/administration/settings/sign_in_restrictions/
+        title: GitLab Sign-in Restrictions
+      - url: https://docs.gitlab.com/api/settings/
+        title: GitLab Application Settings API
+  - uid: mondoo-gitlab-security-instance-admin-mode-gitlab
+    filters: asset.platform == "gitlab-instance"
+    mql: |
+      gitlab.settings.adminMode == true
+  # GitLab defaults admin_mode to false, so an omitted attribute fails.
+  - uid: mondoo-gitlab-security-instance-admin-mode-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "gitlab_application_settings")
+    mql: |
+      terraform.resources("gitlab_application_settings").all(
+        arguments["admin_mode"] == true
+      )
+  - uid: mondoo-gitlab-security-instance-admin-mode-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "gitlab_application_settings")
+    mql: |
+      terraform.plan.resourceChanges
+        .where(type == "gitlab_application_settings")
+        .all(
+          change.after.admin_mode == true
+        )
+  - uid: mondoo-gitlab-security-instance-admin-mode-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "gitlab_application_settings")
+    mql: |
+      terraform.state.resources
+        .where(type == "gitlab_application_settings")
+        .all(
+          values.admin_mode == true
+        )
+  - uid: mondoo-gitlab-security-instance-signup-restricted
+    title: Ensure new accounts cannot be created without administrator approval
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-06
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-308-a-4-ii-b-information-access-management-access-authorization
+      compliance/iso-27001-2022: iso-27001-2022-a-5-18
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-1
+      compliance/nist-csf-2: nist-csf-2-pr-aa-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-2
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-1
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-8-2-4
+      compliance/soc2-2017: soc2-control-cc6-2-1
+      compliance/vda-isa-5: vda-isa-5-4-1-3
+    variants:
+      - uid: mondoo-gitlab-security-instance-signup-restricted-gitlab
+        tags:
+          mondoo.com/filter-title: GitLab Instance
+          mondoo.com/filter-icon: gitlab
+      - uid: mondoo-gitlab-security-instance-signup-restricted-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-gitlab-security-instance-signup-restricted-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-gitlab-security-instance-signup-restricted-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+    docs:
+      desc: |
+        This check verifies that nobody can create an account on the GitLab instance without an administrator approving it.
+
+        GitLab offers two settings under Admin, Settings, General, New user account restrictions. **Allow new user accounts** shows a registration form on the sign-in page, and **Require admin approval for new user accounts** places every account created through that form in a pending state until an administrator approves it. The check passes when new user accounts are not allowed, or when they need approval.
+
+        **Why this matters**
+
+        Open registration turns the instance into one anyone on the network can join. A new account sees every project and group set to Internal, can open issues and merge requests on them, can fork code, and can register its own runners and run pipelines on shared runners that may sit inside the corporate network.
+
+        Internal visibility is often treated as private on self-managed instances, and that assumption only holds while every account belongs to someone the organization knows. Approval keeps that true without giving up self-service registration where it is wanted.
+
+        GitLab allows registration and requires approval by default on new installations. An instance that was set up before approval became the default keeps the value it had, which is often registration without approval.
+      audit: |
+        ### Audit via Console
+
+        1. In GitLab, in the upper-right corner, select **Admin**.
+        2. In the left sidebar, select **Settings** > **General**.
+        3. Expand **New user account restrictions**.
+        4. Check the state of **Allow new user accounts** and **Require admin approval for new user accounts**.
+
+        A passing instance has **Allow new user accounts** cleared, or has **Require admin approval for new user accounts** selected. A failing instance allows new user accounts without approval.
+
+        ### Audit via CLI
+
+        Query the application settings with the `glab` CLI, authenticated as an administrator:
+
+        ```bash
+        glab api application/settings | jq '{signup_enabled, require_admin_approval_after_user_signup}'
+        ```
+
+        A passing instance returns `false` for `signup_enabled`, or `true` for `require_admin_approval_after_user_signup`. A failing instance returns `true` and `false`.
+      remediation:
+        - id: gitlab
+          desc: |
+            To stop unapproved accounts from being created using the GitLab web UI:
+
+            1. In the upper-right corner, select **Admin**.
+            2. In the left sidebar, select **Settings** > **General**.
+            3. Expand **New user account restrictions**.
+            4. Clear **Allow new user accounts**, or keep it selected and select **Require admin approval for new user accounts**.
+            5. Select **Save changes**.
+
+            For more details, see [Sign-up restrictions](https://docs.gitlab.com/administration/settings/sign_up_restrictions/).
+        - id: cli
+          desc: |
+            To require administrator approval for new accounts using the `glab` CLI:
+
+            ```bash
+            glab api --method PUT application/settings \
+              -F require_admin_approval_after_user_signup=true
+            ```
+
+            To turn off registration entirely instead:
+
+            ```bash
+            glab api --method PUT application/settings -F signup_enabled=false
+            ```
+
+            For more details, see the [Application settings API](https://docs.gitlab.com/api/settings/#update-application-settings).
+        - id: terraform
+          desc: |
+            To stop unapproved accounts from being created using Terraform:
+
+            ```hcl
+            resource "gitlab_application_settings" "this" {
+              signup_enabled                           = true
+              require_admin_approval_after_user_signup = true
+            }
+            ```
+
+            For more details, see the Terraform [GitLab Provider](https://registry.terraform.io/providers/gitlabhq/gitlab/latest/docs/resources/application_settings).
+    refs:
+      - url: https://docs.gitlab.com/administration/settings/sign_up_restrictions/
+        title: GitLab Sign-up Restrictions
+      - url: https://docs.gitlab.com/api/settings/
+        title: GitLab Application Settings API
+  - uid: mondoo-gitlab-security-instance-signup-restricted-gitlab
+    filters: asset.platform == "gitlab-instance"
+    mql: |
+      gitlab.settings.signupEnabled == false || gitlab.settings.requireAdminApprovalAfterUserSignup == true
+  # GitLab enables sign-up by default and requires administrator approval by default, so an omitted approval attribute passes and only an explicit false fails.
+  - uid: mondoo-gitlab-security-instance-signup-restricted-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "gitlab_application_settings")
+    mql: |
+      terraform.resources("gitlab_application_settings").all(
+        arguments["signup_enabled"] == false || arguments["require_admin_approval_after_user_signup"] != false
+      )
+  - uid: mondoo-gitlab-security-instance-signup-restricted-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "gitlab_application_settings")
+    mql: |
+      terraform.plan.resourceChanges
+        .where(type == "gitlab_application_settings")
+        .all(
+          change.after.signup_enabled == false || change.after.require_admin_approval_after_user_signup != false
+        )
+  - uid: mondoo-gitlab-security-instance-signup-restricted-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "gitlab_application_settings")
+    mql: |
+      terraform.state.resources
+        .where(type == "gitlab_application_settings")
+        .all(
+          values.signup_enabled == false || values.require_admin_approval_after_user_signup != false
+        )
+  - uid: mondoo-gitlab-security-instance-block-local-network-requests
+    title: Ensure hooks and integrations cannot send requests to the local network
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-20
+      compliance/nis-2: false
+      compliance/nist-csf-1: nist-csf-1-pr-ac-5
+      compliance/nist-csf-2: nist-csf-2-pr-ir-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-7
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-1
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-6-1
+      compliance/vda-isa-5: vda-isa-5-5-2-7
+    variants:
+      - uid: mondoo-gitlab-security-instance-block-local-network-requests-gitlab
+        tags:
+          mondoo.com/filter-title: GitLab Instance
+          mondoo.com/filter-icon: gitlab
+      - uid: mondoo-gitlab-security-instance-block-local-network-requests-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-gitlab-security-instance-block-local-network-requests-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-gitlab-security-instance-block-local-network-requests-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+    docs:
+      desc: |
+        This check verifies that GitLab refuses to send webhook, integration, and system hook requests to addresses on the local network.
+
+        GitLab calls the settings **Allow requests to the local network from webhooks and integrations** and **Allow requests to the local network from system hooks**, under Admin, Settings, Network, Outbound requests. The local network covers loopback, private, and link-local addresses, including the host GitLab runs on. The check requires both to be cleared. The webhook setting is cleared by default; the system hook setting is selected by default.
+
+        **Why this matters**
+
+        A webhook URL is chosen by whoever configures the hook, and on most instances that is any project maintainer. When local requests are allowed, a maintainer can point a hook at an internal address and have the GitLab server send requests to services that are only reachable from inside the network, which is a server-side request forgery. Internal admin consoles, unauthenticated databases with HTTP interfaces, and the instance's own internal endpoints all become reachable through it.
+
+        System hooks are configured by administrators, so the risk there is a compromised administrator account or an operator mistake rather than any maintainer. Clearing both keeps the GitLab server from being used as a pivot into the network it is deployed in.
+
+        Where a hook must reach an internal service, add only that host or address range to **Local IP addresses and domain names that hooks and integrations can access** instead of allowing the whole local network.
+      audit: |
+        ### Audit via Console
+
+        1. In GitLab, in the upper-right corner, select **Admin**.
+        2. In the left sidebar, select **Settings** > **Network**.
+        3. Expand **Outbound requests**.
+        4. Check the state of **Allow requests to the local network from webhooks and integrations** and **Allow requests to the local network from system hooks**.
+
+        A passing instance has both checkboxes cleared. A failing instance has either one selected.
+
+        ### Audit via CLI
+
+        Query the application settings with the `glab` CLI, authenticated as an administrator:
+
+        ```bash
+        glab api application/settings | jq '{allow_local_requests_from_web_hooks_and_services, allow_local_requests_from_system_hooks}'
+        ```
+
+        A passing instance returns `false` for both. A failing instance returns `true` for either.
+      remediation:
+        - id: gitlab
+          desc: |
+            To block requests to the local network using the GitLab web UI:
+
+            1. In the upper-right corner, select **Admin**.
+            2. In the left sidebar, select **Settings** > **Network**.
+            3. Expand **Outbound requests**.
+            4. Clear **Allow requests to the local network from webhooks and integrations**.
+            5. Clear **Allow requests to the local network from system hooks**.
+            6. If a hook must reach an internal service, add only that host to **Local IP addresses and domain names that hooks and integrations can access**.
+            7. Select **Save changes**.
+
+            For more details, see [Filtering outbound requests](https://docs.gitlab.com/security/webhooks/).
+        - id: cli
+          desc: |
+            To block requests to the local network using the `glab` CLI:
+
+            ```bash
+            glab api --method PUT application/settings \
+              -F allow_local_requests_from_web_hooks_and_services=false \
+              -F allow_local_requests_from_system_hooks=false
+            ```
+
+            For more details, see the [Application settings API](https://docs.gitlab.com/api/settings/#update-application-settings).
+        - id: terraform
+          desc: |
+            To block requests to the local network using Terraform:
+
+            ```hcl
+            resource "gitlab_application_settings" "this" {
+              allow_local_requests_from_web_hooks_and_services = false
+              allow_local_requests_from_system_hooks           = false
+            }
+            ```
+
+            For more details, see the Terraform [GitLab Provider](https://registry.terraform.io/providers/gitlabhq/gitlab/latest/docs/resources/application_settings).
+    refs:
+      - url: https://docs.gitlab.com/security/webhooks/
+        title: GitLab Filtering Outbound Requests
+      - url: https://docs.gitlab.com/api/settings/
+        title: GitLab Application Settings API
+  - uid: mondoo-gitlab-security-instance-block-local-network-requests-gitlab
+    filters: asset.platform == "gitlab-instance"
+    mql: |
+      gitlab.settings.allowLocalRequestsFromWebHooksAndServices == false
+      gitlab.settings.allowLocalRequestsFromSystemHooks == false
+  # GitLab blocks local requests from webhooks and integrations by default but allows them from system hooks, so an omitted webhook attribute passes and an omitted system hook attribute fails.
+  - uid: mondoo-gitlab-security-instance-block-local-network-requests-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "gitlab_application_settings")
+    mql: |
+      terraform.resources("gitlab_application_settings").all(
+        arguments["allow_local_requests_from_web_hooks_and_services"] != true &&
+        arguments["allow_local_requests_from_system_hooks"] == false
+      )
+  - uid: mondoo-gitlab-security-instance-block-local-network-requests-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "gitlab_application_settings")
+    mql: |
+      terraform.plan.resourceChanges
+        .where(type == "gitlab_application_settings")
+        .all(
+          change.after.allow_local_requests_from_web_hooks_and_services != true &&
+          change.after.allow_local_requests_from_system_hooks == false
+        )
+  - uid: mondoo-gitlab-security-instance-block-local-network-requests-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "gitlab_application_settings")
+    mql: |
+      terraform.state.resources
+        .where(type == "gitlab_application_settings")
+        .all(
+          values.allow_local_requests_from_web_hooks_and_services != true &&
+          values.allow_local_requests_from_system_hooks == false
+        )
+  - uid: mondoo-gitlab-security-instance-default-visibility-private
+    title: Ensure new projects and groups on the instance are private by default
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-8-3
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-3
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-2
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-1
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    variants:
+      - uid: mondoo-gitlab-security-instance-default-visibility-private-gitlab
+        tags:
+          mondoo.com/filter-title: GitLab Instance
+          mondoo.com/filter-icon: gitlab
+      - uid: mondoo-gitlab-security-instance-default-visibility-private-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-gitlab-security-instance-default-visibility-private-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-gitlab-security-instance-default-visibility-private-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+    docs:
+      desc: |
+        This check verifies that projects and groups created on the GitLab instance start out private.
+
+        GitLab calls the settings **Default project visibility** and **Default group visibility**, under Admin, Settings, General, Visibility and access controls. Each offers Private, Internal, and Public. The check requires both to be Private. The default only decides what the creation form preselects; owners can still choose another level where the instance allows it.
+
+        **Why this matters**
+
+        A default is what a project gets when nobody thinks about it, which is most of the time. With the default set to Internal, every new repository is readable by every account on the instance as soon as it is created, including the scratch repository someone pushes a configuration file with credentials into before cleaning it up. With Public, the same repository is readable without signing in.
+
+        Private by default makes exposure an explicit decision taken by the project owner, rather than a property inherited from the form. Projects that are meant to be shared can still be opened up one by one.
+
+        To stop non-administrators from choosing Public at all, also add Public to **Restricted visibility levels** in the same section.
+      audit: |
+        ### Audit via Console
+
+        1. In GitLab, in the upper-right corner, select **Admin**.
+        2. In the left sidebar, select **Settings** > **General**.
+        3. Expand **Visibility and access controls**.
+        4. Check the selected **Default project visibility** and **Default group visibility**.
+
+        A passing instance has both set to **Private**. A failing instance has either set to **Internal** or **Public**.
+
+        ### Audit via CLI
+
+        Query the application settings with the `glab` CLI, authenticated as an administrator:
+
+        ```bash
+        glab api application/settings | jq '{default_project_visibility, default_group_visibility}'
+        ```
+
+        A passing instance returns `"private"` for both. A failing instance returns `"internal"` or `"public"` for either.
+      remediation:
+        - id: gitlab
+          desc: |
+            To make new projects and groups private by default using the GitLab web UI:
+
+            1. In the upper-right corner, select **Admin**.
+            2. In the left sidebar, select **Settings** > **General**.
+            3. Expand **Visibility and access controls**.
+            4. For **Default project visibility**, select **Private**.
+            5. For **Default group visibility**, select **Private**.
+            6. Select **Save changes**.
+
+            For more details, see [Visibility and access controls](https://docs.gitlab.com/administration/settings/visibility_and_access_controls/).
+        - id: cli
+          desc: |
+            To make new projects and groups private by default using the `glab` CLI:
+
+            ```bash
+            glab api --method PUT application/settings \
+              -f default_project_visibility=private \
+              -f default_group_visibility=private
+            ```
+
+            For more details, see the [Application settings API](https://docs.gitlab.com/api/settings/#update-application-settings).
+        - id: terraform
+          desc: |
+            To make new projects and groups private by default using Terraform:
+
+            ```hcl
+            resource "gitlab_application_settings" "this" {
+              default_project_visibility = "private"
+              default_group_visibility   = "private"
+            }
+            ```
+
+            For more details, see the Terraform [GitLab Provider](https://registry.terraform.io/providers/gitlabhq/gitlab/latest/docs/resources/application_settings).
+    refs:
+      - url: https://docs.gitlab.com/administration/settings/visibility_and_access_controls/
+        title: GitLab Visibility and Access Controls
+      - url: https://docs.gitlab.com/api/settings/
+        title: GitLab Application Settings API
+  - uid: mondoo-gitlab-security-instance-default-visibility-private-gitlab
+    filters: asset.platform == "gitlab-instance"
+    mql: |
+      gitlab.settings.defaultProjectVisibility == "private"
+      gitlab.settings.defaultGroupVisibility == "private"
+  # GitLab defaults both visibility levels to private, so an omitted attribute passes.
+  - uid: mondoo-gitlab-security-instance-default-visibility-private-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "gitlab_application_settings")
+    mql: |
+      terraform.resources("gitlab_application_settings").all(
+        arguments["default_project_visibility"] != "internal" && arguments["default_project_visibility"] != "public" &&
+        arguments["default_group_visibility"] != "internal" && arguments["default_group_visibility"] != "public"
+      )
+  - uid: mondoo-gitlab-security-instance-default-visibility-private-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "gitlab_application_settings")
+    mql: |
+      terraform.plan.resourceChanges
+        .where(type == "gitlab_application_settings")
+        .all(
+          change.after.default_project_visibility != "internal" && change.after.default_project_visibility != "public" &&
+          change.after.default_group_visibility != "internal" && change.after.default_group_visibility != "public"
+        )
+  - uid: mondoo-gitlab-security-instance-default-visibility-private-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "gitlab_application_settings")
+    mql: |
+      terraform.state.resources
+        .where(type == "gitlab_application_settings")
+        .all(
+          values.default_project_visibility != "internal" && values.default_project_visibility != "public" &&
+          values.default_group_visibility != "internal" && values.default_group_visibility != "public"
+        )
+  - uid: mondoo-gitlab-security-instance-access-token-expiry-required
+    title: Ensure new access tokens on the instance must have an expiration date
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-15
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-5-17
+      compliance/nis-2: false
+      compliance/nist-csf-1: nist-csf-1-pr-ac-1
+      compliance/nist-csf-2: nist-csf-2-pr-aa-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-5
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-12
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-2-2
+      compliance/vda-isa-5: vda-isa-5-4-1-3
+    variants:
+      - uid: mondoo-gitlab-security-instance-access-token-expiry-required-gitlab
+        tags:
+          mondoo.com/filter-title: GitLab Instance
+          mondoo.com/filter-icon: gitlab
+      - uid: mondoo-gitlab-security-instance-access-token-expiry-required-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-gitlab-security-instance-access-token-expiry-required-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-gitlab-security-instance-access-token-expiry-required-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+    docs:
+      desc: |
+        This check verifies that every new personal, group, and project access token on the GitLab instance has to carry an expiration date within the instance's maximum lifetime.
+
+        GitLab calls the setting **Require expiration date**, under Admin, Settings, General, Account and limit. While it is selected, a token created without a date expires after 365 days, and no token can be created with a later date than **Maximum allowable lifetime for access tokens (days)** allows. When that field is blank, the limit is 365 days, or 400 days with the `buffered_token_expiration_limit` feature flag. When the setting is cleared, tokens can be created that never expire. The check requires it to be selected. Personal access tokens owned by service accounts are exempt.
+
+        **Why this matters**
+
+        An access token is a password that skips two-factor authentication. Tokens end up in shell history, CI/CD variables of other systems, chat messages, and configuration files committed by mistake, and a token without an expiry keeps working from all of those places for as long as the account exists.
+
+        An expiration date bounds that window. A token that leaks after its owner moved on, or that sits in a repository nobody watches, stops working by itself instead of waiting for someone to find and revoke it.
+
+        On GitLab Ultimate, set **Maximum allowable lifetime for access tokens (days)** to the shortest value the organization's rotation process supports, so the bound is tighter than the built-in limit.
+      audit: |
+        ### Audit via Console
+
+        1. In GitLab, in the upper-right corner, select **Admin**.
+        2. In the left sidebar, select **Settings** > **General**.
+        3. Expand **Account and limit**.
+        4. Check whether **Require expiration date** is selected.
+
+        A passing instance has **Require expiration date** selected. A failing instance has it cleared.
+
+        ### Audit via CLI
+
+        Query the application settings with the `glab` CLI, authenticated as an administrator:
+
+        ```bash
+        glab api application/settings | jq '{require_personal_access_token_expiry, max_personal_access_token_lifetime}'
+        ```
+
+        A passing instance returns `true` for `require_personal_access_token_expiry`. A failing instance returns `false`.
+      remediation:
+        - id: gitlab
+          desc: |
+            To require expiration dates on new access tokens using the GitLab web UI:
+
+            1. In the upper-right corner, select **Admin**.
+            2. In the left sidebar, select **Settings** > **General**.
+            3. Expand **Account and limit**.
+            4. Select **Require expiration date**.
+            5. On GitLab Ultimate, optionally fill in **Maximum allowable lifetime for access tokens (days)** with a value shorter than 365.
+            6. Select **Save changes**.
+
+            For more details, see [Require expiration dates for new access tokens](https://docs.gitlab.com/administration/settings/account_and_limit_settings/#require-expiration-dates-for-new-access-tokens).
+        - id: cli
+          desc: |
+            To require expiration dates on new access tokens using the `glab` CLI:
+
+            ```bash
+            glab api --method PUT application/settings \
+              -F require_personal_access_token_expiry=true
+            ```
+
+            For more details, see the [Application settings API](https://docs.gitlab.com/api/settings/#update-application-settings).
+        - id: terraform
+          desc: |
+            To require expiration dates on new access tokens using Terraform:
+
+            ```hcl
+            resource "gitlab_application_settings" "this" {
+              require_personal_access_token_expiry = true
+            }
+            ```
+
+            For more details, see the Terraform [GitLab Provider](https://registry.terraform.io/providers/gitlabhq/gitlab/latest/docs/resources/application_settings).
+    refs:
+      - url: https://docs.gitlab.com/administration/settings/account_and_limit_settings/
+        title: GitLab Account and Limit Settings
+      - url: https://docs.gitlab.com/api/settings/
+        title: GitLab Application Settings API
+  - uid: mondoo-gitlab-security-instance-access-token-expiry-required-gitlab
+    filters: asset.platform == "gitlab-instance"
+    mql: |
+      gitlab.settings.requirePersonalAccessTokenExpiry == true
+  # GitLab defaults require_personal_access_token_expiry to true, so an omitted attribute passes and only an explicit false fails.
+  - uid: mondoo-gitlab-security-instance-access-token-expiry-required-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "gitlab_application_settings")
+    mql: |
+      terraform.resources("gitlab_application_settings").all(
+        arguments["require_personal_access_token_expiry"] != false
+      )
+  - uid: mondoo-gitlab-security-instance-access-token-expiry-required-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "gitlab_application_settings")
+    mql: |
+      terraform.plan.resourceChanges
+        .where(type == "gitlab_application_settings")
+        .all(
+          change.after.require_personal_access_token_expiry != false
+        )
+  - uid: mondoo-gitlab-security-instance-access-token-expiry-required-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "gitlab_application_settings")
+    mql: |
+      terraform.state.resources
+        .where(type == "gitlab_application_settings")
+        .all(
+          values.require_personal_access_token_expiry != false
+        )
+  - uid: mondoo-gitlab-security-instance-runner-registration-token-disabled
+    title: Ensure runners cannot be registered with a legacy registration token
+    impact: 75
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: false
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-5-17
+      compliance/nis-2: false
+      compliance/nist-csf-1: nist-csf-1-pr-ac-1
+      compliance/nist-csf-2: nist-csf-2-pr-aa-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-5
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-2
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-8-2-2
+      compliance/soc2-2017: soc2-control-cc6-1-9
+      compliance/vda-isa-5: vda-isa-5-4-1-1
+    variants:
+      - uid: mondoo-gitlab-security-instance-runner-registration-token-disabled-gitlab
+        tags:
+          mondoo.com/filter-title: GitLab Instance
+          mondoo.com/filter-icon: gitlab
+      - uid: mondoo-gitlab-security-instance-runner-registration-token-disabled-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-gitlab-security-instance-runner-registration-token-disabled-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-gitlab-security-instance-runner-registration-token-disabled-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+    docs:
+      desc: |
+        This check verifies that runners on the GitLab instance can only be registered with a runner authentication token created for that runner, not with a shared registration token.
+
+        GitLab calls the setting **Allow runner registration token**, under Admin, Settings, CI/CD, Runners, Runner registration. It is selected by default, and the check requires it to be cleared. With it cleared, a runner is created in GitLab first, by a user with the right to do so, and receives its own authentication token.
+
+        **Why this matters**
+
+        A registration token is one long-lived secret per instance, group, or project that registers any number of runners and never expires. It is copied into provisioning scripts, machine images, and Helm values, and anyone holding a copy can attach their own machine as a runner.
+
+        A rogue runner receives jobs, and with them the job's CI/CD variables, its job token, and the source code. On a runner that picks up jobs for protected branches, that includes deployment credentials. The registration also records no owner, so there is no trail of who added the machine.
+
+        Runner authentication tokens are created per runner by a named user and can be revoked one at a time. GitLab has deprecated the registration token flow; migrate existing provisioning to authentication tokens before clearing the setting, or new runners from that provisioning stop registering.
+      audit: |
+        ### Audit via Console
+
+        1. In GitLab, in the upper-right corner, select **Admin**.
+        2. In the left sidebar, select **Settings** > **CI/CD**.
+        3. Expand **Runners**.
+        4. Under **Runner registration**, check whether **Allow runner registration token** is selected.
+
+        A passing instance has **Allow runner registration token** cleared. A failing instance has it selected.
+
+        ### Audit via CLI
+
+        Query the application settings with the `glab` CLI, authenticated as an administrator:
+
+        ```bash
+        glab api application/settings | jq '.allow_runner_registration_token'
+        ```
+
+        A passing instance returns `false`. A failing instance returns `true`.
+      remediation:
+        - id: gitlab
+          desc: |
+            To turn off legacy runner registration tokens using the GitLab web UI:
+
+            1. Move runner provisioning to runner authentication tokens created under **CI/CD** > **Runners** > **New instance runner**, or the group or project equivalent.
+            2. In the upper-right corner, select **Admin**.
+            3. In the left sidebar, select **Settings** > **CI/CD**.
+            4. Expand **Runners**.
+            5. Under **Runner registration**, clear **Allow runner registration token**.
+            6. Select **Save changes**.
+
+            For more details, see [Control runner registration](https://docs.gitlab.com/administration/settings/continuous_integration/#control-runner-registration).
+        - id: cli
+          desc: |
+            To turn off legacy runner registration tokens using the `glab` CLI:
+
+            ```bash
+            glab api --method PUT application/settings -F allow_runner_registration_token=false
+            ```
+
+            For more details, see the [Application settings API](https://docs.gitlab.com/api/settings/#update-application-settings).
+        - id: terraform
+          desc: |
+            To turn off legacy runner registration tokens using Terraform:
+
+            ```hcl
+            resource "gitlab_application_settings" "this" {
+              allow_runner_registration_token = false
+            }
+            ```
+
+            For more details, see the Terraform [GitLab Provider](https://registry.terraform.io/providers/gitlabhq/gitlab/latest/docs/resources/application_settings).
+    refs:
+      - url: https://docs.gitlab.com/ci/runners/new_creation_workflow/
+        title: GitLab Runner Creation Workflow
+      - url: https://docs.gitlab.com/api/settings/
+        title: GitLab Application Settings API
+  - uid: mondoo-gitlab-security-instance-runner-registration-token-disabled-gitlab
+    filters: asset.platform == "gitlab-instance"
+    mql: |
+      gitlab.settings.allowRunnerRegistrationToken == false
+  # GitLab defaults allow_runner_registration_token to true, so an omitted attribute fails.
+  - uid: mondoo-gitlab-security-instance-runner-registration-token-disabled-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "gitlab_application_settings")
+    mql: |
+      terraform.resources("gitlab_application_settings").all(
+        arguments["allow_runner_registration_token"] == false
+      )
+  - uid: mondoo-gitlab-security-instance-runner-registration-token-disabled-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "gitlab_application_settings")
+    mql: |
+      terraform.plan.resourceChanges
+        .where(type == "gitlab_application_settings")
+        .all(
+          change.after.allow_runner_registration_token == false
+        )
+  - uid: mondoo-gitlab-security-instance-runner-registration-token-disabled-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "gitlab_application_settings")
+    mql: |
+      terraform.state.resources
+        .where(type == "gitlab_application_settings")
+        .all(
+          values.allow_runner_registration_token == false
+        )
+  # No Terraform variants: the gitlabhq/gitlab provider (v19.6) has no argument for enforce_ci_inbound_job_token_scope_enabled on gitlab_application_settings or any other resource.
+  - uid: mondoo-gitlab-security-instance-ci-job-token-allowlist-enforced
+    title: Ensure every project must keep its CI/CD job token allowlist enabled
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-8-3
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-6
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-5
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-1
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    variants:
+      - uid: mondoo-gitlab-security-instance-ci-job-token-allowlist-enforced-gitlab
+        tags:
+          mondoo.com/filter-title: GitLab Instance
+          mondoo.com/filter-icon: gitlab
+    docs:
+      desc: |
+        This check verifies that no project on the GitLab instance can turn off its CI/CD job token allowlist.
+
+        Each project has an allowlist, under Project settings, CI/CD, Job token permissions, that names the other projects and groups whose CI/CD job tokens may access it. GitLab calls the instance setting **Enable and enforce job token allowlist for all projects**, under Admin, Settings, CI/CD. While it is selected, every project uses its allowlist and the API refuses to turn it off. The check requires it to be selected.
+
+        **Why this matters**
+
+        A CI/CD job token is issued to every job and carries the permissions of the user who started the pipeline. When a project turns its allowlist off, a job token from any other project on the instance can read its repository, download its packages and artifacts, and pull its container images, as long as the user who started that job has access.
+
+        That turns one compromised pipeline into access to every project its user can reach, and a malicious merge request in a low-value project into a way to read code and packages from a high-value one. The per-project setting covers one project at a time and can be turned off by its maintainers; the instance setting makes the allowlist the floor for all of them.
+
+        Projects that legitimately pull from each other keep working once each one lists the projects it accepts tokens from. Populate the allowlists from the job token authentication log before enforcing the setting.
+      audit: |
+        ### Audit via Console
+
+        1. In GitLab, in the upper-right corner, select **Admin**.
+        2. In the left sidebar, select **Settings** > **CI/CD**.
+        3. Under **Authorized groups and projects**, check whether **Enable and enforce job token allowlist for all projects** is selected.
+
+        A passing instance has the checkbox selected. A failing instance has it cleared.
+
+        ### Audit via CLI
+
+        Query the application settings with the `glab` CLI, authenticated as an administrator:
+
+        ```bash
+        glab api application/settings | jq '.enforce_ci_inbound_job_token_scope_enabled'
+        ```
+
+        A passing instance returns `true`. A failing instance returns `false`.
+      remediation:
+        - id: gitlab
+          desc: |
+            To enforce CI/CD job token allowlists using the GitLab web UI:
+
+            1. In each project that accepts job tokens from other projects, add those projects to the allowlist under **Settings** > **CI/CD** > **Job token permissions**.
+            2. In the upper-right corner, select **Admin**.
+            3. In the left sidebar, select **Settings** > **CI/CD**.
+            4. Under **Authorized groups and projects**, select **Enable and enforce job token allowlist for all projects**.
+            5. Select **Save changes**.
+
+            For more details, see [Enforce job token allowlist](https://docs.gitlab.com/administration/settings/continuous_integration/#enforce-job-token-allowlist).
+        - id: cli
+          desc: |
+            To enforce CI/CD job token allowlists using the `glab` CLI:
+
+            ```bash
+            glab api --method PUT application/settings \
+              -F enforce_ci_inbound_job_token_scope_enabled=true
+            ```
+
+            For more details, see the [Application settings API](https://docs.gitlab.com/api/settings/#update-application-settings).
+        # No Terraform remediation: the gitlabhq/gitlab provider (v19.6) has no argument for this setting.
+    refs:
+      - url: https://docs.gitlab.com/ci/jobs/ci_job_token/
+        title: GitLab CI/CD Job Token
+      - url: https://docs.gitlab.com/api/settings/
+        title: GitLab Application Settings API
+  - uid: mondoo-gitlab-security-instance-ci-job-token-allowlist-enforced-gitlab
+    filters: asset.platform == "gitlab-instance"
+    mql: |
+      gitlab.settings.enforceCiInboundJobTokenScopeEnabled == true
