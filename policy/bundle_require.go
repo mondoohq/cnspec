@@ -80,8 +80,8 @@ func (p *Bundle) EnsureRequirements(autoUpdate bool) error {
 //     provider, without its binary. The asset filters compile with that.
 //  2. The filters run. A filter that starts a provider completes its
 //     installation (providers.TryProviderUpdate in the provider coordinator).
-//  3. EnsureRequirementsOf, after the policy is resolved: the binary of each
-//     provider that a policy which applies to the asset requires.
+//  3. EnsureProviderBinaries, after the policy is resolved: the binary of
+//     each provider that a policy which applies to the asset requires.
 
 // requirement is a provider that a policy or query pack of a bundle requires.
 type requirement struct {
@@ -163,6 +163,8 @@ func (p *Bundle) RequiredProviders(ownerMrns map[string]struct{}) []string {
 
 // installRequirements guards the installation of provider binaries: several
 // assets of one scan resolve at the same time and can require one provider.
+// It is one lock for the process, because it guards the providers folder,
+// which every scanner of the process installs into.
 var installRequirements sync.Mutex
 
 // EnsureProviderBinaries makes sure that each of the named providers is
@@ -179,8 +181,9 @@ func EnsureProviderBinaries(names []string, autoUpdate bool) error {
 	installRequirements.Lock()
 	defer installRequirements.Unlock()
 
-	// force a read from disk: another asset can have installed a provider
-	providers.CachedProviders = nil
+	// Another asset can have installed a provider while this one waited for
+	// the lock. An installation clears the list of providers that mql keeps,
+	// so this reads what is on disk now.
 	existing, err := providers.ListActive()
 	if err != nil {
 		return err
