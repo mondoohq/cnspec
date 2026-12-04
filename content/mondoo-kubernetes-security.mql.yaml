@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-kubernetes-security
     name: Mondoo Kubernetes Cluster and Workload Security
-    version: 4.0.0
+    version: 4.1.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -20,7 +20,7 @@ policies:
       desc: |
         The Mondoo Kubernetes Cluster and Workload Security policy identifies critical misconfigurations that could leave your Kubernetes clusters and workloads vulnerable to attackers. This policy helps organizations detect and remediate security risks before they can be exploited, reducing the likelihood of container escapes, privilege escalation, lateral movement between pods, and unauthorized access to secrets and sensitive data.
 
-        This policy provides security checks across key Kubernetes components and workload types, including the API server, kubelet, Deployments, DaemonSets, StatefulSets, Jobs, CronJobs, and Pods:
+        This policy provides security checks across key Kubernetes components and workload types, including the API server, kubelet, admission webhooks, Deployments, DaemonSets, StatefulSets, Jobs, CronJobs, ReplicationControllers, and Pods:
 
         - API server authentication, authorization, and admission controls
         - Kubelet hardening and certificate management
@@ -85,6 +85,15 @@ policies:
         filters: asset.platform == "k8s-cluster"
         checks:
           - uid: mondoo-kubernetes-security-no-hostpath-persistent-volumes
+      - title: Kubernetes Admission Control
+        filters: asset.platform == "k8s-cluster"
+        checks:
+          - uid: mondoo-kubernetes-security-admission-webhook-service-exists
+      - title: Kubernetes ReplicationControllers
+        filters: |
+          asset.platform == "k8s-cluster" || asset.platform == "k8s-manifest"
+        checks:
+          - uid: mondoo-kubernetes-security-replicationcontroller-pod-security-baseline
       - title: Kubernetes Ingress Security
         filters: asset.platform == "k8s-ingress"
         checks:
@@ -15575,7 +15584,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc7-1-1
       compliance/vda-isa-5: vda-isa-5-5-2-1
     mql: |
-      k8s.persistentVolumes.none(spec["hostPath"] != null)
+      k8s.persistentVolumes.none(sourceType == "hostPath")
     docs:
       desc: |
         This check verifies that no PersistentVolume is backed by a directory on a node.
@@ -15649,6 +15658,200 @@ queries:
         title: Kubernetes Volumes - hostPath
       - url: https://kubernetes.io/docs/concepts/security/pod-security-standards/
         title: Kubernetes Pod Security Standards
+  - uid: mondoo-kubernetes-security-replicationcontroller-pod-security-baseline
+    title: Ensure ReplicationController Pod templates meet Pod Security baseline
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-8-2
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-6
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-5
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: pcidss-requirement-7-2-5
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    mql: |
+      k8s.replicationcontrollers.all(meetsPodSecurityBaseline)
+    docs:
+      desc: |
+        This check verifies that the Pod template of every ReplicationController meets the baseline level of the Kubernetes Pod Security Standards.
+
+        A ReplicationController is the legacy controller that ReplicaSets and Deployments replaced. It stamps out Pods from `spec.template` exactly as a ReplicaSet does, and the API server still serves it. The baseline level forbids the settings that break a container out of its isolation: privileged containers, `hostNetwork`, `hostPID` and `hostIPC`, `hostPath` volumes, `hostPort`, capabilities outside the default set, an `Unconfined` seccomp or AppArmor profile, unsafe sysctls, an unmasked `/proc` mount, and custom SELinux user or role options. Every ReplicationController's template must avoid all of them.
+
+        **Why this matters**
+
+        Each of those settings gives a compromised container a path to the node, and from the node to every other Pod scheduled on it, the kubelet's credentials, and the Secrets mounted into those Pods. A privileged container or a writable `hostPath` mount of `/` is a node takeover in one step.
+
+        The workload checks in this policy evaluate Deployments, ReplicaSets, StatefulSets, DaemonSets, Jobs, CronJobs and Pods one by one. A ReplicationController gets no asset of its own, so its template is evaluated here at the cluster level. The Pods it creates are still scanned individually, but a fix applied only to a running Pod is undone the next time the controller replaces it. The template is what has to change.
+      audit: |
+        List the ReplicationControllers in the cluster:
+
+        ```bash
+        kubectl get replicationcontrollers --all-namespaces
+        ```
+
+        For each one, check its Pod template for the settings the baseline level forbids. This lists ReplicationControllers whose template enables a host namespace, mounts a `hostPath` volume, or runs a privileged container:
+
+        ```bash
+        kubectl get replicationcontrollers --all-namespaces -o json | jq -r '.items[] | select(
+          .spec.template.spec.hostNetwork == true or
+          .spec.template.spec.hostPID == true or
+          .spec.template.spec.hostIPC == true or
+          any(.spec.template.spec.volumes[]?; .hostPath != null) or
+          any((.spec.template.spec.containers + (.spec.template.spec.initContainers // []))[]; .securityContext.privileged == true)
+        ) | .metadata.namespace + "/" + .metadata.name'
+        ```
+
+        The query covers the most common violations, not the whole baseline level. To evaluate a template against all of it, label a test namespace with `pod-security.kubernetes.io/warn=baseline` and apply the ReplicationController's manifest there with the `--dry-run=server` flag, so nothing is created. The API server answers with a warning that lists each violation in the Pod template. Use the `warn` label, not `enforce`: Pod Security Admission applies `enforce` only to Pods, so a workload object is accepted without comment in an `enforce` namespace.
+      remediation: |
+        The recommended fix is to replace the ReplicationController with a Deployment, which manages ReplicaSets, supports rolling updates and rollbacks, and is covered by the per-workload checks in this policy:
+
+        1. Write a Deployment with the same Pod template and replica count. Change `spec.selector` from the ReplicationController's plain label map to `matchLabels`.
+        2. Remove the forbidden settings from the template while you are there. The Deployment checks in this policy flag each one individually.
+        3. Apply the Deployment and wait until its Pods are ready.
+        4. Delete the ReplicationController.
+
+        ```yaml
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: web
+          namespace: production
+        spec:
+          replicas: 3
+          selector:
+            matchLabels:
+              app: web
+          template:
+            metadata:
+              labels:
+                app: web
+            spec:
+              containers:
+                - name: web
+                  image: registry.example.com/web:1.4.2
+                  securityContext:
+                    allowPrivilegeEscalation: false
+                    capabilities:
+                      drop:
+                        - ALL
+        ```
+
+        **Selectors overlap during the switch.** While both controllers exist they select the same Pods by label, so the Deployment counts the ReplicationController's Pods toward its replicas and the two can fight over them. Give the Deployment's Pods an extra label that the ReplicationController's selector does not match, or scale the ReplicationController to zero first if a short outage is acceptable.
+
+        Where the ReplicationController has to stay, edit its template with `kubectl edit replicationcontroller <name> -n <namespace>` to remove the forbidden settings, then delete its Pods one at a time so the controller recreates them from the corrected template. Editing the template does not change Pods that are already running.
+
+        To stop new violations at admission, label each namespace with `pod-security.kubernetes.io/enforce: baseline`, or `restricted` where the workloads allow it. Enforcement applies to Pods, so a ReplicationController with a violating template is still accepted, but the API server refuses every Pod it tries to create. Add `pod-security.kubernetes.io/warn: baseline` as well so the violation is reported when the ReplicationController itself is applied.
+    refs:
+      - url: https://kubernetes.io/docs/concepts/security/pod-security-standards/
+        title: Kubernetes Pod Security Standards
+      - url: https://kubernetes.io/docs/concepts/workloads/controllers/replicationcontroller/
+        title: Kubernetes ReplicationController
+  - uid: mondoo-kubernetes-security-admission-webhook-service-exists
+    title: Ensure admission webhooks call a Service that exists
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-04
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-9
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-pr-ip-1
+      compliance/nist-csf-2: nist-csf-2-pr-ps-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cm-6
+      compliance/nist-sp-800-171: nist-sp-800-171--3-4-2
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: pcidss-requirement-2-2-1
+      compliance/soc2-2017: soc2-control-cc7-1-1
+      compliance/vda-isa-5: vda-isa-5-5-2-1
+    mql: |
+      k8s.validatingWebhookConfigurations.all(
+        registeredWebhooks.all(url != empty || service != empty)
+      )
+      k8s.mutatingWebhookConfigurations.all(
+        registeredWebhooks.all(url != empty || service != empty)
+      )
+    docs:
+      desc: |
+        This check verifies that every admission webhook registered in the cluster that is called through an in-cluster Service points to a Service that exists.
+
+        A ValidatingWebhookConfiguration or MutatingWebhookConfiguration tells the API server to call a webhook for matching requests. Each webhook names its endpoint in `clientConfig`, either as a `url` or as a `service` reference by namespace and name. A webhook called by `url` passes. A webhook whose referenced Service is missing fails, whatever its `failurePolicy`.
+
+        **Why this matters**
+
+        A missing Service means the webhook can never answer, and the API server falls back on the webhook's `failurePolicy`. With `Ignore`, the request is admitted as though the webhook had approved it, so the policy engine, image verifier, or Pod security controller it belonged to is silently off for every request it was registered to judge. Nothing logs this as a security failure: the API server only records a failed call.
+
+        With `Fail`, every matching request is rejected instead. A webhook that matches Pods or all resources can stop Deployments from rolling out, block node registration, or prevent the cluster from scheduling its own system components.
+
+        Dangling registrations are most often left behind when a policy engine such as Gatekeeper or Kyverno is uninstalled by deleting its namespace, which removes the Service and Deployment but not the cluster-scoped webhook configuration. A Service renamed by an upgrade, or one in a namespace that was deleted, produces the same state.
+      audit: |
+        List every webhook that references a Service, with the Service it names:
+
+        ```bash
+        for kind in validatingwebhookconfigurations mutatingwebhookconfigurations; do
+          kubectl get "$kind" -o json | jq -r --arg kind "$kind" '.items[] | .metadata.name as $cfg | .webhooks[]? | select(.clientConfig.service != null) | [$kind, $cfg, .name, .clientConfig.service.namespace, .clientConfig.service.name, (.failurePolicy // "Fail")] | @tsv'
+        done
+        ```
+
+        For each line, confirm the Service exists:
+
+        ```bash
+        kubectl get service <service-name> -n <service-namespace>
+        ```
+
+        A `NotFound` error means the webhook is dangling and the check fails.
+      remediation: |
+        Decide whether the webhook should still be enforcing anything, then either remove it or restore its backend.
+
+        **The component was removed on purpose.** Delete the webhook configuration it left behind:
+
+        ```bash
+        kubectl delete validatingwebhookconfiguration <configuration-name>
+        kubectl delete mutatingwebhookconfiguration <configuration-name>
+        ```
+
+        Uninstall policy engines through their own Helm chart or manifest set rather than by deleting the namespace, so the cluster-scoped configuration is removed with them.
+
+        **The component should still be running.** Reinstall or repair it so the Service named in `clientConfig.service` exists again in the right namespace. If the Service was renamed, update the webhook configuration to the new name:
+
+        ```yaml
+        ---
+        apiVersion: admissionregistration.k8s.io/v1
+        kind: ValidatingWebhookConfiguration
+        metadata:
+          name: policy-engine
+        webhooks:
+          - name: validate.policy.example.com
+            clientConfig:
+              service:
+                namespace: policy-system
+                name: policy-engine-webhook
+                path: /validate
+              caBundle: <base64-encoded-CA-certificate>
+            rules:
+              - apiGroups: [""]
+                apiVersions: ["v1"]
+                operations: ["CREATE", "UPDATE"]
+                resources: ["pods"]
+            failurePolicy: Fail
+            sideEffects: None
+            admissionReviewVersions: ["v1"]
+        ```
+
+        A Service that exists but has no ready endpoints passes this check and still fails every call, so confirm the webhook's Pods are running after the repair.
+    refs:
+      - url: https://kubernetes.io/docs/reference/access-authn-authz/extensible-admission-controllers/
+        title: Kubernetes Dynamic Admission Control
+      - url: https://kubernetes.io/docs/reference/access-authn-authz/extensible-admission-controllers/#failure-policy
+        title: Kubernetes Dynamic Admission Control - Failure policy
   - uid: mondoo-kubernetes-security-ingress-tls-all-hosts
     title: Ingresses should serve every host over TLS
     impact: 80
@@ -15673,7 +15876,7 @@ queries:
         host.in(k8s.ingress.tlsHosts) ||
         host.contains(".") && ("*" + host.find(/\..*$/)[0]).in(k8s.ingress.tlsHosts)
       )
-      k8s.ingress.manifest["spec"]["defaultBackend"] == empty ||
+      k8s.ingress.defaultBackend == empty ||
       k8s.ingress.manifest["spec"]["tls"].any(_["hosts"] == empty)
     docs:
       desc: |
