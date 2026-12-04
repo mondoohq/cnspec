@@ -5,6 +5,7 @@ package policy_test
 
 import (
 	"context"
+	"os"
 	"sort"
 	"strings"
 	"testing"
@@ -30,10 +31,17 @@ type filterRulesScan struct {
 
 func newFilterRulesScan(t *testing.T, runtime llx.Runtime, bundle string) filterRulesScan {
 	t.Helper()
+	return newFilterRulesScanOfBundle(t, runtime, "owner_mrn: //test.sth\n"+bundle)
+}
+
+// newFilterRulesScanOfBundle takes a complete bundle with the owner
+// //test.sth.
+func newFilterRulesScanOfBundle(t *testing.T, runtime llx.Runtime, bundle string) filterRulesScan {
+	t.Helper()
 	assetMrn := "//test.sth/assets/" + t.Name()
 	srv := initResolver(t,
 		[]*testAsset{{asset: assetMrn, policies: []string{policyMrn("policy-one")}}},
-		[]*policy.Bundle{parseBundle(t, "owner_mrn: //test.sth\n"+bundle)})
+		[]*policy.Bundle{parseBundle(t, bundle)})
 	return filterRulesScan{srv: srv, runtime: runtime, assetMrn: assetMrn}
 }
 
@@ -665,4 +673,80 @@ policies:
 	v1, err := scan.v1(t)
 	require.NoError(t, err)
 	assert.Contains(t, reportingJobIDs(v1), spaceMrnPrefix+"/policies/custom-windows")
+}
+
+// refused is the result of a scan for which the resolver refused the asset.
+var refused = []string{"refused: asset doesn't support any policies"}
+
+// scanResult returns what a scan resolved to: the UIDs of the checks, queries
+// and variants, and "risk:<uid>" for each risk factor. It returns refused when
+// the resolver refused the asset.
+func scanResult(t *testing.T, rp *policy.ResolvedPolicy, err error) []string {
+	t.Helper()
+	if err != nil {
+		requireNoPolicyForAsset(t, err)
+		return refused
+	}
+	res := resolvedQueries(rp)
+	for mrn := range rp.CollectorJob.RiskFactors {
+		res = append(res, "risk:"+strings.TrimPrefix(mrn, "//test.sth/risks/"))
+	}
+	sort.Strings(res)
+	return res
+}
+
+// Each file in testdata/filter-rules is one policy shape, with a comment
+// that says what it shows. The asset is Linux on x86_64 and has "policy-one".
+//
+// v1 is what a scan resolves to today. v2 is what a scan with the
+// PolicyFiltersV2 feature resolves to: it must be the same when the scan
+// skipped filters and when it ran every filter.
+func TestFilterRulesV2_Testdata(t *testing.T) {
+	runtime := testutils.LinuxMock()
+
+	tests := []struct {
+		file string
+		v1   []string
+		v2   []string
+	}{
+		{"01-policy-without-filters", refused, []string{"asset-has-name"}},
+		{"02-group-without-filters", []string{"check-for-unix", "check-without-filters"}, []string{"check-for-unix", "check-without-filters"}},
+		{"03-group-with-filter-that-matches", []string{"check-for-x86", "check-without-filters"}, []string{"check-for-x86", "check-without-filters"}},
+		{"04-group-with-filter-that-does-not-match", []string{}, refused},
+		{"05-groups-with-and-without-filters-x86", []string{"asset-has-name"}, []string{"asset-has-name"}},
+		{"06-groups-with-and-without-filters-arm", refused, []string{"asset-has-name"}},
+		{"07-policy-without-filters-next-to-a-policy-x86", []string{"asset-has-name"}, []string{"asset-has-name"}},
+		{"08-policy-without-filters-next-to-a-policy-arm", refused, []string{"asset-has-name"}},
+		{"09-policy-without-filters-under-a-parent-x86", []string{"asset-has-name", "sshd-config-exists"}, []string{"asset-has-name", "sshd-config-exists"}},
+		{"10-policy-without-filters-under-a-parent-arm", []string{"sshd-config-exists"}, []string{"asset-has-name", "sshd-config-exists"}},
+		{"11-variant-without-filters", refused, []string{"disk-is-encrypted", "disk-is-encrypted-any"}},
+		{"12-variants-first-one-that-applies", []string{"disk-is-encrypted", "disk-is-encrypted-unix"}, []string{"disk-is-encrypted", "disk-is-encrypted-unix"}},
+		{"13-data-query-without-filters", refused, []string{"asset-name"}},
+		{"14-risk-factor-without-filters", refused, []string{"risk:asset-in-use"}},
+		{"15-expired-group", refused, refused},
+		{"16-deactivated-policy", refused, refused},
+		{"17-policy-under-group-with-filter-that-does-not-match", refused, refused},
+		{"18-policy-under-group-with-filter-that-matches", []string{"asset-has-name"}, []string{"asset-has-name"}},
+	}
+
+	files, err := os.ReadDir("testdata/filter-rules")
+	require.NoError(t, err)
+	require.Len(t, files, len(tests), "every file in testdata/filter-rules has a row here")
+
+	for _, tt := range tests {
+		t.Run(tt.file, func(t *testing.T) {
+			bundle, err := os.ReadFile("testdata/filter-rules/" + tt.file + ".mql.yaml")
+			require.NoError(t, err)
+			scan := newFilterRulesScanOfBundle(t, runtime, string(bundle))
+
+			rp, err := scan.v1(t)
+			assert.Equal(t, tt.v1, scanResult(t, rp, err), "V1 rules")
+
+			rp, err = scan.v2(t)
+			assert.Equal(t, tt.v2, scanResult(t, rp, err), "V2 rules, skipped filters")
+
+			rp, err = scan.v2WithEveryFilter(t)
+			assert.Equal(t, tt.v2, scanResult(t, rp, err), "V2 rules, every filter")
+		})
+	}
 }

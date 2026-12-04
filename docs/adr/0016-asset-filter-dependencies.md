@@ -321,4 +321,7 @@ apply is not read. This was checked by reading the code, not by a test.
   `keepIfSomethingApplies`
 - [`policy/filter_rules_test.go`](../../policy/filter_rules_test.go): the matrix of
   groups, checks and variants with and without filters
+- [`policy/testdata/filter-rules`](../../policy/testdata/filter-rules): one policy file
+  for each case, with what it resolves to with the V1 and the V2 rules in
+  `TestFilterRulesV2_Testdata`
 - mql `features.yaml`: `PolicyFiltersV2` (mondoohq/mql#13038)
