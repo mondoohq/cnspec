@@ -698,7 +698,11 @@ func scanResult(t *testing.T, rp *policy.ResolvedPolicy, err error) []string {
 }
 
 // Each file in testdata/filter-rules is one policy shape, with a comment
-// that says what it shows. The asset is Linux on x86_64 and has "policy-one".
+// that says what it shows. The asset has "policy-one".
+//
+// The names in the files say the result: a check "runs..." with both sets of
+// rules, "runs-with-v2-only" is what the V2 rules fix, and "does-not-run..."
+// with neither. A check that does not run is in no list below.
 //
 // v1 is what a scan resolves to today. v2 is what a scan with the
 // PolicyFiltersV2 feature resolves to: it must be the same when the scan
@@ -711,24 +715,24 @@ func TestFilterRulesV2_Testdata(t *testing.T) {
 		v1   []string
 		v2   []string
 	}{
-		{"01-policy-without-filters", refused, []string{"asset-has-name"}},
-		{"02-group-without-filters", []string{"check-for-unix", "check-without-filters"}, []string{"check-for-unix", "check-without-filters"}},
-		{"03-group-with-filter-that-matches", []string{"check-for-x86", "check-without-filters"}, []string{"check-for-x86", "check-without-filters"}},
+		{"01-policy-without-filters", refused, []string{"runs-with-v2-only"}},
+		{"02-group-without-filters", []string{"runs-check-filter-matches", "runs-check-without-filters"}, []string{"runs-check-filter-matches", "runs-check-without-filters"}},
+		{"03-group-with-filter-that-matches", []string{"runs-check-filter-matches", "runs-check-without-filters"}, []string{"runs-check-filter-matches", "runs-check-without-filters"}},
 		{"04-group-with-filter-that-does-not-match", []string{}, refused},
-		{"05-groups-with-and-without-filters-x86", []string{"asset-has-name"}, []string{"asset-has-name"}},
-		{"06-groups-with-and-without-filters-arm", refused, []string{"asset-has-name"}},
-		{"07-policy-without-filters-next-to-a-policy-x86", []string{"asset-has-name"}, []string{"asset-has-name"}},
-		{"08-policy-without-filters-next-to-a-policy-arm", refused, []string{"asset-has-name"}},
-		{"09-policy-without-filters-under-a-parent-x86", []string{"asset-has-name", "sshd-config-exists"}, []string{"asset-has-name", "sshd-config-exists"}},
-		{"10-policy-without-filters-under-a-parent-arm", []string{"sshd-config-exists"}, []string{"asset-has-name", "sshd-config-exists"}},
-		{"11-variant-without-filters", refused, []string{"disk-is-encrypted", "disk-is-encrypted-any"}},
-		{"12-variants-first-one-that-applies", []string{"disk-is-encrypted", "disk-is-encrypted-unix"}, []string{"disk-is-encrypted", "disk-is-encrypted-unix"}},
-		{"13-data-query-without-filters", refused, []string{"asset-name"}},
-		{"14-risk-factor-without-filters", refused, []string{"risk:asset-in-use"}},
+		{"05-two-groups-other-filter-true", []string{"runs-check-without-filters"}, []string{"runs-check-without-filters"}},
+		{"06-two-groups-other-filter-false", refused, []string{"runs-with-v2-only"}},
+		{"07-policy-without-filters-other-filter-true", []string{"runs-check-without-filters"}, []string{"runs-check-without-filters"}},
+		{"08-policy-without-filters-other-filter-false", refused, []string{"runs-with-v2-only"}},
+		{"09-policy-without-filters-next-to-matching-policy-other-filter-true", []string{"runs-check-of-policy-that-matches", "runs-check-without-filters"}, []string{"runs-check-of-policy-that-matches", "runs-check-without-filters"}},
+		{"10-policy-without-filters-next-to-matching-policy-other-filter-false", []string{"runs-check-of-policy-that-matches"}, []string{"runs-check-of-policy-that-matches", "runs-with-v2-only"}},
+		{"11-variant-without-filters", refused, []string{"runs-with-v2-only", "variant-used-without-filters"}},
+		{"12-variants-first-one-that-applies", []string{"runs-check-with-variants", "variant-used-filter-matches"}, []string{"runs-check-with-variants", "variant-used-filter-matches"}},
+		{"13-data-query-without-filters", refused, []string{"runs-with-v2-only"}},
+		{"14-risk-factor-without-filters", refused, []string{"risk:risk-factor-with-v2-only"}},
 		{"15-expired-group", refused, refused},
 		{"16-deactivated-policy", refused, refused},
 		{"17-policy-under-group-with-filter-that-does-not-match", refused, refused},
-		{"18-policy-under-group-with-filter-that-matches", []string{"asset-has-name"}, []string{"asset-has-name"}},
+		{"18-policy-under-group-with-filter-that-matches", []string{"runs-check-without-filters"}, []string{"runs-check-without-filters"}},
 	}
 
 	files, err := os.ReadDir("testdata/filter-rules")
@@ -754,29 +758,31 @@ func TestFilterRulesV2_Testdata(t *testing.T) {
 }
 
 // exceptionFor returns the exceptions of a config file for the asset of the
-// scan: one group of the given type for the check asset-has-name.
-func exceptionFor(scan filterRulesScan, groupType policy.GroupType) map[string][]*policy.PolicyGroup {
+// scan: one group of the given type for the check.
+func exceptionFor(scan filterRulesScan, groupType policy.GroupType, checkUID string) map[string][]*policy.PolicyGroup {
 	return map[string][]*policy.PolicyGroup{
-		scan.assetMrn: {{Type: groupType, Checks: []*policy.Mquery{{Mrn: queryMrn("asset-has-name")}}}},
+		scan.assetMrn: {{Type: groupType, Checks: []*policy.Mquery{{Mrn: queryMrn(checkUID)}}}},
 	}
 }
 
 // An exception for a check without filters has the same effect with the V1
-// and the V2 rules. The asset has a policy for Linux that matches, and
-// company-baseline with the check without filters asset-has-name.
+// and the V2 rules. The asset has a policy that matches, and a parent policy
+// with the check without filters.
 func TestFilterRulesV2_Exceptions(t *testing.T) {
 	runtime := testutils.LinuxMock()
-	x86, err := os.ReadFile("testdata/filter-rules/09-policy-without-filters-under-a-parent-x86.mql.yaml")
+	// In this file the V1 rules reach the check without filters too.
+	bothRules, err := os.ReadFile("testdata/filter-rules/09-policy-without-filters-next-to-matching-policy-other-filter-true.mql.yaml")
 	require.NoError(t, err)
-	arm, err := os.ReadFile("testdata/filter-rules/10-policy-without-filters-under-a-parent-arm.mql.yaml")
+	// In this file only the V2 rules reach it.
+	v2Only, err := os.ReadFile("testdata/filter-rules/10-policy-without-filters-next-to-matching-policy-other-filter-false.mql.yaml")
 	require.NoError(t, err)
 
 	for name, groupType := range map[string]policy.GroupType{"disabled": policy.GroupType_DISABLE, "ignored": policy.GroupType_IGNORED} {
 		t.Run("a check without filters that is "+name, func(t *testing.T) {
-			// On x86 the V1 rules reach the check too, so the two rules must
-			// agree on the whole resolved policy.
-			scan := newFilterRulesScanOfBundle(t, runtime, string(x86))
-			scan.srv.AssetExceptions = exceptionFor(scan, groupType)
+			// Where both rules reach the check, they must agree on the whole
+			// resolved policy.
+			scan := newFilterRulesScanOfBundle(t, runtime, string(bothRules))
+			scan.srv.AssetExceptions = exceptionFor(scan, groupType, "runs-check-without-filters")
 			v1, err := scan.v1(t)
 			require.NoError(t, err)
 			v2, err := scan.v2(t)
@@ -784,23 +790,23 @@ func TestFilterRulesV2_Exceptions(t *testing.T) {
 			assert.Equal(t, v1.ExecutionJob.Checksum, v2.ExecutionJob.Checksum)
 			assert.Equal(t, reportingJobIDs(v1), reportingJobIDs(v2))
 
-			// The exception has an effect: the execution job is not the one
-			// of a scan without exceptions.
-			plain, err := newFilterRulesScanOfBundle(t, runtime, string(x86)).v2(t)
+			// The exception has an effect: the result is not the one of a
+			// scan without exceptions.
+			plain, err := newFilterRulesScanOfBundle(t, runtime, string(bothRules)).v2(t)
 			require.NoError(t, err)
 			if groupType == policy.GroupType_DISABLE {
 				assert.NotEqual(t, plain.ExecutionJob.Checksum, v2.ExecutionJob.Checksum)
 			}
 			assert.NotEqual(t, plain.CollectorJob.Checksum, v2.CollectorJob.Checksum)
 
-			// On arm the V1 rules do not reach the check. The V2 rules do, and
-			// the exception applies to it in the same way.
-			armScan := newFilterRulesScanOfBundle(t, runtime, string(arm))
-			armScan.srv.AssetExceptions = exceptionFor(armScan, groupType)
-			armV2, err := armScan.v2(t)
+			// Where only the V2 rules reach the check, the exception applies
+			// to it in the same way: the same queries are executed.
+			v2OnlyScan := newFilterRulesScanOfBundle(t, runtime, string(v2Only))
+			v2OnlyScan.srv.AssetExceptions = exceptionFor(v2OnlyScan, groupType, "runs-with-v2-only")
+			v2OnlyResult, err := v2OnlyScan.v2(t)
 			require.NoError(t, err)
-			assert.Equal(t, v2.ExecutionJob.Checksum, armV2.ExecutionJob.Checksum)
-			assert.Equal(t, resolvedQueries(v2), resolvedQueries(armV2))
+			assert.Equal(t, v2.ExecutionJob.Checksum, v2OnlyResult.ExecutionJob.Checksum)
+			assert.Len(t, resolvedQueries(v2OnlyResult), len(resolvedQueries(v2)))
 		})
 	}
 }
