@@ -18027,14 +18027,14 @@ queries:
           rules.all(verbs.all(_ == "get" || _ == "list" || _ == "watch")) &&
           rules.all(
             resources == empty ||
-            resources.none(_ == /^(pods\/(exec|attach|portforward|\*)|nodes\/(proxy|\*)|serviceaccounts\/(token|\*))$/)
+            resources.none(_ == /^((pods|\*)\/(exec|attach|portforward|\*)|(nodes|\*)\/(proxy|\*)|(serviceaccounts|\*)\/(token|\*))$/)
           )
         )
     docs:
       desc: |
         This check verifies that every ClusterRole aggregated into the built-in `view` role is read-only and grants no access to Secrets.
 
-        Kubernetes builds the user-facing `view`, `edit`, and `admin` ClusterRoles by aggregation. The `view` role has an `aggregationRule` that selects every ClusterRole labelled `rbac.authorization.k8s.io/aggregate-to-view: "true"`, and the control plane copies the rules of each selected role into `view`. Operators and Helm charts use the label to make their custom resources readable to everyone who holds `view`. The check evaluates each ClusterRole that carries the label, or that the cluster's `view` role selects. It fails when that role grants any verb other than `get`, `list`, and `watch`, grants any access to `pods/exec`, `pods/attach`, `pods/portforward`, `nodes/proxy`, or `serviceaccounts/token`, grants `get`, `list`, or `watch` on `secrets`, or uses `*` in its verbs, API groups, or resources. Only roles listed in the `mondooKubernetesSecurityExcludedClusterRoles` property are skipped.
+        Kubernetes builds the user-facing `view`, `edit`, and `admin` ClusterRoles by aggregation. The `view` role has an `aggregationRule` that selects every ClusterRole labelled `rbac.authorization.k8s.io/aggregate-to-view: "true"`, and the control plane copies the rules of each selected role into `view`. Operators and Helm charts use the label to make their custom resources readable to everyone who holds `view`. The check evaluates each ClusterRole that carries the label, or that the cluster's `view` role selects. It fails when that role grants any verb other than `get`, `list`, and `watch`, grants any access to `pods/exec`, `pods/attach`, `pods/portforward`, `nodes/proxy`, or `serviceaccounts/token`, directly or through a `*/` resource such as `*/proxy`, grants `get`, `list`, or `watch` on `secrets`, or uses `*` in its verbs, API groups, or resources. Only roles listed in the `mondooKubernetesSecurityExcludedClusterRoles` property are skipped.
 
         **Why this matters**
 
@@ -18047,7 +18047,7 @@ queries:
         List the ClusterRoles labelled to aggregate into `view` that grant anything beyond read access, a sensitive subresource, or Secret access:
 
         ```bash
-        kubectl get clusterroles -l rbac.authorization.k8s.io/aggregate-to-view=true -o json | jq -r '.items[] | select(any(.rules[]?; ((.verbs // []) | any(. != "get" and . != "list" and . != "watch")) or ((.resources // []) | any(. == "secrets" or . == "*" or test("^(pods/(exec|attach|portforward|[*])|nodes/(proxy|[*])|serviceaccounts/(token|[*]))$"))) or ((.apiGroups // []) | index("*")))) | .metadata.name'
+        kubectl get clusterroles -l rbac.authorization.k8s.io/aggregate-to-view=true -o json | jq -r '.items[] | select(any(.rules[]?; ((.verbs // []) | any(. != "get" and . != "list" and . != "watch")) or ((.resources // []) | any(. == "secrets" or . == "*" or test("^((pods|[*])/(exec|attach|portforward|[*])|(nodes|[*])/(proxy|[*])|(serviceaccounts|[*])/(token|[*]))$"))) or ((.apiGroups // []) | index("*")))) | .metadata.name'
         ```
 
         Then confirm which labels the `view` role selects, in case the selector was changed:
@@ -18153,6 +18153,8 @@ queries:
           hasWildcardRule == false &&
           rules.all(
             verbs.none(_ == "escalate" || _ == "bind" || _ == "impersonate") ||
+            // The one escalation rule allowed: impersonate on core serviceaccounts and
+            // nothing else, which the built-in system:aggregate-to-edit grants to edit and admin.
             verbs.all(_ == "impersonate") &&
             resources != empty &&
             resources.all(_ == "serviceaccounts") &&
