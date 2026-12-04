@@ -13,7 +13,7 @@
 #   unpinnable  the vendor serves the spec from a live, unversioned
 #               endpoint — Tailscale even documents its spec as unstable —
 #               so a runtime download could change or break between CI
-#               runs. Tailscale, Atlassian and Vercel are these.
+#               runs. Tailscale, Atlassian, Vercel and Supabase are these.
 #   YAML        the spec is pinnable but published only as YAML, and the
 #               validators are stdlib-only (no PyYAML in the validate jobs),
 #               so it cannot be parsed at validation time. Okta and
@@ -97,6 +97,13 @@ SPECS = [
         "source": "https://cloud.codesphere.com/api/docs",
         "format": "json",
         "output": "codesphere_openapi.json",
+    },
+    {
+        # Supabase serves the Management API spec from a live, unversioned
+        # endpoint of the API itself.
+        "source": "https://api.supabase.com/api/v1-json",
+        "format": "json",
+        "output": "supabase_openapi.json",
     },
     {
         # Okta publishes the Management API spec as YAML only. `-minimal` is

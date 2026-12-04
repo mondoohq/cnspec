@@ -1,0 +1,1531 @@
+# Copyright Mondoo, Inc. 2024, 2026
+# SPDX-License-Identifier: BUSL-1.1
+policies:
+  - uid: mondoo-supabase-security
+    name: Mondoo Supabase Security
+    version: 1.0.0
+    license: BUSL-1.1
+    tags:
+      mondoo.com/category: security
+      mondoo.com/platform: supabase-project,supabase-organization,database
+      mondoo.com/icon: supabase
+    require:
+      - provider: supabase
+    authors:
+      - name: Mondoo, Inc.
+        email: hello@mondoo.com
+    summary: Secure Supabase row-level security, storage, auth, API keys, and database network exposure across projects
+    docs:
+      desc: |
+        The Mondoo Supabase Security policy connects to a Supabase organization through the Supabase Management API and evaluates every project it can reach. It reads project settings, the findings of the Supabase Security Advisor, storage buckets, API key metadata, Edge Functions, and the Postgres catalog of each database. It never reads table rows, API key values, or secrets.
+
+        Supabase publishes every table in an exposed schema over its Data API, and the publishable key that reaches that API ships inside every browser and mobile client. Row-level security is therefore the only thing standing between the internet and the data, and the most common way a Supabase application leaks is a table created without it, or with a policy that admits every row. This policy checks those first: tables without row-level security, write policies that are always true, policies that let the anonymous role write, and pgvector tables that hold the embeddings behind an AI feature.
+
+        It then checks the controls around the data: public storage buckets, Security Advisor errors, email confirmation, leaked password protection, password length, multi-factor authentication, CAPTCHA on open sign-up, SSL enforcement and network restrictions on direct database connections, legacy and unrotated API keys, Edge Functions that skip JWT verification, and multi-factor authentication for organization members.
+
+        Learn more about scanning databases in the [cnspec documentation](https://mondoo.com/docs/cnspec).
+    groups:
+      - title: Row-Level Security
+        checks:
+          - uid: mondoo-supabase-security-table-rls-enabled
+          - uid: mondoo-supabase-security-rls-policy-write-not-unconditional
+          - uid: mondoo-supabase-security-rls-policy-anon-no-write
+          - uid: mondoo-supabase-security-vector-table-rls-enabled
+          - uid: mondoo-supabase-security-security-advisor-no-errors
+      - title: Storage
+        checks:
+          - uid: mondoo-supabase-security-storage-bucket-not-public
+      - title: Authentication
+        checks:
+          - uid: mondoo-supabase-security-auth-email-confirmation-enabled
+          - uid: mondoo-supabase-security-auth-leaked-password-protection
+          - uid: mondoo-supabase-security-auth-password-min-length
+          - uid: mondoo-supabase-security-auth-mfa-available
+          - uid: mondoo-supabase-security-auth-signup-captcha
+          - uid: mondoo-supabase-security-org-member-mfa
+      - title: Network Access
+        checks:
+          - uid: mondoo-supabase-security-ssl-enforcement-enabled
+          - uid: mondoo-supabase-security-network-restrictions-configured
+      - title: API Keys and Functions
+        checks:
+          - uid: mondoo-supabase-security-legacy-api-keys-disabled
+          - uid: mondoo-supabase-security-apikey-secret-rotated
+          - uid: mondoo-supabase-security-edge-function-verify-jwt
+    scoring_system: highest impact
+queries:
+  # No Terraform variants: row-level security lives in the database schema, which no Terraform resource of the Supabase provider manages.
+  - uid: mondoo-supabase-security-table-rls-enabled
+    filters: asset.platform == "supabase-project"
+    title: Ensure row-level security is enabled on every table in an exposed schema
+    impact: 95
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-16
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-8-3
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-2
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-3
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-6
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    mql: |
+      supabase.projects.all(
+        tables.where(exposed == true).all(rowSecurityEnabled == true)
+      )
+    docs:
+      desc: |
+        This check verifies that every table the Supabase Data API publishes has row-level security enabled.
+
+        Supabase serves each table in an exposed schema, `public` by default, as a REST and GraphQL endpoint. Requests carry the project's publishable or anon key, which is embedded in every web and mobile client and is not a secret. Postgres row-level security decides which rows such a request can read and write. The check reads each table's row-level security flag from the Postgres catalog and requires it on every table in a schema listed under **Exposed schemas** in the project's Data API settings.
+
+        **Why this matters**
+
+        A table without row-level security in an exposed schema is readable and writable by anyone who has the project URL and the publishable key. Both are in the client bundle, so finding them takes a browser's developer tools. From there a single request dumps the table, and another updates or deletes every row in it.
+
+        This is the most common way Supabase applications leak data. Tables created through SQL migrations, including those generated by AI coding assistants, start without row-level security unless the migration enables it. The Security Advisor reports the same condition as `rls_disabled_in_public`.
+
+        Enabling row-level security without adding a policy denies all access through the Data API, which is safe but stops the application from reading the table. Add a policy for each operation the application needs at the same time.
+      audit: |
+        ### Audit via the Supabase Dashboard
+
+        1. Open the project and go to **Database** > **Tables**.
+        2. For each table in an exposed schema, check that row-level security is shown as enabled.
+
+        ### Audit via SQL
+
+        1. Open the **SQL Editor** in the project and run:
+
+           ```sql
+           select n.nspname as schema, c.relname as table
+           from pg_catalog.pg_class c
+           join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+           where c.relkind in ('r', 'p')
+             and n.nspname = 'public'
+             and not c.relrowsecurity;
+           ```
+
+        Repeat for every other exposed schema. If the query returns no rows, the check passes. Each returned table fails the check.
+      remediation:
+        - id: console
+          desc: |
+            To enable row-level security in the Supabase Dashboard:
+
+            1. Open the project and go to **Database** > **Tables**.
+            2. Open the table's menu and choose to enable row-level security, then confirm.
+            3. Go to **Authentication** > **Policies** and add a policy for each operation the application needs.
+        - id: sql
+          desc: |
+            To enable row-level security with SQL and add an owner policy:
+
+            1. Open the **SQL Editor**, or add the statements to a migration.
+            2. Enable row-level security on the table.
+            3. Add policies that compare the row's owner column with the signed-in user.
+
+            ```sql
+            alter table public.profiles enable row level security;
+
+            create policy "Users can view their own profile"
+              on public.profiles for select
+              to authenticated
+              using ( (select auth.uid()) = user_id );
+
+            create policy "Users can update their own profile"
+              on public.profiles for update
+              to authenticated
+              using ( (select auth.uid()) = user_id )
+              with check ( (select auth.uid()) = user_id );
+            ```
+
+            Replace `public.profiles` and `user_id` with the table and the column that holds the owner's user ID.
+        # No API remediation: the Management API runs SQL only through the same statements as the sql entry.
+        # No Terraform remediation: no resource of the Supabase Terraform provider manages database schema objects.
+    refs:
+      - url: https://supabase.com/docs/guides/database/postgres/row-level-security
+        title: Supabase Row Level Security
+      - url: https://supabase.com/docs/guides/database/database-linter?lint=0013_rls_disabled_in_public
+        title: "Supabase database linter: RLS disabled in public"
+  # No Terraform variants: row-level security policies live in the database schema, which no Terraform resource of the Supabase provider manages.
+  - uid: mondoo-supabase-security-rls-policy-write-not-unconditional
+    filters: asset.platform == "supabase-project"
+    title: Ensure row-level security write policies do not admit every row
+    impact: 90
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-c-1-integrity
+      compliance/iso-27001-2022: iso-27001-2022-a-8-3
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-5
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-6
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-6
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    mql: |
+      supabase.projects.all(
+        tables.where(exposed == true).all(
+          policies.where(command != "SELECT").none(usingExpression == "true" || checkExpression == "true")
+        )
+      )
+    docs:
+      desc: |
+        This check verifies that no row-level security policy lets its roles insert, update, or delete arbitrary rows of a published table.
+
+        A row-level security policy filters rows with a `USING` expression for rows that already exist and a `WITH CHECK` expression for rows being written. A policy written as `using (true)` or `with check (true)` passes every row. The check reads each policy on a table in an exposed schema from the Postgres catalog and fails any policy for `INSERT`, `UPDATE`, `DELETE`, or `ALL` whose expression is the constant `true`.
+
+        **Why this matters**
+
+        An always-true write policy turns row-level security back off for writes while the table still reports it as enabled, so a dashboard check of the table shows it as protected. Every role the policy names can then overwrite or delete other users' rows through the Data API with the publishable key, or insert rows that impersonate them.
+
+        These policies usually come from getting an application to work quickly: a generated policy that resolves a permission error with `true`, or a copied example for a public table. Replace the constant with a condition that ties the row to the signed-in user, such as `(select auth.uid()) = user_id`.
+
+        A read policy of `using (true)` is a deliberate choice for public content and is not flagged here.
+      audit: |
+        ### Audit via the Supabase Dashboard
+
+        1. Open the project and go to **Authentication** > **Policies**.
+        2. For each table in an exposed schema, review every policy for `INSERT`, `UPDATE`, `DELETE`, or `ALL`.
+        3. Check that no `USING` or `WITH CHECK` expression is `true`.
+
+        ### Audit via SQL
+
+        1. Open the **SQL Editor** and run:
+
+           ```sql
+           select schemaname, tablename, policyname, cmd, qual, with_check
+           from pg_catalog.pg_policies
+           where schemaname = 'public'
+             and cmd <> 'SELECT'
+             and (qual = 'true' or with_check = 'true');
+           ```
+
+        If the query returns no rows for any exposed schema, the check passes. Each returned policy fails the check.
+      remediation:
+        - id: console
+          desc: |
+            To restrict an unconditional write policy in the Supabase Dashboard:
+
+            1. Open **Authentication** > **Policies** and select the policy.
+            2. Replace the `true` expression with a condition that matches only the signed-in user's rows, such as `(select auth.uid()) = user_id`.
+            3. Save the policy.
+        - id: sql
+          desc: |
+            To replace an unconditional write policy with SQL:
+
+            1. Drop the policy.
+            2. Create a policy whose expressions match the row's owner.
+
+            ```sql
+            drop policy "Enable insert for all users" on public.posts;
+
+            create policy "Users can insert their own posts"
+              on public.posts for insert
+              to authenticated
+              with check ( (select auth.uid()) = user_id );
+            ```
+
+            Replace the policy name, `public.posts`, and `user_id` with the values of the affected policy.
+        # No API remediation: the Management API runs SQL only through the same statements as the sql entry.
+        # No Terraform remediation: no resource of the Supabase Terraform provider manages row-level security policies.
+    refs:
+      - url: https://supabase.com/docs/guides/database/postgres/row-level-security
+        title: Supabase Row Level Security
+      - url: https://www.postgresql.org/docs/current/sql-createpolicy.html
+        title: PostgreSQL CREATE POLICY
+  # No Terraform variants: row-level security policies live in the database schema, which no Terraform resource of the Supabase provider manages.
+  - uid: mondoo-supabase-security-rls-policy-anon-no-write
+    filters: asset.platform == "supabase-project"
+    title: Ensure row-level security policies do not let anonymous users write
+    impact: 85
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-16
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-c-1-integrity
+      compliance/iso-27001-2022: iso-27001-2022-a-8-3
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-2
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-14
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-6
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    mql: |
+      supabase.projects.all(
+        tables.where(exposed == true).all(
+          policies.where(command != "SELECT").none(
+            roles.contains("anon") ||
+              roles.contains("PUBLIC") && usingExpression != /auth\./ && checkExpression != /auth\./
+          )
+        )
+      )
+    docs:
+      desc: |
+        This check verifies that requests made without signing in cannot insert, update, or delete rows of a published table.
+
+        Supabase runs a request that carries only the publishable key as the Postgres role `anon`. A row-level security policy written `to anon`, or written without a `TO` clause and therefore applying to every role, grants that role whatever its expressions allow. The check reads each write policy on a table in an exposed schema and fails a policy that names `anon`, and a policy that applies to every role without referring to the signed-in user through an `auth.` function such as `auth.uid()`.
+
+        **Why this matters**
+
+        The publishable key ships in the client, so a policy that lets `anon` write lets anyone on the internet write. An attacker scripts requests that fill the table with spam, overwrite records other users rely on, or delete them, and none of it needs an account. A table that feeds pages or emails is also a ready injection point for links and markup aimed at the application's users.
+
+        A form that genuinely accepts anonymous submissions, such as a contact form, needs an `INSERT` policy for `anon`. Keep that table separate from the application's own data, constrain the policy's `WITH CHECK` expression to the columns a submission may set, and pair it with CAPTCHA protection on the form.
+      audit: |
+        ### Audit via SQL
+
+        1. Open the **SQL Editor** and run:
+
+           ```sql
+           select schemaname, tablename, policyname, cmd, roles, qual, with_check
+           from pg_catalog.pg_policies
+           where schemaname = 'public'
+             and cmd <> 'SELECT'
+             and ('anon' = any(roles) or 'public' = any(roles));
+           ```
+
+        2. For each returned policy that applies to `public`, check whether its expressions refer to the signed-in user through `auth.uid()` or `auth.jwt()`.
+
+        If no policy names `anon` and every policy for `public` refers to the signed-in user, the check passes. Otherwise it fails.
+      remediation:
+        - id: console
+          desc: |
+            To stop anonymous writes in the Supabase Dashboard:
+
+            1. Open **Authentication** > **Policies** and select the policy.
+            2. Under **Target roles**, replace `anon` or the default of all roles with `authenticated`.
+            3. Make the policy's expression match the signed-in user's rows, such as `(select auth.uid()) = user_id`, and save.
+        - id: sql
+          desc: |
+            To restrict a write policy to signed-in users with SQL:
+
+            ```sql
+            alter policy "Allow inserts" on public.comments
+              to authenticated
+              with check ( (select auth.uid()) = user_id );
+            ```
+
+            Replace the policy name, `public.comments`, and `user_id` with the values of the affected policy.
+        # No API remediation: the Management API runs SQL only through the same statements as the sql entry.
+        # No Terraform remediation: no resource of the Supabase Terraform provider manages row-level security policies.
+    refs:
+      - url: https://supabase.com/docs/guides/database/postgres/row-level-security
+        title: Supabase Row Level Security
+      - url: https://supabase.com/docs/guides/database/postgres/roles
+        title: Supabase Postgres roles
+  # No Terraform variants: row-level security and pgvector tables live in the database schema, which no Terraform resource of the Supabase provider manages.
+  - uid: mondoo-supabase-security-vector-table-rls-enabled
+    filters: asset.platform == "supabase-project"
+    title: Ensure published pgvector tables are protected by row-level security
+    impact: 90
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-16
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-8-3
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-2
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-3
+      compliance/owasp-llm-top-10-2025: owasp-llm-top-10-2025-llm08
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-6
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    mql: |
+      supabase.projects.all(
+        tables.where(exposed == true && vectorColumns.length > 0).all(
+          rowSecurityEnabled == true &&
+            policies.where(usingExpression == "true" && command != "INSERT").none(
+              roles.contains("anon") || roles.contains("PUBLIC")
+            )
+        )
+      )
+    docs:
+      desc: |
+        This check verifies that tables holding vector embeddings cannot be read without signing in through the Supabase Data API.
+
+        Applications that add semantic search or retrieval-augmented generation on Supabase store embeddings in columns of the pgvector types `vector`, `halfvec`, or `sparsevec`, usually next to the text chunk each embedding was computed from. The check finds every table in an exposed schema with such a column and requires row-level security to be enabled on it, with no read policy that admits every row to the `anon` role or to all roles.
+
+        **Why this matters**
+
+        The table behind a retrieval feature holds the documents the model answers from: support tickets, contracts, internal wiki pages, user uploads. When that table is published without row-level security, or with `using (true)` for anonymous reads, anyone with the publishable key downloads the whole corpus in a few requests and skips the model and its guardrails entirely.
+
+        The embeddings are sensitive even without the text. Published research shows that text embeddings can be inverted to recover much of the original input, so a leaked embedding column is a leaked document set.
+
+        Scope the read policy to the owner or tenant of each chunk, and run similarity search through a function that applies the same filter, so one user's query cannot retrieve another user's documents.
+      audit: |
+        ### Audit via SQL
+
+        1. Open the **SQL Editor** and run:
+
+           ```sql
+           select n.nspname as schema, c.relname as table, c.relrowsecurity as rls_enabled
+           from pg_catalog.pg_attribute a
+           join pg_catalog.pg_class c on c.oid = a.attrelid
+           join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+           join pg_catalog.pg_type t on t.oid = a.atttypid
+           where t.typname in ('vector', 'halfvec', 'sparsevec')
+             and n.nspname = 'public'
+             and a.attnum > 0 and not a.attisdropped;
+           ```
+
+        2. For each table, list its policies in **Authentication** > **Policies** and check that none grants `anon` or all roles a read with `true`.
+
+        If every table has `rls_enabled` true and no such policy exists, the check passes. Otherwise it fails.
+      remediation:
+        - id: console
+          desc: |
+            To protect an embeddings table in the Supabase Dashboard:
+
+            1. Go to **Database** > **Tables**, open the table's menu, and enable row-level security.
+            2. Go to **Authentication** > **Policies** and remove any read policy that uses `true` for anonymous users or all roles.
+            3. Add a read policy for `authenticated` that matches the row's owner or tenant.
+        - id: sql
+          desc: |
+            To enable row-level security on an embeddings table and scope reads to the owner with SQL:
+
+            ```sql
+            alter table public.documents enable row level security;
+
+            drop policy if exists "Public read" on public.documents;
+
+            create policy "Users can read their own documents"
+              on public.documents for select
+              to authenticated
+              using ( (select auth.uid()) = owner_id );
+            ```
+
+            Replace `public.documents`, the policy name, and `owner_id` with the values of the affected table. Have the similarity search function run as `security invoker` so it inherits this policy.
+        # No API remediation: the Management API runs SQL only through the same statements as the sql entry.
+        # No Terraform remediation: no resource of the Supabase Terraform provider manages database schema objects.
+    refs:
+      - url: https://supabase.com/docs/guides/ai/rag-with-permissions
+        title: Supabase RAG with permissions
+      - url: https://supabase.com/docs/guides/database/extensions/pgvector
+        title: Supabase pgvector
+      - url: https://genai.owasp.org/llmrisk/llm082025-vector-and-embedding-weaknesses/
+        title: "OWASP LLM08:2025 Vector and Embedding Weaknesses"
+  # No Terraform variants: the Security Advisor reports findings about the database schema, which has no Terraform configuration analog.
+  - uid: mondoo-supabase-security-security-advisor-no-errors
+    filters: asset.platform == "supabase-project"
+    title: Ensure the Supabase Security Advisor reports no errors
+    impact: 85
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ais-07
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-8
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-de-cm-8
+      compliance/nist-csf-2: nist-csf-2-id-ra-01
+      compliance/nist-sp-800-171: nist-sp-800-171--3-11-2
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ra-5
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: pcidss-requirement-11-3-1
+      compliance/soc2-2017: soc2-control-cc7-1-5
+      compliance/vda-isa-5: vda-isa-5-5-2-5
+    mql: |
+      supabase.projects.all(
+        securityLints.all(level != "ERROR")
+      )
+    docs:
+      desc: |
+        This check verifies that the project has no error-level findings in the Supabase Security Advisor.
+
+        The Security Advisor runs Supabase's database linter against the project and rates each finding `ERROR`, `WARN`, or `INFO`. Error-level findings include `rls_disabled_in_public`, a published table without row-level security; `security_definer_view`, a view that runs with its owner's privileges and bypasses row-level security; and `auth_users_exposed`, a view that publishes `auth.users`. The check reads the Advisor's findings through the Management API and fails on any finding at `ERROR` level.
+
+        **Why this matters**
+
+        Each error-level finding describes a direct path from the publishable key to data that should be private. A security definer view is the one most often missed: the underlying tables can have strict policies while the view returns every row of them, because it runs as its owner, usually `postgres`, rather than as the caller.
+
+        The Advisor covers patterns that the other checks in this group do not read individually, so treat a clean Advisor as the baseline and fix each error with the remediation link the finding carries.
+      audit: |
+        ### Audit via the Supabase Dashboard
+
+        1. Open the project and go to **Advisors** > **Security Advisor**.
+        2. Review the **Errors** tab.
+
+        If the tab lists no findings, the check passes. Otherwise it fails.
+
+        ### Audit via the API
+
+        1. Read the project's security advisor findings:
+
+           ```bash
+           curl -s \
+             --header "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+             "https://api.supabase.com/v1/projects/<project_ref>/advisors/security"
+           ```
+
+        If no entry in `lints` has `level` set to `ERROR`, the check passes. Otherwise it fails.
+      remediation:
+        - id: console
+          desc: |
+            To resolve Security Advisor errors in the Supabase Dashboard:
+
+            1. Open **Advisors** > **Security Advisor** and select each finding on the **Errors** tab.
+            2. Follow the remediation the finding links to. For `security_definer_view`, recreate the view with `security_invoker = on`.
+            3. Rerun the advisor to confirm the finding is gone.
+        - id: sql
+          desc: |
+            To fix the most common error-level findings with SQL:
+
+            ```sql
+            -- rls_disabled_in_public
+            alter table public.orders enable row level security;
+
+            -- security_definer_view
+            alter view public.order_summary set (security_invoker = on);
+            ```
+
+            Replace `public.orders` and `public.order_summary` with the objects the findings name.
+        # No API remediation: the Management API reads Advisor findings but fixes them only through the SQL in the sql entry.
+        # No Terraform remediation: the findings concern database schema objects, which no resource of the Supabase Terraform provider manages.
+    refs:
+      - url: https://supabase.com/docs/guides/database/database-advisors
+        title: Supabase Performance and Security Advisors
+      - url: https://supabase.com/docs/guides/database/database-linter
+        title: Supabase database linter
+  # No Terraform variants: storage buckets are not managed by any resource of the Supabase Terraform provider.
+  - uid: mondoo-supabase-security-storage-bucket-not-public
+    filters: asset.platform == "supabase-project"
+    title: Ensure Supabase Storage buckets are not public
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-16
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-8-3
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-2
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-3
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-1
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    mql: |
+      supabase.projects.all(
+        buckets.all(public == false)
+      )
+    docs:
+      desc: |
+        This check verifies that files in Supabase Storage cannot be downloaded without authentication.
+
+        A Supabase Storage bucket is either private or public. Files in a public bucket are served to anyone who has their URL, and Storage skips access control when it serves them, so the row-level security policies on `storage.objects` do not apply to those downloads. The check reads each bucket's public setting and requires every bucket to be private.
+
+        **Why this matters**
+
+        Object URLs are predictable. They are built from the project URL, the bucket name, and the object path, and paths often contain user IDs or sequential names. Once one URL is known, an attacker enumerates the rest and downloads invoices, identity documents, or private uploads with no credentials at all, and no policy records or stops it.
+
+        Public buckets are appropriate for content meant for everyone, such as marketing images. Keep those in a dedicated bucket, and serve everything else from private buckets through signed URLs or authenticated downloads governed by row-level security.
+      audit: |
+        ### Audit via the Supabase Dashboard
+
+        1. Open the project and go to **Storage**.
+        2. Check each bucket for the **Public** label.
+
+        ### Audit via the API
+
+        1. List the project's buckets:
+
+           ```bash
+           curl -s \
+             --header "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+             "https://api.supabase.com/v1/projects/<project_ref>/storage/buckets"
+           ```
+
+        If every bucket has `public` set to `false`, the check passes. Otherwise it fails.
+      remediation:
+        - id: console
+          desc: |
+            To make a bucket private in the Supabase Dashboard:
+
+            1. Go to **Storage** and open the bucket's menu.
+            2. Edit the bucket and turn off its public setting.
+            3. Save, then serve files through signed URLs or authenticated downloads.
+        - id: sql
+          desc: |
+            To make a bucket private with SQL:
+
+            ```sql
+            update storage.buckets set public = false where id = 'avatars';
+            ```
+
+            Replace `avatars` with the bucket ID. Add `select` policies on `storage.objects` for the users who need to read its files.
+        # No API remediation: the Management API lists buckets but has no endpoint that updates one.
+        # No Terraform remediation: no resource of the Supabase Terraform provider manages storage buckets.
+    refs:
+      - url: https://supabase.com/docs/guides/storage/buckets/fundamentals
+        title: Supabase Storage buckets
+      - url: https://supabase.com/docs/guides/storage/security/access-control
+        title: Supabase Storage access control
+  # No Terraform variants: supabase_settings holds the auth section as a JSON-encoded string; a variant has to decode it, deferred until the runtime check is verified on a live project.
+  - uid: mondoo-supabase-security-auth-email-confirmation-enabled
+    filters: asset.platform == "supabase-project"
+    title: Ensure users must confirm their email address before signing in
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: false
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-5-16
+      compliance/nis-2: false
+      compliance/nist-csf-1: nist-csf-1-pr-ac-6
+      compliance/nist-csf-2: nist-csf-2-pr-aa-02
+      compliance/nist-sp-800-171: false
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-12
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: false
+      compliance/vda-isa-5: vda-isa-5-4-1-3
+    mql: |
+      supabase.projects.all(
+        settings.auth.externalEmailEnabled == false ||
+          settings.auth.mailerAutoconfirm == false
+      )
+    docs:
+      desc: |
+        This check verifies that Supabase Auth proves a new user controls the email address they sign up with.
+
+        Supabase Auth calls this **Confirm email**, under **Authentication** > **Sign In / Providers** > **Email**. When it is off, the `mailer_autoconfirm` setting is on and an account is usable the moment it is created. The check requires confirmation on every project where email sign-in is enabled.
+
+        **Why this matters**
+
+        Without confirmation, anyone can register with an address they do not own. An attacker signs up as a colleague or a customer's administrator and inherits whatever the application grants by email domain or by an invitation sent to that address. If the real owner later signs up, the attacker's account may already hold the identity.
+
+        Unconfirmed sign-up also removes the cost of creating accounts in bulk, which feeds spam, abuse of free tiers, and enumeration of what a signed-in user can reach.
+      audit: |
+        ### Audit via the Supabase Dashboard
+
+        1. Open the project and go to **Authentication** > **Sign In / Providers**.
+        2. Open the **Email** provider and check **Confirm email**.
+
+        ### Audit via the API
+
+        1. Read the project's auth configuration:
+
+           ```bash
+           curl -s \
+             --header "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+             "https://api.supabase.com/v1/projects/<project_ref>/config/auth"
+           ```
+
+        If `external_email_enabled` is `false` or `mailer_autoconfirm` is `false`, the check passes. Otherwise it fails.
+      remediation:
+        - id: console
+          desc: |
+            To require email confirmation in the Supabase Dashboard:
+
+            1. Go to **Authentication** > **Sign In / Providers** and open **Email**.
+            2. Turn on **Confirm email** and save.
+        - id: api
+          desc: |
+            To require email confirmation through the Management API:
+
+            ```bash
+            curl -s -X PATCH \
+              --header "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+              --header "Content-Type: application/json" \
+              "https://api.supabase.com/v1/projects/<project_ref>/config/auth" \
+              --data '{"mailer_autoconfirm": false}'
+            ```
+        - id: terraform
+          desc: |
+            To require email confirmation with the Supabase Terraform provider, set `mailer_autoconfirm` in the `auth` section of `supabase_settings`:
+
+            ```hcl
+            resource "supabase_settings" "production" {
+              project_ref = "<project_ref>"
+
+              auth = jsonencode({
+                mailer_autoconfirm = false
+              })
+            }
+            ```
+    refs:
+      - url: https://supabase.com/docs/guides/auth/auth-email-passwordless
+        title: Supabase passwordless email logins
+      - url: https://supabase.com/docs/guides/auth/general-configuration
+        title: Supabase Auth general configuration
+  # No Terraform variants: supabase_settings holds the auth section as a JSON-encoded string; a variant has to decode it, deferred until the runtime check is verified on a live project.
+  - uid: mondoo-supabase-security-auth-leaked-password-protection
+    filters: asset.platform == "supabase-project"
+    title: Ensure leaked password protection is enabled
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-02
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-308-a-5-ii-d-security-awareness-training-and-tools-password-management
+      compliance/iso-27001-2022: iso-27001-2022-a-5-17
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-1
+      compliance/nist-csf-2: nist-csf-2-pr-aa-01
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-7
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-5
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-1-8
+      compliance/vda-isa-5: vda-isa-5-4-1-3
+    mql: |
+      supabase.projects.all(
+        settings.auth.externalEmailEnabled == false && settings.auth.externalPhoneEnabled == false ||
+          settings.auth.passwordHibpEnabled == true
+      )
+    docs:
+      desc: |
+        This check verifies that Supabase Auth rejects passwords already exposed in public data breaches.
+
+        Supabase calls this leaked password protection and configures it in the project's Auth settings, stored as `password_hibp_enabled`. It checks each new or changed password against the HaveIBeenPwned Pwned Passwords corpus and refuses a match. The check requires it on every project where password sign-in through email or phone is enabled. Supabase offers it on the Pro plan and above.
+
+        **Why this matters**
+
+        Credential stuffing works because people reuse passwords. Attackers replay lists of email and password pairs from earlier breaches against every login form they find, and a project that accepts breached passwords lets every reused one through. The attack needs no vulnerability in the application and looks like ordinary sign-ins.
+
+        Blocking known breached passwords at sign-up and password change removes the passwords those lists contain, which is where credential stuffing gets almost all of its hits.
+      audit: |
+        ### Audit via the Supabase Dashboard
+
+        1. Open the project's Auth settings in the dashboard.
+        2. Check whether leaked password protection is enabled.
+
+        ### Audit via the API
+
+        1. Read the project's auth configuration:
+
+           ```bash
+           curl -s \
+             --header "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+             "https://api.supabase.com/v1/projects/<project_ref>/config/auth"
+           ```
+
+        If `password_hibp_enabled` is `true`, or both `external_email_enabled` and `external_phone_enabled` are `false`, the check passes. Otherwise it fails.
+      remediation:
+        - id: console
+          desc: |
+            To enable leaked password protection in the Supabase Dashboard:
+
+            1. Open the project's Auth settings in the dashboard.
+            2. Turn on leaked password protection and save. It requires the Pro plan or above.
+        - id: api
+          desc: |
+            To enable leaked password protection through the Management API:
+
+            ```bash
+            curl -s -X PATCH \
+              --header "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+              --header "Content-Type: application/json" \
+              "https://api.supabase.com/v1/projects/<project_ref>/config/auth" \
+              --data '{"password_hibp_enabled": true}'
+            ```
+        - id: terraform
+          desc: |
+            To enable leaked password protection with the Supabase Terraform provider, set `password_hibp_enabled` in the `auth` section of `supabase_settings`:
+
+            ```hcl
+            resource "supabase_settings" "production" {
+              project_ref = "<project_ref>"
+
+              auth = jsonencode({
+                password_hibp_enabled = true
+              })
+            }
+            ```
+    refs:
+      - url: https://supabase.com/docs/guides/auth/password-security
+        title: Supabase password security
+  # No Terraform variants: supabase_settings holds the auth section as a JSON-encoded string; a variant has to decode it, deferred until the runtime check is verified on a live project.
+  - uid: mondoo-supabase-security-auth-password-min-length
+    filters: asset.platform == "supabase-project"
+    title: Ensure passwords must be at least 8 characters long
+    impact: 65
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-02
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-308-a-5-ii-d-security-awareness-training-and-tools-password-management
+      compliance/iso-27001-2022: iso-27001-2022-a-5-17
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-1
+      compliance/nist-csf-2: nist-csf-2-pr-aa-01
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-7
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-5
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-1-8
+      compliance/vda-isa-5: vda-isa-5-4-1-3
+    mql: |
+      supabase.projects.all(
+        settings.auth.externalEmailEnabled == false && settings.auth.externalPhoneEnabled == false ||
+          settings.auth.passwordMinLength >= 8
+      )
+    docs:
+      desc: |
+        This check verifies that Supabase Auth refuses passwords shorter than 8 characters.
+
+        The setting is the minimum password length in the project's Auth settings, stored as `password_min_length`. Supabase's own guidance is that anything less than 8 characters is not recommended, and NIST SP 800-63B sets 8 as the minimum for user-chosen passwords. The check requires at least 8 on every project where password sign-in is enabled.
+
+        **Why this matters**
+
+        Supabase Auth's default minimum is 6 characters. The number of possible passwords grows exponentially with length, and at 6 characters an online guessing attack that targets common short passwords succeeds against a meaningful share of accounts within the rate limits.
+
+        Raise the minimum together with leaked password protection. Length alone still admits `password123`; the breach check is what rejects it.
+      audit: |
+        ### Audit via the Supabase Dashboard
+
+        1. Open the project's Auth settings in the dashboard.
+        2. Check the minimum password length.
+
+        ### Audit via the API
+
+        1. Read the project's auth configuration:
+
+           ```bash
+           curl -s \
+             --header "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+             "https://api.supabase.com/v1/projects/<project_ref>/config/auth"
+           ```
+
+        If `password_min_length` is 8 or more, or both `external_email_enabled` and `external_phone_enabled` are `false`, the check passes. Otherwise it fails.
+      remediation:
+        - id: console
+          desc: |
+            To raise the minimum password length in the Supabase Dashboard:
+
+            1. Open the project's Auth settings in the dashboard.
+            2. Set the minimum password length to 8 or more and save.
+        - id: api
+          desc: |
+            To raise the minimum password length through the Management API:
+
+            ```bash
+            curl -s -X PATCH \
+              --header "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+              --header "Content-Type: application/json" \
+              "https://api.supabase.com/v1/projects/<project_ref>/config/auth" \
+              --data '{"password_min_length": 12}'
+            ```
+        - id: terraform
+          desc: |
+            To raise the minimum password length with the Supabase Terraform provider, set `password_min_length` in the `auth` section of `supabase_settings`:
+
+            ```hcl
+            resource "supabase_settings" "production" {
+              project_ref = "<project_ref>"
+
+              auth = jsonencode({
+                password_min_length = 12
+              })
+            }
+            ```
+    refs:
+      - url: https://supabase.com/docs/guides/auth/password-security
+        title: Supabase password security
+      - url: https://pages.nist.gov/800-63-4/sp800-63b.html
+        title: NIST SP 800-63B Authentication and Authenticator Management
+  # No Terraform variants: supabase_settings holds the auth section as a JSON-encoded string; a variant has to decode it, deferred until the runtime check is verified on a live project.
+  - uid: mondoo-supabase-security-auth-mfa-available
+    filters: asset.platform == "supabase-project"
+    title: Ensure users can enroll a second authentication factor
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-14
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-d-person-or-entity-authentication
+      compliance/iso-27001-2022: iso-27001-2022-a-8-5
+      compliance/nis-2: nis-2-21-2-j
+      compliance/nist-csf-1: nist-csf-1-pr-ac-7
+      compliance/nist-csf-2: nist-csf-2-pr-aa-03
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-3
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-2
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-1-4
+      compliance/vda-isa-5: vda-isa-5-4-1-2
+    mql: |
+      supabase.projects.all(
+        settings.auth.mfaTotpEnrollEnabled == true && settings.auth.mfaTotpVerifyEnabled == true ||
+          settings.auth.mfaWebAuthnEnrollEnabled == true && settings.auth.mfaWebAuthnVerifyEnabled == true ||
+          settings.auth.mfaPhoneEnrollEnabled == true && settings.auth.mfaPhoneVerifyEnabled == true
+      )
+    docs:
+      desc: |
+        This check verifies that the application's users can protect their accounts with multi-factor authentication.
+
+        Supabase Auth supports app authenticator codes and phone codes as second factors, and the auth configuration also carries WebAuthn settings. Each factor is switched on separately for enrollment and for verification in the project's Auth settings. The check requires at least one factor to be enabled for both.
+
+        **Why this matters**
+
+        A password is the only thing between an attacker and an account when no second factor is offered. Phished, reused, and stolen passwords then lead straight to the user's data, and for an administrative user of the application, to everyone's.
+
+        Offering a factor is a prerequisite rather than a guarantee. Enforce it where it matters by requiring the `aal2` assurance level in row-level security policies and in the application for administrative and sensitive operations.
+      audit: |
+        ### Audit via the Supabase Dashboard
+
+        1. Open the project's Auth settings in the dashboard and find the multi-factor authentication settings.
+        2. Check that at least one factor is enabled for enrollment and verification.
+
+        ### Audit via the API
+
+        1. Read the project's auth configuration:
+
+           ```bash
+           curl -s \
+             --header "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+             "https://api.supabase.com/v1/projects/<project_ref>/config/auth"
+           ```
+
+        If `mfa_totp_enroll_enabled` and `mfa_totp_verify_enabled` are both `true`, or the same pair is `true` for `mfa_web_authn` or `mfa_phone`, the check passes. Otherwise it fails.
+      remediation:
+        - id: console
+          desc: |
+            To offer multi-factor authentication in the Supabase Dashboard:
+
+            1. Open the project's Auth settings in the dashboard and find the multi-factor authentication settings.
+            2. Enable the app authenticator factor, or another factor, for enrollment and verification, and save.
+        - id: api
+          desc: |
+            To enable app authenticator codes through the Management API:
+
+            ```bash
+            curl -s -X PATCH \
+              --header "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+              --header "Content-Type: application/json" \
+              "https://api.supabase.com/v1/projects/<project_ref>/config/auth" \
+              --data '{"mfa_totp_enroll_enabled": true, "mfa_totp_verify_enabled": true}'
+            ```
+        - id: terraform
+          desc: |
+            To enable app authenticator codes with the Supabase Terraform provider, set the TOTP settings in the `auth` section of `supabase_settings`:
+
+            ```hcl
+            resource "supabase_settings" "production" {
+              project_ref = "<project_ref>"
+
+              auth = jsonencode({
+                mfa_totp_enroll_enabled = true
+                mfa_totp_verify_enabled = true
+              })
+            }
+            ```
+    refs:
+      - url: https://supabase.com/docs/guides/auth/auth-mfa
+        title: Supabase Multi-Factor Authentication
+  # No Terraform variants: supabase_settings holds the auth section as a JSON-encoded string; a variant has to decode it, deferred until the runtime check is verified on a live project.
+  - uid: mondoo-supabase-security-auth-signup-captcha
+    filters: asset.platform == "supabase-project"
+    title: Ensure open sign-up is protected by CAPTCHA
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: false
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-5
+      compliance/nis-2: false
+      compliance/nist-csf-1: false
+      compliance/nist-csf-2: false
+      compliance/nist-sp-800-171: false
+      compliance/nist-sp-800-53-rev5: false
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: false
+      compliance/vda-isa-5: vda-isa-5-4-1-2
+    mql: |
+      supabase.projects.all(
+        settings.auth.disableSignup == true ||
+          settings.auth.securityCaptchaEnabled == true
+      )
+    docs:
+      desc: |
+        This check verifies that a project open to public sign-up challenges automated sign-ups and sign-ins with a CAPTCHA.
+
+        Supabase Auth accepts new users unless **Allow new users to sign up** is turned off in the project's Auth settings. **Enable CAPTCHA protection**, under **Bot and Abuse Protection** in the same settings, adds an hCaptcha or Cloudflare Turnstile challenge to the sign-up, sign-in, and password reset forms. The check passes a project that does not allow sign-up, and requires CAPTCHA protection on one that does.
+
+        **Why this matters**
+
+        The sign-up and sign-in endpoints of a Supabase project are public and documented. Without a challenge, a script creates accounts by the thousand, runs credential stuffing against sign-in, and triggers emails to arbitrary addresses through password recovery. Each of those spends the project's email quota and rate limits, and fake accounts then reach every table whose policies admit any `authenticated` user.
+
+        An application for a closed group of users should turn sign-up off and invite users instead.
+      audit: |
+        ### Audit via the Supabase Dashboard
+
+        1. Open the project's Auth settings in the dashboard and check **Allow new users to sign up**.
+        2. If sign-up is allowed, check **Enable CAPTCHA protection** under **Bot and Abuse Protection**.
+
+        ### Audit via the API
+
+        1. Read the project's auth configuration:
+
+           ```bash
+           curl -s \
+             --header "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+             "https://api.supabase.com/v1/projects/<project_ref>/config/auth"
+           ```
+
+        If `disable_signup` is `true` or `security_captcha_enabled` is `true`, the check passes. Otherwise it fails.
+      remediation:
+        - id: console
+          desc: |
+            To protect sign-up with CAPTCHA in the Supabase Dashboard:
+
+            1. Create a site in hCaptcha or Cloudflare Turnstile and copy its secret key.
+            2. In the project's Auth settings, under **Bot and Abuse Protection**, turn on **Enable CAPTCHA protection**, choose the provider, and paste the secret key.
+            3. Add the CAPTCHA widget to the application's sign-up and sign-in forms and pass its token to Supabase Auth.
+
+            For a closed user group, turn off **Allow new users to sign up** in the project's Auth settings instead.
+        - id: api
+          desc: |
+            To enable CAPTCHA protection through the Management API:
+
+            ```bash
+            curl -s -X PATCH \
+              --header "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+              --header "Content-Type: application/json" \
+              "https://api.supabase.com/v1/projects/<project_ref>/config/auth" \
+              --data '{"security_captcha_enabled": true, "security_captcha_provider": "turnstile", "security_captcha_secret": "<captcha_secret>"}'
+            ```
+        - id: terraform
+          desc: |
+            To enable CAPTCHA protection with the Supabase Terraform provider, set the CAPTCHA settings in the `auth` section of `supabase_settings`:
+
+            ```hcl
+            variable "captcha_secret" {
+              type      = string
+              sensitive = true
+            }
+
+            resource "supabase_settings" "production" {
+              project_ref = "<project_ref>"
+
+              auth = jsonencode({
+                security_captcha_enabled  = true
+                security_captcha_provider = "turnstile"
+                security_captcha_secret   = var.captcha_secret
+              })
+            }
+            ```
+    refs:
+      - url: https://supabase.com/docs/guides/auth/auth-captcha
+        title: Supabase enable CAPTCHA protection
+  # No Terraform variants: the Supabase Terraform provider has no resource for organization membership.
+  - uid: mondoo-supabase-security-org-member-mfa
+    filters: asset.platform == "supabase-organization"
+    title: Ensure every Supabase organization member has MFA enabled
+    impact: 85
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-14
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-d-person-or-entity-authentication
+      compliance/iso-27001-2022: iso-27001-2022-a-8-5
+      compliance/nis-2: nis-2-21-2-j
+      compliance/nist-csf-1: nist-csf-1-pr-ac-7
+      compliance/nist-csf-2: nist-csf-2-pr-aa-03
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-3
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-2
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-8-4-2
+      compliance/soc2-2017: soc2-control-cc6-6-3
+      compliance/vda-isa-5: vda-isa-5-4-1-2
+    mql: |
+      supabase.organizations.all(
+        members.all(mfaEnabled == true)
+      )
+    docs:
+      desc: |
+        This check verifies that every person with access to the Supabase organization signs in to the dashboard with a second factor.
+
+        Each member of a Supabase organization enrolls multi-factor authentication on their own account under **Account** > **Security**. Owners of organizations on the Pro plan and above can additionally require it for every member. The check reads each member's enrollment from the organization's member list and fails on any member without it.
+
+        **Why this matters**
+
+        A Supabase organization member holds the control plane for every project in it. A member can open the SQL editor and read any table as `postgres`, copy the service role key, reset the database password, and change auth settings. An attacker who takes over one member account through a reused or phished password therefore owns the data of every project, without touching the application.
+
+        Require enrollment from every member, and remove members who no longer need access.
+      audit: |
+        ### Audit via the Supabase Dashboard
+
+        1. Open the organization and go to **Team**.
+        2. Check the multi-factor authentication status shown for each member.
+
+        ### Audit via the API
+
+        1. List the organization's members:
+
+           ```bash
+           curl -s \
+             --header "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+             "https://api.supabase.com/v1/organizations/<org_slug>/members"
+           ```
+
+        If every member has `mfa_enabled` set to `true`, the check passes. Otherwise it fails.
+      remediation:
+        - id: console
+          desc: |
+            To bring every member onto multi-factor authentication:
+
+            1. Ask each member without it to open **Account** > **Security** and enroll an authenticator app.
+            2. On the Pro plan or above, have an organization owner require multi-factor authentication for all members in the organization's settings.
+            3. Remove members from **Team** who no longer need access.
+        # No API remediation: a member enrolls a second factor on their own account; the Management API cannot do it for them.
+        # No Terraform remediation: the Supabase Terraform provider has no resource for organization membership or its settings.
+    refs:
+      - url: https://supabase.com/docs/guides/platform/multi-factor-authentication
+        title: Supabase dashboard multi-factor authentication
+  # No Terraform variants: supabase_settings holds ssl_enforcement next to JSON-encoded sections; deferred until the runtime check is verified on a live project.
+  - uid: mondoo-supabase-security-ssl-enforcement-enabled
+    filters: asset.platform == "supabase-project"
+    title: Ensure the database only accepts SSL connections
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-2-ii-transmission-security-encryption
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-2
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-8
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-8
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1
+      compliance/soc2-2017: soc2-control-cc6-7-2
+      compliance/vda-isa-5: vda-isa-5-5-1-2
+    mql: |
+      supabase.projects.all(
+        settings.sslEnforcement == true
+      )
+    docs:
+      desc: |
+        This check verifies that the project's Postgres database refuses connections that are not encrypted.
+
+        Supabase calls this **Enforce SSL on incoming connections**, under **Database** > **Settings** > **SSL Configuration**. It applies to direct Postgres connections and to the connection poolers. The HTTP APIs already require TLS and are not affected. The check reads the project's SSL enforcement setting and requires it to be on.
+
+        **Why this matters**
+
+        Without enforcement, a client that is misconfigured or that falls back silently connects in cleartext, and the database password and every query result cross the network unencrypted. Anyone on the path, such as shared Wi-Fi, a compromised router, or a cloud network neighbor, reads them, and with the password replays the connection later.
+
+        Enabling enforcement closes existing connections that do not use SSL, so confirm that every client connects with `sslmode=require` or stricter before switching it on.
+      audit: |
+        ### Audit via the Supabase Dashboard
+
+        1. Open the project and go to **Database** > **Settings**.
+        2. Under **SSL Configuration**, check **Enforce SSL on incoming connections**.
+
+        ### Audit via the API
+
+        1. Read the project's SSL enforcement configuration:
+
+           ```bash
+           curl -s \
+             --header "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+             "https://api.supabase.com/v1/projects/<project_ref>/ssl-enforcement"
+           ```
+
+        If `currentConfig.database` is `true`, the check passes. Otherwise it fails.
+      remediation:
+        - id: console
+          desc: |
+            To enforce SSL in the Supabase Dashboard:
+
+            1. Go to **Database** > **Settings**.
+            2. Under **SSL Configuration**, turn on **Enforce SSL on incoming connections**.
+        - id: api
+          desc: |
+            To enforce SSL through the Management API:
+
+            ```bash
+            curl -s -X PUT \
+              --header "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+              --header "Content-Type: application/json" \
+              "https://api.supabase.com/v1/projects/<project_ref>/ssl-enforcement" \
+              --data '{"requestedConfig": {"database": true}}'
+            ```
+
+            The Supabase CLI makes the same change with `supabase ssl-enforcement update --enable-db-ssl-enforcement`.
+        - id: terraform
+          desc: |
+            To enforce SSL with the Supabase Terraform provider, set `ssl_enforcement` on `supabase_settings`:
+
+            ```hcl
+            resource "supabase_settings" "production" {
+              project_ref     = "<project_ref>"
+              ssl_enforcement = true
+            }
+            ```
+    refs:
+      - url: https://supabase.com/docs/guides/platform/ssl-enforcement
+        title: Supabase SSL enforcement
+  # No Terraform variants: supabase_settings holds the network section as a JSON-encoded string; a variant has to decode it, deferred until the runtime check is verified on a live project.
+  - uid: mondoo-supabase-security-network-restrictions-configured
+    filters: asset.platform == "supabase-project"
+    title: Ensure direct database connections are restricted to allowed IP ranges
+    impact: 75
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-8-20
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-5
+      compliance/nist-csf-2: nist-csf-2-pr-ir-01
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-1
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-7
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-1-3-1
+      compliance/soc2-2017: soc2-control-cc6-6-4
+      compliance/vda-isa-5: vda-isa-5-5-2-7
+    mql: |
+      supabase.projects.all(
+        settings.network.internetReachable == false
+      )
+    docs:
+      desc: |
+        This check verifies that the project's Postgres database accepts direct connections only from known address ranges.
+
+        Supabase calls this **Network Restrictions**, under **Database** > **Settings**. It lists the IPv4 and IPv6 ranges allowed to connect to the database and its connection poolers. Without restrictions, or with `0.0.0.0/0` or `::/0` in the list, every address on the internet can connect. The check requires the allowed ranges to exclude the internet at large. The restrictions do not affect the HTTP APIs.
+
+        **Why this matters**
+
+        A database that answers every address can be attacked from anywhere. Internet-wide scanners find Postgres endpoints within hours, and a leaked connection string, from a repository, a log, or a developer laptop, then works from any machine. Password guessing against database roles runs at whatever rate the attacker likes.
+
+        With restrictions in place, a leaked credential is useless from an unknown address, which gives time to rotate it. Allow the ranges of the application servers, CI runners, and operators before applying restrictions, so legitimate clients keep their access.
+      audit: |
+        ### Audit via the Supabase Dashboard
+
+        1. Open the project and go to **Database** > **Settings**.
+        2. Under **Network Restrictions**, check the list of allowed ranges.
+
+        ### Audit via the API
+
+        1. Read the project's network restrictions:
+
+           ```bash
+           curl -s \
+             --header "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+             "https://api.supabase.com/v1/projects/<project_ref>/network-restrictions"
+           ```
+
+        If `config.dbAllowedCidrs` and `config.dbAllowedCidrsV6` list only specific ranges, the check passes. If both are empty or either contains `0.0.0.0/0` or `::/0`, the check fails.
+      remediation:
+        - id: console
+          desc: |
+            To restrict database connections in the Supabase Dashboard:
+
+            1. Go to **Database** > **Settings** > **Network Restrictions**.
+            2. Remove the entries that allow all addresses.
+            3. Add the ranges of the application servers, CI runners, and operators, and apply the change.
+        - id: api
+          desc: |
+            To restrict database connections through the Management API:
+
+            ```bash
+            curl -s -X POST \
+              --header "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+              --header "Content-Type: application/json" \
+              "https://api.supabase.com/v1/projects/<project_ref>/network-restrictions/apply" \
+              --data '{"dbAllowedCidrs": ["203.0.113.0/24"], "dbAllowedCidrsV6": []}'
+            ```
+
+            Replace `203.0.113.0/24` with the ranges that need access. The Supabase CLI makes the same change with `supabase network-restrictions update --db-allow-cidr 203.0.113.0/24`.
+        - id: terraform
+          desc: |
+            To restrict database connections with the Supabase Terraform provider, list the allowed ranges in the `network` section of `supabase_settings`:
+
+            ```hcl
+            resource "supabase_settings" "production" {
+              project_ref = "<project_ref>"
+
+              network = jsonencode({
+                restrictions = [
+                  "203.0.113.0/24",
+                ]
+              })
+            }
+            ```
+
+            Replace `203.0.113.0/24` with the ranges that need access.
+    refs:
+      - url: https://supabase.com/docs/guides/platform/network-restrictions
+        title: Supabase network restrictions
+  # No Terraform variants: legacy_api_keys_enabled is a deprecated argument of supabase_project; deferred until the runtime check is verified on a live project.
+  - uid: mondoo-supabase-security-legacy-api-keys-disabled
+    filters: asset.platform == "supabase-project"
+    title: Ensure the legacy JWT-based API keys are disabled
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: false
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-5-17
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-1
+      compliance/nist-csf-2: nist-csf-2-pr-aa-01
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-12
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-5
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-8-6-3
+      compliance/soc2-2017: soc2-control-cc6-1-9
+      compliance/vda-isa-5: vda-isa-5-4-1-1
+    mql: |
+      supabase.projects.all(
+        legacyApiKeysEnabled == false
+      )
+    docs:
+      desc: |
+        This check verifies that the project no longer accepts its legacy `anon` and `service_role` API keys.
+
+        Older Supabase projects authenticate API requests with two long-lived JWTs signed by the project's JWT secret. Supabase now issues publishable and secret keys that can be created, rotated, and revoked one at a time, under **Settings** > **API Keys**. The check reads whether the legacy keys are still enabled and requires them to be off.
+
+        **Why this matters**
+
+        The legacy `service_role` key bypasses row-level security on every table and stays valid for years. A legacy key cannot be revoked on its own: the legacy keys are disabled together, which cuts off every client that still uses either of them at once. That cost is why leaked legacy keys tend to stay valid long after the leak.
+
+        Secret keys are also refused when used from a browser, which stops the common mistake of shipping a privileged key in a frontend bundle. Move clients to the new keys, then disable the legacy ones.
+      audit: |
+        ### Audit via the Supabase Dashboard
+
+        1. Open the project and go to **Settings** > **API Keys**.
+        2. Check whether the legacy `anon` and `service_role` keys are enabled.
+
+        ### Audit via the API
+
+        1. Read whether the legacy keys are enabled:
+
+           ```bash
+           curl -s \
+             --header "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+             "https://api.supabase.com/v1/projects/<project_ref>/api-keys/legacy"
+           ```
+
+        If `enabled` is `false`, the check passes. Otherwise it fails.
+      remediation:
+        - id: console
+          desc: |
+            To disable the legacy API keys in the Supabase Dashboard:
+
+            1. Go to **Settings** > **API Keys** and create a publishable key and a secret key.
+            2. Replace the `anon` key with the publishable key and the `service_role` key with the secret key in every client and server.
+            3. Disable the legacy API keys on the same page.
+        - id: api
+          desc: |
+            To disable the legacy API keys through the Management API, after moving every client to the new keys:
+
+            ```bash
+            curl -s -X PUT \
+              --header "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+              "https://api.supabase.com/v1/projects/<project_ref>/api-keys/legacy?enabled=false"
+            ```
+        - id: terraform
+          desc: |
+            To disable the legacy API keys with the Supabase Terraform provider, create a replacement secret key with `supabase_apikey`, which creates secret keys, and turn off `legacy_api_keys_enabled` on `supabase_project`. Create the publishable key for clients in the dashboard before applying:
+
+            ```hcl
+            variable "database_password" {
+              type      = string
+              sensitive = true
+            }
+
+            resource "supabase_apikey" "server" {
+              project_ref = supabase_project.production.id
+              name        = "server"
+            }
+
+            resource "supabase_project" "production" {
+              organization_id         = "<org_slug>"
+              name                    = "production"
+              region                  = "us-east-1"
+              database_password       = var.database_password
+              legacy_api_keys_enabled = false
+            }
+            ```
+    refs:
+      - url: https://supabase.com/docs/guides/api/api-keys
+        title: Supabase API keys
+  # No Terraform variants: key age is a property of the live key, not of its configuration.
+  - uid: mondoo-supabase-security-apikey-secret-rotated
+    filters: asset.platform == "supabase-project"
+    title: Ensure secret API keys are rotated at least every 365 days
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-12
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-5-17
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-1
+      compliance/nist-csf-2: nist-csf-2-pr-aa-01
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-12
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-5
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-8-6-3
+      compliance/soc2-2017: soc2-control-cc6-1-9
+      compliance/vda-isa-5: vda-isa-5-4-1-1
+    mql: |
+      supabase.projects.all(
+        apiKeys.where(type == "secret").all(createdAt != empty && createdAt > time.now - 365 * time.day)
+      )
+    docs:
+      desc: |
+        This check verifies that no secret API key of the project has been in use for more than a year.
+
+        Secret keys, under **Settings** > **API Keys**, are meant for servers, bypass row-level security, and never expire on their own. Rotating one means creating a replacement, deploying it, and deleting the old key. The check reads each secret key's creation time and fails on a key created more than 365 days ago.
+
+        **Why this matters**
+
+        A key that has existed for years has been copied into more places than anyone tracks: old servers, CI variables, developer machines, backups, and former employees' notes. Each copy is a way into every table, and an old key is the one most likely to have leaked without anyone noticing.
+
+        Regular rotation bounds how long a silent leak stays useful, and it keeps the rotation procedure exercised, so it works on the day a key is known to be exposed.
+      audit: |
+        ### Audit via the Supabase Dashboard
+
+        1. Open the project and go to **Settings** > **API Keys**.
+        2. Check the creation date of each secret key.
+
+        ### Audit via the API
+
+        1. List the project's API keys:
+
+           ```bash
+           curl -s \
+             --header "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+             "https://api.supabase.com/v1/projects/<project_ref>/api-keys"
+           ```
+
+        If every entry with `type` set to `secret` has an `inserted_at` within the last 365 days, the check passes. Otherwise it fails.
+      remediation:
+        - id: console
+          desc: |
+            To rotate a secret API key in the Supabase Dashboard:
+
+            1. Go to **Settings** > **API Keys** and create a new secret key.
+            2. Deploy the new key to every server that used the old one.
+            3. Delete the old secret key.
+        - id: api
+          desc: |
+            To rotate a secret API key through the Management API:
+
+            1. Create the replacement key:
+
+               ```bash
+               curl -s -X POST \
+                 --header "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+                 --header "Content-Type: application/json" \
+                 "https://api.supabase.com/v1/projects/<project_ref>/api-keys" \
+                 --data '{"type": "secret", "name": "server_2026"}'
+               ```
+
+            2. Deploy the new key, then delete the old one:
+
+               ```bash
+               curl -s -X DELETE \
+                 --header "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+                 "https://api.supabase.com/v1/projects/<project_ref>/api-keys/<old_key_id>"
+               ```
+        - id: terraform
+          desc: |
+            To rotate a secret API key with the Supabase Terraform provider, create a replacement `supabase_apikey`, which creates a secret key, deploy it, and remove the old resource:
+
+            ```hcl
+            resource "supabase_apikey" "server_2026" {
+              project_ref = "<project_ref>"
+              name        = "server_2026"
+            }
+            ```
+    refs:
+      - url: https://supabase.com/docs/guides/api/api-keys
+        title: Supabase API keys
+  # No Terraform variants: verify_jwt is not an argument of supabase_edge_function; it is set in the function's configuration at deploy time.
+  - uid: mondoo-supabase-security-edge-function-verify-jwt
+    filters: asset.platform == "supabase-project"
+    title: Ensure Edge Functions require a valid JWT
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-14
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-d-person-or-entity-authentication
+      compliance/iso-27001-2022: iso-27001-2022-a-8-5
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-7
+      compliance/nist-csf-2: nist-csf-2-pr-aa-03
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-1
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-14
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-8-3-1
+      compliance/soc2-2017: soc2-control-cc6-1-4
+      compliance/vda-isa-5: vda-isa-5-4-1-2
+    mql: |
+      supabase.projects.all(
+        edgeFunctions.where(status == "ACTIVE").all(verifyJwt == true)
+      )
+    docs:
+      desc: |
+        This check verifies that every deployed Edge Function rejects requests that do not carry a valid JWT.
+
+        Supabase verifies the JWT in the `Authorization` header of each Edge Function request before the function runs. The `verify_jwt` setting of the function controls this, is `true` by default, and is turned off per function in `supabase/config.toml`. The check reads each active function's setting and requires verification to be on.
+
+        **Why this matters**
+
+        An Edge Function usually runs with the project's secret key or `service_role` key in its environment, so it can do what row-level security forbids the client. When verification is off, anyone who knows the function's URL invokes it, and the function performs its privileged work for an anonymous caller unless its own code checks the caller first. Functions are often written assuming the platform did that check.
+
+        Verification proves only that the caller holds a JWT the project signed, and the legacy `anon` key is such a JWT. It keeps anonymous internet traffic out, but a function that acts for a user still has to read the user from the token and authorize the request itself.
+
+        Webhook receivers legitimately turn verification off because the sender cannot present a Supabase JWT. Such a function has to verify the sender's own signature before acting.
+      audit: |
+        ### Audit via the API
+
+        1. List the project's functions:
+
+           ```bash
+           curl -s \
+             --header "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+             "https://api.supabase.com/v1/projects/<project_ref>/functions"
+           ```
+
+        If every entry with `status` set to `ACTIVE` has `verify_jwt` set to `true`, the check passes. Otherwise it fails.
+      remediation:
+        - id: api
+          desc: |
+            To enforce JWT verification through the Management API:
+
+            ```bash
+            curl -s -X PATCH \
+              --header "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+              --header "Content-Type: application/json" \
+              "https://api.supabase.com/v1/projects/<project_ref>/functions/<function_slug>" \
+              --data '{"verify_jwt": true}'
+            ```
+
+            For functions deployed with the Supabase CLI, also set `verify_jwt = true` for the function in `supabase/config.toml` so the next deploy keeps it.
+        # No console remediation: the Supabase documentation names no dashboard control for verify_jwt; it is set in supabase/config.toml or through the API.
+        # No Terraform remediation: supabase_edge_function has no argument for JWT verification.
+    refs:
+      - url: https://supabase.com/docs/guides/functions/auth
+        title: Supabase securing Edge Functions
+      - url: https://supabase.com/docs/guides/functions/function-configuration
+        title: Supabase Edge Function configuration

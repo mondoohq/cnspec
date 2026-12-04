@@ -113,6 +113,7 @@ Our comprehensive collection of security policies covers major platforms and ser
 - **MongoDB Atlas** - `mondoo-mongodbatlas-security.mql.yaml` - Secure MongoDB Atlas access control, network exposure, encryption, backup, and audit logging across organizations and projects
 - **MySQL** - `mondoo-mysql-security.mql.yaml` - Harden MySQL server networking, authentication, privileges, and audit logging
 - **PostgreSQL** - `mondoo-postgresql-security.mql.yaml` - Harden PostgreSQL server transport, host-based authentication, and audit logging
+- **Supabase** - `mondoo-supabase-security.mql.yaml` - Secure Supabase row-level security, storage, auth, API keys, and database network exposure across projects
 
 ### Network & Infrastructure Services
 
