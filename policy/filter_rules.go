@@ -5,46 +5,26 @@ package policy
 
 import "slices"
 
-// filterRules says how the resolver decides if a policy applies to an asset.
-type filterRules int
-
-const (
-	// filterRulesV1: a policy applies when one of its computed filters matched.
-	// The computed filters of a policy are its own filters and those of the
-	// policies it depends on. Content without filters adds nothing to them, so
-	// it runs only when a filter of other content of the same policy matched.
-	// An asset is refused when no filter matched.
-	filterRulesV1 filterRules = iota
-	// filterRulesV2: in addition, a policy applies to every asset when it has
-	// content without filters. "No filters" means "every asset" at each level:
-	// policy, group, check and query. An asset is refused when no check or
-	// query applies to it.
-	filterRulesV2
-)
-
-func filterRulesOf(policyFiltersV2 bool) filterRules {
-	if policyFiltersV2 {
-		return filterRulesV2
-	}
-	return filterRulesV1
-}
-
-// cacheKey returns the key of a resolved policy in the cache for the given
-// checksum of the asset filters. The same filters can resolve to another
-// policy with the V2 rules, so those have keys of their own.
-func (r filterRules) cacheKey(filtersChecksum string) string {
-	if r == filterRulesV2 {
-		return checksumStrings(filtersChecksum, "policy-filters-v2")
-	}
-	return filtersChecksum
-}
+// The resolver has two sets of rules to decide if a policy applies to an
+// asset. A resolve request chooses the V2 rules with policy_filters_v2.
+//
+// V1 rules: a policy applies when one of its computed filters matched. The
+// computed filters of a policy are its own filters and those of the policies
+// it depends on. Content without filters adds nothing to them, so it runs
+// only when a filter of other content of the same policy matched. An asset is
+// refused when no filter matched.
+//
+// V2 rules: in addition, a policy applies to every asset when it has content
+// without filters. "No filters" means "every asset" at each level: policy,
+// group, check and query. An asset is refused when no check or query applies
+// to it.
 
 // policyApplies reports if the resolver looks at the content of the policy.
 func (b *resolvedPolicyBuilder) policyApplies(policy *Policy) bool {
 	if b.anyFilterMatches(policy.ComputedFilters) {
 		return true
 	}
-	return b.rules == filterRulesV2 && b.hasContentWithoutFilters(policy)
+	return b.policyFiltersV2 && b.hasContentWithoutFilters(policy)
 }
 
 // hasContentWithoutFilters reports if the policy has content that applies to
@@ -54,6 +34,9 @@ func (b *resolvedPolicyBuilder) hasContentWithoutFilters(policy *Policy) bool {
 	if known, ok := b.contentWithoutFilters[policy.Mrn]; ok {
 		return known
 	}
+	// A policy that is reached again from one of its own groups adds nothing.
+	// The entry stops the recursion for a bundle with such a cycle.
+	b.contentWithoutFilters[policy.Mrn] = false
 
 	res := slices.ContainsFunc(policy.Groups, b.groupHasContentWithoutFilters) ||
 		slices.ContainsFunc(policy.RiskFactors, b.riskFactorNeedsNoFilters)

@@ -20,7 +20,7 @@ import (
 // GetPolicyFiltersV2 reports these dependencies next to the filters. A client
 // evaluates a dependent filter only when one of the filters it depends on
 // matched (see executor.ExecuteFilterQueriesWithDependencies). It then asks
-// for a resolution with the V2 filter rules (see filterRulesV2): a filter
+// for a resolution with the V2 filter rules (see filter_rules.go): a filter
 // that was skipped must not decide if the resolver looks at a policy.
 //
 // The list of dependencies is best effort. A filter that is evaluated without

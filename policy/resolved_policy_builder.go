@@ -18,7 +18,7 @@ import (
 )
 
 // buildResolvedPolicy builds a resolved policy from a bundle
-func buildResolvedPolicy(ctx context.Context, bundleMrn string, bundle *Bundle, assetFilters []*Mquery, now time.Time, compilerConf mqlc.CompilerConfig, rules filterRules) (*ResolvedPolicy, error) {
+func buildResolvedPolicy(ctx context.Context, bundleMrn string, bundle *Bundle, assetFilters []*Mquery, now time.Time, compilerConf mqlc.CompilerConfig, policyFiltersV2 bool) (*ResolvedPolicy, error) {
 	bundleMap := bundle.ToMap()
 	assetFilterMap := make(map[string]struct{}, len(assetFilters))
 	for _, f := range assetFilters {
@@ -43,7 +43,7 @@ func buildResolvedPolicy(ctx context.Context, bundleMrn string, bundle *Bundle, 
 		bundleMrn:             bundleMrn,
 		bundleMap:             bundleMap,
 		assetFilters:          assetFilterMap,
-		rules:                 rules,
+		policyFiltersV2:       policyFiltersV2,
 		contentWithoutFilters: map[string]bool{},
 		nodes:                 map[string]rpBuilderNode{},
 		reportsToEdges:        map[string][]string{},
@@ -244,9 +244,9 @@ type resolvedPolicyBuilder struct {
 	// assetFilters is the asset filters that are used to select the policies and queries that are
 	// run
 	assetFilters map[string]struct{}
-	// rules says if a policy with content without filters applies to every
-	// asset
-	rules filterRules
+	// policyFiltersV2 chooses the V2 filter rules: a policy with content
+	// without filters applies to every asset (see filter_rules.go)
+	policyFiltersV2 bool
 	// contentWithoutFilters holds the answer of hasContentWithoutFilters for
 	// each policy that was looked at
 	contentWithoutFilters map[string]bool
