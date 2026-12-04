@@ -345,7 +345,7 @@ func (s *LocalServices) GetPolicyFiltersV2(ctx context.Context, req *GetPolicyFi
 	}
 	return &GetPolicyFiltersV2Resp{
 		Filters:      filters,
-		Dependencies: bundle.AssetFilterDependencies(ctx, computed),
+		Dependencies: bundle.AssetFilterDependencies(computed),
 	}, nil
 }
 

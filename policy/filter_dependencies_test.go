@@ -4,7 +4,6 @@
 package policy
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -22,7 +21,7 @@ func testFilter(codeIDs ...string) *Filters {
 // policy, the code IDs of the filters it depends on.
 func filterDependenciesOf(t *testing.T, b *Bundle, computed *Filters) map[string][]string {
 	t.Helper()
-	deps := b.AssetFilterDependencies(context.Background(), computed)
+	deps := b.AssetFilterDependencies(computed)
 
 	res := map[string][]string{}
 	for _, d := range deps {
