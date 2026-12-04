@@ -788,3 +788,114 @@ func TestSarifCheckResultCarriesErrorDetails(t *testing.T) {
 	props = checkResultProperties(&policy.Mquery{Mrn: "q1"}, &policy.Score{Type: policy.ScoreType_Result, Value: 100}, ctx)
 	assert.NotContains(t, props, "errorDetails")
 }
+
+// withPlatformURL sets the console URL the platform returns when it synchronizes
+// an asset on every asset of the collection.
+func withPlatformURL(yr *policy.ReportCollection, url string) *policy.ReportCollection {
+	for _, asset := range yr.Assets {
+		asset.Url = url
+	}
+	return yr
+}
+
+// withAdvisoryAndPackage adds an affected package covered by an advisory and one
+// that no advisory accounts for to Detailed's asset.
+func withAdvisoryAndPackage(yr *policy.ReportCollection) *policy.ReportCollection {
+	yr.VulnReports = map[string]*mvd.VulnReport{
+		"//assets.api.mondoo.app/spaces/test/assets/abc": {
+			Packages: []*mvd.Package{
+				{Name: "libssl3", Version: "3.0.2-0ubuntu1.10", Affected: true, Score: 95},
+				{Name: "curl", Version: "7.81.0-1ubuntu1.4", Affected: true, Score: 50},
+			},
+			Advisories: []*mvd.Advisory{{
+				ID:       "USN-1234-1",
+				Score:    95,
+				Affected: []*mvd.Package{{Name: "libssl3", Version: "3.0.2-0ubuntu1.10"}},
+			}},
+		},
+	}
+	return yr
+}
+
+func assertNoFindingLink(t *testing.T, result *sarif.Result) {
+	t.Helper()
+	assert.Nil(t, result.HostedViewerUri)
+	assert.NotContains(t, result.Properties, "findingUrl")
+	assert.NotContains(t, *result.Message.Text, sarifFindingLinkLabel)
+	assert.NotContains(t, *result.Message.Markdown, sarifFindingLinkLabel)
+}
+
+// TestSarifPlatformLinks covers the links from results to their pages in the
+// Mondoo console. They exist only for an asset the platform synchronized, which is
+// what gives the asset its console URL.
+func TestSarifPlatformLinks(t *testing.T) {
+	const assetURL = "https://app.mondoo.com/space/inventory/abc?region=us&spaceId=test"
+	const checkURL = "https://app.mondoo.com/space/inventory/abc/check" +
+		"?checkMrn=%2F%2Fpolicy.api.mondoo.app%2Fqueries%2Ftest-check&region=us&spaceId=test"
+	const advisoryURL = "https://app.mondoo.com/space/inventory/abc/advisories/USN-1234-1?region=us&spaceId=test"
+
+	t.Run("synchronized asset", func(t *testing.T) {
+		run := toSarif(t, withPlatformURL(withAdvisoryAndPackage(reportfixture.Detailed()), assetURL)).Runs[0]
+		assert.Equal(t, assetURL, run.Properties["assetUrl"])
+
+		checks := resultsForRule(run, "test-check")
+		require.Len(t, checks, 1)
+		check := checks[0]
+		require.NotNil(t, check.HostedViewerUri)
+		assert.Equal(t, checkURL, *check.HostedViewerUri)
+		assert.Equal(t, checkURL, check.Properties["findingUrl"])
+		assert.Contains(t, *check.Message.Text, "View in Mondoo: "+checkURL)
+		assert.Contains(t, *check.Message.Markdown, "[View in Mondoo]("+checkURL+")")
+
+		advisories := resultsForRule(run, "USN-1234-1")
+		require.Len(t, advisories, 1)
+		require.NotNil(t, advisories[0].HostedViewerUri)
+		assert.Equal(t, advisoryURL, *advisories[0].HostedViewerUri)
+		assert.Equal(t, advisoryURL, advisories[0].Properties["findingUrl"])
+		assert.Contains(t, *advisories[0].Message.Text, "View in Mondoo: "+advisoryURL)
+
+		// A package no advisory accounts for has no ID the console knows.
+		packages := resultsForRule(run, sarifVulnPackageRuleID)
+		require.Len(t, packages, 1)
+		assertNoFindingLink(t, packages[0])
+	})
+
+	t.Run("incognito or offline scan", func(t *testing.T) {
+		run := toSarif(t, withAdvisoryAndPackage(reportfixture.Detailed())).Runs[0]
+		assert.NotContains(t, run.Properties, "assetUrl")
+		require.NotEmpty(t, run.Results)
+		for _, result := range run.Results {
+			assertNoFindingLink(t, result)
+		}
+	})
+
+	t.Run("asset URL not issued by the platform", func(t *testing.T) {
+		run := toSarif(t, withPlatformURL(reportfixture.Detailed(), "https://cmdb.example.com/hosts/abc")).Runs[0]
+		assert.NotContains(t, run.Properties, "assetUrl")
+		for _, result := range run.Results {
+			assertNoFindingLink(t, result)
+		}
+	})
+
+	t.Run("check from a local bundle", func(t *testing.T) {
+		yr := withPlatformURL(reportfixture.Detailed(), assetURL)
+		yr.Bundle.Queries[0].Mrn = policy.LocalExecutionOwnerMrn + "/queries/test-check"
+		run := toSarif(t, yr).Runs[0]
+		assert.Equal(t, assetURL, run.Properties["assetUrl"])
+		checks := resultsForRule(run, "test-check")
+		require.Len(t, checks, 1)
+		assertNoFindingLink(t, checks[0])
+	})
+
+	t.Run("asset error", func(t *testing.T) {
+		yr := &policy.ReportCollection{
+			Assets: map[string]*inventory.Asset{"asset1": {Name: "test-server", Url: assetURL}},
+			Bundle: &policy.Bundle{},
+			Errors: map[string]string{"asset1": "connection refused"},
+		}
+		results := resultsForRule(toSarif(t, yr).Runs[0], sarifAssetErrorRuleID)
+		require.Len(t, results, 1)
+		require.NotNil(t, results[0].HostedViewerUri)
+		assert.Equal(t, assetURL, *results[0].HostedViewerUri)
+	})
+}

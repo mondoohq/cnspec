@@ -45,14 +45,23 @@ const sarifFingerprintKey = "https://cnspec.io/fingerprint/v1"
 //	rule.helpUri            first reference of the check
 //	rule.properties         severity, impact, security-severity, tags, policies,
 //	                        compliance mappings, MQL
-//	result.message          title, status, score, assessment (expected vs actual)
+//	result.message          title, status, score, assessment (expected vs actual),
+//	                        link to the finding in the Mondoo console
 //	result.locations        source location of each failing resource, plus the
 //	                        asset as a logical location
-//	result.properties       score, risk, severity, status, asset
+//	result.hostedViewerUri  the finding's page in the Mondoo console
+//	result.properties       score, risk, severity, status, asset, findingUrl
+//	run.properties          asset identity, assetUrl, check and package counts
 //
 // Vulnerabilities from the scan's vulnerability report are emitted alongside the
 // policy findings, one result per affected package (per advisory when the report
 // carries advisories), which mirrors the JUnit vulnerability test suite.
+//
+// The console links are derived from the asset's console page, which the
+// platform hands back when the scan synchronizes the asset (see
+// reportdoc.AssetPlatformURL), so an incognito or offline scan has none to write.
+// hostedViewerUri is the field SARIF defines for the link; the message and the
+// findingUrl property carry it too, for viewers that do not read that field.
 
 // sarifRunContext carries everything a single asset's run needs while its rules
 // and results are built.
@@ -145,6 +154,9 @@ func newAssetRun(r *policy.ReportCollection, ctx *sarifRunContext) *sarif.Run {
 	props := sarif.Properties{"asset": ctx.asset.Name}
 	if ctx.assetMrn != "" {
 		props["assetMrn"] = ctx.assetMrn
+	}
+	if assetURL := reportdoc.AssetPlatformURL(ctx.asset); assetURL != "" {
+		props["assetUrl"] = assetURL
 	}
 	if ctx.asset.Platform != nil {
 		if platformName := reportdoc.PlatformName(ctx.asset); platformName != "" {
@@ -386,6 +398,11 @@ func addAssetErrors(run *sarif.Run, r *policy.ReportCollection, ctx *sarifRunCon
 		WithPartialFingerPrints(map[string]any{
 			sarifFingerprintKey: sarifFingerprint(sarifAssetErrorRuleID, ctx.assetMrn),
 		})
+	// An asset that failed after it was synchronized still has a console page;
+	// one that failed before has no URL, and gets no link.
+	if assetURL := reportdoc.AssetPlatformURL(ctx.asset); assetURL != "" {
+		result.WithHostedViewerUri(assetURL)
+	}
 	// The classification, in the spelling of the JSON output's errorDetails,
 	// so a consumer can tell a refused credential from input that does not
 	// parse without matching the message.
@@ -441,6 +458,10 @@ func addAssetResults(run *sarif.Run, r *policy.ReportCollection, ctx *sarifRunCo
 			detail = strings.TrimSpace(printer.PlainNoColorPrinter.Assessment(codeBundle, assessment))
 		}
 		props := checkResultProperties(query, score, ctx)
+		findingURL := reportdoc.CheckPlatformURL(ctx.asset, query)
+		if findingURL != "" {
+			props["findingUrl"] = findingURL
+		}
 
 		// Source locations of the failing resources. This covers terraform and
 		// any resource that carries @context data; it is empty for scalar checks
@@ -461,7 +482,7 @@ func addAssetResults(run *sarif.Run, r *policy.ReportCollection, ctx *sarifRunCo
 		if len(locations) > 1 {
 			detail = ""
 		}
-		text, markdown := checkResultMessage(query, score, detail)
+		text, markdown := checkResultMessage(query, score, detail, findingURL)
 
 		if len(locations) == 0 {
 			// No source context: anchor a single result to the asset. The full
@@ -478,6 +499,7 @@ func addAssetResults(run *sarif.Run, r *policy.ReportCollection, ctx *sarifRunCo
 				})
 			result.Properties = props
 			withRiskRank(result, score)
+			withFindingURL(result, findingURL)
 			run.AddResult(result)
 			continue
 		}
@@ -497,15 +519,16 @@ func addAssetResults(run *sarif.Run, r *policy.ReportCollection, ctx *sarifRunCo
 				})
 			result.Properties = props
 			withRiskRank(result, score)
+			withFindingURL(result, findingURL)
 			run.AddResult(result)
 		}
 	}
 }
 
 // checkResultMessage renders the dynamic part of a finding — what the check is,
-// whether it passed, and how the actual state differed from the expected one — as
-// plain text and as markdown.
-func checkResultMessage(query *policy.Mquery, score *policy.Score, detail string) (string, string) {
+// whether it passed, where to see it in the Mondoo console, and how the actual
+// state differed from the expected one — as plain text and as markdown.
+func checkResultMessage(query *policy.Mquery, score *policy.Score, detail, findingURL string) (string, string) {
 	title := query.Title
 	if title == "" {
 		title = reportdoc.QueryRuleID(query)
@@ -523,6 +546,9 @@ func checkResultMessage(query *policy.Mquery, score *policy.Score, detail string
 
 	text := title + ": " + status + details
 	markdown := "**" + title + "**\n\n" + scoreStatusIcon(score) + " **" + status + "**" + details
+
+	// The link goes ahead of the assessment, which can run to many lines.
+	text, markdown = appendFindingLink(text, markdown, findingURL)
 
 	if detail != "" {
 		text += "\n\n" + detail
@@ -562,6 +588,28 @@ func checkResultProperties(query *policy.Mquery, score *policy.Score, ctx *sarif
 		props["errorDetails"] = details
 	}
 	return props
+}
+
+// sarifFindingLinkLabel names the link from a result to its page in the console.
+const sarifFindingLinkLabel = "View in Mondoo"
+
+// appendFindingLink adds the link to the finding's page in the Mondoo console to
+// a result message, as a bare URL in the text and a link in the markdown, so a
+// viewer that ignores hostedViewerUri, or renders only the text, still shows it.
+func appendFindingLink(text, markdown, findingURL string) (string, string) {
+	if findingURL == "" {
+		return text, markdown
+	}
+	return text + "\n\n" + sarifFindingLinkLabel + ": " + findingURL,
+		markdown + "\n\n[" + sarifFindingLinkLabel + "](" + findingURL + ")"
+}
+
+// withFindingURL points the result at its page in the Mondoo console, the
+// hosted viewer in SARIF's terms.
+func withFindingURL(result *sarif.Result, findingURL string) {
+	if findingURL != "" {
+		result.WithHostedViewerUri(findingURL)
+	}
 }
 
 // withRiskRank sets the SARIF rank (0-100, higher is more important) of failing
@@ -759,6 +807,14 @@ func vulnResult(ruleID string, advisory *mvd.Advisory, pkg *mvd.Package, ctx *sa
 	markdown += "\n\n" + scoreIcon(score) + " **" + reportdoc.RiskSeverityLabel(score) + "**" +
 		" · score " + securitySeverity(score) + " · " + update
 
+	// The console addresses an advisory on an asset by its plain ID. A package
+	// that no advisory accounts for has no ID the console knows, so no link.
+	var findingURL string
+	if advisory != nil {
+		findingURL = reportdoc.AdvisoryPlatformURL(ctx.asset, advisory.ID)
+	}
+	text, markdown = appendFindingLink(text, markdown, findingURL)
+
 	logicalLocs := []*sarif.LogicalLocation{
 		ctx.logicalLoc,
 		sarif.NewLogicalLocation().WithName(pkg.Name).WithKind("package").
@@ -791,6 +847,9 @@ func vulnResult(ruleID string, advisory *mvd.Advisory, pkg *mvd.Package, ctx *sa
 	if advisory != nil {
 		props["advisory"] = advisory.ID
 	}
+	if findingURL != "" {
+		props["findingUrl"] = findingURL
+	}
 
 	result := sarif.NewRuleResult(ruleID).
 		WithLevel(riskSarifLevel(score)).
@@ -804,6 +863,7 @@ func vulnResult(ruleID string, advisory *mvd.Advisory, pkg *mvd.Package, ctx *sa
 		}).
 		WithRank(float32(score))
 	result.Properties = props
+	withFindingURL(result, findingURL)
 	return result
 }
 
