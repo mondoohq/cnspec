@@ -31,17 +31,20 @@ import (
 // asset filters of a policy in this bundle: each filter that is only used as
 // the filter of checks and queries inside groups with filters, with the code
 // IDs of those group filters. It looks at every policy in the bundle, so the
-// bundle must hold the policy and all policies it depends on.
+// bundle must hold the policy and all policies it depends on, each with its
+// computed filters.
 //
-// A filter without an entry is unconditional. When a query of the bundle
+// A filter without an entry is unconditional. When a variant of a query
 // cannot be looked up, the uses of its filters are not all known, so no
 // dependencies are returned at all.
 func (b *Bundle) AssetFilterDependencies(ctx context.Context, computed *Filters) []*FilterDependency {
 	queries := newBundleQueries(b.Queries)
 
+	open := newOpenPolicies(b.Policies, queries.lookup)
+
 	all := filterDependencies{}
 	for _, p := range b.Policies {
-		if err := all.addPolicy(ctx, p, queries.lookup); err != nil {
+		if err := all.addPolicy(ctx, p, queries.lookup, open); err != nil {
 			log.Warn().Err(err).Str("policy", p.Mrn).
 				Msg("cannot determine the dependencies between asset filters, every filter is unconditional")
 			return nil
@@ -121,7 +124,10 @@ func (d filterDependencies) among(filters map[string]struct{}) []*FilterDependen
 
 // addPolicy adds the local asset filters of a policy, the same ones as
 // gatherLocalAssetFilters, and records which of them are dependent.
-func (d filterDependencies) addPolicy(ctx context.Context, policy *Policy, lookupQuery queryLookup) error {
+//
+// The computed filters of an open policy are all unconditional (see
+// openPolicies). They include the filters of the policies it depends on.
+func (d filterDependencies) addPolicy(ctx context.Context, policy *Policy, lookupQuery queryLookup, open *openPolicies) error {
 	for _, group := range policy.Groups {
 		if err := d.addGroup(ctx, group, lookupQuery); err != nil {
 			return err
@@ -129,6 +135,14 @@ func (d filterDependencies) addPolicy(ctx context.Context, policy *Policy, looku
 	}
 	for _, rf := range policy.RiskFactors {
 		d.addRiskFactor(rf)
+	}
+
+	isOpen, err := open.isOpen(ctx, policy)
+	if err != nil {
+		return err
+	}
+	if isOpen {
+		d.addUnconditional(policy.ComputedFilters)
 	}
 	return nil
 }

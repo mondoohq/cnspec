@@ -30,11 +30,17 @@ type AssetFilters struct {
 // The unconditional filters run first. A dependent filter runs only when a
 // filter it depends on matched.
 //
-// That rule is exact, not a guess. The resolver matches a group only by a
-// filter the client sends back as matched. A group filter that did not match,
-// for any reason (it is false, it did not compile, it ended in an error, or it
-// is not in the list), cannot make its group match, so the filters of the
-// group's checks and queries cannot matter.
+// The resolver matches a group only by a filter the client sends back as
+// matched. A group filter that did not match, for any reason (it is false, it
+// did not compile, it ended in an error, or it is not in the list), cannot
+// make its group match. The resolver also looks at a policy as a whole only
+// when one of the policy's filters matched. The service knows this, and it
+// reports a filter as dependent only when the filter cannot make that
+// difference (see policy.Bundle.AssetFilterDependencies).
+//
+// When no unconditional filter matched, every dependent filter runs. The
+// resolver refuses an asset for which no filter matched at all, and one
+// matching dependent filter prevents that.
 func ExecuteFilterQueriesWithDependencies(ctx context.Context, runtime llx.Runtime, filters AssetFilters, timeout time.Duration) ([]*policy.Mquery, []error) {
 	unconditional, dependent := filters.byDependency()
 	matched, errs := ExecuteFilterQueries(ctx, runtime, unconditional, timeout)
@@ -67,8 +73,13 @@ func (f AssetFilters) byDependency() (unconditional, dependent []*policy.Mquery)
 }
 
 // applicable returns the dependent filters for which a filter they depend on
-// is among the matched filters.
+// is among the matched filters. Without matched filters, it returns every
+// dependent filter.
 func (f AssetFilters) applicable(dependent, matched []*policy.Mquery) []*policy.Mquery {
+	if len(matched) == 0 {
+		return dependent
+	}
+
 	matchedCodeIDs := make([]string, len(matched))
 	for i, m := range matched {
 		matchedCodeIDs[i] = m.CodeId

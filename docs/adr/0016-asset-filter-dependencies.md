@@ -88,11 +88,26 @@ depends on matched.
    with `policyFiltersV2` and `updateFiltersV2`, which are in a file of their own. Without
    it, it uses `GetPolicyFilters` and `UpdateFilters` as before. The rest of `runPolicy`
    is the same for both.
-6. **The client's rule is exact.** A dependent filter runs only when a filter it depends
-   on matched. The resolver matches a group only by a filter that the client sends back
-   as matched. A group filter that did not match, for any reason (it is false, it did not
-   compile, it ended in an error, or it is not in the response), cannot make its group
-   match, so the filters of the group's checks and queries cannot matter.
+6. **The resolver uses a matched filter in three places, and the rule covers each.**
+   - *A group.* The resolver matches a group only by a filter that the client sends back
+     as matched. A group filter that did not match, for any reason (it is false, it did
+     not compile, it ended in an error, or it is not in the response), cannot make its
+     group match. This is why a check or query filter depends on its group's filters.
+   - *A policy.* The resolver looks at a policy only when one of the policy's computed
+     filters matched. A check filter can do that on its own, also when its group did not
+     match. This matters when the policy has content that needs no matched filter of its
+     own: a check or variant without filters in a group without filters, a risk factor
+     without filters, or a policy without computed filters that has such content. A
+     policy like that is *open*. `AssetFilterDependencies` makes every computed filter of
+     an open policy unconditional, which includes the filters of the policies it depends
+     on.
+   - *The asset.* The resolver refuses an asset for which no filter matched at all. So
+     when no unconditional filter matched, the client runs every dependent filter, as it
+     does without dependencies.
+
+   An earlier version of this change had only the first rule. A review found the second
+   case with a test: a check without filters did not run, and the resolution failed
+   (corrected 2026-12-04).
 7. **The list of dependencies is best effort.** A filter that runs without need costs
    time and changes nothing. A filter that is listed as dependent by mistake hides a
    policy from the asset. So `AssetFilterDependencies` lists a dependency only when it is
@@ -104,7 +119,8 @@ depends on matched.
    | A filter is unconditional anywhere: a group filter, in a group without filters, or a filter of a risk factor or of its checks and queries | Unconditional |
    | A group filter has no code ID | The filters of that group's checks and queries are unconditional |
    | A filter it would depend on is not in the given list of computed filters. A service can build that list in another way than from the bundle. | Unconditional |
-   | A query or variant of the bundle cannot be looked up, so not every use of its filters is known | No dependencies at all |
+   | A policy is open (see point 6) | Every computed filter of that policy is unconditional |
+   | A variant of a query cannot be looked up, so not every use of its filters is known | No dependencies at all |
 
 8. **The resolver does not change.** A client sends the matched filters back for the
    resolution. They are the filters the service sent, unchanged.
@@ -156,6 +172,9 @@ dependent filter applies. With the feature off, a scan makes the same calls as b
 **Follow-up**
 - Decide if a scan without a platform uses dependencies by default.
 - Time `AssetFilterDependencies` on a large bundle.
+- Count the dependencies that remain on real content. An open policy makes all its
+  computed filters unconditional, and a space policy with one such child policy without
+  filters is open too. The effect on real spaces is not measured.
 
 ## Alternatives considered
 

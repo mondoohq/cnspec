@@ -37,7 +37,7 @@ func (s *LocalServices) GetPolicyFiltersV2(ctx context.Context, req *GetPolicyFi
 	if err != nil {
 		return nil, err
 	}
-	return &GetPolicyFiltersV2Resp{Filters: filters.Items}, nil
+	return &GetPolicyFiltersV2Resp{Filters: filters.GetItems()}, nil
 }
 
 // localPolicyFiltersV2 gets the asset filters from the local data lake and

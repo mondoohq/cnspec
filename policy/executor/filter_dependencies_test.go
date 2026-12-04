@@ -81,8 +81,9 @@ func TestExecuteFilterQueries_Dependencies(t *testing.T) {
 	})
 
 	t.Run("a check filter of a windows group and a macos group does not run on a unix asset", func(t *testing.T) {
-		assert.Empty(t, matchedCodeIDs(t,
+		assert.Equal(t, []string{"other-matches"}, matchedCodeIDs(t,
 			map[string]string{
+				"other-matches":     "1 == 1",
 				"is-windows":        "asset.family.contains('windows')",
 				"is-macos":          "asset.platform == 'macos'",
 				"openssh-installed": "asset.platform != ''",
@@ -94,16 +95,25 @@ func TestExecuteFilterQueries_Dependencies(t *testing.T) {
 	// A group filter that did not match, for any reason, cannot make its
 	// group match in the resolver. So its dependent filters do not run.
 	t.Run("a dependent filter does not run when a filter it depends on does not compile", func(t *testing.T) {
-		assert.Empty(t, matchedCodeIDs(t,
-			map[string]string{"group-does-not-compile": "thisresourcedoesnotexist.field == 1", "query": "2 == 2"},
+		assert.Equal(t, []string{"other-matches"}, matchedCodeIDs(t,
+			map[string]string{"other-matches": "1 == 1", "group-does-not-compile": "thisresourcedoesnotexist.field == 1", "query": "2 == 2"},
 			map[string][]string{"query": {"group-does-not-compile"}},
 		))
 	})
 
 	t.Run("a dependent filter does not run when a filter it depends on is not in the list", func(t *testing.T) {
-		assert.Empty(t, matchedCodeIDs(t,
-			map[string]string{"query": "2 == 2"},
+		assert.Equal(t, []string{"other-matches"}, matchedCodeIDs(t,
+			map[string]string{"other-matches": "1 == 1", "query": "2 == 2"},
 			map[string][]string{"query": {"not-in-the-list"}},
+		))
+	})
+
+	// The resolver refuses an asset for which no filter matched at all. A
+	// dependent filter that matches prevents that, so it has to run.
+	t.Run("every dependent filter runs when no unconditional filter matched", func(t *testing.T) {
+		assert.Equal(t, []string{"query-in-that-group"}, matchedCodeIDs(t,
+			map[string]string{"group-does-not-match": "1 == 2", "query-in-that-group": "2 == 2"},
+			map[string][]string{"query-in-that-group": {"group-does-not-match"}},
 		))
 	})
 
