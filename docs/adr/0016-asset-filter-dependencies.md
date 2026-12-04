@@ -117,10 +117,11 @@ depends on matched. It then asks for a resolution with the *V2 filter rules*, in
    service sends it for a scope with the scan parameters, so it can be switched on for one
    space at a time, and switched off again. Without it, the scan calls `GetPolicyFilters`
    and evaluates every filter, exactly as before this change.
-3. **Fallback.** `LocalServices.GetPolicyFiltersV2` calls the upstream. When the upstream
-   answers an unknown method (`NotFound`) or `Unimplemented`, it calls `GetPolicyFilters`
-   on the upstream and returns the filters without dependencies. This covers a feature
-   that was switched on locally against a service without the method.
+3. **No fallback.** `LocalServices.GetPolicyFiltersV2` works like the other methods of
+   the hub: it calls the upstream when there is one, and the local data lake when there
+   is none. An error of the upstream is returned as it is. A service sends the feature
+   only when it has the method. A scan with the feature set by hand
+   (`MONDOO_FEATURES`) against a service without the method fails.
    `GetPolicyFilters` can be retired when no supported client calls it.
 4. **Who computes the dependencies.** `Bundle.AssetFilterDependencies` takes the computed
    filters of a policy and walks every policy in the bundle. The filter of a check or
@@ -302,7 +303,7 @@ resolution. A resolution is cached, so this runs once for each set of matched fi
 - [`policy/cnspec_policy.proto`](../../policy/cnspec_policy.proto): `GetPolicyFiltersV2`,
   `GetPolicyFiltersV2Req`, `GetPolicyFiltersV2Resp`, `FilterDependency`
 - [`policy/hub_policy_filters_v2.go`](../../policy/hub_policy_filters_v2.go):
-  `LocalServices.GetPolicyFiltersV2`, with the fallback
+  `LocalServices.GetPolicyFiltersV2`
 - [`policy/filter_dependencies.go`](../../policy/filter_dependencies.go):
   `Bundle.AssetFilterDependencies`
 - [`policy/executor/filters_v2.go`](../../policy/executor/filters_v2.go):

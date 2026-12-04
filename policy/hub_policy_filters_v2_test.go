@@ -20,67 +20,49 @@ import (
 	"go.mondoo.com/ranger-rpc/status"
 )
 
-// assetFiltersUpstream is an upstream PolicyHub of which only the two filter
-// methods are used.
-type assetFiltersUpstream struct {
+// policyFiltersV2Upstream is an upstream PolicyHub that answers
+// GetPolicyFiltersV2.
+type policyFiltersV2Upstream struct {
 	policy.PolicyHub
-	getAssetFilters func() (*policy.GetPolicyFiltersV2Resp, error)
-	policyFilters   *policy.Mqueries
+	resp *policy.GetPolicyFiltersV2Resp
+	err  error
 }
 
-func (u *assetFiltersUpstream) GetPolicyFiltersV2(context.Context, *policy.GetPolicyFiltersV2Req) (*policy.GetPolicyFiltersV2Resp, error) {
-	return u.getAssetFilters()
+func (u *policyFiltersV2Upstream) GetPolicyFiltersV2(context.Context, *policy.GetPolicyFiltersV2Req) (*policy.GetPolicyFiltersV2Resp, error) {
+	return u.resp, u.err
 }
 
-func (u *assetFiltersUpstream) GetPolicyFilters(context.Context, *policy.Mrn) (*policy.Mqueries, error) {
-	return u.policyFilters, nil
+func servicesWithUpstream(t *testing.T, hub policy.PolicyHub) *policy.LocalServices {
+	srv := overlayServices(t)
+	srv.Upstream = &policy.Services{PolicyHub: hub}
+	return srv
 }
 
+// With an upstream, the answer and the error of the upstream are returned as
+// they are, as for the other methods of the hub.
 func TestGetPolicyFiltersV2_Upstream(t *testing.T) {
 	ctx := context.Background()
-	flat := &policy.Mqueries{Items: []*policy.Mquery{{CodeId: "group", Mql: "1 == 1"}, {CodeId: "query", Mql: "2 == 2"}}}
 
-	servicesWith := func(getAssetFilters func() (*policy.GetPolicyFiltersV2Resp, error)) *policy.LocalServices {
-		srv := overlayServices(t)
-		srv.Upstream = &policy.Services{PolicyHub: &assetFiltersUpstream{getAssetFilters: getAssetFilters, policyFilters: flat}}
-		return srv
-	}
-
-	t.Run("an upstream with the method answers with dependencies", func(t *testing.T) {
+	t.Run("the answer of the upstream is returned", func(t *testing.T) {
 		want := &policy.GetPolicyFiltersV2Resp{
-			Filters:      flat.Items,
+			Filters:      []*policy.Mquery{{CodeId: "group", Mql: "1 == 1"}, {CodeId: "query", Mql: "2 == 2"}},
 			Dependencies: []*policy.FilterDependency{{CodeId: "query", DependsOn: []string{"group"}}},
 		}
-		srv := servicesWith(func() (*policy.GetPolicyFiltersV2Resp, error) { return want, nil })
+		srv := servicesWithUpstream(t, &policyFiltersV2Upstream{resp: want})
 
 		got, err := srv.GetPolicyFiltersV2(ctx, &policy.GetPolicyFiltersV2Req{Mrn: "asset1"})
 		require.NoError(t, err)
 		assert.Same(t, want, got)
 	})
 
-	// An upstream from before this method answers an unknown method with
-	// NotFound. The filters then come from GetPolicyFilters, all unconditional.
-	for _, code := range []codes.Code{codes.NotFound, codes.Unimplemented} {
-		t.Run("an upstream without the method: "+code.String(), func(t *testing.T) {
-			srv := servicesWith(func() (*policy.GetPolicyFiltersV2Resp, error) {
-				return nil, status.Error(code, "method not defined")
-			})
+	t.Run("the error of the upstream is returned", func(t *testing.T) {
+		for _, code := range []codes.Code{codes.NotFound, codes.PermissionDenied} {
+			srv := servicesWithUpstream(t, &policyFiltersV2Upstream{err: status.Error(code, "no")})
 
-			got, err := srv.GetPolicyFiltersV2(ctx, &policy.GetPolicyFiltersV2Req{Mrn: "asset1"})
-			require.NoError(t, err)
-			assert.Equal(t, flat.Items, got.Filters)
-			assert.Empty(t, got.Dependencies)
-		})
-	}
-
-	t.Run("another upstream error is returned", func(t *testing.T) {
-		srv := servicesWith(func() (*policy.GetPolicyFiltersV2Resp, error) {
-			return nil, status.Error(codes.PermissionDenied, "no")
-		})
-
-		_, err := srv.GetPolicyFiltersV2(ctx, &policy.GetPolicyFiltersV2Req{Mrn: "asset1"})
-		require.Error(t, err)
-		assert.Equal(t, codes.PermissionDenied, status.Code(err))
+			_, err := srv.GetPolicyFiltersV2(ctx, &policy.GetPolicyFiltersV2Req{Mrn: "asset1"})
+			require.Error(t, err)
+			assert.Equal(t, code, status.Code(err))
+		}
 	})
 
 	t.Run("a request without an MRN is rejected", func(t *testing.T) {
