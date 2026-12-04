@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-macos-security
     name: Mondoo macOS Security
-    version: 1.5.2
+    version: 1.5.3
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -3190,10 +3190,16 @@ queries:
         user.name != /^_/ && user.shell != "/usr/bin/false" && user.name != "root"
       ) {
         user.name
+        # Evidence output: the minimum lengths parsed from the account policies.
+        macos.globalAccountPolicies['policyCategoryPasswordContent'].map(_['policyContent'].find(/matches '\^?\.\{\d+,/)).flat.map(int(_.find(/\d+/).first))
         managed["minLength"] != empty && managed["minLength"] >= 15 ||
         macos.globalAccountPolicies['policyCategoryPasswordContent'] != empty &&
         macos.globalAccountPolicies['policyCategoryPasswordContent'].any(
           _['policyParameters']['minimumLength'] >= 15
+        ) ||
+        macos.globalAccountPolicies['policyCategoryPasswordContent'] != empty &&
+        macos.globalAccountPolicies['policyCategoryPasswordContent'].any(
+          _['policyContent'].find(/matches '\^?\.\{\d+,/).any(int(_.find(/\d+/).first) >= 15)
         )
       }
     docs:
@@ -3227,7 +3233,7 @@ queries:
            pwpolicy -n /Local/Default -getglobalpolicy
            ```
 
-        A passing result shows a `policyCategoryPasswordContent` entry with a `minimumLength` of 15 or greater, or `minChars` set to `15` or greater. A failing result shows a smaller value or no minimum length policy. Apple marks the global policy commands deprecated, so on a Mac whose policy arrives by configuration profile the legacy command prints nothing and only the account policies show the setting.
+        A passing result shows a `policyCategoryPasswordContent` entry whose `policyContent` requires 15 or more characters (`policyAttributePassword matches '.{15,}'`, the form a configuration profile writes, with no `minimumLength` parameter), or a `minimumLength` of 15 or greater, or `minChars` set to `15` or greater. A failing result shows a smaller value or no minimum length policy. Apple marks the global policy commands deprecated, so on a Mac whose policy arrives by configuration profile the legacy command prints nothing and only the account policies show the setting.
       remediation:
         - id: cli
           desc: |
