@@ -150,16 +150,17 @@ depends on matched. Its matched filters are resolved with the *V2 filter rules*,
    | A group applies | it has no filters, or one of them matched | the same |
    | A check or query applies | it has no filters, or one of them matched; with variants, the first variant that applies | the same |
    | The resolver looks at a policy | one of its computed filters matched | **something in the policy applies** |
-   | The resolver refuses the asset | no filter matched | **never**: an asset to which nothing applies gets a policy without checks |
+   | The resolver refuses the asset | no filter matched | no filter matched **and nothing applies** |
+   | A filter matched and nothing applies | a policy without checks | the same |
 
    With the V2 rules the resolver does not use the computed filters. `addPolicy` looks
    at every policy and adds what applies, as it does with the V1 rules. At its end it
    takes a policy out again when nothing was connected to it: no check, query, risk
    factor or policy (`keepIfSomethingApplies`, `policy/filter_rules.go`). So there is one
    walk over the policies, and the rule cannot differ from what `addPolicy` adds. The
-   root policy always stays. So no asset is refused: an asset to which nothing applies
-   gets a policy without checks. A service that stores the result then removes the old
-   scores of the asset, where a refusal leaves them in place.
+   root policy stays when a filter of the asset matched. So an asset to which nothing
+   applies is handled as with the V1 rules: it is refused when no filter matched, and
+   it gets a policy without checks when one did.
 
    So a check runs when its group applies and the check applies. Nothing else has an
    effect: not the filters of other checks, and not the policies around it. The filter
@@ -172,9 +173,12 @@ depends on matched. Its matched filters are resolved with the *V2 filter rules*,
    - A check without filters, in a group without filters, now runs on an asset where
      no filter under its parent matched. Before, it did not run there, or the resolver
      refused the asset. No policy that Mondoo ships has this shape (see Context).
-   - An asset to which no check, query or risk factor applies gets a policy without
-     checks. Before, such an asset got that policy only when one of its filters
-     matched, and was refused with an error when none matched.
+   - An asset whose only matched filters are ones that a scan with dependencies skips,
+     such as the filter of a check in a group that did not match, has no matched
+     filter in that scan. When nothing applies to it, it is refused. With the V1 rules
+     it gets a policy without checks. A scan that ran every filter still gives it that
+     policy, so this is the one case where the two kinds of scan differ: neither runs
+     a check.
    - A policy that has a matched filter and nothing that applies no longer has a
      reporting job. With the V1 rules a policy that the resolver cannot drop, such as
      the policy of a space, got one.
@@ -233,8 +237,9 @@ dependent filter applies. With the feature off, a scan makes the same calls as b
 With the V2 rules `addPolicy` looks at every policy of the bundle, where the V1 rules
 stop at a policy whose computed filters did not match. For such a policy it checks each
 group, and for a group without filters each check: a map lookup for each filter. A
-resolution that succeeds is cached, so this runs once for each set of matched filters.
-With the V2 rules every resolution succeeds. This was not timed.
+resolution that succeeds is cached, so this runs once for each set of matched filters. A
+refusal is not cached: an asset with no matched filter stops at once with the V1 rules,
+and is resolved on each scan with the V2 rules. This was not timed.
 
 `addPolicy` takes the properties of a policy before it knows if the policy applies. A
 property can set the property of a check in another policy, and the first one that is

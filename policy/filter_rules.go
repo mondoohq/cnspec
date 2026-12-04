@@ -19,8 +19,9 @@ package policy
 // V2 rules: addPolicy looks at every policy and does not use the computed
 // filters. A group applies when it has no filters or one of them matched,
 // and so does a check or query: "no filters" means "every asset" at each
-// level. A policy applies when something in it applies. No asset is refused:
-// an asset to which nothing applies gets a policy without checks.
+// level. A policy applies when something in it applies. An asset to which
+// nothing applies is handled as with the V1 rules: refused when no filter
+// matched, and a policy without checks when one did.
 
 // propsBeforePolicy returns the properties as they are before addPolicy looks
 // at a policy with the V2 rules. addPolicy takes the properties of a policy
@@ -39,11 +40,14 @@ func (b *resolvedPolicyBuilder) propsBeforePolicy() PropsCache {
 // the properties that addPolicy took from it: a property of a policy that
 // does not apply must not change a check of a policy that does.
 //
-// The root policy stays in all cases. So an asset to which nothing applies is
-// not refused: it gets a policy without checks, which says that nothing
-// applies to it.
+// The root policy stays when a filter of the asset matched, as with the V1
+// rules: such an asset gets a policy without checks. An asset with no matched
+// filter and nothing that applies is refused, also as with the V1 rules.
 func (b *resolvedPolicyBuilder) keepIfSomethingApplies(policy *Policy, propsBefore PropsCache) bool {
-	if len(b.reportsFromEdges[policy.Mrn]) != 0 || policy.Mrn == b.bundleMrn {
+	if len(b.reportsFromEdges[policy.Mrn]) != 0 {
+		return true
+	}
+	if policy.Mrn == b.bundleMrn && len(b.assetFilters) != 0 {
 		return true
 	}
 	delete(b.nodes, policy.Mrn)

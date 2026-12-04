@@ -222,16 +222,30 @@ policies:
 }
 
 // requireResolvedQueries checks that the scan resolves to the wanted queries.
-// With the V2 rules no asset is refused: an asset to which nothing applies
-// gets a policy without checks.
+// When nothing applies to the asset, the scan runs nothing: the resolver
+// refuses the asset when no filter matched, and gives it a policy without
+// checks when one did (requireNothingRuns).
 func requireResolvedQueries(t *testing.T, want []string, scan func(*testing.T) (*policy.ResolvedPolicy, error)) {
 	t.Helper()
 	rp, err := scan(t)
+	if len(want) == 0 {
+		requireNothingRuns(t, rp, err)
+		return
+	}
 	require.NoError(t, err)
 	assert.Equal(t, want, resolvedQueries(rp))
-	if len(want) == 0 {
-		assert.Empty(t, rp.ExecutionJob.Queries)
+}
+
+// requireNothingRuns checks that the asset is refused or has a policy without
+// checks.
+func requireNothingRuns(t *testing.T, rp *policy.ResolvedPolicy, err error) {
+	t.Helper()
+	if err != nil {
+		requireNoPolicyForAsset(t, err)
+		return
 	}
+	assert.Empty(t, resolvedQueries(rp))
+	assert.Empty(t, rp.ExecutionJob.Queries)
 }
 
 // Every combination of a group and two checks in it, each with no filters, a
@@ -478,8 +492,14 @@ policies:
 		require.NoError(t, err)
 		assert.Empty(t, resolvedQueries(rp))
 
-		requireResolvedQueries(t, nothingApplies, scan.v2)
-		requireResolvedQueries(t, nothingApplies, scan.v2WithEveryFilter)
+		// A scan that skipped the filter has no matched filter: refused.
+		_, err = scan.v2(t)
+		requireNoPolicyForAsset(t, err)
+		// A scan that ran it has a matched filter: a policy without checks,
+		// as with the V1 rules.
+		rp, err = scan.v2WithEveryFilter(t)
+		require.NoError(t, err)
+		assert.Empty(t, rp.ExecutionJob.Queries)
 	})
 
 	// Content that the resolver does not add is not content for every asset:
@@ -526,7 +546,8 @@ policies:
 			scan := newFilterRulesScan(t, runtime, bundle)
 			_, err := scan.v1(t)
 			requireNoPolicyForAsset(t, err)
-			requireResolvedQueries(t, nothingApplies, scan.v2)
+			_, err = scan.v2(t)
+			requireNoPolicyForAsset(t, err)
 		})
 	}
 
@@ -682,12 +703,11 @@ policies:
 }
 
 // refused is the result of a scan for which the resolver refused the asset.
-// Only the V1 rules refuse an asset.
 var refused = []string{"refused: asset doesn't support any policies"}
 
-// nothingApplies is the result of a scan with the V2 rules to which nothing
-// applies: a policy without checks.
-var nothingApplies = []string{}
+// policyWithoutChecks is the result of a scan to which nothing applies, for
+// an asset with a matched filter.
+var policyWithoutChecks = []string{}
 
 // scanResult returns what a scan resolved to: the UIDs of the checks, queries
 // and variants, "risk:<uid>" for each risk factor and "control:<uid>" for each
@@ -733,7 +753,7 @@ func TestFilterRulesV2_Testdata(t *testing.T) {
 		{"01-policy-without-filters", refused, []string{"runs-with-v2-only"}},
 		{"02-group-without-filters", []string{"runs-check-filter-matches", "runs-check-without-filters"}, []string{"runs-check-filter-matches", "runs-check-without-filters"}},
 		{"03-group-with-filter-that-matches", []string{"runs-check-filter-matches", "runs-check-without-filters"}, []string{"runs-check-filter-matches", "runs-check-without-filters"}},
-		{"04-group-with-filter-that-does-not-match", []string{}, nothingApplies},
+		{"04-group-with-filter-that-does-not-match", policyWithoutChecks, refused},
 		{"05-two-groups-other-filter-true", []string{"runs-check-without-filters"}, []string{"runs-check-without-filters"}},
 		{"06-two-groups-other-filter-false", refused, []string{"runs-with-v2-only"}},
 		{"07-policy-without-filters-other-filter-true", []string{"runs-check-without-filters"}, []string{"runs-check-without-filters"}},
@@ -744,9 +764,9 @@ func TestFilterRulesV2_Testdata(t *testing.T) {
 		{"12-variants-first-one-that-applies", []string{"runs-check-with-variants", "variant-used-filter-matches"}, []string{"runs-check-with-variants", "variant-used-filter-matches"}},
 		{"13-data-query-without-filters", refused, []string{"runs-with-v2-only"}},
 		{"14-risk-factor-without-filters", refused, []string{"risk:risk-factor-with-v2-only"}},
-		{"15-expired-group", refused, nothingApplies},
-		{"16-deactivated-policy", refused, nothingApplies},
-		{"17-policy-under-group-with-filter-that-does-not-match", refused, nothingApplies},
+		{"15-expired-group", refused, refused},
+		{"16-deactivated-policy", refused, refused},
+		{"17-policy-under-group-with-filter-that-does-not-match", refused, refused},
 		{"18-policy-under-group-with-filter-that-matches", []string{"runs-check-without-filters"}, []string{"runs-check-without-filters"}},
 		{"19-variants-check-with-filters-of-its-own", refused, []string{"runs-with-v2-only", "variant-used-without-filters"}},
 		{"20-variant-of-two-checks", []string{"runs-check-in-group-that-matches", "variant-used-by-the-check-that-runs"}, []string{"runs-check-in-group-that-matches", "variant-used-by-the-check-that-runs"}},
@@ -756,7 +776,7 @@ func TestFilterRulesV2_Testdata(t *testing.T) {
 		{"24-check-without-filters-deactivated-by-another-policy", refused, []string{"reported-as-disabled-with-v2-only"}},
 		{"25-policy-with-two-parents", []string{"runs-check-without-filters"}, []string{"runs-check-without-filters"}},
 		{"26-risk-factor-with-filter-that-matches", []string{"risk:risk-factor"}, []string{"risk:risk-factor"}},
-		{"27-risk-factor-with-filter-that-does-not-match", refused, nothingApplies},
+		{"27-risk-factor-with-filter-that-does-not-match", refused, refused},
 		{"28-query-pack-variant-without-filters", refused, []string{"runs-with-v2-only", "variant-used-without-filters"}},
 		{"29-framework-control-for-check-without-filters", refused, []string{"control:control-reported-with-v2-only", "runs-with-v2-only"}},
 		{"30-framework-control-for-check-with-filter-that-matches", []string{"control:control-reported", "runs-check-filter-matches"}, []string{"control:control-reported", "runs-check-filter-matches"}},
@@ -779,6 +799,13 @@ func TestFilterRulesV2_Testdata(t *testing.T) {
 			assert.Equal(t, tt.v2, scanResult(t, rp, err), "V2 rules, skipped filters")
 
 			rp, err = scan.v2WithEveryFilter(t)
+			if tt.file == "04-group-with-filter-that-does-not-match" {
+				// The filter of the check is true and has no effect. A scan
+				// that ran it has a matched filter, so the asset gets a
+				// policy without checks, as with the V1 rules.
+				assert.Equal(t, policyWithoutChecks, scanResult(t, rp, err), "V2 rules, every filter")
+				return
+			}
 			assert.Equal(t, tt.v2, scanResult(t, rp, err), "V2 rules, every filter")
 		})
 	}
