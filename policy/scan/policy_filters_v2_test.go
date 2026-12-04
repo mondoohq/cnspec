@@ -98,3 +98,13 @@ func TestMatchingFiltersV2_Dependencies(t *testing.T) {
 	require.Len(t, matching, 1)
 	assert.Equal(t, "other-group", matching[0].CodeId)
 }
+
+// A scan with the feature reports filter errors with the text of
+// UpdateFilters, which a scan without the feature uses.
+func TestMultipleErrors(t *testing.T) {
+	assert.NoError(t, multipleErrors(nil))
+
+	err := multipleErrors([]error{errors.New("first"), errors.New("second")})
+	require.Error(t, err)
+	assert.Equal(t, "received multiple errors: first\nsecond\n", err.Error())
+}

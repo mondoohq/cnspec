@@ -92,7 +92,7 @@ policies and query packs). A policy that a customer wrote can have it.
 
 A new RPC, `GetPolicyFiltersV2`, returns the asset filters of a policy together with the
 dependencies between them. A scan evaluates a dependent filter only when a filter it
-depends on matched. It then asks for a resolution with the *V2 filter rules*, in which
+depends on matched. Its matched filters are resolved with the *V2 filter rules*, in which
 "no filters" means "every asset" at each level.
 
 1. **The RPC.** `GetPolicyFilters` and its response stay exactly as they are.
@@ -237,9 +237,14 @@ resolution that succeeds is cached, so this runs once for each set of matched fi
 refusal is not cached: an asset with no matched filter stops at once with the V1 rules,
 and is resolved on each scan with the V2 rules. This was not timed.
 
-`addPolicy` also takes the properties of each policy it looks at, also of one it takes
-out again. A property is stored by its MRN, so a property of a policy that does not
-apply is not read. This was checked by reading the code, not by a test.
+`addPolicy` takes the properties of a policy before it knows if the policy applies. A
+property can set the property of a check in another policy, and the first one that is
+taken wins. So with the V2 rules `addPolicy` keeps a copy of the properties before it
+looks at a policy, and puts the copy back when it takes the policy out again
+(`propsBeforePolicy`, `keepIfSomethingApplies`). That is one copy of all properties for
+each policy of the bundle, in a resolution that is not from the cache. A review found
+the case with a test: without the copy, a property of a policy that did not apply
+changed a check of a policy that did (corrected 2026-12-04).
 
 ## Consequences
 

@@ -177,6 +177,21 @@ func NewPropsCache() PropsCache {
 	}
 }
 
+// clone returns a copy of the cache that Add on the original does not change.
+func (c PropsCache) clone() PropsCache {
+	res := PropsCache{
+		cache:        make(map[string]*Property, len(c.cache)),
+		uidOnlyProps: make(map[string]*Property, len(c.uidOnlyProps)),
+	}
+	for k, v := range c.cache {
+		res.cache[k] = v.CloneVT()
+	}
+	for k, v := range c.uidOnlyProps {
+		res.uidOnlyProps[k] = v.CloneVT()
+	}
+	return res
+}
+
 // Add properties, NOT overwriting existing ones (instead we add them as base)
 func (c PropsCache) Add(props ...*Property) {
 	for i := range props {

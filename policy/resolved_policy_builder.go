@@ -202,7 +202,7 @@ func buildResolvedPolicy(ctx context.Context, bundleMrn string, bundle *Bundle, 
 
 	rootReportingJob := reportingJobsByQrId[bundleMrn]
 	if rootReportingJob == nil {
-		return nil, NewAssetMatchError(bundleMrn, "policies", "no-matching-policy", assetFilters, policyObj.ComputedFilters)
+		return nil, NewAssetMatchError(bundleMrn, "policies", "no-matching-policy", builder.filtersOfRefusal(assetFilters), policyObj.ComputedFilters)
 	}
 	rootReportingJob.QrId = "root"
 
@@ -909,6 +909,7 @@ func (b *resolvedPolicyBuilder) addPolicy(policy *Policy) bool {
 	if !b.policyFiltersV2 && !b.anyFilterMatches(policy.ComputedFilters) {
 		return false
 	}
+	propsBefore := b.propsBeforePolicy()
 
 	b.propsCache.Add(policy.Props...)
 
@@ -1022,7 +1023,7 @@ func (b *resolvedPolicyBuilder) addPolicy(policy *Policy) bool {
 	}
 
 	if b.policyFiltersV2 {
-		return b.keepIfSomethingApplies(policy)
+		return b.keepIfSomethingApplies(policy, propsBefore)
 	}
 	return hasMatchingGroup || hasMatchingRiskFactor
 }

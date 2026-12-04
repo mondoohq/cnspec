@@ -104,14 +104,13 @@ func resolvedQueries(rp *policy.ResolvedPolicy) []string {
 	return res
 }
 
-// requireNoPolicyForAsset checks that the resolver refused the asset. The
-// text of the error says "doesn't support" when the scan matched no filter,
-// and "isn't supported by" when it did.
+// requireNoPolicyForAsset checks that the resolver refused the asset with the
+// error of an asset to which no policy applies.
 func requireNoPolicyForAsset(t *testing.T, err error) {
 	t.Helper()
 	require.Error(t, err)
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
-	assert.Regexp(t, "asset (doesn't support|isn't supported by) any policies", err.Error())
+	assert.Contains(t, err.Error(), "asset doesn't support any policies")
 }
 
 // filterKind is what a group, check or variant of the matrix has as filters.
@@ -733,6 +732,9 @@ func TestFilterRulesV2_Testdata(t *testing.T) {
 		{"16-deactivated-policy", refused, refused},
 		{"17-policy-under-group-with-filter-that-does-not-match", refused, refused},
 		{"18-policy-under-group-with-filter-that-matches", []string{"runs-check-without-filters"}, []string{"runs-check-without-filters"}},
+		{"19-variants-check-with-filters-of-its-own", refused, []string{"runs-with-v2-only", "variant-used-without-filters"}},
+		{"20-variant-of-two-checks", []string{"runs-check-in-group-that-matches", "variant-used-by-the-check-that-runs"}, []string{"runs-check-in-group-that-matches", "variant-used-by-the-check-that-runs"}},
+		{"21-variant-that-is-also-a-check", []string{"runs-as-a-check-of-its-own"}, []string{"runs-as-a-check-of-its-own"}},
 	}
 
 	files, err := os.ReadDir("testdata/filter-rules")
@@ -809,4 +811,61 @@ func TestFilterRulesV2_Exceptions(t *testing.T) {
 			assert.Len(t, resolvedQueries(v2OnlyResult), len(resolvedQueries(v2)))
 		})
 	}
+}
+
+// With the V2 rules the resolver looks at every policy. A property of a
+// policy that does not apply to the asset must not change a check of a
+// policy that applies.
+func TestFilterRulesV2_PropertiesOfAPolicyThatDoesNotApply(t *testing.T) {
+	runtime := testutils.LinuxMock()
+	// Both policies have the check. The policy that does not apply sets the
+	// property "limit" of the check to 99, and the resolver looks at it first.
+	scan := newFilterRulesScan(t, runtime, `
+policies:
+  - uid: policy-one
+    groups:
+      - policies:
+          - uid: a-policy-that-does-not-apply
+          - uid: policy-that-applies
+  - uid: a-policy-that-does-not-apply
+    props:
+      - uid: limit-of-the-policy-that-does-not-apply
+        for:
+          - uid: limit
+        mql: return 99
+    groups:
+      - filters: asset.platform == "group-filter-does-not-match"
+        checks:
+          - uid: shared-check
+  - uid: policy-that-applies
+    groups:
+      - filters: asset.platform != "group-filter-matches"
+        checks:
+          - uid: shared-check
+queries:
+  - uid: shared-check
+    mql: props.limit == 1
+    props:
+      - uid: limit
+        mql: return 1
+`)
+	v1, err := scan.v1(t)
+	require.NoError(t, err)
+	v2, err := scan.v2(t)
+	require.NoError(t, err)
+
+	assert.Equal(t, v1.ExecutionJob.Checksum, v2.ExecutionJob.Checksum)
+	assert.Equal(t, executedMql(v1), executedMql(v2))
+	assert.Contains(t, executedMql(v2), "return 1")
+	assert.NotContains(t, executedMql(v2), "return 99")
+}
+
+// executedMql returns the MQL of every query in the execution job.
+func executedMql(rp *policy.ResolvedPolicy) []string {
+	res := []string{}
+	for _, q := range rp.ExecutionJob.Queries {
+		res = append(res, q.Query)
+	}
+	sort.Strings(res)
+	return res
 }
