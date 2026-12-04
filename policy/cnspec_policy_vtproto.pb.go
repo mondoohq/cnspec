@@ -2768,6 +2768,7 @@ func (m *UpdateAssetJobsReq) CloneVT() *UpdateAssetJobsReq {
 	}
 	r := new(UpdateAssetJobsReq)
 	r.AssetMrn = m.AssetMrn
+	r.PolicyFiltersV2 = m.PolicyFiltersV2
 	if rhs := m.AssetFilters; rhs != nil {
 		tmpContainer := make([]*Mquery, len(rhs))
 		for k, v := range rhs {
@@ -11587,6 +11588,16 @@ func (m *UpdateAssetJobsReq) MarshalToSizedBufferVT(dAtA []byte) (int, error) {
 		i -= len(m.unknownFields)
 		copy(dAtA[i:], m.unknownFields)
 	}
+	if m.PolicyFiltersV2 {
+		i--
+		if m.PolicyFiltersV2 {
+			dAtA[i] = 1
+		} else {
+			dAtA[i] = 0
+		}
+		i--
+		dAtA[i] = 0x18
+	}
 	if len(m.AssetFilters) > 0 {
 		for iNdEx := len(m.AssetFilters) - 1; iNdEx >= 0; iNdEx-- {
 			size, err := m.AssetFilters[iNdEx].MarshalToSizedBufferVT(dAtA[:i])
@@ -17532,6 +17543,9 @@ func (m *UpdateAssetJobsReq) SizeVT() (n int) {
 			l = e.SizeVT()
 			n += 1 + l + protohelpers.SizeOfVarint(uint64(l))
 		}
+	}
+	if m.PolicyFiltersV2 {
+		n += 2
 	}
 	n += len(m.unknownFields)
 	return n
@@ -41217,6 +41231,26 @@ func (m *UpdateAssetJobsReq) UnmarshalVT(dAtA []byte) error {
 				return err
 			}
 			iNdEx = postIndex
+		case 3:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field PolicyFiltersV2", wireType)
+			}
+			var v int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return protohelpers.ErrIntOverflow
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				v |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			m.PolicyFiltersV2 = bool(v != 0)
 		default:
 			iNdEx = preIndex
 			skippy, err := protohelpers.Skip(dAtA[iNdEx:])

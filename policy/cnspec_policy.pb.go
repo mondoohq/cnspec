@@ -8581,7 +8581,9 @@ type GetPolicyFiltersV2Resp struct {
 	Filters []*Mquery `protobuf:"bytes,1,rep,name=filters,proto3" json:"filters,omitempty"`
 	// The filters that only matter when another filter matched. A filter that is
 	// not listed here is unconditional. The list is best effort: a filter that
-	// is missing here is evaluated, which gives the same resolved policy.
+	// is missing here is evaluated, which gives the same resolved policy. A
+	// client that skips filters by this list must set policy_filters_v2 in
+	// UpdateAssetJobsReq.
 	Dependencies  []*FilterDependency `protobuf:"bytes,2,rep,name=dependencies,proto3" json:"dependencies,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -9109,11 +9111,15 @@ func (x *ResolveReq) GetAssetFilters() []*Mquery {
 }
 
 type UpdateAssetJobsReq struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	AssetMrn      string                 `protobuf:"bytes,1,opt,name=asset_mrn,json=assetMrn,proto3" json:"asset_mrn,omitempty"`
-	AssetFilters  []*Mquery              `protobuf:"bytes,2,rep,name=asset_filters,json=assetFilters,proto3" json:"asset_filters,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	AssetMrn     string                 `protobuf:"bytes,1,opt,name=asset_mrn,json=assetMrn,proto3" json:"asset_mrn,omitempty"`
+	AssetFilters []*Mquery              `protobuf:"bytes,2,rep,name=asset_filters,json=assetFilters,proto3" json:"asset_filters,omitempty"`
+	// A client that got the asset filters from GetPolicyFiltersV2 sets this. The
+	// resolver then uses the V2 filter rules: content without filters applies
+	// to every asset, also when no filter of its policy matched.
+	PolicyFiltersV2 bool `protobuf:"varint,3,opt,name=policy_filters_v2,json=policyFiltersV2,proto3" json:"policy_filters_v2,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *UpdateAssetJobsReq) Reset() {
@@ -9158,6 +9164,13 @@ func (x *UpdateAssetJobsReq) GetAssetFilters() []*Mquery {
 		return x.AssetFilters
 	}
 	return nil
+}
+
+func (x *UpdateAssetJobsReq) GetPolicyFiltersV2() bool {
+	if x != nil {
+		return x.PolicyFiltersV2
+	}
+	return false
 }
 
 // ExceptionSource names the config file exceptions were read from. A source is
@@ -12694,10 +12707,11 @@ const file_cnspec_policy_proto_rawDesc = "" +
 	"ResolveReq\x12\x1d\n" +
 	"\n" +
 	"policy_mrn\x18\x01 \x01(\tR\tpolicyMrn\x12=\n" +
-	"\rasset_filters\x18\x02 \x03(\v2\x18.cnspec.policy.v1.MqueryR\fassetFilters\"p\n" +
+	"\rasset_filters\x18\x02 \x03(\v2\x18.cnspec.policy.v1.MqueryR\fassetFilters\"\x9c\x01\n" +
 	"\x12UpdateAssetJobsReq\x12\x1b\n" +
 	"\tasset_mrn\x18\x01 \x01(\tR\bassetMrn\x12=\n" +
-	"\rasset_filters\x18\x02 \x03(\v2\x18.cnspec.policy.v1.MqueryR\fassetFilters\"\x89\x01\n" +
+	"\rasset_filters\x18\x02 \x03(\v2\x18.cnspec.policy.v1.MqueryR\fassetFilters\x12*\n" +
+	"\x11policy_filters_v2\x18\x03 \x01(\bR\x0fpolicyFiltersV2\"\x89\x01\n" +
 	"\x0fExceptionSource\x12\x14\n" +
 	"\x05scope\x18\x01 \x01(\tR\x05scope\x12\x1a\n" +
 	"\bprovider\x18\x02 \x01(\tR\bprovider\x12\x1e\n" +

@@ -108,10 +108,10 @@ func TestExecuteFilterQueries_Dependencies(t *testing.T) {
 		))
 	})
 
-	// The resolver refuses an asset for which no filter matched at all. A
-	// dependent filter that matches prevents that, so it has to run.
-	t.Run("every dependent filter runs when no unconditional filter matched", func(t *testing.T) {
-		assert.Equal(t, []string{"query-in-that-group"}, matchedCodeIDs(t,
+	// The group did not match, so its check filter has no effect. It does not
+	// run, also when no other filter matched.
+	t.Run("a dependent filter does not run when no filter matched at all", func(t *testing.T) {
+		assert.Empty(t, matchedCodeIDs(t,
 			map[string]string{"group-does-not-match": "1 == 2", "query-in-that-group": "2 == 2"},
 			map[string][]string{"query-in-that-group": {"group-does-not-match"}},
 		))

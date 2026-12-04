@@ -33,14 +33,12 @@ type AssetFilters struct {
 // The resolver matches a group only by a filter the client sends back as
 // matched. A group filter that did not match, for any reason (it is false, it
 // did not compile, it ended in an error, or it is not in the list), cannot
-// make its group match. The resolver also looks at a policy as a whole only
-// when one of the policy's filters matched. The service knows this, and it
-// reports a filter as dependent only when the filter cannot make that
-// difference (see policy.Bundle.AssetFilterDependencies).
+// make its group match, so the filters of its checks and queries have no
+// effect.
 //
-// When no unconditional filter matched, every dependent filter runs. The
-// resolver refuses an asset for which no filter matched at all, and one
-// matching dependent filter prevents that.
+// The caller must ask for the resolution with the V2 filter rules
+// (UpdateAssetJobsReq.PolicyFiltersV2). With the earlier rules, a filter that
+// is skipped here can decide if the resolver looks at a policy.
 func ExecuteFilterQueriesWithDependencies(ctx context.Context, runtime llx.Runtime, filters AssetFilters, timeout time.Duration) ([]*policy.Mquery, []error) {
 	unconditional, dependent := filters.byDependency()
 	matched, errs := ExecuteFilterQueries(ctx, runtime, unconditional, timeout)
@@ -73,13 +71,8 @@ func (f AssetFilters) byDependency() (unconditional, dependent []*policy.Mquery)
 }
 
 // applicable returns the dependent filters for which a filter they depend on
-// is among the matched filters. Without matched filters, it returns every
-// dependent filter.
+// is among the matched filters.
 func (f AssetFilters) applicable(dependent, matched []*policy.Mquery) []*policy.Mquery {
-	if len(matched) == 0 {
-		return dependent
-	}
-
 	matchedCodeIDs := make([]string, len(matched))
 	for i, m := range matched {
 		matchedCodeIDs[i] = m.CodeId

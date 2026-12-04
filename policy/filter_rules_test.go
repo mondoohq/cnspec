@@ -1,0 +1,466 @@
+// Copyright Mondoo, Inc. 2024, 2026
+// SPDX-License-Identifier: BUSL-1.1
+
+package policy_test
+
+import (
+	"context"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.mondoo.com/cnspec/policy"
+	"go.mondoo.com/cnspec/policy/executor"
+	"go.mondoo.com/mql/llx"
+	"go.mondoo.com/mql/providers-sdk/v1/testutils"
+	"go.mondoo.com/ranger-rpc/codes"
+	"go.mondoo.com/ranger-rpc/status"
+)
+
+// filterRulesScan scans a Linux asset that has the policy "policy-one" of the
+// bundle.
+type filterRulesScan struct {
+	srv      *policy.LocalServices
+	runtime  llx.Runtime
+	assetMrn string
+}
+
+func newFilterRulesScan(t *testing.T, runtime llx.Runtime, bundle string) filterRulesScan {
+	t.Helper()
+	assetMrn := "//test.sth/assets/" + t.Name()
+	srv := initResolver(t,
+		[]*testAsset{{asset: assetMrn, policies: []string{policyMrn("policy-one")}}},
+		[]*policy.Bundle{parseBundle(t, "owner_mrn: //test.sth\n"+bundle)})
+	return filterRulesScan{srv: srv, runtime: runtime, assetMrn: assetMrn}
+}
+
+// v1 does what a scan does without the PolicyFiltersV2 feature: it runs every
+// filter and resolves with the matched ones.
+func (s filterRulesScan) v1(t *testing.T) (*policy.ResolvedPolicy, error) {
+	t.Helper()
+	ctx := context.Background()
+	filters, err := s.srv.GetPolicyFilters(ctx, &policy.Mrn{Mrn: s.assetMrn})
+	require.NoError(t, err)
+	matched, errs := executor.ExecuteFilterQueries(ctx, s.runtime, filters.Items, 5*time.Second)
+	require.Empty(t, errs)
+
+	return s.srv.ResolveAndUpdateJobs(ctx, &policy.UpdateAssetJobsReq{AssetMrn: s.assetMrn, AssetFilters: matched})
+}
+
+// v2 does what a scan does with the PolicyFiltersV2 feature: it runs the
+// filters by their dependencies and resolves with the V2 filter rules.
+func (s filterRulesScan) v2(t *testing.T) (*policy.ResolvedPolicy, error) {
+	t.Helper()
+	ctx := context.Background()
+	resp, err := s.srv.GetPolicyFiltersV2(ctx, &policy.GetPolicyFiltersV2Req{Mrn: s.assetMrn})
+	require.NoError(t, err)
+	dependsOn := map[string][]string{}
+	for _, d := range resp.Dependencies {
+		dependsOn[d.CodeId] = d.DependsOn
+	}
+	matched, errs := executor.ExecuteFilterQueriesWithDependencies(ctx, s.runtime,
+		executor.AssetFilters{Filters: resp.Filters, DependsOn: dependsOn}, 5*time.Second)
+	require.Empty(t, errs)
+
+	return s.srv.ResolveAndUpdateJobs(ctx, &policy.UpdateAssetJobsReq{
+		AssetMrn: s.assetMrn, AssetFilters: matched, PolicyFiltersV2: true,
+	})
+}
+
+// resolvedQueries returns the UIDs of the checks, queries and variants that a
+// resolved policy reports on.
+func resolvedQueries(rp *policy.ResolvedPolicy) []string {
+	const prefix = "//test.sth/queries/"
+	res := []string{}
+	for _, job := range rp.CollectorJob.ReportingJobs {
+		if uid, ok := strings.CutPrefix(job.QrId, prefix); ok {
+			res = append(res, uid)
+		}
+	}
+	sort.Strings(res)
+	return res
+}
+
+func requireNoPolicyForAsset(t *testing.T, err error) {
+	t.Helper()
+	require.Error(t, err)
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+	assert.Contains(t, err.Error(), "asset doesn't support any policies")
+}
+
+// filterKind is what a group, check or variant of the matrix has as filters.
+type filterKind string
+
+const (
+	noFilters     filterKind = "no filters"
+	filterMatches filterKind = "a filter that matches"
+	filterNoMatch filterKind = "a filter that does not match"
+)
+
+var filterKinds = []filterKind{noFilters, filterMatches, filterNoMatch}
+
+// applies is the rule under test: "no filters" applies to every asset, and a
+// filter applies when it matches.
+func (k filterKind) applies() bool { return k != filterNoMatch }
+
+// yaml returns the filters line. Each owner has an MQL text of its own, so no
+// two filters of a bundle have the same code ID by accident.
+func (k filterKind) yaml(indent, owner string) string {
+	switch k {
+	case filterMatches:
+		return indent + "filters: asset.platform != '" + owner + "'\n"
+	case filterNoMatch:
+		return indent + "filters: asset.platform == '" + owner + "'\n"
+	}
+	return ""
+}
+
+// matrixPlacement puts the policy "tested" somewhere under "policy-one".
+type matrixPlacement struct {
+	name string
+	// policies are the policies around "tested".
+	policies string
+	// alwaysResolved are the queries of those policies that apply to the asset.
+	alwaysResolved []string
+}
+
+var matrixPlacements = []matrixPlacement{
+	{
+		name: "the only policy",
+		policies: `
+policies:
+  - uid: policy-one
+    groups:
+      - policies:
+          - uid: tested
+`,
+	},
+	{
+		name: "next to a policy that matches",
+		policies: `
+policies:
+  - uid: policy-one
+    groups:
+      - policies:
+          - uid: tested
+          - uid: matching-policy
+  - uid: matching-policy
+    groups:
+      - filters: asset.platform != 'matching-policy'
+        checks:
+          - uid: matching-policy-check
+            mql: 7 == 7
+`,
+		alwaysResolved: []string{"matching-policy-check"},
+	},
+	{
+		// The policies next to "tested" under its parent give the parent no
+		// matched filter: one does not match, and one has a check filter that
+		// is true in a group that does not match.
+		name: "under a parent, next to policies that do not match",
+		policies: `
+policies:
+  - uid: policy-one
+    groups:
+      - policies:
+          - uid: parent
+          - uid: matching-policy
+  - uid: matching-policy
+    groups:
+      - filters: asset.platform != 'matching-policy'
+        checks:
+          - uid: matching-policy-check
+            mql: 7 == 7
+  - uid: parent
+    groups:
+      - policies:
+          - uid: tested
+          - uid: other-policy
+  - uid: other-policy
+    groups:
+      - filters: asset.platform == 'other-policy-group'
+        checks:
+          - uid: other-policy-check
+            filters: asset.platform != 'other-policy-check'
+            mql: 8 == 8
+`,
+		alwaysResolved: []string{"matching-policy-check"},
+	},
+}
+
+// Every combination of a group and two checks in it, each with no filters, a
+// filter that matches or a filter that does not match, for a policy in three
+// places. A check runs when its group applies and the check applies. Nothing
+// else has an effect: not the other check, and not the policies around it.
+func TestFilterRulesV2_Matrix(t *testing.T) {
+	runtime := testutils.LinuxMock()
+
+	for _, placement := range matrixPlacements {
+		for _, group := range filterKinds {
+			for _, checkA := range filterKinds {
+				for _, checkB := range filterKinds {
+					name := placement.name + "/group with " + string(group) + "/check-a with " + string(checkA) + "/check-b with " + string(checkB)
+					t.Run(name, func(t *testing.T) {
+						bundle := placement.policies + `
+  - uid: tested
+    groups:
+` + "      - title: the group\n" + group.yaml("        ", "group") + `        checks:
+          - uid: check-a
+` + checkA.yaml("            ", "check-a") + `            mql: 1 == 1
+          - uid: check-b
+` + checkB.yaml("            ", "check-b") + `            mql: 2 == 2
+`
+						want := append([]string{}, placement.alwaysResolved...)
+						if group.applies() && checkA.applies() {
+							want = append(want, "check-a")
+						}
+						if group.applies() && checkB.applies() {
+							want = append(want, "check-b")
+						}
+						sort.Strings(want)
+
+						rp, err := newFilterRulesScan(t, runtime, bundle).v2(t)
+						// The resolver refuses an asset to which nothing applies. A
+						// group whose filter matched applies, also when none of its
+						// checks do: the result is then a policy without checks.
+						if len(want) == 0 && group != filterMatches {
+							requireNoPolicyForAsset(t, err)
+							return
+						}
+						require.NoError(t, err)
+						assert.Equal(t, want, resolvedQueries(rp))
+					})
+				}
+			}
+		}
+	}
+}
+
+// The same for a check with two variants. The check runs with the first
+// variant that applies.
+func TestFilterRulesV2_VariantMatrix(t *testing.T) {
+	runtime := testutils.LinuxMock()
+	placement := matrixPlacements[2]
+
+	for _, group := range filterKinds {
+		for _, first := range filterKinds {
+			for _, second := range filterKinds {
+				name := "group with " + string(group) + "/first variant with " + string(first) + "/second variant with " + string(second)
+				t.Run(name, func(t *testing.T) {
+					bundle := placement.policies + `
+  - uid: tested
+    groups:
+` + "      - title: the group\n" + group.yaml("        ", "group") + `        checks:
+          - uid: check-with-variants
+queries:
+  - uid: check-with-variants
+    variants:
+      - uid: first-variant
+      - uid: second-variant
+  - uid: first-variant
+` + first.yaml("    ", "first-variant") + `    mql: 1 == 1
+  - uid: second-variant
+` + second.yaml("    ", "second-variant") + `    mql: 2 == 2
+`
+					want := append([]string{}, placement.alwaysResolved...)
+					switch {
+					case !group.applies():
+					case first.applies():
+						want = append(want, "check-with-variants", "first-variant")
+					case second.applies():
+						want = append(want, "check-with-variants", "second-variant")
+					}
+					sort.Strings(want)
+
+					rp, err := newFilterRulesScan(t, runtime, bundle).v2(t)
+					require.NoError(t, err)
+					assert.Equal(t, want, resolvedQueries(rp))
+				})
+			}
+		}
+	}
+}
+
+// The policies around these tests: "tested" is under a parent, next to a
+// windows policy. The windows group does not match the Linux asset, and the
+// filter of its check is WINDOWS_CHECK_FILTER. A unix policy next to the
+// parent matches the asset.
+const filterRulesParent = `
+policies:
+  - uid: policy-one
+    groups:
+      - policies:
+          - uid: parent
+          - uid: unix-policy
+  - uid: unix-policy
+    groups:
+      - filters: asset.family.contains('unix')
+        checks:
+          - uid: unix-check
+            mql: 9 == 9
+  - uid: parent
+    groups:
+      - policies:
+          - uid: tested
+          - uid: windows-policy
+  - uid: windows-policy
+    groups:
+      - filters: asset.family.contains('windows')
+        checks:
+          - uid: windows-check
+            filters: WINDOWS_CHECK_FILTER
+            mql: 1 == 1
+`
+
+func filterRulesParentWith(windowsCheckFilter, tested string) string {
+	return strings.Replace(filterRulesParent, "WINDOWS_CHECK_FILTER", windowsCheckFilter, 1) + tested
+}
+
+const (
+	testedWithoutFilters = `
+  - uid: tested
+    groups:
+      - checks:
+          - uid: always-check
+            mql: 2 == 2
+`
+	testedWithRiskFactor = `
+  - uid: tested
+    risk_factors:
+      - uid: always-risk
+        title: A risk factor without filters
+        indicator: asset-in-use
+        magnitude: 0.5
+        checks:
+          - uid: always-risk-check
+            mql: 3 == 3
+`
+	testedWithFilters = `
+  - uid: tested
+    groups:
+      - filters: asset.family.contains('unix')
+        checks:
+          - uid: filtered-check
+            filters: asset.platform != 'f'
+            mql: 2 == 2
+      - checks:
+          - uid: macos-check
+            filters: asset.platform == 'macos'
+            mql: 4 == 4
+`
+)
+
+// With the V1 rules, content without filters runs only when a filter of other
+// content under the same parent matched: here, the filter of a windows check.
+// With the V2 rules it runs on every asset.
+func TestFilterRulesV2_ContentWithoutFilters(t *testing.T) {
+	runtime := testutils.LinuxMock()
+	const windowsCheckApplies, windowsCheckDoesNotApply = "asset.platform != 'w'", "asset.platform == 'w'"
+
+	t.Run("a check without filters, V1", func(t *testing.T) {
+		rp, err := newFilterRulesScan(t, runtime, filterRulesParentWith(windowsCheckApplies, testedWithoutFilters)).v1(t)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"always-check", "unix-check"}, resolvedQueries(rp))
+
+		rp, err = newFilterRulesScan(t, runtime, filterRulesParentWith(windowsCheckDoesNotApply, testedWithoutFilters)).v1(t)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"unix-check"}, resolvedQueries(rp))
+	})
+
+	t.Run("a check without filters, V2", func(t *testing.T) {
+		for _, windowsCheckFilter := range []string{windowsCheckApplies, windowsCheckDoesNotApply} {
+			rp, err := newFilterRulesScan(t, runtime, filterRulesParentWith(windowsCheckFilter, testedWithoutFilters)).v2(t)
+			require.NoError(t, err)
+			assert.Equal(t, []string{"always-check", "unix-check"}, resolvedQueries(rp))
+		}
+	})
+
+	t.Run("a risk factor without filters", func(t *testing.T) {
+		scan := newFilterRulesScan(t, runtime, filterRulesParentWith(windowsCheckDoesNotApply, testedWithRiskFactor))
+		rp, err := scan.v1(t)
+		require.NoError(t, err)
+		assert.Empty(t, rp.CollectorJob.RiskFactors)
+
+		rp, err = scan.v2(t)
+		require.NoError(t, err)
+		assert.Contains(t, rp.CollectorJob.RiskFactors, "//test.sth/risks/always-risk")
+	})
+
+	// Both scans send the same matched filters. Each must get the policy of
+	// its own rules, also from the cache.
+	t.Run("the cache keeps the two rules apart", func(t *testing.T) {
+		scan := newFilterRulesScan(t, runtime, filterRulesParentWith(windowsCheckDoesNotApply, testedWithoutFilters))
+		for range 2 {
+			rp, err := scan.v1(t)
+			require.NoError(t, err)
+			assert.Equal(t, []string{"unix-check"}, resolvedQueries(rp))
+
+			rp, err = scan.v2(t)
+			require.NoError(t, err)
+			assert.Equal(t, []string{"always-check", "unix-check"}, resolvedQueries(rp))
+		}
+	})
+
+	t.Run("an asset with only content without filters", func(t *testing.T) {
+		scan := newFilterRulesScan(t, runtime, `
+policies:
+  - uid: policy-one
+    groups:
+      - checks:
+          - uid: always-check
+            mql: 2 == 2
+`)
+		_, err := scan.v1(t)
+		requireNoPolicyForAsset(t, err)
+
+		rp, err := scan.v2(t)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"always-check"}, resolvedQueries(rp))
+	})
+
+	// The windows group does not match, so the filter of its check has no
+	// effect. With the V1 rules it is enough to resolve a policy without
+	// checks. With the V2 rules nothing applies to the asset.
+	t.Run("an asset with only a check filter of a group that does not match", func(t *testing.T) {
+		scan := newFilterRulesScan(t, runtime, `
+policies:
+  - uid: policy-one
+    groups:
+      - filters: asset.family.contains('windows')
+        checks:
+          - uid: windows-check
+            filters: asset.platform != 'w'
+            mql: 1 == 1
+`)
+		rp, err := scan.v1(t)
+		require.NoError(t, err)
+		assert.Empty(t, resolvedQueries(rp))
+
+		_, err = scan.v2(t)
+		requireNoPolicyForAsset(t, err)
+	})
+}
+
+// When every check of a policy needs a filter, a scan with the V2 rules
+// resolves to the same policy as a scan with the V1 rules, with fewer filters
+// evaluated.
+func TestFilterRulesV2_SameAsV1WhenEveryCheckNeedsAFilter(t *testing.T) {
+	runtime := testutils.LinuxMock()
+
+	for _, windowsCheckFilter := range []string{"asset.platform != 'w'", "asset.platform == 'w'"} {
+		t.Run("windows check filter "+windowsCheckFilter, func(t *testing.T) {
+			scan := newFilterRulesScan(t, runtime, filterRulesParentWith(windowsCheckFilter, testedWithFilters))
+			want, err := scan.v1(t)
+			require.NoError(t, err)
+			got, err := scan.v2(t)
+			require.NoError(t, err)
+
+			assert.Equal(t, []string{"filtered-check", "unix-check"}, resolvedQueries(want))
+			assert.Equal(t, want.ExecutionJob.Checksum, got.ExecutionJob.Checksum)
+			assert.Equal(t, resolvedQueries(want), resolvedQueries(got))
+		})
+	}
+}

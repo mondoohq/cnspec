@@ -1793,9 +1793,10 @@ func (s *localAssetScanner) runPolicy() (*policy.ResolvedPolicy, error) {
 	// gets the filters with their dependencies and skips a filter when no
 	// filter it depends on matched. Without it, the scan gets and evaluates
 	// the filters as it always did.
+	policyFiltersV2 := mql.GetFeatures(s.job.Ctx).IsActive(mql.PolicyFiltersV2)
 	var filters []*policy.Mquery
 	var err error
-	if mql.GetFeatures(s.job.Ctx).IsActive(mql.PolicyFiltersV2) {
+	if policyFiltersV2 {
 		filters, err = s.matchingFiltersV2(hub, 5*time.Second)
 		if err != nil {
 			return nil, err
@@ -1836,8 +1837,9 @@ func (s *localAssetScanner) runPolicy() (*policy.ResolvedPolicy, error) {
 		return upstream.WithRetry(s.job.Ctx, "ResolveAndUpdateJobs", func() (bool, time.Duration, error) {
 			var err error
 			resolvedPolicy, err = resolver.ResolveAndUpdateJobs(s.job.Ctx, &policy.UpdateAssetJobsReq{
-				AssetMrn:     s.job.Asset.Mrn,
-				AssetFilters: filters,
+				AssetMrn:        s.job.Asset.Mrn,
+				AssetFilters:    filters,
+				PolicyFiltersV2: policyFiltersV2,
 			})
 			if status.Code(err) != codes.ResourceExhausted {
 				return false, 0, err
