@@ -57,7 +57,7 @@ func (s filterRulesScan) v2(t *testing.T) (*policy.ResolvedPolicy, error) {
 	ctx := context.Background()
 	resp, err := s.srv.GetPolicyFiltersV2(ctx, &policy.GetPolicyFiltersV2Req{Mrn: s.assetMrn})
 	require.NoError(t, err)
-	matched, errs := executor.ExecuteFilterQueriesWithDependencies(ctx, s.runtime, executor.NewAssetFilters(resp), 5*time.Second)
+	matched, errs := executor.ExecuteFilterQueriesWithDependencies(ctx, s.runtime, resp, 5*time.Second)
 	require.Empty(t, errs)
 
 	return s.srv.ResolveAndUpdateJobs(ctx, &policy.UpdateAssetJobsReq{

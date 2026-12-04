@@ -153,7 +153,7 @@ func TestGetPolicyFiltersV2_Local(t *testing.T) {
 		runtime := testutils.LinuxMock()
 		all, errs := executor.ExecuteFilterQueries(ctx, runtime, resp.Filters, 5*time.Second)
 		require.Empty(t, errs)
-		applicable, errs := executor.ExecuteFilterQueriesWithDependencies(ctx, runtime, executor.NewAssetFilters(resp), 5*time.Second)
+		applicable, errs := executor.ExecuteFilterQueriesWithDependencies(ctx, runtime, resp, 5*time.Second)
 		require.Empty(t, errs)
 
 		// The windows check's filter is true on this asset. Only the scan
