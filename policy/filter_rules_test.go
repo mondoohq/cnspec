@@ -36,13 +36,21 @@ func newFilterRulesScan(t *testing.T, runtime llx.Runtime, bundle string) filter
 }
 
 // newFilterRulesScanOfBundle takes a complete bundle with the owner
-// //test.sth.
+// //test.sth. The asset gets "policy-one", which can be a query pack, and
+// every framework of the bundle.
 func newFilterRulesScanOfBundle(t *testing.T, runtime llx.Runtime, bundle string) filterRulesScan {
 	t.Helper()
 	assetMrn := "//test.sth/assets/" + t.Name()
+	parsed := parseBundle(t, bundle)
+	// A query pack becomes a policy, as when a bundle is loaded from a file.
+	parsed.Prepare()
+	frameworks := []string{}
+	for _, f := range parsed.Frameworks {
+		frameworks = append(frameworks, frameworkMrn(f.Uid))
+	}
 	srv := initResolver(t,
-		[]*testAsset{{asset: assetMrn, policies: []string{policyMrn("policy-one")}}},
-		[]*policy.Bundle{parseBundle(t, bundle)})
+		[]*testAsset{{asset: assetMrn, policies: []string{policyMrn("policy-one")}, frameworks: frameworks}},
+		[]*policy.Bundle{parsed})
 	return filterRulesScan{srv: srv, runtime: runtime, assetMrn: assetMrn}
 }
 
@@ -680,8 +688,9 @@ policies:
 var refused = []string{"refused: asset doesn't support any policies"}
 
 // scanResult returns what a scan resolved to: the UIDs of the checks, queries
-// and variants, and "risk:<uid>" for each risk factor. It returns refused when
-// the resolver refused the asset.
+// and variants, "risk:<uid>" for each risk factor and "control:<uid>" for each
+// control of a framework. It returns refused when the resolver refused the
+// asset.
 func scanResult(t *testing.T, rp *policy.ResolvedPolicy, err error) []string {
 	t.Helper()
 	if err != nil {
@@ -691,6 +700,11 @@ func scanResult(t *testing.T, rp *policy.ResolvedPolicy, err error) []string {
 	res := resolvedQueries(rp)
 	for mrn := range rp.CollectorJob.RiskFactors {
 		res = append(res, "risk:"+strings.TrimPrefix(mrn, "//test.sth/risks/"))
+	}
+	for _, job := range rp.CollectorJob.ReportingJobs {
+		if uid, ok := strings.CutPrefix(job.QrId, "//test.sth/controls/"); ok {
+			res = append(res, "control:"+uid)
+		}
 	}
 	sort.Strings(res)
 	return res
@@ -735,6 +749,15 @@ func TestFilterRulesV2_Testdata(t *testing.T) {
 		{"19-variants-check-with-filters-of-its-own", refused, []string{"runs-with-v2-only", "variant-used-without-filters"}},
 		{"20-variant-of-two-checks", []string{"runs-check-in-group-that-matches", "variant-used-by-the-check-that-runs"}, []string{"runs-check-in-group-that-matches", "variant-used-by-the-check-that-runs"}},
 		{"21-variant-that-is-also-a-check", []string{"runs-as-a-check-of-its-own"}, []string{"runs-as-a-check-of-its-own"}},
+		{"22-variants-in-a-data-query", refused, []string{"runs-with-v2-only", "variant-used-without-filters"}},
+		{"23-variants-check-deactivated-by-another-policy", refused, []string{"reported-as-disabled-with-v2-only"}},
+		{"24-check-without-filters-deactivated-by-another-policy", refused, []string{"reported-as-disabled-with-v2-only"}},
+		{"25-policy-with-two-parents", []string{"runs-check-without-filters"}, []string{"runs-check-without-filters"}},
+		{"26-risk-factor-with-filter-that-matches", []string{"risk:risk-factor"}, []string{"risk:risk-factor"}},
+		{"27-risk-factor-with-filter-that-does-not-match", refused, refused},
+		{"28-query-pack-variant-without-filters", refused, []string{"runs-with-v2-only", "variant-used-without-filters"}},
+		{"29-framework-control-for-check-without-filters", refused, []string{"control:control-reported-with-v2-only", "runs-with-v2-only"}},
+		{"30-framework-control-for-check-with-filter-that-matches", []string{"control:control-reported", "runs-check-filter-matches"}, []string{"control:control-reported", "runs-check-filter-matches"}},
 	}
 
 	files, err := os.ReadDir("testdata/filter-rules")
@@ -755,6 +778,28 @@ func TestFilterRulesV2_Testdata(t *testing.T) {
 
 			rp, err = scan.v2WithEveryFilter(t)
 			assert.Equal(t, tt.v2, scanResult(t, rp, err), "V2 rules, every filter")
+		})
+	}
+}
+
+// A check that another policy deactivates is in the resolved policy as a
+// disabled check: the only query to execute is the placeholder of the
+// resolver, with and without variants.
+func TestFilterRulesV2_DeactivatedCheck(t *testing.T) {
+	runtime := testutils.LinuxMock()
+	for _, file := range []string{
+		"23-variants-check-deactivated-by-another-policy",
+		"24-check-without-filters-deactivated-by-another-policy",
+	} {
+		t.Run(file, func(t *testing.T) {
+			bundle, err := os.ReadFile("testdata/filter-rules/" + file + ".mql.yaml")
+			require.NoError(t, err)
+			rp, err := newFilterRulesScanOfBundle(t, runtime, string(bundle)).v2(t)
+			require.NoError(t, err)
+
+			mql := executedMql(rp)
+			require.Len(t, mql, 1)
+			assert.Contains(t, mql[0], "// Disabled")
 		})
 	}
 }
@@ -868,4 +913,49 @@ func executedMql(rp *policy.ResolvedPolicy) []string {
 	}
 	sort.Strings(res)
 	return res
+}
+
+// An exception for a check with variants, or for the variant that is used,
+// has the same effect with the V1 and the V2 rules.
+func TestFilterRulesV2_ExceptionsForVariants(t *testing.T) {
+	runtime := testutils.LinuxMock()
+	// Both sets of rules run this check, with its second variant.
+	bundle, err := os.ReadFile("testdata/filter-rules/12-variants-first-one-that-applies.mql.yaml")
+	require.NoError(t, err)
+	plain, err := newFilterRulesScanOfBundle(t, runtime, string(bundle)).v2(t)
+	require.NoError(t, err)
+
+	for _, checkUID := range []string{"runs-check-with-variants", "variant-used-filter-matches"} {
+		t.Run(checkUID+" is disabled", func(t *testing.T) {
+			scan := newFilterRulesScanOfBundle(t, runtime, string(bundle))
+			scan.srv.AssetExceptions = exceptionFor(scan, policy.GroupType_DISABLE, checkUID)
+			v1, err := scan.v1(t)
+			require.NoError(t, err)
+			v2, err := scan.v2(t)
+			require.NoError(t, err)
+
+			assert.Equal(t, v1.ExecutionJob.Checksum, v2.ExecutionJob.Checksum)
+			assert.Equal(t, reportingJobIDs(v1), reportingJobIDs(v2))
+			// Nothing of the check is executed.
+			mql := executedMql(v2)
+			require.Len(t, mql, 1)
+			assert.Contains(t, mql[0], "// Disabled")
+		})
+
+		t.Run(checkUID+" is ignored", func(t *testing.T) {
+			scan := newFilterRulesScanOfBundle(t, runtime, string(bundle))
+			scan.srv.AssetExceptions = exceptionFor(scan, policy.GroupType_IGNORED, checkUID)
+			v1, err := scan.v1(t)
+			require.NoError(t, err)
+			v2, err := scan.v2(t)
+			require.NoError(t, err)
+
+			assert.Equal(t, v1.ExecutionJob.Checksum, v2.ExecutionJob.Checksum)
+			assert.Equal(t, v1.CollectorJob.Checksum, v2.CollectorJob.Checksum)
+			assert.Equal(t, reportingJobIDs(v1), reportingJobIDs(v2))
+			// The check still runs, and its score is not counted.
+			assert.Equal(t, executedMql(plain), executedMql(v2))
+			assert.NotEqual(t, plain.CollectorJob.Checksum, v2.CollectorJob.Checksum)
+		})
+	}
 }
