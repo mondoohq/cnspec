@@ -243,8 +243,8 @@ type resolvedPolicyBuilder struct {
 	// assetFilters is the asset filters that are used to select the policies and queries that are
 	// run
 	assetFilters map[string]struct{}
-	// policyFiltersV2 chooses the V2 filter rules: a policy applies when
-	// something in it applies (see filter_rules.go)
+	// policyFiltersV2 chooses the V2 filter rules: addPolicy looks at every
+	// policy and keeps the ones in which something applies (filter_rules.go)
 	policyFiltersV2 bool
 	// policyScoringSystems is a map of the scoring systems for each policy
 	policyScoringSystems map[string]ScoringSystem
@@ -905,7 +905,7 @@ func (b *resolvedPolicyBuilder) addPolicy(policy *Policy) bool {
 		return false
 	}
 
-	if !b.policyApplies(policy) {
+	if !b.policyFiltersV2 && !b.anyFilterMatches(policy.ComputedFilters) {
 		return false
 	}
 
@@ -1020,6 +1020,9 @@ func (b *resolvedPolicyBuilder) addPolicy(policy *Policy) bool {
 		}
 	}
 
+	if b.policyFiltersV2 {
+		return b.keepIfSomethingApplies(policy)
+	}
 	return hasMatchingGroup || hasMatchingRiskFactor
 }
 

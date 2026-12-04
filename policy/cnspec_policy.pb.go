@@ -9126,10 +9126,9 @@ type UpdateAssetJobsReq struct {
 	AssetMrn     string                 `protobuf:"bytes,1,opt,name=asset_mrn,json=assetMrn,proto3" json:"asset_mrn,omitempty"`
 	AssetFilters []*Mquery              `protobuf:"bytes,2,rep,name=asset_filters,json=assetFilters,proto3" json:"asset_filters,omitempty"`
 	// A client that got the asset filters from GetPolicyFiltersV2 sets this. The
-	// resolver then uses the V2 filter rules: it looks at a policy when
-	// something in it applies, so a check without filters applies to every
-	// asset, and an asset is refused when the resolved policy has no query to
-	// execute.
+	// resolver then uses the V2 filter rules: a policy applies when something
+	// in it applies, so a check without filters applies to every asset, and
+	// an asset is refused when nothing applies to it.
 	PolicyFiltersV2 bool `protobuf:"varint,3,opt,name=policy_filters_v2,json=policyFiltersV2,proto3" json:"policy_filters_v2,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache

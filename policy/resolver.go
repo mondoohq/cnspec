@@ -544,8 +544,8 @@ func (s *LocalServices) tryResolve(ctx context.Context, bundleMrn string, assetF
 
 	// With the V1 rules the resolver refuses an asset for which no filter
 	// matched. With the V2 rules a check without filters applies to that asset
-	// too, so the resolver looks first, and refuses the asset when the
-	// resolved policy has no query to execute.
+	// too, so the resolver looks first. It refuses the asset when nothing
+	// applies to it (buildResolvedPolicy).
 	if len(matchingFilters) == 0 && !policyFiltersV2 {
 		reportMiss("")
 		return nil, NewAssetMatchError(bundleMrn, "policies", "no-matching-policy", assetFilters, policyObj.ComputedFilters)
@@ -554,10 +554,6 @@ func (s *LocalServices) tryResolve(ctx context.Context, bundleMrn string, assetF
 	resolvedPolicy, err := buildResolvedPolicy(ctx, bundleMrn, bundle, matchingFilters, now, conf, policyFiltersV2)
 	if err != nil {
 		return nil, err
-	}
-	if policyFiltersV2 && len(resolvedPolicy.ExecutionJob.Queries) == 0 {
-		reportMiss("")
-		return nil, NewAssetMatchError(bundleMrn, "policies", "no-matching-policy", assetFilters, policyObj.ComputedFilters)
 	}
 	// The policy is resolved with the matching filters only, but it must be
 	// stored under the key the lookup above uses. Keyed by the matching filters,

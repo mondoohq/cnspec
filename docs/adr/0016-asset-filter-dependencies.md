@@ -143,13 +143,15 @@ depends on matched. It then asks for a resolution with the *V2 filter rules*, in
    | A group applies | it has no filters, or one of them matched | the same |
    | A check or query applies | it has no filters, or one of them matched; with variants, the first variant that applies | the same |
    | The resolver looks at a policy | one of its computed filters matched | **something in the policy applies** |
-   | The resolver refuses the asset | no filter matched | the resolved policy has no query to execute |
+   | The resolver refuses the asset | no filter matched | nothing applies to the asset |
 
-   With the V2 rules the resolver does not use the computed filters. It looks at a
-   policy when a group of it applies and a check, query or policy of that group
-   applies, or when a risk factor of it applies (`hasApplicableContent`,
-   `policy/filter_rules.go`). It follows the steps of the resolver's `addPolicy`, so it
-   leaves out a rejected or expired group and a policy that is deactivated.
+   With the V2 rules the resolver does not use the computed filters. `addPolicy` looks
+   at every policy and adds what applies, as it does with the V1 rules. At its end it
+   takes a policy out again when nothing was connected to it: no check, query, risk
+   factor or policy (`keepIfSomethingApplies`, `policy/filter_rules.go`). So there is one
+   walk over the policies, and the rule cannot differ from what `addPolicy` adds. The
+   root policy is taken out in the same way, and the resolver then refuses the asset as
+   it does today for an asset without a matched filter.
 
    So a check runs when its group applies and the check applies. Nothing else has an
    effect: not the filters of other checks, and not the policies around it. The filter
@@ -162,7 +164,7 @@ depends on matched. It then asks for a resolution with the *V2 filter rules*, in
    - A check without filters, in a group without filters, now runs on an asset where
      no filter under its parent matched. Before, it did not run there, or the resolver
      refused the asset. No policy that Mondoo ships has this shape (see Context).
-   - An asset for which the resolved policy has no query to execute is now refused,
+   - An asset to which no check, query or risk factor applies is now refused,
      with the error that an asset without a matched filter gets today. Before, such an
      asset got a policy without checks when one of its filters matched: a group filter
      whose checks do not apply, or the filter of a check in a group that did not match.
@@ -221,12 +223,16 @@ the list is built. It was not timed on a large bundle.
 The second evaluation step adds one more execution of the filter graph when at least one
 dependent filter applies. With the feature off, a scan makes the same calls as before.
 
-With the V2 rules the resolver walks the groups of a policy to decide if it looks at
-the policy, where the V1 rules read one list. It does that again for each policy below
-it, so the cost grows with the depth of the policies. A resolution that succeeds is
-cached, so this runs once for each set of matched filters. A refusal is not cached: an
-asset with no matched filter stops at once with the V1 rules, and is resolved on each
-scan with the V2 rules. This was not timed.
+With the V2 rules `addPolicy` looks at every policy of the bundle, where the V1 rules
+stop at a policy whose computed filters did not match. For such a policy it checks each
+group, and for a group without filters each check: a map lookup for each filter. A
+resolution that succeeds is cached, so this runs once for each set of matched filters. A
+refusal is not cached: an asset with no matched filter stops at once with the V1 rules,
+and is resolved on each scan with the V2 rules. This was not timed.
+
+`addPolicy` also takes the properties of each policy it looks at, also of one it takes
+out again. A property is stored by its MRN, so a property of a policy that does not
+apply is not read. This was checked by reading the code, not by a test.
 
 ## Consequences
 
@@ -312,7 +318,7 @@ scan with the V2 rules. This was not timed.
 - [`policy/resolved_policy_builder.go`](../../policy/resolved_policy_builder.go):
   `isGroupMatching`, `addPolicy`, `addQuery`
 - [`policy/filter_rules.go`](../../policy/filter_rules.go): the V1 and V2 filter rules,
-  `policyApplies`, `hasApplicableContent`
+  `keepIfSomethingApplies`
 - [`policy/filter_rules_test.go`](../../policy/filter_rules_test.go): the matrix of
   groups, checks and variants with and without filters
 - mql `features.yaml`: `PolicyFiltersV2` (mondoohq/mql#13038)
