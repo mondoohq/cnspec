@@ -202,7 +202,7 @@ func buildResolvedPolicy(ctx context.Context, bundleMrn string, bundle *Bundle, 
 
 	rootReportingJob := reportingJobsByQrId[bundleMrn]
 	if rootReportingJob == nil {
-		return nil, NewAssetMatchError(bundleMrn, "policies", "no-matching-policy", builder.filtersOfRefusal(assetFilters), policyObj.ComputedFilters)
+		return nil, NewAssetMatchError(bundleMrn, "policies", "no-matching-policy", assetFilters, policyObj.ComputedFilters)
 	}
 	rootReportingJob.QrId = "root"
 

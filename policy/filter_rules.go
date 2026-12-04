@@ -19,8 +19,8 @@ package policy
 // V2 rules: addPolicy looks at every policy and does not use the computed
 // filters. A group applies when it has no filters or one of them matched,
 // and so does a check or query: "no filters" means "every asset" at each
-// level. A policy applies when something in it applies. An asset is refused
-// when nothing applies to it.
+// level. A policy applies when something in it applies. No asset is refused:
+// an asset to which nothing applies gets a policy without checks.
 
 // propsBeforePolicy returns the properties as they are before addPolicy looks
 // at a policy with the V2 rules. addPolicy takes the properties of a policy
@@ -38,23 +38,15 @@ func (b *resolvedPolicyBuilder) propsBeforePolicy() PropsCache {
 // policy to it. A policy to which nothing applies is taken out again, with
 // the properties that addPolicy took from it: a property of a policy that
 // does not apply must not change a check of a policy that does.
+//
+// The root policy stays in all cases. So an asset to which nothing applies is
+// not refused: it gets a policy without checks, which says that nothing
+// applies to it.
 func (b *resolvedPolicyBuilder) keepIfSomethingApplies(policy *Policy, propsBefore PropsCache) bool {
-	if len(b.reportsFromEdges[policy.Mrn]) != 0 {
+	if len(b.reportsFromEdges[policy.Mrn]) != 0 || policy.Mrn == b.bundleMrn {
 		return true
 	}
 	delete(b.nodes, policy.Mrn)
 	b.propsCache = propsBefore
 	return false
-}
-
-// filtersOfRefusal returns the asset filters for the error of an asset to
-// which no policy applies. With the V1 rules that asset matched no filter, or
-// only filters the policies do not have. With the V2 rules it can have a
-// matched filter and still nothing that applies, so the error is the one of
-// an asset without a matched filter: the two cases are one for a client.
-func (b *resolvedPolicyBuilder) filtersOfRefusal(assetFilters []*Mquery) []*Mquery {
-	if b.policyFiltersV2 {
-		return nil
-	}
-	return assetFilters
 }
