@@ -18016,31 +18016,38 @@ queries:
     mql: |
       k8s.clusterroles
         .where(
-          aggregationRule == empty &&
           labels["rbac.authorization.k8s.io/aggregate-to-view"] == "true" ||
-          aggregationRule == empty &&
           aggregatesInto.any(name == "view")
         )
         .where(name.in(props.mondooKubernetesSecurityExcludedClusterRoles) == false)
-        .all(canReadSecrets == false && hasWildcardRule == false && allowsPrivilegeEscalation == false)
+        .all(
+          canReadSecrets == false &&
+          hasWildcardRule == false &&
+          allowsPrivilegeEscalation == false &&
+          rules.all(verbs.all(_ == "get" || _ == "list" || _ == "watch")) &&
+          rules.all(
+            resources == empty ||
+            resources.none(_ == /^(pods\/(exec|attach|portforward|\*)|nodes\/(proxy|\*)|serviceaccounts\/(token|\*))$/)
+          )
+        )
     docs:
       desc: |
-        This check verifies that no ClusterRole aggregated into the built-in `view` role grants read access to Secrets, a wildcard rule, or a privilege escalation verb.
+        This check verifies that every ClusterRole aggregated into the built-in `view` role is read-only and grants no access to Secrets.
 
-        Kubernetes builds the user-facing `view`, `edit`, and `admin` ClusterRoles by aggregation. The `view` role has an `aggregationRule` that selects every ClusterRole labelled `rbac.authorization.k8s.io/aggregate-to-view: "true"`, and the control plane copies the rules of each selected role into `view`. Operators and Helm charts use the label to make their custom resources readable to everyone who holds `view`. The check evaluates each ClusterRole that carries the label, or that the cluster's `view` role selects, and fails when that role grants `get`, `list`, or `watch` on `secrets`, uses `*` in its verbs, API groups, or resources, or grants `escalate`, `bind`, or `impersonate`. ClusterRoles that aggregate other roles themselves are skipped, because their rules come from the roles they select, which are evaluated directly. Roles listed in the `mondooKubernetesSecurityExcludedClusterRoles` property are skipped as well.
+        Kubernetes builds the user-facing `view`, `edit`, and `admin` ClusterRoles by aggregation. The `view` role has an `aggregationRule` that selects every ClusterRole labelled `rbac.authorization.k8s.io/aggregate-to-view: "true"`, and the control plane copies the rules of each selected role into `view`. Operators and Helm charts use the label to make their custom resources readable to everyone who holds `view`. The check evaluates each ClusterRole that carries the label, or that the cluster's `view` role selects. It fails when that role grants any verb other than `get`, `list`, and `watch`, grants any access to `pods/exec`, `pods/attach`, `pods/portforward`, `nodes/proxy`, or `serviceaccounts/token`, grants `get`, `list`, or `watch` on `secrets`, or uses `*` in its verbs, API groups, or resources. Only roles listed in the `mondooKubernetesSecurityExcludedClusterRoles` property are skipped.
 
         **Why this matters**
 
         `view` is the role clusters hand out most widely: to developers across namespaces, to dashboards, to monitoring and audit tooling, and through RoleBindings in every team namespace. Kubernetes deliberately leaves Secrets out of it, because Secrets hold service account tokens, registry credentials, and database passwords, and reading a service account token lets the reader act as that account. One ClusterRole that carries the aggregation label and reads Secrets adds that access to every subject bound to `view`, with no change to any binding and nothing in the `view` role's own manifest to review.
 
-        Aggregation also continues upward. The built-in `view` role is itself labelled to aggregate into `edit`, and `edit` into `admin`, so whatever reaches `view` also reaches the other two. A wildcard verb turns the read-only role into one that can create, patch, and delete, and `escalate`, `bind`, or `impersonate` lets holders grant themselves permissions they do not have.
+        Aggregation also continues upward. The built-in `view` role is itself labelled to aggregate into `edit`, and `edit` into `admin`, so whatever reaches `view` also reaches the other two. A write verb turns the read-only role into one that can change workloads, and the listed subresources are command execution in disguise: `pods/exec` and `pods/attach` run commands in containers, `pods/portforward` reaches ports that are not exposed, `nodes/proxy` reaches the kubelet API, which can execute commands in any container on the node, and `serviceaccounts/token` mints tokens for service accounts. `escalate`, `bind`, and `impersonate` let holders grant themselves permissions they do not have.
 
         A chart that needs Secret access for its own controller should grant it to that controller's ServiceAccount through a separate role, never through the aggregation label.
       audit: |
-        List the ClusterRoles labelled to aggregate into `view` that read Secrets, use a wildcard, or grant an escalation verb:
+        List the ClusterRoles labelled to aggregate into `view` that grant anything beyond read access, a sensitive subresource, or Secret access:
 
         ```bash
-        kubectl get clusterroles -l rbac.authorization.k8s.io/aggregate-to-view=true -o json | jq -r '.items[] | select(.aggregationRule == null) | select(any(.rules[]?; ((.resources // []) | index("secrets") or index("*")) and ((.verbs // []) | any(. == "get" or . == "list" or . == "watch" or . == "*")) or ((.verbs // []) + (.resources // []) + (.apiGroups // []) | index("*")) or ((.verbs // []) | any(. == "escalate" or . == "bind" or . == "impersonate")))) | .metadata.name'
+        kubectl get clusterroles -l rbac.authorization.k8s.io/aggregate-to-view=true -o json | jq -r '.items[] | select(any(.rules[]?; ((.verbs // []) | any(. != "get" and . != "list" and . != "watch")) or ((.resources // []) | any(. == "secrets" or . == "*" or test("^(pods/(exec|attach|portforward|[*])|nodes/(proxy|[*])|serviceaccounts/(token|[*]))$"))) or ((.apiGroups // []) | index("*")))) | .metadata.name'
         ```
 
         Then confirm which labels the `view` role selects, in case the selector was changed:
@@ -18061,7 +18068,7 @@ queries:
                kubectl label clusterrole <role-name> rbac.authorization.k8s.io/aggregate-to-view-
                ```
 
-            2. If the role should still extend `view`, edit it so it grants only `get`, `list`, and `watch` on named resources other than `secrets`, then label it again:
+            2. If the role should still extend `view`, edit it so it grants only `get`, `list`, and `watch` on named resources, leaving out `secrets`, `pods/exec`, `pods/attach`, `pods/portforward`, `nodes/proxy`, and `serviceaccounts/token`, then label it again:
 
                ```bash
                kubectl edit clusterrole <role-name>
@@ -18075,7 +18082,7 @@ queries:
           desc: |
             To extend `view` with read-only access to custom resources only:
 
-            1. Keep `secrets`, wildcards, and the `escalate`, `bind`, and `impersonate` verbs out of any ClusterRole that carries the `aggregate-to-view` label.
+            1. Grant only `get`, `list`, and `watch` in any ClusterRole that carries the `aggregate-to-view` label, and keep `secrets`, wildcards, and the `pods/exec`, `pods/attach`, `pods/portforward`, `nodes/proxy`, and `serviceaccounts/token` subresources out of it.
             2. Put Secret access in a separate role bound to the controller that needs it.
             3. Apply the manifest with `kubectl apply -f <file>.yaml`.
 
@@ -18101,7 +18108,7 @@ queries:
                helm template <release> <chart> -f values.yaml | grep -B8 'aggregate-to-view'
                ```
 
-            2. If a labelled role reads Secrets or uses a wildcard, turn off the chart's aggregated roles through its values, often a setting such as `rbac.aggregateClusterRoles` or `rbac.aggregateTo`, or override the role in a post-renderer.
+            2. If a labelled role grants a write verb, a listed subresource, Secret access, or a wildcard, turn off the chart's aggregated roles through its values, often a setting such as `rbac.aggregateClusterRoles` or `rbac.aggregateTo`, or override the role in a post-renderer.
             3. Upgrade the release with `helm upgrade <release> <chart> -f values.yaml`.
     refs:
       - url: https://kubernetes.io/docs/reference/access-authn-authz/rbac/#aggregated-clusterroles
@@ -18136,24 +18143,30 @@ queries:
           return ["cluster-admin"]
     mql: |
       k8s.clusterroles
-        .where(
-          aggregationRule == empty &&
-          name != /^system:/ &&
-          name.in(props.mondooKubernetesSecurityExcludedClusterRoles) == false
-        )
+        .where(name.in(props.mondooKubernetesSecurityExcludedClusterRoles) == false)
         .where(
           labels["rbac.authorization.k8s.io/aggregate-to-edit"] == "true" ||
           labels["rbac.authorization.k8s.io/aggregate-to-admin"] == "true" ||
           aggregatesInto.any(name == "edit" || name == "admin")
         )
-        .all(hasWildcardRule == false && allowsPrivilegeEscalation == false)
+        .all(
+          hasWildcardRule == false &&
+          rules.all(
+            verbs.none(_ == "escalate" || _ == "bind" || _ == "impersonate") ||
+            verbs.all(_ == "impersonate") &&
+            resources != empty &&
+            resources.all(_ == "serviceaccounts") &&
+            apiGroups != empty &&
+            apiGroups.all(_ == "")
+          )
+        )
     docs:
       desc: |
         This check verifies that no ClusterRole aggregated into the built-in `edit` or `admin` role uses a wildcard rule or grants a privilege escalation verb.
 
-        The `edit` and `admin` ClusterRoles are built by aggregation. `edit` selects every ClusterRole labelled `rbac.authorization.k8s.io/aggregate-to-edit: "true"` and `admin` every ClusterRole labelled `rbac.authorization.k8s.io/aggregate-to-admin: "true"`, and the control plane copies the selected rules into them. Charts and operators use these labels so that namespace editors and administrators can manage their custom resources. The check evaluates each ClusterRole that carries either label, or that the cluster's `edit` or `admin` role selects, and fails when that role uses `*` in its verbs, API groups, or resources, or grants `escalate` or `bind` on RBAC roles and bindings or `impersonate` on users, groups, or service accounts.
+        The `edit` and `admin` ClusterRoles are built by aggregation. `edit` selects every ClusterRole labelled `rbac.authorization.k8s.io/aggregate-to-edit: "true"` and `admin` every ClusterRole labelled `rbac.authorization.k8s.io/aggregate-to-admin: "true"`, and the control plane copies the selected rules into them. Charts and operators use these labels so that namespace editors and administrators can manage their custom resources. The check evaluates each ClusterRole that carries either label, or that the cluster's `edit` or `admin` role selects, and fails when that role uses `*` in its verbs, API groups, or resources, or has a rule granting `escalate`, `bind`, or `impersonate`.
 
-        The check skips the ClusterRoles Kubernetes ships under the `system:` prefix, because the built-in `system:aggregate-to-edit` role grants `impersonate` on service accounts by design and the control plane reconciles it back. It also skips ClusterRoles that aggregate other roles themselves, such as `edit` and `view`, because their rules come from the roles they select, which are evaluated directly, and any role listed in the `mondooKubernetesSecurityExcludedClusterRoles` property.
+        One rule shape is allowed: `impersonate` on `serviceaccounts` in the core API group, and nothing else in the same rule. The built-in `system:aggregate-to-edit` role grants exactly that by design, so `edit` and `admin` already hold it, and adding it again changes nothing. No role is skipped by name, because anyone who can create ClusterRoles can choose a `system:` name. Aggregating roles such as `edit` and `view` are evaluated on the rules they collect, so a role that reaches `edit` through a custom aggregating role is caught there. Only roles listed in the `mondooKubernetesSecurityExcludedClusterRoles` property are skipped.
 
         **Why this matters**
 
@@ -18166,7 +18179,7 @@ queries:
         List the ClusterRoles labelled to aggregate into `edit` or `admin` that use a wildcard or grant an escalation verb:
 
         ```bash
-        kubectl get clusterroles -o json | jq -r '.items[] | select(.aggregationRule == null) | select(.metadata.name | startswith("system:") | not) | select((.metadata.labels // {}) as $l | $l["rbac.authorization.k8s.io/aggregate-to-edit"] == "true" or $l["rbac.authorization.k8s.io/aggregate-to-admin"] == "true") | select(any(.rules[]?; ((.verbs // []) + (.resources // []) + (.apiGroups // []) | index("*")) or ((.verbs // []) | any(. == "escalate" or . == "bind" or . == "impersonate")))) | .metadata.name'
+        kubectl get clusterroles -o json | jq -r '.items[] | select((.metadata.labels // {}) as $l | $l["rbac.authorization.k8s.io/aggregate-to-edit"] == "true" or $l["rbac.authorization.k8s.io/aggregate-to-admin"] == "true") | select(any(.rules[]?; ((.verbs // []) + (.resources // []) + (.apiGroups // []) | index("*")) or (((.verbs // []) | any(. == "escalate" or . == "bind" or . == "impersonate")) and (.verbs != ["impersonate"] or .resources != ["serviceaccounts"] or .apiGroups != [""])))) | .metadata.name'
         ```
 
         Then confirm which labels the `edit` and `admin` roles select:
@@ -18175,7 +18188,7 @@ queries:
         kubectl get clusterrole edit admin -o custom-columns=NAME:.metadata.name,SELECTORS:.aggregationRule.clusterRoleSelectors
         ```
 
-        The check passes when the first command prints nothing and each role selects only its own `aggregate-to-edit` or `aggregate-to-admin` label. Each name printed fails the check.
+        The check passes when the first command prints nothing and each role selects only its own `aggregate-to-edit` or `aggregate-to-admin` label. A rule that grants only `impersonate` on `serviceaccounts` in the core API group is expected. Each name printed fails the check.
       remediation:
         - id: kubectl
           desc: |
