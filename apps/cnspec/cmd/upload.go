@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strings"
 
 	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
@@ -111,8 +112,9 @@ func runUpload(cmd *cobra.Command, args []string) error {
 	dryRun, _ := cmd.Flags().GetBool("dry-run")
 
 	// SBOM path: decode locally, then hand the SBOM to Mondoo Platform, which
-	// stores it and computes the vulnerabilities itself. Uploading an SBOM
-	// enriches it upstream, so the client calculates no VEX here.
+	// stores it. The platform computes vulnerabilities only once the client
+	// reports upload completion, which UploadSBOM does per asset. The client
+	// calculates no VEX here.
 	if sbomFormats[format] {
 		bom, perr := sbom.DefaultMultiDecoder().Parse(bytes.NewReader(data))
 		if perr != nil {
@@ -123,14 +125,17 @@ func runUpload(cmd *cobra.Command, args []string) error {
 			fmt.Printf("Parsed SBOM from %s (dry run — not uploaded)\n", args[0])
 			return nil
 		}
-		count, uerr := upload.UploadSBOM(cmd.Context(), opts, []*sbom.Sbom{bom}, true)
+		res, uerr := upload.UploadSBOM(cmd.Context(), opts, []*sbom.Sbom{bom}, true)
 		if uerr != nil {
 			if upload.IsNoCredentials(uerr) {
 				return fmt.Errorf("no Mondoo credentials found; run `cnspec login` or pass --config <path>")
 			}
 			return fmt.Errorf("upload SBOM from %s: %w", args[0], uerr)
 		}
-		fmt.Printf("Uploaded SBOM from %s to %d asset(s); Mondoo Platform will compute vulnerabilities\n", args[0], count)
+		fmt.Printf("Uploaded SBOM from %s to %d asset(s); scoring started for %d\n", args[0], res.Stored, res.Scored)
+		if len(res.Failed) > 0 {
+			fmt.Printf("Scoring could not be started for %d asset(s), whose SBOM is stored but not scored: %s\n", len(res.Failed), strings.Join(res.Failed, ", "))
+		}
 		return nil
 	}
 
