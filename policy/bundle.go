@@ -779,6 +779,11 @@ type BundleCompileConf struct {
 	RemoveFailing bool
 }
 
+// LocalExecutionOwnerMrn owns the policies and queries of a bundle compiled
+// without an owner, which is a bundle loaded from a local file. The MRNs under it
+// are made up by the scan that compiles the bundle, not assigned by the platform.
+const LocalExecutionOwnerMrn = "//local.cnspec.io/run/local-execution"
+
 // Compile PolicyBundle into a PolicyBundleMap
 // Does 4 things:
 // 1. turns policy bundle into a map for easier access
@@ -791,7 +796,7 @@ func (p *Bundle) CompileExt(ctx context.Context, conf BundleCompileConf) (*Polic
 	ownerMrn := p.OwnerMrn
 	if ownerMrn == "" {
 		// this only happens for local bundles where queries have no mrn yet
-		ownerMrn = "//local.cnspec.io/run/local-execution"
+		ownerMrn = LocalExecutionOwnerMrn
 	}
 
 	cache := &bundleCache{
