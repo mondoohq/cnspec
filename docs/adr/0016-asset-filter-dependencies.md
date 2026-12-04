@@ -85,7 +85,7 @@ depends on matched.
    unconditional filters first, then each dependent filter that has a matched dependency.
    `ExecuteFilterQueries` is not changed.
    `runPolicy` has the feature check. With the feature, it gets and evaluates the filters
-   with `policyFiltersV2` and `updateFiltersV2`, which are in a file of their own. Without
+   with `matchingFiltersV2`, which is in a file of its own. Without
    it, it uses `GetPolicyFilters` and `UpdateFilters` as before. The rest of `runPolicy`
    is the same for both.
 6. **The resolver uses a matched filter in three places, and the rule covers each.**
@@ -218,7 +218,7 @@ dependent filter applies. With the feature off, a scan makes the same calls as b
 - [`policy/executor/filters_v2.go`](../../policy/executor/filters_v2.go):
   `ExecuteFilterQueriesWithDependencies`
 - [`policy/scan/policy_filters_v2.go`](../../policy/scan/policy_filters_v2.go):
-  `policyFiltersV2`, `updateFiltersV2`. The feature check that uses them is in `runPolicy`,
+  `matchingFiltersV2`. The feature check that uses it is in `runPolicy`,
   [`policy/scan/local_scanner.go`](../../policy/scan/local_scanner.go).
 - [`policy/resolved_policy_builder.go`](../../policy/resolved_policy_builder.go):
   `isGroupMatching`, `addPolicy`, `addQuery`

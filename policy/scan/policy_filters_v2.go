@@ -15,12 +15,12 @@ import (
 	"go.mondoo.com/mql/logger"
 )
 
-// This file holds the PolicyFiltersV2 steps of an asset scan. runPolicy uses
-// them in place of GetPolicyFilters and UpdateFilters when the feature is on.
-
-// policyFiltersV2 gets the asset filters of the asset together with the
-// dependencies between them.
-func (s *localAssetScanner) policyFiltersV2(hub policy.PolicyHub) (executor.AssetFilters, error) {
+// matchingFiltersV2 is the PolicyFiltersV2 step of an asset scan. runPolicy
+// uses it in place of GetPolicyFilters and UpdateFilters when the feature is
+// on. It gets the asset filters of the asset together with the dependencies
+// between them, runs them against the backend and returns the matching ones.
+// It skips a dependent filter when no filter it depends on matched.
+func (s *localAssetScanner) matchingFiltersV2(hub policy.PolicyHub, timeout time.Duration) ([]*policy.Mquery, error) {
 	var rawFilters *policy.GetPolicyFiltersV2Resp
 	err := s.retryUpstream("GetPolicyFiltersV2", func() error {
 		var err error
@@ -28,7 +28,7 @@ func (s *localAssetScanner) policyFiltersV2(hub policy.PolicyHub) (executor.Asse
 		return err
 	})
 	if err != nil {
-		return executor.AssetFilters{}, err
+		return nil, err
 	}
 	log.Debug().Str("asset", s.job.Asset.Mrn).Int("dependencies", len(rawFilters.Dependencies)).
 		Msg("client> got policy filters with dependencies")
@@ -39,16 +39,10 @@ func (s *localAssetScanner) policyFiltersV2(hub policy.PolicyHub) (executor.Asse
 	for _, d := range rawFilters.Dependencies {
 		dependsOn[d.CodeId] = d.DependsOn
 	}
-	return executor.AssetFilters{Filters: rawFilters.Filters, DependsOn: dependsOn}, nil
-}
+	filters := executor.AssetFilters{Filters: rawFilters.Filters, DependsOn: dependsOn}
 
-// updateFiltersV2 runs the filters against the backend and returns the
-// matching ones, like UpdateFilters. It skips a dependent filter when no
-// filter it depends on matched.
-func (s *localAssetScanner) updateFiltersV2(filters executor.AssetFilters, timeout time.Duration) ([]*policy.Mquery, error) {
-	queries, errs := executor.ExecuteFilterQueriesWithDependencies(s.job.Ctx, s.Runtime, filters, timeout)
-
-	return queries, multipleErrors(errs)
+	matching, errs := executor.ExecuteFilterQueriesWithDependencies(s.job.Ctx, s.Runtime, filters, timeout)
+	return matching, multipleErrors(errs)
 }
 
 // multipleErrors returns the given errors as one error, with the same text as

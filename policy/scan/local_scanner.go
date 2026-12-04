@@ -1796,13 +1796,7 @@ func (s *localAssetScanner) runPolicy() (*policy.ResolvedPolicy, error) {
 	var filters []*policy.Mquery
 	var err error
 	if mql.GetFeatures(s.job.Ctx).IsActive(mql.PolicyFiltersV2) {
-		var rawFilters executor.AssetFilters
-		rawFilters, err = s.policyFiltersV2(hub)
-		if err != nil {
-			return nil, err
-		}
-
-		filters, err = s.updateFiltersV2(rawFilters, 5*time.Second)
+		filters, err = s.matchingFiltersV2(hub, 5*time.Second)
 		if err != nil {
 			return nil, err
 		}

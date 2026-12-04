@@ -7,12 +7,14 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/mql"
 	"go.mondoo.com/mql/providers-sdk/v1/inventory"
+	"go.mondoo.com/mql/providers-sdk/v1/testutils"
 )
 
 var errStopAfterFilters = errors.New("stop the scan after it asked for the filters")
@@ -68,23 +70,31 @@ func TestRunPolicy_PolicyFiltersV2FeatureGate(t *testing.T) {
 	})
 }
 
-// dependenciesUpstream answers GetPolicyFiltersV2 with one dependency.
+// dependenciesUpstream answers GetPolicyFiltersV2 with a filter that depends
+// on a group filter that does not match.
 type dependenciesUpstream struct {
 	policy.PolicyHub
 }
 
 func (dependenciesUpstream) GetPolicyFiltersV2(context.Context, *policy.GetPolicyFiltersV2Req) (*policy.GetPolicyFiltersV2Resp, error) {
 	return &policy.GetPolicyFiltersV2Resp{
-		Filters:      []*policy.Mquery{{CodeId: "group"}, {CodeId: "query"}},
+		Filters: []*policy.Mquery{
+			{CodeId: "other-group", Mql: "1 == 1"},
+			{CodeId: "group", Mql: "1 == 2"},
+			{CodeId: "query", Mql: "2 == 2"},
+		},
 		Dependencies: []*policy.FilterDependency{{CodeId: "query", DependsOn: []string{"group"}}},
 	}, nil
 }
 
-func TestPolicyFiltersV2_Dependencies(t *testing.T) {
+func TestMatchingFiltersV2_Dependencies(t *testing.T) {
 	s := filtersScanner(mql.DefaultFeatures, dependenciesUpstream{})
-	filters, err := s.policyFiltersV2(s.services)
+	s.Runtime = testutils.LinuxMock()
+
+	matching, err := s.matchingFiltersV2(s.services, 5*time.Second)
 	require.NoError(t, err)
 
-	assert.Len(t, filters.Filters, 2)
-	assert.Equal(t, map[string][]string{"query": {"group"}}, filters.DependsOn)
+	// "query" is true, but its group did not match, so it did not run.
+	require.Len(t, matching, 1)
+	assert.Equal(t, "other-group", matching[0].CodeId)
 }

@@ -45,7 +45,7 @@ func (b *Bundle) AssetFilterDependencies(ctx context.Context, computed *Filters)
 	all := filterDependencies{}
 	for _, p := range b.Policies {
 		if err := all.addPolicy(ctx, p, queries.lookup, open); err != nil {
-			log.Warn().Err(err).Str("policy", p.Mrn).
+			log.Debug().Err(err).Str("policy", p.Mrn).
 				Msg("cannot determine the dependencies between asset filters, every filter is unconditional")
 			return nil
 		}
