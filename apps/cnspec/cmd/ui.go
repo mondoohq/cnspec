@@ -10,6 +10,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
+	"go.mondoo.com/cnspec/cli/launcher/pickers"
 	"go.mondoo.com/cnspec/cli/launcher/ui"
 )
 
@@ -32,7 +33,7 @@ var uiCmd = &cobra.Command{
 		prev := zerolog.GlobalLevel()
 		zerolog.SetGlobalLevel(zerolog.Disabled)
 		report, _ := cmd.Flags().GetString("report")
-		err := ui.Run(ui.Options{Report: report})
+		err := ui.Run(ui.Options{Report: report, Pick: pickers.Local().Values})
 		zerolog.SetGlobalLevel(prev)
 		if err != nil {
 			log.Fatal().Err(err).Msg("cnspec ui failed")
