@@ -23,7 +23,7 @@ policies:
 
         - Deployment protection (Vercel Authentication, password protection, Trusted IPs)
         - Build and source controls (Git fork protection, source visibility, runtime version)
-        - Environment variable and secret hygiene, including secrets exposed to the browser and AI provider API keys
+        - Environment variable and secret hygiene, including secrets exposed to the browser, credentials stored in readable form, and AI provider API keys
         - Web Application Firewall configuration
         - API token lifecycle
         - Storage, domain, and TLS certificate posture
@@ -56,6 +56,7 @@ policies:
         checks:
           - uid: mondoo-vercel-security-project-no-plaintext-env-vars
           - uid: mondoo-vercel-security-env-vars-no-browser-exposed-secrets
+          - uid: mondoo-vercel-security-env-vars-secrets-sensitive
           - uid: mondoo-vercel-security-env-vars-ai-provider-keys-sensitive
           - uid: mondoo-vercel-security-env-vars-ai-provider-keys-production-only
       - title: Vercel Web Application Firewall
@@ -1428,6 +1429,210 @@ queries:
       terraform.state.resources
         .where(type == "vercel_project")
         .all(values["environment"] == empty || values["environment"].where(_["key"] == props.mondooVercelSecurityAiProviderKeyNames).all(_["sensitive"] == true))
+
+  # Same environment scope as the AI provider key check above: project variables whatever they
+  # target, shared variables when they reach production or preview. AI provider keys and
+  # browser-prefixed names are left to their own checks, so one variable is reported once.
+  # Variables populated from a linked store or integration (contentHint set) are skipped: Vercel
+  # creates them and the project cannot change their type.
+  - uid: mondoo-vercel-security-env-vars-secrets-sensitive
+    title: Ensure credentials are stored as sensitive environment variables
+    impact: 70
+    props:
+      - uid: mondooVercelSecurityCredentialEnvVarNames
+        title: Regex matching environment variable names that hold credentials
+        mql: |
+          return /(?i)(^|_)(SECRET|PRIVATE|PASSWORD|PASSWD|SERVICE_ROLE|DATABASE_URL|POSTGRES_URL|POSTGRES_PRISMA_URL|MONGODB_URI|MONGO_URL|MYSQL_URL|REDIS_URL|KV_URL|TOKEN|API_KEY|APIKEY|PRIVATE_KEY|SIGNING_KEY|ENCRYPTION_KEY|CREDENTIALS)($|_)/
+      - uid: mondooVercelSecurityAiProviderKeyNames
+        title: Regex matching environment variable names that hold AI provider API keys
+        mql: |
+          return /(?i)(^|_)(OPENAI_API_KEY|ANTHROPIC_API_KEY|AI_GATEWAY_API_KEY|GOOGLE_GENERATIVE_AI_API_KEY|GEMINI_API_KEY|AZURE_API_KEY|MISTRAL_API_KEY|GROQ_API_KEY|XAI_API_KEY|DEEPSEEK_API_KEY|COHERE_API_KEY|TOGETHER_AI_API_KEY|TOGETHER_API_KEY|FIREWORKS_API_KEY|PERPLEXITY_API_KEY|OPENROUTER_API_KEY|CEREBRAS_API_KEY|DEEPINFRA_API_KEY|REPLICATE_API_TOKEN|HUGGINGFACE_API_KEY|HF_TOKEN|FAL_KEY|ELEVENLABS_API_KEY|VOYAGE_API_KEY)($|_)/
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-dsp-17
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-5-17
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-1
+      compliance/nist-csf-2: nist-csf-2-pr-aa-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-5
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-12
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-8-3-2
+      compliance/soc2-2017: soc2-control-cc6-1-9
+      compliance/vda-isa-5: vda-isa-5-4-1-3
+    variants:
+      - uid: mondoo-vercel-security-env-vars-secrets-sensitive-vercel-project
+        tags:
+          mondoo.com/filter-title: Vercel Project
+          mondoo.com/filter-icon: vercel
+      - uid: mondoo-vercel-security-env-vars-secrets-sensitive-vercel-team
+        tags:
+          mondoo.com/filter-title: Vercel Team
+          mondoo.com/filter-icon: vercel
+      - uid: mondoo-vercel-security-env-vars-secrets-sensitive-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-vercel-security-env-vars-secrets-sensitive-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-vercel-security-env-vars-secrets-sensitive-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+    docs:
+      desc: |
+        This check verifies that environment variables named as credentials, such as `DATABASE_URL`, `STRIPE_SECRET_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `NEXTAUTH_SECRET`, or `RESEND_API_KEY`, are stored so that their values cannot be read back from Vercel.
+
+        Vercel offers two protected types for an environment variable. An **Encrypted** variable is encrypted at rest but its value can still be revealed in the dashboard, downloaded with `vercel env pull`, and returned by the API to anyone with access to the project. A **Sensitive** variable, which Vercel now calls **Secret**, can be written and injected into builds and functions, but its value can never be read again. The check looks at project and shared variables whose name marks a credential: a secret, password, private or signing key, token, API key, or a database or cache connection string. It requires the sensitive type for each one. A project variable is checked whatever environment it targets, Development included; a shared variable is checked when it reaches production or preview, because Vercel does not support updating a shared Secret that targets development. The list of names is configurable.
+
+        Three kinds of variable are left out. AI provider keys have their own check. Names with a browser prefix such as `NEXT_PUBLIC_` are covered by the browser-exposure check, because the build copies their value into public JavaScript whatever their type. Variables that Vercel populates from a linked storage resource or integration are skipped, because Vercel creates them and the project cannot change their type.
+
+        **Why this matters**
+
+        The default type for a new variable is the readable one, so most credentials an application needs end up stored that way. Every member with project access, every token scoped to the team, and every laptop that ran `vercel env pull` can then retrieve them, and from there they spread into local `.env` files, shell history, and code committed by mistake. A stolen read token or a compromised member account is enough to collect the database password, the payment provider's secret key, and the session signing secret in one request.
+
+        The sensitive type removes the read path without changing how the application uses the value. A credential that was readable should be rotated after it is converted, because converting it does not revoke copies already taken.
+
+        A variable whose name matches but whose value is not secret, such as a public site key that happens to be named `*_TOKEN`, can be renamed or excluded by adjusting the name list.
+      audit: |
+        ### Audit via API
+
+        ```bash
+        curl -s -H "Authorization: Bearer $VERCEL_TOKEN" \
+          "https://api.vercel.com/v9/projects/<project-id>/env?teamId=<team-id>" \
+          | jq -r '.envs[] | select(.contentHint == null) | select(.key | test("^(NEXT_PUBLIC_|VITE_|PUBLIC_)") | not) | select(.key | test("(^|_)(SECRET|PRIVATE|PASSWORD|SERVICE_ROLE|DATABASE_URL|POSTGRES_URL|REDIS_URL|TOKEN|API_KEY)($|_)"; "i")) | select(.type != "sensitive") | "\(.key) \(.type) \(.target)"'
+        ```
+
+        A passing response prints nothing; a failing response prints each credential with a type other than `sensitive`. Repeat with `https://api.vercel.com/v1/env?teamId=<team-id>` for shared variables, where a variable that targets development alone passes.
+
+        ### Audit via Dashboard
+
+        1. Open the project and go to **Settings > Environment Variables**.
+        2. Find each variable that holds a credential and check whether its value can be revealed.
+
+        A passing result shows each credential as **Sensitive** with no option to reveal it.
+      remediation:
+        - id: console
+          desc: |
+            To store a credential as a sensitive variable using the Vercel dashboard:
+
+            1. Rotate the credential with its issuer, since its value could be read.
+            2. Open the project and go to **Settings > Environment Variables**.
+            3. Delete the existing variable.
+            4. Add it again with the new value, select the **Secret** type, which Vercel formerly called **Sensitive**, and choose its environments.
+            5. Redeploy so the new value takes effect.
+        - id: cli
+          desc: |
+            To replace a readable credential with a sensitive one using the `vercel` CLI:
+
+            ```bash
+            # Remove the readable variable
+            vercel env rm DATABASE_URL production --yes
+
+            # Add the rotated value as a sensitive variable
+            vercel env add DATABASE_URL production --sensitive --value "<rotated-value>"
+            ```
+        - id: api
+          desc: |
+            To recreate the credential as a sensitive variable through the REST API, delete the existing variable and add it again:
+
+            ```bash
+            curl -s -X DELETE -H "Authorization: Bearer $VERCEL_TOKEN" \
+              "https://api.vercel.com/v9/projects/<project-id>/env/<env-id>?teamId=<team-id>"
+
+            curl -s -X POST -H "Authorization: Bearer $VERCEL_TOKEN" \
+              -H "Content-Type: application/json" \
+              "https://api.vercel.com/v10/projects/<project-id>/env?teamId=<team-id>" \
+              --data '{ "key": "DATABASE_URL", "value": "<rotated-value>", "type": "sensitive", "target": ["production"] }'
+            ```
+        - id: terraform
+          desc: |
+            To store a credential as a sensitive variable in Terraform, set `sensitive = true`:
+
+            ```hcl
+            resource "vercel_project_environment_variable" "database_url" {
+              project_id = vercel_project.example.id
+              key        = "DATABASE_URL"
+              value      = var.database_url
+              target     = ["production"]
+              sensitive  = true
+            }
+            ```
+    refs:
+      - url: https://vercel.com/docs/environment-variables/sensitive-environment-variables
+        title: Vercel sensitive environment variables documentation
+  - uid: mondoo-vercel-security-env-vars-secrets-sensitive-vercel-project
+    filters: asset.platform == "vercel-project"
+    mql: |
+      vercel.project.environmentVariables
+        .where(system != true && contentHint == empty)
+        .where(key == props.mondooVercelSecurityCredentialEnvVarNames && key != props.mondooVercelSecurityAiProviderKeyNames && key != /^(NEXT_PUBLIC_|NUXT_PUBLIC_|EXPO_PUBLIC_|PUBLIC_|VITE_|REACT_APP_|VUE_APP_|GATSBY_)/)
+        .all(type == "sensitive" || type == "secret")
+  - uid: mondoo-vercel-security-env-vars-secrets-sensitive-vercel-team
+    filters: asset.platform == "vercel-team"
+    mql: |
+      vercel.team.sharedEnvironmentVariables
+        .where(key == props.mondooVercelSecurityCredentialEnvVarNames && key != props.mondooVercelSecurityAiProviderKeyNames && key != /^(NEXT_PUBLIC_|NUXT_PUBLIC_|EXPO_PUBLIC_|PUBLIC_|VITE_|REACT_APP_|VUE_APP_|GATSBY_)/)
+        .where(target.any(_ == "production" || _ == "preview"))
+        .all(type == "sensitive")
+  - uid: mondoo-vercel-security-env-vars-secrets-sensitive-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "vercel_project_environment_variable" || nameLabel == "vercel_shared_environment_variable" || nameLabel == "vercel_project_environment_variables" || nameLabel == "vercel_project" && arguments["environment"] != empty)
+    mql: |
+      terraform.resources
+        .where(nameLabel == "vercel_project_environment_variable")
+        .where(arguments["key"] == props.mondooVercelSecurityCredentialEnvVarNames && arguments["key"] != props.mondooVercelSecurityAiProviderKeyNames && arguments["key"] != /^(NEXT_PUBLIC_|NUXT_PUBLIC_|EXPO_PUBLIC_|PUBLIC_|VITE_|REACT_APP_|VUE_APP_|GATSBY_)/)
+        .all(arguments["sensitive"] == true)
+      terraform.resources
+        .where(nameLabel == "vercel_shared_environment_variable")
+        .where(arguments["key"] == props.mondooVercelSecurityCredentialEnvVarNames && arguments["key"] != props.mondooVercelSecurityAiProviderKeyNames && arguments["key"] != /^(NEXT_PUBLIC_|NUXT_PUBLIC_|EXPO_PUBLIC_|PUBLIC_|VITE_|REACT_APP_|VUE_APP_|GATSBY_)/)
+        .where(arguments["target"].any(_ == "production" || _ == "preview"))
+        .all(arguments["sensitive"] == true)
+      terraform.resources
+        .where(nameLabel == "vercel_project_environment_variables")
+        .all(arguments["variables"] == empty || arguments["variables"].where(_["key"] == props.mondooVercelSecurityCredentialEnvVarNames && _["key"] != props.mondooVercelSecurityAiProviderKeyNames && _["key"] != /^(NEXT_PUBLIC_|NUXT_PUBLIC_|EXPO_PUBLIC_|PUBLIC_|VITE_|REACT_APP_|VUE_APP_|GATSBY_)/).all(_["sensitive"] == true))
+      terraform.resources
+        .where(nameLabel == "vercel_project")
+        .all(arguments["environment"] == empty || arguments["environment"].where(_["key"] == props.mondooVercelSecurityCredentialEnvVarNames && _["key"] != props.mondooVercelSecurityAiProviderKeyNames && _["key"] != /^(NEXT_PUBLIC_|NUXT_PUBLIC_|EXPO_PUBLIC_|PUBLIC_|VITE_|REACT_APP_|VUE_APP_|GATSBY_)/).all(_["sensitive"] == true))
+  - uid: mondoo-vercel-security-env-vars-secrets-sensitive-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "vercel_project_environment_variable" || type == "vercel_shared_environment_variable" || type == "vercel_project_environment_variables" || type == "vercel_project" && change.after["environment"] != empty)
+    mql: |
+      terraform.plan.resourceChanges
+        .where(type == "vercel_project_environment_variable")
+        .where(change.after["key"] == props.mondooVercelSecurityCredentialEnvVarNames && change.after["key"] != props.mondooVercelSecurityAiProviderKeyNames && change.after["key"] != /^(NEXT_PUBLIC_|NUXT_PUBLIC_|EXPO_PUBLIC_|PUBLIC_|VITE_|REACT_APP_|VUE_APP_|GATSBY_)/)
+        .all(change.after["sensitive"] == true)
+      terraform.plan.resourceChanges
+        .where(type == "vercel_shared_environment_variable")
+        .where(change.after["key"] == props.mondooVercelSecurityCredentialEnvVarNames && change.after["key"] != props.mondooVercelSecurityAiProviderKeyNames && change.after["key"] != /^(NEXT_PUBLIC_|NUXT_PUBLIC_|EXPO_PUBLIC_|PUBLIC_|VITE_|REACT_APP_|VUE_APP_|GATSBY_)/)
+        .where(change.after["target"].any(_ == "production" || _ == "preview"))
+        .all(change.after["sensitive"] == true)
+      terraform.plan.resourceChanges
+        .where(type == "vercel_project_environment_variables")
+        .all(change.after["variables"] == empty || change.after["variables"].where(_["key"] == props.mondooVercelSecurityCredentialEnvVarNames && _["key"] != props.mondooVercelSecurityAiProviderKeyNames && _["key"] != /^(NEXT_PUBLIC_|NUXT_PUBLIC_|EXPO_PUBLIC_|PUBLIC_|VITE_|REACT_APP_|VUE_APP_|GATSBY_)/).all(_["sensitive"] == true))
+      terraform.plan.resourceChanges
+        .where(type == "vercel_project")
+        .all(change.after["environment"] == empty || change.after["environment"].where(_["key"] == props.mondooVercelSecurityCredentialEnvVarNames && _["key"] != props.mondooVercelSecurityAiProviderKeyNames && _["key"] != /^(NEXT_PUBLIC_|NUXT_PUBLIC_|EXPO_PUBLIC_|PUBLIC_|VITE_|REACT_APP_|VUE_APP_|GATSBY_)/).all(_["sensitive"] == true))
+  - uid: mondoo-vercel-security-env-vars-secrets-sensitive-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "vercel_project_environment_variable" || type == "vercel_shared_environment_variable" || type == "vercel_project_environment_variables" || type == "vercel_project" && values["environment"] != empty)
+    mql: |
+      terraform.state.resources
+        .where(type == "vercel_project_environment_variable")
+        .where(values["key"] == props.mondooVercelSecurityCredentialEnvVarNames && values["key"] != props.mondooVercelSecurityAiProviderKeyNames && values["key"] != /^(NEXT_PUBLIC_|NUXT_PUBLIC_|EXPO_PUBLIC_|PUBLIC_|VITE_|REACT_APP_|VUE_APP_|GATSBY_)/)
+        .all(values["sensitive"] == true)
+      terraform.state.resources
+        .where(type == "vercel_shared_environment_variable")
+        .where(values["key"] == props.mondooVercelSecurityCredentialEnvVarNames && values["key"] != props.mondooVercelSecurityAiProviderKeyNames && values["key"] != /^(NEXT_PUBLIC_|NUXT_PUBLIC_|EXPO_PUBLIC_|PUBLIC_|VITE_|REACT_APP_|VUE_APP_|GATSBY_)/)
+        .where(values["target"].any(_ == "production" || _ == "preview"))
+        .all(values["sensitive"] == true)
+      terraform.state.resources
+        .where(type == "vercel_project_environment_variables")
+        .all(values["variables"] == empty || values["variables"].where(_["key"] == props.mondooVercelSecurityCredentialEnvVarNames && _["key"] != props.mondooVercelSecurityAiProviderKeyNames && _["key"] != /^(NEXT_PUBLIC_|NUXT_PUBLIC_|EXPO_PUBLIC_|PUBLIC_|VITE_|REACT_APP_|VUE_APP_|GATSBY_)/).all(_["sensitive"] == true))
+      terraform.state.resources
+        .where(type == "vercel_project")
+        .all(values["environment"] == empty || values["environment"].where(_["key"] == props.mondooVercelSecurityCredentialEnvVarNames && _["key"] != props.mondooVercelSecurityAiProviderKeyNames && _["key"] != /^(NEXT_PUBLIC_|NUXT_PUBLIC_|EXPO_PUBLIC_|PUBLIC_|VITE_|REACT_APP_|VUE_APP_|GATSBY_)/).all(_["sensitive"] == true))
 
   - uid: mondoo-vercel-security-env-vars-ai-provider-keys-production-only
     title: Ensure production AI provider keys are not shared with other environments
