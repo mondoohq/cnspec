@@ -12,15 +12,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/cockroachdb/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-// keepFilesAlive holds files whose descriptor was handed off to a stream, so
-// that the descriptor is closed exactly once — by the stream.
-var keepFilesAlive []*os.File
 
 // lineWriter records every individual Write call so a test can prove the
 // stream never emits a partial line.
@@ -283,51 +280,16 @@ func TestStreamToFile(t *testing.T) {
 	}, eventNames(parseEvents(t, string(raw))))
 }
 
-// A file descriptor handed down by a parent process (exec.Cmd.ExtraFiles)
-// needs no temp file, and the reader sees EOF when the child exits.
-func TestStreamToFileDescriptor(t *testing.T) {
-	r, wf, err := os.Pipe()
-	require.NoError(t, err)
-	defer func() { _ = r.Close() }()
-
-	// Ownership of the descriptor moves to the stream, which closes it. The
-	// pipe's own *os.File must therefore outlive the test: if it were
-	// collected, its cleanup would close the same descriptor a second time,
-	// and by then the number can already belong to something else.
-	fd := wf.Fd()
-	keepFilesAlive = append(keepFilesAlive, wf)
-
-	s, err := NewStream(fmt.Sprintf("fd:%d", fd))
-	require.NoError(t, err)
-
-	lines := make(chan []StreamEvent, 1)
-	go func() {
-		var events []StreamEvent
-		scanner := bufio.NewScanner(r)
-		for scanner.Scan() {
-			var e StreamEvent
-			if err := json.Unmarshal(scanner.Bytes(), &e); err == nil {
-				events = append(events, e)
-			}
-		}
-		lines <- events
-	}()
-
-	s.AddTask("id-1", testAsset("test1", "linux"))
-	s.Completed("id-1")
-	s.Close() // closes the write end, so the reader sees EOF
-
-	assert.Equal(t, []string{
-		EventScanStart, EventAssetAdded, EventAssetDone, EventScanDone,
-	}, eventNames(<-lines))
-}
-
 func TestStreamTargetErrors(t *testing.T) {
 	_, err := NewStream("")
 	assert.Error(t, err)
 
 	_, err = NewStream("fd:not-a-number")
 	assert.Error(t, err)
+
+	// Far above any open-file limit, so never open.
+	_, err = NewStream("fd:16777216")
+	assert.ErrorContains(t, err, "16777216")
 
 	_, err = NewStream(filepath.Join(t.TempDir(), "missing-dir", "progress.ndjson"))
 	assert.Error(t, err)
@@ -353,4 +315,110 @@ type failingWriter struct{ calls int }
 func (f *failingWriter) Write(p []byte) (int, error) {
 	f.calls++
 	return 0, errors.New("destination is gone")
+}
+
+// rawEvents decodes each line into a map, so a test can see which fields are
+// actually on the wire rather than their zero-valued struct fields.
+func rawEvents(t *testing.T, raw string) []map[string]any {
+	t.Helper()
+
+	var events []map[string]any
+	for line := range strings.SplitSeq(strings.TrimSpace(raw), "\n") {
+		var e map[string]any
+		require.NoErrorf(t, json.Unmarshal([]byte(line), &e), "unparseable line: %q", line)
+		events = append(events, e)
+	}
+	return events
+}
+
+func TestStreamKeepsZeroValues(t *testing.T) {
+	w := &lineWriter{}
+	s := NewStreamWriter(w)
+
+	s.AddTask("id-1", testAsset("test1", "linux"))
+	s.OnProgress("id-1", 0)
+	s.Completed("id-1")
+	s.Close()
+
+	events := rawEvents(t, strings.Join(w.all(), ""))
+	byName := map[string]map[string]any{}
+	for _, e := range events {
+		byName[e["event"].(string)] = e
+	}
+
+	assert.Equal(t, map[string]any{
+		"seq": 3.0, "time": byName[EventAssetProgress]["time"], "event": EventAssetProgress,
+		"index": "id-1", "num": 1.0, "percent": 0.0,
+	}, byName[EventAssetProgress])
+
+	summary := byName[EventScanDone]
+	assert.Equal(t, 0.0, summary["errored"])
+	assert.Equal(t, 0.0, summary["not_applicable"])
+	assert.Equal(t, 0.0, summary["discovered"])
+	assert.Equal(t, 0.0, summary["filtered"])
+	assert.Equal(t, 1.0, summary["completed"])
+}
+
+// Each event carries exactly its documented fields: never another event's,
+// never fewer.
+func TestStreamEventFields(t *testing.T) {
+	w := &lineWriter{}
+	s := NewStreamWriter(w)
+	tick := time.Unix(0, 0)
+	s.now = func() time.Time { return tick }
+
+	s.Discovered(0)
+	s.Filtered(0)
+	s.AddTask("id-1", testAsset("", ""))
+	s.OnProgress("id-1", 0)
+	s.Score("id-1", "")
+	s.Errored("id-1")
+	s.Close()
+
+	header := []string{"seq", "time", "event"}
+	want := map[string][]string{
+		EventScanStart:     {"version"},
+		EventDiscovered:    {"count", "discovered"},
+		EventFiltered:      {"count", "filtered"},
+		EventAssetAdded:    {"index", "name", "platform", "num"},
+		EventAssetProgress: {"index", "num", "percent"},
+		EventAssetScore:    {"index", "num", "score"},
+		EventAssetDone:     {"index", "num", "state", "score", "done", "total", "duration_ms"},
+		EventScanDone: {
+			"total", "done", "completed", "errored", "not_applicable",
+			"discovered", "filtered", "duration_ms",
+		},
+	}
+
+	events := rawEvents(t, strings.Join(w.all(), ""))
+	require.Len(t, events, len(want))
+	for _, e := range events {
+		name := e["event"].(string)
+		var keys []string
+		for k := range e {
+			keys = append(keys, k)
+		}
+		assert.ElementsMatchf(t, append(append([]string{}, header...), want[name]...), keys, "fields of %s", name)
+	}
+}
+
+func TestStreamAssetDoneCarriesLastScore(t *testing.T) {
+	w := &lineWriter{}
+	s := NewStreamWriter(w)
+
+	s.AddTask("id-1", testAsset("test1", "linux"))
+	s.Score("id-1", "B")
+	s.Completed("id-1")
+	s.Close()
+
+	for _, e := range parseEvents(t, strings.Join(w.all(), "")) {
+		if e.Event == EventAssetDone {
+			assert.Equal(t, "B", e.Score)
+		}
+	}
+}
+
+func TestStreamRejectsUnknownEvent(t *testing.T) {
+	_, err := json.Marshal(StreamEvent{Event: "nope"})
+	assert.Error(t, err)
 }

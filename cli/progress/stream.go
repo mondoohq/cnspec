@@ -61,9 +61,9 @@ const (
 // StreamEvent is one line of the NDJSON progress stream.
 //
 // Every line is a complete JSON object followed by a single newline, so a
-// consumer can read it with a line scanner as the scan runs. Fields are
-// omitted when empty; a consumer must read an absent field as the zero value
-// (0 for numbers, "" for strings) rather than as "unknown".
+// consumer can read it with a line scanner as the scan runs. Every line has
+// seq, time and event; beyond those, each event carries exactly the fields
+// listed for it below, always present even when zero, and no others.
 //
 //	scan_start      version
 //	discovered      count, discovered   (count = this batch, discovered = running total)
@@ -78,38 +78,119 @@ const (
 // `index` is the asset's primary platform ID — the same key the scanner uses
 // internally — and `num` is its 1-based position in the order assets were
 // announced. `total` is the number of assets known at the time of the event;
-// assets are discovered while the scan runs, so it can grow.
+// assets are discovered while the scan runs, so it can grow. On asset_done,
+// `score` is the last score reported for the asset ("" if none) and
+// `duration_ms` counts from its first progress event (0 if it reported none).
 type StreamEvent struct {
 	Seq   uint64 `json:"seq"`
 	Time  string `json:"time"`
 	Event string `json:"event"`
 
-	Version int `json:"version,omitempty"`
+	Version int `json:"version"`
 
-	Index    string  `json:"index,omitempty"`
-	Name     string  `json:"name,omitempty"`
-	Platform string  `json:"platform,omitempty"`
-	Num      int     `json:"num,omitempty"`
-	Percent  float64 `json:"percent,omitempty"`
-	Score    string  `json:"score,omitempty"`
-	State    string  `json:"state,omitempty"`
+	Index    string  `json:"index"`
+	Name     string  `json:"name"`
+	Platform string  `json:"platform"`
+	Num      int     `json:"num"`
+	Percent  float64 `json:"percent"`
+	Score    string  `json:"score"`
+	State    string  `json:"state"`
 
-	Count         int `json:"count,omitempty"`
-	Total         int `json:"total,omitempty"`
-	Done          int `json:"done,omitempty"`
-	Completed     int `json:"completed,omitempty"`
-	Errored       int `json:"errored,omitempty"`
-	NotApplicable int `json:"not_applicable,omitempty"`
-	Discovered    int `json:"discovered,omitempty"`
-	Filtered      int `json:"filtered,omitempty"`
+	Count         int `json:"count"`
+	Total         int `json:"total"`
+	Done          int `json:"done"`
+	Completed     int `json:"completed"`
+	Errored       int `json:"errored"`
+	NotApplicable int `json:"not_applicable"`
+	Discovered    int `json:"discovered"`
+	Filtered      int `json:"filtered"`
 
-	DurationMs int64 `json:"duration_ms,omitempty"`
+	DurationMs int64 `json:"duration_ms"`
+}
+
+// MarshalJSON writes only the fields that belong to e.Event, zero values
+// included: omitempty would drop legitimate zeros such as "percent":0.
+func (e StreamEvent) MarshalJSON() ([]byte, error) {
+	type header struct {
+		Seq   uint64 `json:"seq"`
+		Time  string `json:"time"`
+		Event string `json:"event"`
+	}
+	h := header{Seq: e.Seq, Time: e.Time, Event: e.Event}
+
+	switch e.Event {
+	case EventScanStart:
+		return json.Marshal(struct {
+			header
+			Version int `json:"version"`
+		}{h, e.Version})
+	case EventDiscovered:
+		return json.Marshal(struct {
+			header
+			Count      int `json:"count"`
+			Discovered int `json:"discovered"`
+		}{h, e.Count, e.Discovered})
+	case EventFiltered:
+		return json.Marshal(struct {
+			header
+			Count    int `json:"count"`
+			Filtered int `json:"filtered"`
+		}{h, e.Count, e.Filtered})
+	case EventAssetAdded:
+		return json.Marshal(struct {
+			header
+			Index    string `json:"index"`
+			Name     string `json:"name"`
+			Platform string `json:"platform"`
+			Num      int    `json:"num"`
+		}{h, e.Index, e.Name, e.Platform, e.Num})
+	case EventAssetProgress:
+		return json.Marshal(struct {
+			header
+			Index   string  `json:"index"`
+			Num     int     `json:"num"`
+			Percent float64 `json:"percent"`
+		}{h, e.Index, e.Num, e.Percent})
+	case EventAssetScore:
+		return json.Marshal(struct {
+			header
+			Index string `json:"index"`
+			Num   int    `json:"num"`
+			Score string `json:"score"`
+		}{h, e.Index, e.Num, e.Score})
+	case EventAssetDone:
+		return json.Marshal(struct {
+			header
+			Index      string `json:"index"`
+			Num        int    `json:"num"`
+			Score      string `json:"score"`
+			State      string `json:"state"`
+			Total      int    `json:"total"`
+			Done       int    `json:"done"`
+			DurationMs int64  `json:"duration_ms"`
+		}{h, e.Index, e.Num, e.Score, e.State, e.Total, e.Done, e.DurationMs})
+	case EventScanDone:
+		return json.Marshal(struct {
+			header
+			Total         int   `json:"total"`
+			Done          int   `json:"done"`
+			Completed     int   `json:"completed"`
+			Errored       int   `json:"errored"`
+			NotApplicable int   `json:"not_applicable"`
+			Discovered    int   `json:"discovered"`
+			Filtered      int   `json:"filtered"`
+			DurationMs    int64 `json:"duration_ms"`
+		}{h, e.Total, e.Done, e.Completed, e.Errored, e.NotApplicable, e.Discovered, e.Filtered, e.DurationMs})
+	default:
+		return nil, errors.Newf("unknown progress event %q", e.Event)
+	}
 }
 
 type streamTask struct {
 	num         int
 	startedAt   time.Time
 	lastPercent int // whole percent last emitted, -1 before the first progress event
+	score       string
 	done        bool
 }
 
@@ -177,7 +258,15 @@ func openStreamTarget(target string) (*os.File, error) {
 		if err != nil || fd < 0 {
 			return nil, errors.Newf("invalid progress stream file descriptor %q", target)
 		}
-		return os.NewFile(uintptr(fd), target), nil
+		// os.NewFile accepts any number; fail now, naming the fd, rather than
+		// on the first write with an error that does not say which.
+		f := os.NewFile(uintptr(fd), target)
+		if _, err := f.Stat(); err != nil {
+			// Close now so the finalizer cannot later close a reused number.
+			_ = f.Close()
+			return nil, errors.Wrapf(err, "progress stream file descriptor %d is not open", fd)
+		}
+		return f, nil
 	}
 
 	// Unbuffered: consumers read the stream while the scan runs.
@@ -300,6 +389,7 @@ func (s *streamProgress) Score(index string, score string) {
 	defer s.mu.Unlock()
 
 	t := s.taskLocked(index, nil)
+	t.score = score
 	s.emitLocked(StreamEvent{Event: EventAssetScore, Index: index, Num: t.num, Score: score})
 }
 
@@ -332,6 +422,7 @@ func (s *streamProgress) finish(index string, state string) {
 		Event: EventAssetDone,
 		Index: index,
 		Num:   t.num,
+		Score: t.score,
 		State: state,
 		Done:  s.completed + s.errored + s.notApplicable,
 		Total: len(s.order),
