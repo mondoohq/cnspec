@@ -114,6 +114,14 @@ cnspec/build/windows: cnspec/winres
 cnspec/install:
 	GOBIN=${GOPATH}/bin go install ${LDFLAGSDIST} apps/cnspec/cnspec.go
 
+# cnspec/install stamps the newest tag reachable from the branch, which is
+# usually older than the release in the self-update cache, so the local build
+# hands off to that release on startup. A version no release outranks keeps it
+# in charge; being a pre-release, it also resolves providers on the preview channel.
+.PHONY: cnspec/install/dev
+cnspec/install/dev:
+	$(MAKE) cnspec/install LATEST_VERSION_TAG=v99.0.0-dev
+
 cnspec/dist/goreleaser/stable:
 	goreleaser release --clean --skip=validate,publish -f .goreleaser.yml --timeout 120m
 

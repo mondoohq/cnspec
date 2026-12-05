@@ -24,6 +24,7 @@ cnspec is built on mql (`go.mondoo.com/mql`). mql gives us the MQL query engine,
 ```bash
 make cnspec/build              # build the binary
 make cnspec/install            # install to $GOBIN
+make cnspec/install/dev        # install a local build that self-update won't replace
 make cnspec/build/linux        # cross-compile (also /linux/arm, /windows)
 ```
 
