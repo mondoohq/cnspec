@@ -21,7 +21,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// connectorsJSON is generated from the public mql providers (see gen/), so
+// connectorsJSON is generated from the provider registry (see gen/), so
 // forms can be built without any provider installed.
 //
 //go:embed connectors.json

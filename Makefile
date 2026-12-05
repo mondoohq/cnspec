@@ -88,16 +88,12 @@ reporter/generate:
 launcher/forms:
 	go run ./internal/launcherforms $(if $(OUT),-out "$(OUT)")
 
-# Refresh the connector metadata the forms are built from, from a checkout of
-# the public mql repository (ideally at the version in go.mod).
-#
-#   make launcher/connectors MQL=../mql
+# Refresh the connector metadata the forms are built from, from the provider
+# releases on the public registry. KEEP=1 re-fetches the versions already
+# recorded instead of the latest.
 .PHONY: launcher/connectors
 launcher/connectors:
-ifndef MQL
-	$(error MQL is not set: make launcher/connectors MQL=../mql)
-endif
-	go run ./cli/launcher/forms/gen -mql "$(MQL)" -out cli/launcher/forms/connectors.json
+	go run ./cli/launcher/forms/gen -out cli/launcher/forms/connectors.json $(if $(KEEP),-keep)
 
 #   🏗 Binary   #
 
