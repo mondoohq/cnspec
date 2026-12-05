@@ -1958,7 +1958,22 @@ func mustCompile(code string) *llx.CodeBundle {
 }
 
 func createProgressBar(disableProgressBar bool) (progress.MultiProgress, error) {
-	if isatty.IsTerminal(os.Stdout.Fd()) && !disableProgressBar && !strings.EqualFold(logger.GetLevel(), "debug") && !strings.EqualFold(logger.GetLevel(), "trace") {
+	if disableProgressBar {
+		return progress.NoopMultiProgress{}, nil
+	}
+
+	// An explicit stream target wins over terminal detection: a parent that
+	// asked for machine-readable progress gets it even on a pty, and the stream
+	// has its own destination, so debug logging cannot corrupt it.
+	if target := os.Getenv(progress.StreamEnvVar); target != "" {
+		stream, err := progress.NewStream(target)
+		if err != nil {
+			return nil, errors.Wrapf(err, "failed to set up %s", progress.StreamEnvVar)
+		}
+		return stream, nil
+	}
+
+	if isatty.IsTerminal(os.Stdout.Fd()) && !strings.EqualFold(logger.GetLevel(), "debug") && !strings.EqualFold(logger.GetLevel(), "trace") {
 		return progress.NewTodoList(progress.WithScore())
 	}
 	return progress.NoopMultiProgress{}, nil
