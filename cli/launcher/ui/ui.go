@@ -15,6 +15,8 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"go.mondoo.com/cnspec/cli/launcher/forms"
+	"go.mondoo.com/cnspec/cli/reporter"
+	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/mql/providers"
 	"go.mondoo.com/mql/providers-sdk/v1/plugin"
 )
@@ -35,12 +37,16 @@ const (
 	screenList screen = iota
 	screenForm
 	screenScan
+	screenResults
 )
 
 // Options configure a session.
 type Options struct {
 	// Pick returns values found on this machine for a picker source.
 	Pick func(source string) []string
+	// Report opens this report (written with --output json-full) instead of
+	// the connector list.
+	Report string
 }
 
 type model struct {
@@ -53,6 +59,7 @@ type model struct {
 	scan    *scanRun
 	spinner spinner.Model
 	done    *scanDoneMsg
+	results *resultsModel
 }
 
 type scanStartedMsg struct {
@@ -99,12 +106,25 @@ func newModel(catalog []forms.Connector, opts Options) *model {
 // Run starts the launcher and blocks until the user quits.
 func Run(opts Options) error {
 	m := newModel(Catalog(), opts)
+	if opts.Report != "" {
+		coll, err := reporter.LoadCollectionFile(opts.Report)
+		if err != nil {
+			return err
+		}
+		m.showResults(coll)
+	}
 	defer m.stopScan()
 	_, err := tea.NewProgram(m, tea.WithAltScreen()).Run()
 	return err
 }
 
 func (m *model) Init() tea.Cmd { return nil }
+
+func (m *model) showResults(c *policy.ReportCollection) {
+	m.results = newResults(c)
+	m.results.setSize(m.width-4, m.height-2)
+	m.screen = screenResults
+}
 
 func (m *model) stopScan() {
 	if m.scan != nil {
@@ -118,6 +138,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		m.list.SetSize(msg.Width-4, msg.Height-2)
+		if m.results != nil {
+			m.results.setSize(msg.Width-4, msg.Height-2)
+		}
 		return m, nil
 	case tea.KeyMsg:
 		if msg.String() == "ctrl+c" {
@@ -139,7 +162,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.form.err = ""
-		m.scan, m.done, m.screen = msg.run, nil, screenScan
+		m.scan, m.done, m.results, m.screen = msg.run, nil, nil, screenScan
 		return m, tea.Batch(msg.run.wait(), m.spinner.Tick)
 	case scanLineMsg:
 		if m.scan != nil {
@@ -149,6 +172,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case scanDoneMsg:
 		m.done = &msg
+		// cnspec exits non-zero when checks fail, so a report is shown
+		// whenever one was written.
+		if coll, err := reporter.LoadCollectionFile(msg.report); err == nil {
+			m.showResults(coll)
+		}
 		return m, nil
 	case spinner.TickMsg:
 		if m.screen != screenScan || m.done != nil {
@@ -166,6 +194,23 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		return m, m.form.Update(msg)
+	case screenResults:
+		if k, ok := msg.(tea.KeyMsg); ok {
+			switch k.String() {
+			case "q":
+				return m, tea.Quit
+			case "n":
+				m.stopScan()
+				m.screen = screenList
+				return m, nil
+			case "o":
+				if m.scan != nil {
+					m.screen = screenScan
+					return m, nil
+				}
+			}
+		}
+		return m, m.results.Update(msg)
 	case screenScan:
 		if k, ok := msg.(tea.KeyMsg); ok && m.done != nil {
 			switch k.String() {
@@ -177,6 +222,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case "e":
 				m.stopScan()
 				m.screen = screenForm
+			case "r":
+				if m.results != nil {
+					m.screen = screenResults
+				}
 			}
 		}
 		return m, nil
@@ -206,6 +255,12 @@ func (m *model) View() string {
 			styleDim.Render("↑/↓ move · ←/→ choose · space toggle · ctrl+r scan · esc back"))
 	case screenScan:
 		return stylePane.Render(m.scanView())
+	case screenResults:
+		help := "n new scan · q quit"
+		if m.scan != nil {
+			help = "o scan output · " + help
+		}
+		return stylePane.Render(m.results.View() + "\n" + styleDim.Render(help))
 	}
 	return stylePane.Render(m.list.View())
 }
@@ -227,17 +282,25 @@ func (m *model) scanView() string {
 		b.WriteString(styleDim.Render(truncate(line, width)) + "\n")
 	}
 	if m.done != nil {
-		b.WriteString("\n" + styleDim.Render("n new scan · e edit · q quit"))
+		help := "n new scan · e edit · q quit"
+		if m.results != nil {
+			help = "r results · " + help
+		}
+		b.WriteString("\n" + styleDim.Render(help))
 	}
 	return b.String()
 }
 
-// redact hides the inventory path, which is a temporary file with credentials.
+// redact shortens the temporary paths the launcher adds; the inventory file
+// holds credentials.
 func redact(argv []string) []string {
 	out := append([]string{}, argv...)
 	for i := range out {
-		if i > 0 && out[i-1] == "--inventory-file" {
+		switch {
+		case i > 0 && out[i-1] == "--inventory-file":
 			out[i] = "<inventory>"
+		case strings.HasPrefix(out[i], "json-full,file="):
+			out[i] = "json-full"
 		}
 	}
 	return out

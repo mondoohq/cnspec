@@ -14,6 +14,7 @@ import (
 )
 
 func init() {
+	uiCmd.Flags().String("report", "", "Open a report written with --output json-full")
 	rootCmd.AddCommand(uiCmd)
 }
 
@@ -30,7 +31,8 @@ var uiCmd = &cobra.Command{
 		// The UI owns the screen; scans log in their own process.
 		prev := zerolog.GlobalLevel()
 		zerolog.SetGlobalLevel(zerolog.Disabled)
-		err := ui.Run(ui.Options{})
+		report, _ := cmd.Flags().GetString("report")
+		err := ui.Run(ui.Options{Report: report})
 		zerolog.SetGlobalLevel(prev)
 		if err != nil {
 			log.Fatal().Err(err).Msg("cnspec ui failed")

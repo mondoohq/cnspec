@@ -230,26 +230,30 @@ const (
 	FormatHDF
 	FormatOcsfJson
 	FormatOcsfParquet
+	// FormatJSONFull is the whole policy.ReportCollection, which LoadCollection
+	// reads back. Every other format is a reduction.
+	FormatJSONFull
 )
 
 // Formats that are supported by the reporter
 var Formats = map[string]Format{
-	"compact": FormatCompact,
-	"summary": FormatSummary,
-	"full":    FormatFull,
-	"":        FormatCompact,
-	"report":  FormatReport,
-	"yaml-v1": FormatYAMLv1,
-	"yaml-v2": FormatYAMLv2,
-	"yaml":    FormatYAMLv1,
-	"yml":     FormatYAMLv2,
-	"json-v1": FormatJSONv1,
-	"json-v2": FormatJSONv2,
-	"json":    FormatJSONv2,
-	"junit":   FormatJUnit,
-	"csv":     FormatCSV,
-	"sarif":   FormatSarif,
-	"hdf":     FormatHDF,
+	"compact":   FormatCompact,
+	"summary":   FormatSummary,
+	"full":      FormatFull,
+	"":          FormatCompact,
+	"report":    FormatReport,
+	"yaml-v1":   FormatYAMLv1,
+	"yaml-v2":   FormatYAMLv2,
+	"yaml":      FormatYAMLv1,
+	"yml":       FormatYAMLv2,
+	"json-v1":   FormatJSONv1,
+	"json-v2":   FormatJSONv2,
+	"json":      FormatJSONv2,
+	"json-full": FormatJSONFull,
+	"junit":     FormatJUnit,
+	"csv":       FormatCSV,
+	"sarif":     FormatSarif,
+	"hdf":       FormatHDF,
 	// OCSF, for security data lakes. "ocsf" is an alias for the JSON flavor.
 	"ocsf":         FormatOcsfJson,
 	"ocsf-json":    FormatOcsfJson,

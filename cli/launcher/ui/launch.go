@@ -163,7 +163,10 @@ func writeInventory(c command, dir string) (string, error) {
 // Messages of a running scan.
 type (
 	scanLineMsg string
-	scanDoneMsg struct{ err error }
+	scanDoneMsg struct {
+		err    error
+		report string
+	}
 )
 
 // scanRun is a running child process.
@@ -179,7 +182,8 @@ type scanRun struct {
 
 const tailLines = 12
 
-// startScan runs this binary again with the command, without a shell.
+// startScan runs this binary again with the command, without a shell. The
+// child writes its full report to a temporary file for the results pane.
 func startScan(c command) (*scanRun, error) {
 	dir, err := os.MkdirTemp("", "cnspec-ui-")
 	if err != nil {
@@ -194,6 +198,9 @@ func startScan(c command) (*scanRun, error) {
 		}
 		argv = []string{"scan", "--inventory-file", inv}
 	}
+	report := filepath.Join(dir, "report.json")
+	argv = append(argv, "--output", "json-full,file="+report)
+
 	self, err := os.Executable()
 	if err != nil {
 		self = os.Args[0]
@@ -227,7 +234,7 @@ func startScan(c command) (*scanRun, error) {
 	go func() {
 		err := cmd.Wait()
 		pw.Close()
-		r.msgs <- scanDoneMsg{err: err}
+		r.msgs <- scanDoneMsg{err: err, report: report}
 	}()
 	return r, nil
 }
