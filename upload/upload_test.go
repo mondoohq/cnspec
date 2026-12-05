@@ -25,9 +25,8 @@ func writeTempFile(t *testing.T, body string) string {
 }
 
 // unsetEnv removes an env var for the duration of the test, restoring whatever
-// value (or unset state) was there before. t.Setenv is not a fit here: setting
-// to "" leaves the var present-but-empty, which config.GetAPIProxy treats as
-// "env is configured" and short-circuits ahead of the viper lookup.
+// value (or unset state) was there before. t.Setenv can only set a value, and
+// these tests need the proxy variables genuinely absent.
 func unsetEnv(t *testing.T, key string) {
 	t.Helper()
 	prev, had := os.LookupEnv(key)
