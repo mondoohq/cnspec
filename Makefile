@@ -80,6 +80,25 @@ policy/generate:
 reporter/generate:
 	go generate ./cli/reporter
 
+# Connector forms as JSON, for programs that render the forms of `cnspec ui`
+# themselves and run cnspec as a subprocess. Needs no providers installed.
+#
+#   make launcher/forms OUT=forms.json
+.PHONY: launcher/forms
+launcher/forms:
+	go run ./internal/launcherforms $(if $(OUT),-out "$(OUT)")
+
+# Refresh the connector metadata the forms are built from, from a checkout of
+# the public mql repository (ideally at the version in go.mod).
+#
+#   make launcher/connectors MQL=../mql
+.PHONY: launcher/connectors
+launcher/connectors:
+ifndef MQL
+	$(error MQL is not set: make launcher/connectors MQL=../mql)
+endif
+	go run ./cli/launcher/forms/gen -mql "$(MQL)" -out cli/launcher/forms/connectors.json
+
 #   🏗 Binary   #
 
 .PHONY: cnspec/build

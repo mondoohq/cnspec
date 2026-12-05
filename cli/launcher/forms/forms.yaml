@@ -1,0 +1,863 @@
+# Overrides for the connector forms of `cnspec ui` and `make launcher/forms`.
+#
+# A connector's form starts from what its provider declares: one field per
+# flag, labelled with the flag name, plus its positional arguments. List here
+# only what the flags cannot say:
+#
+#   positional  arguments, replacing the ones guessed from the usage string.
+#               `special` marks a value that is not an argument and only
+#               travels in `env`. `emit` maps a chosen option to the argument
+#               it becomes ("" emits nothing).
+#   target      flags moved into TARGET, in this order
+#   credential  flags moved into CREDENTIAL, in this order
+#   secret      flags whose value must never reach the command line
+#   not_secret  flags the name-based classifier mistakes for a secret
+#   labels      display names, when different from the flag name
+#   sources     a picker suggesting values found on this machine:
+#               aws.profile, docker.context, gcp.project, k8s.context, ssh.host
+#   choices     suggested values; the field stays free text
+#   hide        flags left off the form
+#   show_if     show a flag only while the first positional holds one of these
+#
+# Every flag named here must be declared by the connector (see forms_test.go).
+
+categories:
+  Hosts & Devices: [os, talos]
+  Containers & Kubernetes: [docker, container, k8s, helm, kustomize, portainer]
+  Cloud & Virtualization: [aws, azure, gcp, oci, alicloud, digitalocean, hetzner, stackit, openstack, proxmox, nutanix, vcd, vsphere, ibm, hcp, exoscale]
+  Infrastructure as Code: [terraform, cloudformation, bicep, ansible, iac]
+  Identity & Access: [okta, auth0, keycloak, jumpcloud, activedirectory, bitwarden, vault, ms365, google-workspace]
+  SaaS: [slack, github, gitlab, atlassian, snowflake, databricks, mondoo, datadog, grafana, vercel, cloudflare, nextdns, tailscale, mongodbatlas, netlify, dropbox, zoom, azuredevops, codesphere, n8n, notion, jamf, iru]
+  Network & Security Devices: [network, arista, mikrotik, opcua, ipmi, redfish, nmap, shodan, ipinfo]
+  Databases: [mongo, mssql, mysqldb, postgresdb, redisdb, cassandra, elasticsearch, opensearch, weaviate, cockroachdb, clickhousedb, clickhousecloud, neon]
+  AI & LLM: [openai, claude, mistral, ollama, huggingface, together, vllm]
+  Developer & Supply Chain: [depsdev, artifactory]
+
+connectors:
+  activedirectory:
+    target: [dc, domain, base-dn, port]
+    credential: [user, password, kerberos, keytab, ccache, krb5conf]
+    hide: [backend]
+    labels:
+      base-dn: base DN
+      ccache: Kerberos credential cache
+      dc: domain controller
+      insecure: skip TLS verification
+      kerberos: use Kerberos (GSSAPI)
+      keytab: Kerberos keytab
+      krb5conf: krb5.conf
+      ldaps: LDAPS on port 636 (default)
+      plain-ldap: plaintext LDAP on port 389
+      starttls: StartTLS on port 389
+      user: bind user
+  alicloud:
+    positional:
+      - label: profile
+        desc: a profile from ~/.alibabacloud/credentials
+        special: alicloud-profile
+        env: ALIBABA_CLOUD_PROFILE
+    target: [region, regions, role-arn]
+    credential: [access-key-id, access-key-secret]
+    labels:
+      access-key-id: AccessKey ID
+      access-key-secret: AccessKey secret
+      regions: regions to scan (optional)
+      role-arn: assume RAM role
+      role-session-name: RAM role session name
+      sts-token: STS security token
+    choices:
+      region: [cn-hangzhou, cn-shanghai, cn-beijing, ap-southeast-1, us-west-1, eu-central-1]
+  ansible:
+    positional:
+      - label: playbook or project path
+        desc: "a playbook file, or a project directory with roles and inventory"
+        required: true
+  arista:
+    positional:
+      - label: user@host
+        desc: the Arista EOS device to connect to
+        required: true
+    credential: [ask-pass, password]
+    labels:
+      ask-pass: prompt for password
+  atlassian:
+    positional:
+      - label: product
+        desc: which Atlassian product to scan
+        required: true
+        options: [jira, confluence, admin, scim]
+      - label: directory id
+        desc: the SCIM directory to scan
+        required: true
+        show_if: [scim]
+    target: [host]
+    credential: [user, user-token, admin-token, scim-token]
+    labels:
+      admin-token: admin API token
+      host: site URL
+      scim-token: SCIM API token
+      user: account email
+      user-token: API token
+    show_if:
+      admin-token: [admin]
+      host: [jira, confluence]
+      scim-token: [scim]
+      user: [jira, confluence]
+      user-token: [jira, confluence]
+  auth0:
+    target: [domain]
+    credential: [client-id, client-secret]
+    labels:
+      client-id: M2M client ID
+      client-secret: M2M client secret
+      domain: tenant domain
+  aws:
+    target: [profile, region, role]
+    labels:
+      role: assume role
+    sources: {profile: aws.profile}
+    choices:
+      region: [us-east-1, us-east-2, us-west-2, eu-west-1, eu-central-1, ap-southeast-1, ap-northeast-1]
+  azure:
+    target: [subscriptions]
+    credential: [auth-method, tenant-id, client-id, client-secret, certificate-path, certificate-secret, federated-token-file]
+    choices:
+      auth-method: [cli, env, workload-identity, managed-identity]
+  azuredevops:
+    positional:
+      - label: kind
+        desc: what to scan
+        required: true
+        options: [org, repo]
+      - label: name
+        desc: "ORG, or ORG/PROJECT/REPO"
+        required: true
+    credential: [token, tenant-id, client-id, client-secret]
+    labels:
+      client-id: service principal client ID
+      client-secret: service principal client secret
+      repos: only these repositories (PROJECT/REPO globs)
+      repos-exclude: skip these repositories (PROJECT/REPO globs)
+      tenant-id: Entra tenant ID
+      token: personal access token
+    show_if:
+      repos: [org]
+      repos-exclude: [org]
+  bicep:
+    positional:
+      - label: path
+        desc: "a .bicep file, a directory of them, or an ARM template JSON"
+        required: true
+  bitwarden:
+    target: [api-url, identity-url]
+    credential: [client-id, client-secret]
+    labels:
+      api-url: API base URL (self-hosted only)
+      client-id: organization client ID
+      client-secret: organization client secret
+      identity-url: identity URL (self-hosted only)
+  cassandra:
+    target: [host, port, user]
+    credential: [ask-pass, password]
+    labels:
+      ask-pass: prompt for password
+      tls-insecure: skip TLS verification
+  claude:
+    target: [organization-id, workspace-id]
+    credential: [token, admin-token, identity-token-file, federation-rule-id, service-account-id]
+    labels:
+      admin-token: admin API key
+      federation-rule-id: federation rule
+      identity-token-file: OIDC token file
+      organization-id: organization
+      service-account-id: service account
+      token: API key
+      workspace-id: workspace
+  clickhousecloud:
+    credential: [api-key]
+  clickhousedb:
+    target: [host, port, database, user]
+    credential: [ask-pass, password]
+    labels:
+      ask-pass: prompt for password
+      tls-insecure: skip TLS verification
+  cloudflare:
+    credential: [token]
+    labels:
+      token: API token
+  cloudformation:
+    positional:
+      - label: template path
+        desc: the CloudFormation or AWS SAM template to scan
+        required: true
+  cockroachdb:
+    target: [host, port, database, user]
+    credential: [ask-pass, password, certs-dir, sslcert, sslkey]
+    labels:
+      ask-pass: prompt for password
+      certs-dir: certificate directory
+      sslcert: client certificate
+      sslkey: client private key
+      sslmode: TLS mode
+      sslrootcert: CA certificate
+    choices:
+      sslmode: [disable, allow, prefer, require, verify-ca, verify-full]
+  codesphere:
+    target: [org, resource-group]
+    credential: [token]
+    labels:
+      api: API URL (Private Cloud)
+      org: organization ID (optional)
+      resource-group: resource group ID (optional)
+      token: API token
+  container:
+    positional:
+      - label: kind
+        desc: what the reference points at
+        required: true
+        options: [running container, local image, registry image, dockerfile]
+        emit: {dockerfile: file, local image: "", registry image: "", running container: ""}
+      - label: docker context
+        desc: "which daemon to ask; leave empty for the current one"
+        special: docker-context
+        env: DOCKER_CONTEXT
+        source: docker.context
+        show_if: [running container, local image]
+      - label: reference
+        desc: "container name, image tag, registry reference or path"
+        required: true
+  databricks:
+    positional:
+      - label: connect to
+        desc: "the account console, or a single workspace"
+        required: true
+        options: [account console, workspace]
+        emit: {account console: "", workspace: ""}
+    target: [host, account-id]
+    credential: [token, client-id, client-secret]
+    labels:
+      account-id: account id
+      client-id: OAuth client id
+      client-secret: OAuth client secret
+      token: personal access token
+    show_if:
+      account-id: [account console]
+      token: [workspace]
+  datadog:
+    target: [site]
+    credential: [api-key, app-key]
+    secret: [app-key]
+    labels:
+      api-key: API key
+      app-key: application key
+    choices:
+      site: [datadoghq.com, us3.datadoghq.com, us5.datadoghq.com, datadoghq.eu, ap1.datadoghq.com, ddog-gov.com]
+  depsdev:
+    positional:
+      - label: go.mod path
+        desc: "the go.mod whose dependencies to check; leave empty to query packages by name"
+    hide: [path]
+  digitalocean:
+    target: [discover]
+    credential: [token]
+    labels:
+      filters: filter discovered assets
+  docker:
+    positional:
+      - label: kind
+        desc: what the reference points at
+        required: true
+        options: [running container, local image, registry image, dockerfile]
+        emit: {dockerfile: file, local image: "", registry image: "", running container: ""}
+      - label: docker context
+        desc: "which daemon to ask; leave empty for the current one"
+        special: docker-context
+        env: DOCKER_CONTEXT
+        source: docker.context
+        show_if: [running container, local image]
+      - label: reference
+        desc: "container name, image tag, registry reference or path"
+        required: true
+  dropbox:
+    credential: [token]
+    labels:
+      token: team access token
+  elasticsearch:
+    target: [host, port, scheme, user]
+    credential: [ask-pass, password, api-key]
+    labels:
+      ask-pass: prompt for password
+      tls-insecure: skip TLS verification
+  exoscale:
+    target: [zones]
+    credential: [api-key, api-secret]
+    labels:
+      api-key: API key
+      api-secret: API secret
+      filters: filter discovered resources (labels)
+      zones: zones (optional)
+  filesystem:
+    positional:
+      - label: path
+        desc: the mounted filesystem to scan
+        required: true
+  gcp:
+    positional:
+      - label: what to scan
+        desc: the kind of Google Cloud resource
+        required: true
+        options: [project, organization, folder, compute instance, compute snapshot, container registry]
+        emit: {compute instance: instance, compute snapshot: snapshot, container registry: gcr, folder: folder, organization: org, project: project}
+      - label: id
+        desc: "project, organization, folder id or resource name"
+        required: true
+        source: gcp.project
+    target: [project-id, zone, repository]
+    credential: [credentials-path]
+    labels:
+      credentials-path: service account key
+      project-id: project
+    sources: {project-id: gcp.project}
+    show_if:
+      project-id: [compute instance, compute snapshot]
+      repository: [container registry]
+      zone: [compute instance, compute snapshot]
+  github:
+    positional:
+      - label: kind
+        desc: what to scan
+        required: true
+        options: [org, repo, user]
+      - label: name
+        desc: "ORG, OWNER/REPO, or USER"
+        required: true
+    target: [enterprise-url]
+    credential: [token, app-id, app-installation-id, app-private-key, app-private-key-content]
+    labels:
+      token: personal access token
+  gitlab:
+    target: [group, project, url]
+    labels:
+      url: self-managed URL
+  google-workspace:
+    target: [customer-id, impersonated-user-email]
+    credential: [credentials-path]
+    labels:
+      credentials-path: service account key
+      customer-id: customer id
+      impersonated-user-email: impersonate user
+  grafana:
+    target: [url]
+    credential: [token]
+    labels:
+      token: service account token
+      url: instance URL
+  hcp:
+    target: [org-id, project-id]
+    credential: [client-id, client-secret]
+    labels:
+      client-id: service principal client id
+      client-secret: service principal client secret
+      org-id: organization (optional)
+      project-id: project (optional)
+  helm:
+    positional:
+      - label: chart source
+        desc: "a chart on disk, or one fetched from a repository"
+        required: true
+        options: [local chart, chart repository]
+        emit: {chart repository: "", local chart: ""}
+      - label: chart
+        desc: "a directory or .tgz on disk, or the chart name to fetch"
+        required: true
+    target: [repo, version, release-name, namespace, values]
+    credential: [username, password]
+    hide: [set, set-string, set-json, set-file, api-versions, repository-config, repository-cache, is-upgrade]
+    labels:
+      kube-version: target Kubernetes version
+      namespace: release namespace
+      password: repository password
+      release-name: release name
+      repo: repository URL
+      username: repository user
+      values: values files
+      version: chart version
+    show_if:
+      password: [chart repository]
+      repo: [chart repository]
+      username: [chart repository]
+      version: [chart repository]
+  hetzner:
+    target: [discover]
+    credential: [token]
+    labels:
+      endpoint: API endpoint (optional)
+  host:
+    positional:
+      - label: host
+        desc: "hostname, URL or host:port to inspect"
+        required: true
+    labels:
+      follow-redirects: follow HTTP redirects
+      insecure: skip TLS verification
+  huggingface:
+    target: [namespace, namespace-type]
+    labels:
+      namespace: user or organization
+      namespace-type: namespace kind
+      token: API token
+    choices:
+      namespace-type: [user, org]
+  iac:
+    positional:
+      - label: path
+        desc: the directory to search for infrastructure-as-code entry points
+        required: true
+    labels:
+      iac-ignore: directories to skip (replaces the defaults)
+  ibm:
+    target: [regions]
+    credential: [api-key, api-key-file]
+    labels:
+      api-key: API key
+      api-key-file: API key file
+      filters: filter discovered resources (tags)
+      regions: VPC regions (optional)
+  ipmi:
+    positional:
+      - label: user@host
+        desc: the BMC or service processor to connect to
+        required: true
+    credential: [ask-pass, password]
+    labels:
+      ask-pass: prompt for password
+  iru:
+    target: [subdomain]
+    credential: [token]
+    labels:
+      subdomain: tenant subdomain
+      token: API token
+  jamf:
+    target: [instance-domain]
+    credential: [client-id, client-secret]
+    labels:
+      client-id: API client id
+      client-secret: API client secret
+      instance-domain: Jamf Pro URL
+  jumpcloud:
+    target: [org-id]
+    credential: [api-key]
+    labels:
+      api-key: API key
+      org-id: organization ID (multi-tenant keys only)
+  k8s:
+    positional:
+      - label: what to scan
+        desc: "a running cluster, or Kubernetes YAML on disk"
+        required: true
+        options: [live cluster, manifest file]
+        emit: {live cluster: "", manifest file: ""}
+      - label: manifest path
+        desc: the file or directory to read
+        required: true
+        show_if: [manifest file]
+    target: [context, namespaces]
+    labels:
+      context: cluster
+      namespaces: namespaces (optional)
+    sources: {context: k8s.context}
+    show_if:
+      context: [live cluster]
+      namespaces: [live cluster]
+  keycloak:
+    target: [url, realm]
+    credential: [username, password, client-id, client-secret, auth-realm]
+    labels:
+      auth-realm: realm the token is requested from
+      ca-cert: CA certificate
+      client-id: service account client
+      client-secret: service account secret
+      realm: realm (leave empty for every realm)
+      url: server URL
+      username: admin user
+  kustomize:
+    positional:
+      - label: overlay path
+        desc: the Kustomize overlay directory to render
+        required: true
+  local: {}
+  mikrotik:
+    positional:
+      - label: user@host
+        desc: the MikroTik RouterOS device to connect to
+        required: true
+    target: [port]
+    credential: [ask-pass, password]
+    labels:
+      ask-pass: prompt for password
+      insecure: skip TLS verification
+      port: RouterOS API port
+      tls: use the API-SSL service
+    choices:
+      port: ["8728", "8729"]
+  mistral:
+    target: [workspace, base-url]
+    labels:
+      base-url: API base URL
+      token: API key
+  mondoo: {}
+  mongo:
+    target: [host, port, auth-db, user]
+    credential: [ask-pass, password]
+    labels:
+      ask-pass: prompt for password
+      tls-insecure: skip TLS verification
+  mongodbatlas:
+    target: [org-id, project-id]
+    credential: [public-key, private-key, client-id, client-secret]
+    labels:
+      client-id: service account client id
+      client-secret: service account client secret
+      org-id: organization id
+      private-key: "API key — private"
+      project-id: project id (optional)
+      public-key: "API key — public"
+  ms365:
+    target: [tenant-id, organization, sharepoint-url]
+    credential: [auth-method, client-id, client-secret, certificate-path, certificate-secret]
+    labels:
+      auth-method: sign-in method
+      certificate-path: "certificate (PKCS #12 or PEM)"
+      certificate-secret: certificate passphrase
+      client-id: application (client) id
+      client-secret: application secret
+      organization: organization (optional)
+      sharepoint-url: SharePoint site (optional)
+      tenant-id: tenant id
+    choices:
+      auth-method: [cli, env, workload-identity, managed-identity]
+  mssql:
+    target: [host, port, instance, database, user]
+    credential: [ask-pass, password, token, auth]
+    labels:
+      ask-pass: prompt for password
+  mysqldb:
+    target: [host, port, database, user]
+    credential: [ask-pass, password]
+    labels:
+      ask-pass: prompt for password
+  n8n:
+    target: [url]
+    credential: [api-key]
+    labels:
+      api-key: API key
+      url: instance URL
+  neon:
+    target: [organization]
+    credential: [token]
+  netlify:
+    target: [account]
+    credential: [token]
+    labels:
+      account: account (optional)
+      token: personal access token
+  nextdns:
+    credential: [api-key]
+    labels:
+      api-key: API key
+  nmap:
+    positional:
+      - label: what to scan
+        desc: "one host, a domain, or a range of addresses"
+        required: true
+        options: [host, domain, network range]
+        emit: {domain: domain, host: host, network range: ""}
+      - label: target
+        desc: IP address or hostname
+        required: true
+        show_if: [host, domain]
+    target: [networks, ports]
+    labels:
+      networks: address ranges
+      ports: ports to scan
+    show_if:
+      networks: [network range]
+  notion:
+    credential: [token]
+    labels:
+      token: internal integration token
+  nutanix:
+    target: [endpoint, port, user]
+    credential: [ask-pass, password, api-key]
+    labels:
+      api-key: IAM API key
+      ask-pass: prompt for password
+      endpoint: Prism Central host
+      insecure: skip TLS verification
+      user: username
+  oci:
+    target: [profile, region, tenancy, filters]
+    credential: [auth-method, config-file, user, fingerprint, key-path, key-secret]
+    labels:
+      auth-method: authentication method
+      config-file: config file
+      filters: "filters (regions, compartments, tags)"
+      fingerprint: API key fingerprint
+      key-path: API key file
+      key-secret: API key passphrase
+      profile: config profile
+      tenancy: tenancy OCID
+      user: user OCID
+    choices:
+      auth-method: [api-key, instance-principal, resource-principal, workload-identity, security-token]
+      region: [us-ashburn-1, us-phoenix-1, eu-frankfurt-1, uk-london-1, ap-tokyo-1, ap-sydney-1]
+  okta:
+    target: [organization]
+    credential: [token, client-id, private-key, private-key-id, scopes]
+    secret: [private-key]
+    labels:
+      client-id: service app client id
+      private-key: service app private key
+      private-key-id: service app key id
+      scopes: service app scopes
+      token: API token
+  ollama:
+    target: [host]
+    labels:
+      host: server
+      token: cloud API token
+    choices:
+      host: ["http://localhost:11434"]
+  opcua:
+    target: [endpoint]
+    labels:
+      endpoint: endpoint URL
+  openai:
+    target: [organization, project, base-url]
+    labels:
+      base-url: API base URL
+      token: API key
+  opensearch:
+    target: [host, port, scheme, user]
+    credential: [ask-pass, password]
+    labels:
+      ask-pass: prompt for password
+      tls-insecure: skip TLS verification
+  openstack:
+    target: [cloud, auth-url, region, project-name, project-id, project-domain-name, project-domain-id]
+    credential: [username, password, user-domain-name, user-domain-id, application-credential-id, application-credential-name, application-credential-secret]
+    labels:
+      application-credential-id: application credential ID
+      application-credential-name: application credential
+      application-credential-secret: application credential secret
+      auth-url: Keystone auth URL
+      cloud: clouds.yaml entry
+      insecure: skip TLS verification
+      project-domain-id: project domain ID
+      project-domain-name: project domain
+      project-id: project ID
+      project-name: project
+      user-domain-id: user domain ID
+      user-domain-name: user domain
+  opentofu:
+    positional:
+      - label: kind
+        desc: leave empty for HCL source
+        options: [plan, state]
+      - label: path
+        desc: OpenTofu directory or file to scan
+        required: true
+  portainer:
+    positional:
+      - label: instance address
+        desc: "host, host:port or URL; https is assumed"
+        required: true
+    credential: [access-token]
+    hide: [address]
+    labels:
+      access-token: access token
+      insecure: skip TLS verification
+  postgresdb:
+    target: [host, port, database, user]
+    credential: [ask-pass, password]
+    labels:
+      ask-pass: prompt for password
+  proxmox:
+    target: [host]
+    credential: [token]
+    labels:
+      host: host URL
+      insecure: skip TLS verification
+      token: API token
+  redfish:
+    positional:
+      - label: user@host
+        desc: the management controller to connect to
+        required: true
+    credential: [ask-pass, password]
+    labels:
+      ask-pass: prompt for password
+      insecure: skip TLS verification
+  redisdb:
+    target: [host, port, database, user]
+    credential: [ask-pass, password]
+    labels:
+      ask-pass: prompt for password
+      tls-insecure: skip TLS verification
+  shodan:
+    positional:
+      - label: what to query
+        desc: "the account, one host, a domain, or a range of addresses"
+        required: true
+        options: [account, host, domain, network range]
+        emit: {account: "", domain: domain, host: host, network range: ""}
+      - label: target
+        desc: IP address or hostname
+        required: true
+        show_if: [host, domain]
+    target: [networks]
+    credential: [token]
+    labels:
+      networks: address ranges
+      token: API token
+    show_if:
+      networks: [network range]
+  slack:
+    target: [team-id]
+    credential: [token]
+    labels:
+      team-id: team ID
+  snowflake:
+    target: [account, region, role]
+    credential: [user, ask-pass, password, identity-file, token]
+    labels:
+      account: account identifier
+      ask-pass: prompt for password
+      identity-file: private key file
+      token: programmatic access token (PAT)
+      user: user name
+  ssh:
+    positional:
+      - label: user@host
+        desc: the remote system to connect to
+        required: true
+        source: ssh.host
+    credential: [ask-pass, identity-file, password]
+    labels:
+      ask-pass: prompt for password
+  stackit:
+    target: [project-id, region, endpoint]
+    credential: [token, service-account-key, service-account-key-path, private-key, private-key-path]
+    secret: [service-account-key]
+    labels:
+      private-key: service account private key
+      private-key-path: service account private key file
+      project-id: project
+      service-account-key: service account key (JSON)
+      service-account-key-path: service account key file
+      token: service account token
+  tailscale:
+    positional:
+      - label: tailnet
+        desc: "the tailnet to scan, e.g. example.com — leave empty for the default one"
+    credential: [client-id, client-secret, token]
+    labels:
+      base-url: API base URL
+      client-id: OAuth client ID
+      client-secret: OAuth client secret
+      token: API access token
+  talos:
+    target: [talosconfig, context, endpoints, node]
+    labels:
+      context: context (optional)
+      endpoints: API endpoints (optional)
+      node: node (optional)
+      talosconfig: talosconfig file (optional)
+  terraform:
+    positional:
+      - label: kind
+        desc: leave empty for HCL source
+        options: [plan, state]
+      - label: path
+        desc: directory or file to scan
+        required: true
+  together:
+    target: [project, base-url]
+    labels:
+      base-url: API base URL
+      token: API key
+  vagrant:
+    positional:
+      - label: machine
+        desc: "the Vagrant machine name, as `vagrant status` lists it"
+        required: true
+    labels:
+      sudo: elevate privileges with sudo
+  vault:
+    positional:
+      - label: address
+        desc: "host, host:port or URL of the Vault server; leave empty to use VAULT_ADDR"
+    target: [namespace]
+    credential: [token, auth-method, auth-mount, role-id, secret-id, role, jwt-file]
+    secret: [secret-id]
+    labels:
+      auth-method: auth method
+      auth-mount: auth mount path (optional)
+      ca-cert: CA certificate
+      insecure: skip TLS verification
+      jwt-file: JWT file
+      namespace: namespace (Vault Enterprise)
+      role: "role (kubernetes, jwt)"
+      role-id: AppRole role ID
+      secret-id: AppRole secret ID
+    choices:
+      auth-method: [approle, kubernetes, jwt]
+  vcd:
+    target: [host, user, organization]
+    credential: [ask-pass, password]
+    labels:
+      ask-pass: prompt for password
+      organization: organization (optional)
+  vercel:
+    target: [team]
+    credential: [token]
+    labels:
+      team: team (slug or ID)
+      token: API token
+  vllm:
+    positional:
+      - label: endpoint
+        desc: "the vLLM server URL, e.g. http://localhost:8000"
+        required: true
+    credential: [api-key]
+    labels:
+      api-key: API key
+      insecure: skip TLS verification
+  vsphere:
+    positional:
+      - label: user@realm@host
+        desc: "vCenter or ESXi host, with the user and realm to log in as"
+        required: true
+    credential: [ask-pass, password]
+    labels:
+      ask-pass: prompt for password
+  weaviate:
+    target: [host, port, scheme]
+    credential: [api-key]
+    labels:
+      tls-insecure: skip TLS verification
+  winrm:
+    positional:
+      - label: user@host
+        desc: the remote Windows system to connect to
+        required: true
+    credential: [ask-pass, password]
+    labels:
+      ask-pass: prompt for password
+  zoom:
+    target: [account-id]
+    credential: [client-id, client-secret]
+    labels:
+      account-id: account ID
+      client-id: S2S OAuth client ID
+      client-secret: S2S OAuth client secret
