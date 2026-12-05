@@ -44,7 +44,13 @@ func (s *summaryPrinter) GenerateStats(report *policy.ReportCollection) summaryS
 	}
 
 	// extract statistics from scan report
-	pbm := report.Bundle.ToMap()
+	//
+	// A scan in which no asset could be scanned resolves no policies and has
+	// no bundle; its assets still get their error scores below.
+	pbm := &policy.PolicyBundleMap{}
+	if report.Bundle != nil {
+		pbm = report.Bundle.ToMap()
+	}
 	for assetMrn := range report.Assets {
 		stats.assetNames[assetMrn] = report.Assets[assetMrn].Name
 		assetReport, ok := report.Reports[assetMrn]
