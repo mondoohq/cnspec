@@ -14,6 +14,7 @@ import (
 	"github.com/cockroachdb/errors"
 	"github.com/rs/zerolog/log"
 	"github.com/segmentio/fasthash/fnv1a"
+	"go.mondoo.com/mql"
 	"go.mondoo.com/mql/checksums"
 	"go.mondoo.com/mql/llx"
 	"go.mondoo.com/mql/logger"
@@ -488,6 +489,12 @@ func (s *LocalServices) tryResolve(ctx context.Context, bundleMrn string, assetF
 	if err != nil {
 		return nil, err
 	}
+	policyFiltersV2 := mql.GetFeatures(ctx).IsActive(mql.PolicyFiltersV2)
+	if policyFiltersV2 {
+		// The same filters can resolve to another policy with the V2 filter
+		// rules, so those have cache keys of their own.
+		allFiltersChecksum = checksumStrings(allFiltersChecksum, "policy-filters-v2")
+	}
 
 	// Exceptions from config files are per asset, so a resolution that applies
 	// them is neither served from nor stored in the resolved-policy cache,
@@ -536,13 +543,22 @@ func (s *LocalServices) tryResolve(ctx context.Context, bundleMrn string, assetF
 		})
 	}
 
-	if len(matchingFilters) == 0 {
+	// With the V1 rules the resolver refuses an asset for which no filter
+	// matched. With the V2 rules a check without filters applies to that asset
+	// too, so the resolver looks first. It refuses the asset when nothing
+	// applies to it (buildResolvedPolicy).
+	if len(matchingFilters) == 0 && !policyFiltersV2 {
 		reportMiss("")
 		return nil, NewAssetMatchError(bundleMrn, "policies", "no-matching-policy", assetFilters, policyObj.ComputedFilters)
 	}
 
 	resolvedPolicy, err := buildResolvedPolicy(ctx, bundleMrn, bundle, matchingFilters, now, conf)
 	if err != nil {
+		if policyFiltersV2 && status.Code(err) == codes.InvalidArgument {
+			// With the V2 rules the refusal of the asset comes from here.
+			// Other errors are failures of the build, not a miss.
+			reportMiss("")
+		}
 		return nil, err
 	}
 	// The policy is resolved with the matching filters only, but it must be

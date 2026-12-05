@@ -1789,22 +1789,35 @@ func (s *localAssetScanner) runPolicy() (*policy.ResolvedPolicy, error) {
 		scandump.YAML(s.job.Ctx, "assetBundle", assetBundle)
 	}
 
-	var rawFilters *policy.Mqueries
-	err := s.retryUpstream("GetPolicyFilters", func() error {
-		var err error
-		rawFilters, err = hub.GetPolicyFilters(s.job.Ctx, &policy.Mrn{Mrn: s.job.Asset.Mrn})
-		return err
-	})
-	if err != nil {
-		return nil, err
-	}
-	log.Debug().Str("asset", s.job.Asset.Mrn).Msg("client> got policy filters")
-	logger.TraceJSON(rawFilters)
-	scandump.YAML(s.job.Ctx, "policyFilters", rawFilters)
+	// The server switches PolicyFiltersV2 on for a scope. With it, the scan
+	// gets the filters with their dependencies and skips a filter when no
+	// filter it depends on matched. Without it, the scan gets and evaluates
+	// the filters as it always did.
+	var filters []*policy.Mquery
+	var err error
+	if mql.GetFeatures(s.job.Ctx).IsActive(mql.PolicyFiltersV2) {
+		filters, err = s.matchingFiltersV2(hub, 5*time.Second)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		var rawFilters *policy.Mqueries
+		err = s.retryUpstream("GetPolicyFilters", func() error {
+			var err error
+			rawFilters, err = hub.GetPolicyFilters(s.job.Ctx, &policy.Mrn{Mrn: s.job.Asset.Mrn})
+			return err
+		})
+		if err != nil {
+			return nil, err
+		}
+		log.Debug().Str("asset", s.job.Asset.Mrn).Msg("client> got policy filters")
+		logger.TraceJSON(rawFilters)
+		scandump.YAML(s.job.Ctx, "policyFilters", rawFilters)
 
-	filters, err := s.UpdateFilters(&policy.Mqueries{Items: rawFilters.Items}, 5*time.Second)
-	if err != nil {
-		return nil, err
+		filters, err = s.UpdateFilters(&policy.Mqueries{Items: rawFilters.Items}, 5*time.Second)
+		if err != nil {
+			return nil, err
+		}
 	}
 	log.Debug().Str("asset", s.job.Asset.Mrn).Msg("client> shell update filters")
 	logger.DebugJSON(filters)
