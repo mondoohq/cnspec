@@ -787,6 +787,19 @@ API_PROVIDERS = {
         # the policy, so it needs evidence like this or it is hiding a bug.
         "path_exemptions": {"/storage/stores"},
     },
+    "supabase": {
+        # The Supabase policy documents its non-console fixes as `curl`
+        # calls against the Management API under `- id: api`, and its audit
+        # steps use the same API, so both are validated (remediation_ids +
+        # the default include_audit). Supabase serves its spec from a live,
+        # unversioned endpoint (https://api.supabase.com/api/v1-json), so it
+        # is checked in via upstream/dump/api_specs.py. Every path template
+        # already carries the `/v1` prefix the policy's curl URLs use.
+        "policies": ["mondoo-supabase-security.mql.yaml"],
+        "host": "https://api.supabase.com",
+        "specs": [{"name": "supabase", "file": "supabase_openapi.json"}],
+        "remediation_ids": ("api",),
+    },
     "mongodbatlas": {
         # The MongoDB Atlas policy documents its non-console fixes as
         # `curl` calls against the Atlas Administration API under
