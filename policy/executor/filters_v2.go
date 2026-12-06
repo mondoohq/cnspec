@@ -85,14 +85,22 @@ type filterHierarchy struct {
 	rootsOf map[string][]string
 }
 
-// newFilterHierarchy puts each filter of the response on its level. A filter
-// with a dependency is a child, every other filter is a root.
+// newFilterHierarchy puts each filter of the response on its level.
+//
+//	no dependency  -> root:  runs first
+//	has dependency -> child: runs after, when one of its roots matched
 func newFilterHierarchy(filters *policy.GetPolicyFiltersV2Resp) filterHierarchy {
 	res := filterHierarchy{rootsOf: map[string][]string{}}
+
+	// 1. Remember the roots of each child: child code ID -> root code IDs.
 	for _, d := range filters.GetDependencies() {
 		res.rootsOf[d.CodeId] = d.DependsOn
 	}
+
+	// 2. Sort the filters into the two levels.
 	for _, m := range filters.GetFilters() {
+		// Nothing above this filter: it is a root.
+		// An entry with an empty list also counts as "nothing above".
 		if len(res.rootsOf[m.CodeId]) == 0 {
 			res.roots = append(res.roots, m)
 		} else {

@@ -130,12 +130,8 @@ func TestAssetFilterDependencies(t *testing.T) {
 			p := &Policy{Mrn: "p", ComputedFilters: testFilter("is-unix", "is-debian", "has-apt"), Groups: groups}
 			deps := filterDependenciesOf(t, &Bundle{Policies: []*Policy{p}}, p.ComputedFilters)
 
+			// is-debian is a root, so it has no entry of its own.
 			assert.Equal(t, map[string][]string{"has-apt": {"is-debian"}}, deps, name)
-			for _, roots := range deps {
-				for _, root := range roots {
-					assert.NotContains(t, deps, root, name)
-				}
-			}
 		}
 	})
 
