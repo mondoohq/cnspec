@@ -7,6 +7,7 @@ import (
 	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
+	"go.mondoo.com/cnspec"
 	cnquery_app "go.mondoo.com/mql/apps/mql/cmd"
 	"go.mondoo.com/mql/providers"
 	"go.mondoo.com/mql/providers-sdk/v1/plugin"
@@ -40,7 +41,7 @@ below it are offered for selection once it is connected:
 
 var shellRun = func(cmd *cobra.Command, runtime *providers.Runtime, cliRes *plugin.ParseCLIRes) {
 	shellConf := cnquery_app.ParseShellConfig(cmd, cliRes)
-	shellConf.WelcomeMessage = cnspecLogo
+	shellConf.WelcomeMessage = cnspec.Logo
 	if err := cnquery_app.StartShell(runtime, shellConf); err != nil {
 		log.Fatal().Err(err).Msg("failed to run query")
 	}

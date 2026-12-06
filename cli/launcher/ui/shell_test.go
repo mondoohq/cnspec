@@ -1,0 +1,385 @@
+// Copyright Mondoo, Inc. 2024, 2026
+// SPDX-License-Identifier: BUSL-1.1
+
+package ui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/coder/acp-go-sdk"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.mondoo.com/cnspec/cli/launcher/agent"
+	"go.mondoo.com/cnspec/cli/launcher/forms"
+	"go.mondoo.com/cnspec/cli/launcher/mqlshell"
+	"go.mondoo.com/mql"
+	"go.mondoo.com/mql/llx"
+	"go.mondoo.com/mql/mqlc"
+	"go.mondoo.com/mql/providers-sdk/v1/mqlr/lrcore"
+)
+
+// fakeShell connects the model's shell to a test session on a small OS
+// schema; it records what ran.
+func fakeShell(t *testing.T, m *model) *[]string {
+	t.Helper()
+	lr, err := lrcore.Resolve("../mqlshell/testdata/shell.lr", os.ReadFile)
+	require.NoError(t, err)
+	schema, err := lrcore.Schema(lr)
+	require.NoError(t, err)
+	var ran []string
+	m.shell.connect = func(c command) (*mqlshell.Session, error) {
+		return mqlshell.NewTestSession("ubuntu-box", schema,
+			func(src string) (*llx.CodeBundle, error) {
+				return mqlc.Compile(src, nil, mqlc.NewConfig(schema, mql.DefaultFeatures))
+			},
+			func(_ context.Context, b *llx.CodeBundle) (any, error) {
+				if !strings.HasPrefix(b.Source, "asset") { // cnspec's own: details, policies
+					ran = append(ran, b.Source)
+				}
+				if strings.Contains(b.Source, "command") {
+					return "uid=0(root)", nil
+				}
+				if strings.HasPrefix(b.Source, "asset") {
+					return map[string]any{"kind": "baremetal", "platform": "ubuntu", "version": "24.04", "family": []any{"debian", "linux"}}, nil
+				}
+				if strings.HasPrefix(b.Source, "packages") {
+					var l []any
+					for i := range 12 {
+						l = append(l, map[string]any{"name": fmt.Sprintf("pkg%02d", i)})
+					}
+					return []any{map[string]any{"packages": l}}, nil
+				}
+				return []any{map[string]any{"name": "root", "shell": "/bin/bash"}}, nil
+			}, c.secretValues...), nil
+	}
+	return &ran
+}
+
+// agentQuery calls the query tool as the agent would.
+func agentQuery(t *testing.T, m *model, args string) (string, error) {
+	t.Helper()
+	var tool agent.Tool
+	for _, tl := range agent.Tools(m.agent.catalog, m.agent.host) {
+		if tl.Name == "query" {
+			tool = tl
+		}
+	}
+	msgs := make(chan tea.Msg, 8)
+	m.agent.host.send = func(msg tea.Msg) { msgs <- msg }
+	type res struct {
+		out string
+		err error
+	}
+	done := make(chan res, 1)
+	go func() {
+		out, err := tool.Call(t.Context(), []byte(args))
+		done <- res{out, err}
+	}()
+	for {
+		select {
+		case msg := <-msgs:
+			_, cmd := m.Update(msg)
+			drive(m, cmd)
+			if m.agent.asking() != nil {
+				return "", errAsked // the query waits for the user; the ask shows
+			}
+		case r := <-done:
+			return r.out, r.err
+		}
+	}
+}
+
+// errAsked is a query that waits for the user's approval.
+var errAsked = errors.New("waits for the user")
+
+// A query with nothing selected runs on this computer, as cnspec shell
+// does; only after the user disconnected it does it need a target.
+func TestQueryWithoutTarget(t *testing.T) {
+	m, _ := agentModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	ran := fakeShell(t, m)
+	out, err := agentQuery(t, m, `{"mql":"users { name }"}`)
+	require.NoError(t, err)
+	assert.Equal(t, "Summary: 1 user · name, shell\n[{\"name\":\"root\",\"shell\":\"/bin/bash\"}]", out)
+	assert.Equal(t, []string{"users { name }"}, *ran)
+
+	m.disconnect(m.shell.active)
+	_, err = agentQuery(t, m, `{"mql":"users { name }"}`)
+	require.EqualError(t, err, noTarget)
+	text := dockText(m)
+	assert.Contains(t, text, "✗ ran users { name }\n  ⎿  ", "the error shows under the line")
+}
+
+func TestAgentQuery(t *testing.T) {
+	m, _ := agentModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	ran := fakeShell(t, m)
+	m.setTarget(command{conn: connector(t, "local")})
+
+	out, err := agentQuery(t, m, `{"mql":"users { name shell }"}`)
+	require.NoError(t, err)
+	assert.Equal(t, "Summary: 1 user · name, shell\n[{\"name\":\"root\",\"shell\":\"/bin/bash\"}]", out)
+	assert.Equal(t, []string{"users { name shell }"}, *ran)
+	text := dockText(m)
+	assert.NotContains(t, text, "connected to", "this computer is just there")
+	assert.NotContains(t, text, "MQL runs on")
+	assert.Contains(t, text, "ran users { name shell }\n  ⎿  1 user · name, shell · Details ›")
+	assert.Regexp(t, `root +/bin/bash`, text, "the result, as a table")
+
+	// a query that runs commands waits for the user, who sees all of it
+	m.agent.expanded = true
+	_, err = agentQuery(t, m, `{"mql":"command(\"id\").stdout"}`)
+	require.ErrorIs(t, err, errAsked)
+	assert.Len(t, *ran, 1, "nothing runs before the user answers")
+	view := ansi.Strip(m.View())
+	assert.Contains(t, view, "The agent's query runs commands on This computer (command). Run it?")
+	assert.Contains(t, view, `command("id").stdout`)
+	assert.Contains(t, view, "› Deny ‹", "Deny is focused")
+	assert.Contains(t, dockText(m), `ran command("id").stdout · waits for you`)
+	m.Update(key("left"))
+	m.Update(key("enter"))
+	assert.NotNil(t, m.agent.asking(), "keys right as it shows do nothing")
+	later()
+	for _, k := range []string{"y", "a", "r", " "} {
+		m.Update(key(k))
+	}
+	assert.NotNil(t, m.agent.asking(), "no letter answers it")
+	assert.Len(t, *ran, 1)
+	m.Update(key("enter")) // Deny
+	assert.Nil(t, m.agent.asking())
+	assert.Len(t, *ran, 1, "a denied query never runs")
+	assert.Contains(t, dockText(m), "✗ ran command(\"id\").stdout\n  ⎿  the user denied this query")
+
+	// approved, it runs; an alias needs the approval too
+	reply := make(chan queryReply, 1)
+	drive(m, m.query(pendingQuery{agent: true, src: `os.base.command("id").stdout`, reply: reply}))
+	require.NotNil(t, m.agent.asking())
+	assert.Contains(t, ansi.Strip(m.View()), "(command)")
+	later()
+	m.Update(key("left"))
+	_, cmd := m.Update(key("enter"))
+	drive(m, cmd)
+	r := <-reply
+	require.NoError(t, r.err)
+	assert.Equal(t, "Summary: uid=0(root)\n\"uid=0(root)\"", r.out)
+	assert.Equal(t, `os.base.command("id").stdout`, (*ran)[1])
+
+	// the denial reaches the agent as an error
+	drive(m, m.query(pendingQuery{agent: true, src: `command("id").stdout`, reply: reply}))
+	m.Update(key("esc"))
+	r = <-reply
+	assert.ErrorContains(t, r.err, "the user denied this query: it uses command")
+
+	// the asset must be the one connected
+	_, err = agentQuery(t, m, `{"mql":"users","asset":"some-other-host"}`)
+	assert.EqualError(t, err, "cnspec is connected to ubuntu-box, not some-other-host")
+}
+
+func TestUserQuery(t *testing.T) {
+	m, _ := agentModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	ran := fakeShell(t, m)
+
+	// connect from a scan form, without a scan
+	m.Update(openFormMsg{conn: connector(t, "local")})
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlT})
+	drive(m, cmd)
+	require.NotNil(t, m.shell.active)
+	assert.Equal(t, screenHome, m.screen, "the form closes on home, the chip on the target")
+	tap(t, m, "mql") // MQL on it
+	assert.True(t, m.agent.mql, "the dock is in MQL mode")
+	assert.Contains(t, ansi.Strip(m.View()), "MQL ▸")
+
+	// the user's own queries may run commands
+	for _, r := range `command("id").stdout` {
+		m.Update(key(string(r)))
+	}
+	drive(m, m.send())
+	assert.Equal(t, []string{`command("id").stdout`}, *ran)
+	assert.Contains(t, dockText(m), "⏺ command(\"id\").stdout")
+	assert.Contains(t, dockText(m), "uid=0(root)")
+
+	// a tap on MQL in the dock's title goes back to asking the agent; ">"
+	// still runs MQL
+	tap(t, m, "ask")
+	assert.False(t, m.agent.mql)
+	for _, r := range `>users { name }` {
+		m.Update(key(string(r)))
+	}
+	drive(m, m.send())
+	assert.Len(t, *ran, 2)
+	tap(t, m, "mql")
+	assert.True(t, m.agent.mql)
+}
+
+func TestShellHidesSecrets(t *testing.T) {
+	m, _ := agentModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	lr, err := lrcore.Resolve("../mqlshell/testdata/shell.lr", os.ReadFile)
+	require.NoError(t, err)
+	schema, err := lrcore.Schema(lr)
+	require.NoError(t, err)
+	m.shell.connect = func(c command) (*mqlshell.Session, error) {
+		return mqlshell.NewTestSession("host", schema,
+			func(src string) (*llx.CodeBundle, error) {
+				return mqlc.Compile(src, nil, mqlc.NewConfig(schema, mql.DefaultFeatures))
+			},
+			func(context.Context, *llx.CodeBundle) (any, error) { return "login with hunter2-pass", nil },
+			c.secretValues...), nil
+	}
+	m.setTarget(command{conn: connector(t, "ssh"), secretValues: []string{"hunter2-pass"}})
+	out, err := agentQuery(t, m, `{"mql":"users { name }"}`)
+	require.NoError(t, err)
+	assert.NotContains(t, out, "hunter2")
+	assert.NotContains(t, dockText(m), "hunter2")
+}
+
+// testCompiles is MQL detection against the test schema.
+func testCompiles(t *testing.T) func(string) bool {
+	t.Helper()
+	lr, err := lrcore.Resolve("../mqlshell/testdata/shell.lr", os.ReadFile)
+	require.NoError(t, err)
+	schema, err := lrcore.Schema(lr)
+	require.NoError(t, err)
+	return func(src string) bool { return mqlshell.CompilesWith(schema, src) }
+}
+
+// This computer is there from the start, as with cnspec shell: home's
+// chip names it, and it connects on the first query, with no form.
+func TestLocalByDefault(t *testing.T) {
+	m := newModel(forms.Catalog(forms.Embedded()), Options{})
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 45})
+	ran := fakeShell(t, m)
+	require.NotNil(t, m.shell.active)
+	assert.True(t, m.shell.active.local)
+	assert.Nil(t, m.shell.active.session, "it connects when used")
+	head := plainLines(m.View())[0]
+	assert.Contains(t, head, "○ This computer ▾", "the chip")
+
+	// MQL mode runs on it
+	m.agent.mql, m.dockFocus = true, true
+	m.agent.input = "users { name }"
+	cmd := m.send()
+	assert.Contains(t, dockText(m), "⏺ users { name } · running…", "never an empty wait")
+	drive(m, cmd)
+	assert.Equal(t, []string{"users { name }"}, *ran)
+	assert.Equal(t, screenHome, m.screen, "no form")
+	assert.NotContains(t, dockText(m), "running…")
+	assert.Regexp(t, `root +/bin/bash`, dockText(m))
+	assert.NotContains(t, dockText(m), "connected to")
+}
+
+// The transcript of the bug report, replayed: the user typed MQL to ask,
+// and the agent went through search, scan and query. The user
+// sees the query and its result, not the plumbing.
+func TestAskTranscript(t *testing.T) {
+	m, _ := agentModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 45})
+	ran := fakeShell(t, m)
+	m.shell.compiles = testCompiles(t)
+
+	// typed in Ask: it is MQL, so it runs as MQL right away
+	m.dockFocus = true
+	m.agent.input = "packages { name }"
+	drive(m, m.send())
+	assert.Equal(t, []string{"packages { name }"}, *ran)
+	text := dockText(m)
+	assert.Contains(t, text, "⏺ packages { name }\n  ⎿  12 packages · name · Details ›")
+	assert.Contains(t, text, "     pkg00\n     pkg01\n\n", "a preview of the result; the rest is in the details")
+	assert.NotContains(t, text, "pkg02")
+	assert.Contains(t, text, "ran as MQL · ask instead")
+
+	// what the agent did, as tool calls, then a query of its own
+	for i, c := range []struct {
+		title  string
+		status acp.ToolCallStatus
+	}{
+		{"cnspec: query", acp.ToolCallStatusFailed},
+		{"cnspec: search", acp.ToolCallStatusCompleted},
+		{"cnspec: scan", acp.ToolCallStatusCompleted},
+	} {
+		m.agent.update(acp.SessionUpdate{ToolCall: &acp.SessionUpdateToolCall{
+			ToolCallId: acp.ToolCallId(string(rune('a' + i))), Title: c.title, Status: c.status}})
+	}
+	m.agent.notify("The user connected to Local system; query it with the query tool.")
+	m.agent.update(acp.SessionUpdate{ToolCall: &acp.SessionUpdateToolCall{ToolCallId: "d", Title: "cnspec: query", Status: acp.ToolCallStatusCompleted}})
+	out, err := agentQuery(t, m, `{"mql":"users.where(name == \"root\") { name shell }"}`)
+	require.NoError(t, err)
+	assert.Contains(t, out, "/bin/bash")
+
+	text = dockText(m)
+	for _, plumbing := range []string{"cnspec: ", "✗", "✓", "connect a target first", "cnspec told", "connected to"} {
+		assert.NotContains(t, text, plumbing)
+	}
+	assert.Contains(t, text, "⏺ looked up what cnspec can scan, opened a form ›")
+	assert.Contains(t, text, "ran users.where(name == \"root\") { name shell }\n  ⎿  1 user · name, shell")
+	assert.Regexp(t, `root +/bin/bash`, text)
+
+	// the details are a tap away
+	m.agent.expanded = true
+	for i, e := range m.agent.entries {
+		if e.kind == chatTool && strings.Contains(e.text, "search") {
+			drive(m, tap(t, m, "open:"+itoa(i-1)))
+			break
+		}
+	}
+	assert.Contains(t, dockText(m), "cnspec: search · done")
+}
+
+var (
+	itoa          = strconv.Itoa
+	errPermission = errors.New("open /etc/shadow: permission denied")
+)
+
+// MQL typed to ask runs as MQL; a sentence goes to the agent.
+func TestIsMQL(t *testing.T) {
+	m := newModel(forms.Catalog(forms.Embedded()), Options{})
+	m.shell.compiles = testCompiles(t)
+	for _, s := range []string{"packages { name }", `users.where(name == "root")`, "users { name shell }"} {
+		assert.True(t, m.isMQL(s), s)
+	}
+	for _, s := range []string{"which packages are outdated?", "list users", "users", "packages {", "what does users.where(name == \"root\") return?", "scan my cluster"} {
+		assert.False(t, m.isMQL(s), s)
+	}
+}
+
+// "ask instead" sends what ran as MQL to the agent.
+func TestAskInstead(t *testing.T) {
+	m, fake := agentModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 45})
+	fakeShell(t, m)
+	m.shell.compiles = testCompiles(t)
+	m.dockFocus = true
+	m.agent.input = "users { name }"
+	drive(m, m.send())
+	require.Empty(t, fake.prompts)
+	pump(t, m, tap(t, m, "ask-instead:"+itoa(len(m.agent.entries)-1)))
+	require.Len(t, fake.prompts, 1)
+	assert.True(t, strings.HasSuffix(fake.prompts[0], "users { name }"))
+}
+
+// A query that needs root on this computer offers to connect again with
+// sudo, through the form.
+func TestReconnectWithSudo(t *testing.T) {
+	m, _ := agentModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 45})
+	fakeShell(t, m)
+	drive(m, m.query(pendingQuery{src: "users"}))
+	m.queryDone(queryDoneMsg{pendingQuery: pendingQuery{src: "shadow", entry: -1, local: true}, err: errPermission})
+	assert.Contains(t, dockText(m), "this query needs root · Reconnect with sudo")
+	m.agent.expanded = true
+	cmd := tap(t, m, "sudo")
+	require.NotNil(t, cmd)
+	msg, ok := cmd().(openFormMsg)
+	require.True(t, ok)
+	assert.Equal(t, "local", msg.conn.Name)
+	assert.Equal(t, "true", msg.values["sudo"])
+}
