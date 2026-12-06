@@ -80,6 +80,21 @@ policy/generate:
 reporter/generate:
 	go generate ./cli/reporter
 
+# Connector forms as JSON, for programs that render the forms of `cnspec ui`
+# themselves and run cnspec as a subprocess. Needs no providers installed.
+#
+#   make launcher/forms OUT=forms.json
+.PHONY: launcher/forms
+launcher/forms:
+	go run ./internal/launcherforms $(if $(OUT),-out "$(OUT)")
+
+# Refresh the connector metadata the forms are built from, from the provider
+# releases on the public registry. KEEP=1 re-fetches the versions already
+# recorded instead of the latest.
+.PHONY: launcher/connectors
+launcher/connectors:
+	go run ./cli/launcher/forms/gen -out cli/launcher/forms/connectors.json $(if $(KEEP),-keep)
+
 #   🏗 Binary   #
 
 .PHONY: cnspec/build
