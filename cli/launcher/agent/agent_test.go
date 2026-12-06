@@ -4,7 +4,6 @@
 package agent
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -20,6 +19,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.mondoo.com/cnspec/cli/launcher/forms"
+	"go.mondoo.com/cnspec/internal/acpconn"
 )
 
 // fakeAgent is a native ACP agent in this process: it streams a message,
@@ -201,180 +201,6 @@ func TestSessionWithFakeAgent(t *testing.T) {
 	assert.Equal(t, acp.StopReasonCancelled, done.Stop)
 	assert.Equal(t, "now wait", a.prompts[1])
 	assert.Equal(t, acp.PermissionOptionId("yes"), a.permitted[1].Selected.OptionId)
-}
-
-// replay feeds a recorded transcript through a mapper.
-func replay(t *testing.T, name string, line func([]byte) ([]acp.SessionUpdate, bool)) (string, []acp.SessionUpdate, int) {
-	f, err := os.Open(filepath.Join("testdata", name))
-	require.NoError(t, err)
-	defer f.Close()
-	var text strings.Builder
-	var all []acp.SessionUpdate
-	ends := 0
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64<<10), 16<<20)
-	for sc.Scan() {
-		us, end := line(sc.Bytes())
-		for _, u := range us {
-			if u.AgentMessageChunk != nil && u.AgentMessageChunk.Content.Text != nil {
-				text.WriteString(u.AgentMessageChunk.Content.Text.Text)
-			}
-		}
-		all = append(all, us...)
-		if end {
-			ends++
-		}
-	}
-	return text.String(), all, ends
-}
-
-func TestClaudeMapping(t *testing.T) {
-	run := func(name string) (string, []acp.SessionUpdate, []turnEnd) {
-		m := &claudeMapper{}
-		var ends []turnEnd
-		text, us, _ := replay(t, name, func(b []byte) ([]acp.SessionUpdate, bool) {
-			us, end := m.line(b)
-			if end != nil {
-				ends = append(ends, *end)
-			}
-			return us, end != nil
-		})
-		return text, us, ends
-	}
-
-	text, _, ends := run("claude-text.jsonl")
-	assert.Equal(t, "ok", strings.TrimSpace(text))
-	require.Len(t, ends, 1)
-	assert.Equal(t, acp.StopReasonEndTurn, ends[0].stop)
-	assert.NoError(t, ends[0].err)
-
-	text, us, ends := run("claude-tool.jsonl")
-	assert.Contains(t, text, "ok")
-	var start *acp.SessionUpdateToolCall
-	var statuses []acp.ToolCallStatus
-	for _, u := range us {
-		if u.ToolCall != nil {
-			start = u.ToolCall
-		}
-		if u.ToolCallUpdate != nil {
-			if st, ok := u.ToolCallUpdate.Status.Value(); ok {
-				statuses = append(statuses, st)
-			}
-		}
-	}
-	require.NotNil(t, start)
-	assert.Equal(t, "cnspec: search", start.Title)
-	assert.Equal(t, acp.ToolKindSearch, start.Kind)
-	assert.Equal(t, []acp.ToolCallStatus{acp.ToolCallStatusInProgress, acp.ToolCallStatusCompleted}, statuses)
-	require.Len(t, ends, 1)
-	assert.Equal(t, acp.StopReasonEndTurn, ends[0].stop)
-
-	_, _, ends = run("claude-cancel.jsonl")
-	require.Len(t, ends, 1)
-	assert.Equal(t, acp.StopReasonCancelled, ends[0].stop)
-	assert.NoError(t, ends[0].err)
-}
-
-func TestCodexMapping(t *testing.T) {
-	run := func(name string) (string, []acp.SessionUpdate, []turnEnd) {
-		var ends []turnEnd
-		text, us, _ := replay(t, name, func(b []byte) ([]acp.SessionUpdate, bool) {
-			var msg codexMessage
-			require.NoError(t, json.Unmarshal(b, &msg))
-			us, end := codexMapper{}.notification(msg.Method, msg.Params)
-			if end != nil {
-				ends = append(ends, *end)
-			}
-			return us, end != nil
-		})
-		return text, us, ends
-	}
-
-	text, _, ends := run("codex-text.jsonl")
-	assert.Equal(t, "ok", strings.TrimSpace(text))
-	require.Len(t, ends, 1)
-	assert.Equal(t, acp.StopReasonEndTurn, ends[0].stop)
-
-	text, us, ends := run("codex-tool.jsonl")
-	assert.Contains(t, text, "ok")
-	var start *acp.SessionUpdateToolCall
-	var done acp.ToolCallStatus
-	for _, u := range us {
-		if u.ToolCall != nil {
-			start = u.ToolCall
-		}
-		if u.ToolCallUpdate != nil {
-			done, _ = u.ToolCallUpdate.Status.Value()
-		}
-	}
-	require.NotNil(t, start)
-	assert.Equal(t, "cnspec: search", start.Title)
-	assert.JSONEq(t, `{"query":"kubernetes"}`, string(start.RawInput))
-	assert.Equal(t, acp.ToolCallStatusCompleted, done)
-	require.Len(t, ends, 1)
-
-	_, _, ends = run("codex-cancel.jsonl")
-	require.Len(t, ends, 1)
-	assert.Equal(t, acp.StopReasonCancelled, ends[0].stop)
-}
-
-func TestAdapterArgs(t *testing.T) {
-	servers := []acp.McpServer{{Stdio: &acp.McpServerStdio{
-		Name: "cnspec", Command: "/opt/cnspec", Args: []string{BridgeCommand},
-		Env: []acp.EnvVariable{{Name: EnvSocket, Value: "/tmp/s"}, {Name: EnvTokenFile, Value: "/tmp/token"}},
-	}}}
-
-	dir := t.TempDir()
-	args, err := claudeArgs("u-1", dir, servers)
-	require.NoError(t, err)
-	at := func(flag string) string {
-		for i, a := range args {
-			if a == flag && i+1 < len(args) {
-				return args[i+1]
-			}
-		}
-		return "<missing>"
-	}
-	assert.Equal(t, "", at("--tools"), "no built-in tools")
-	assert.Equal(t, "mcp__cnspec", at("--allowedTools"))
-	assert.Equal(t, "dontAsk", at("--permission-mode"))
-	assert.Equal(t, "u-1", at("--session-id"))
-	assert.Contains(t, args, "--strict-mcp-config")
-	assert.Contains(t, args, "--no-session-persistence")
-	assert.Contains(t, args, "--restricted", "no user or project settings, no hooks")
-	// the MCP config is a private file, not an argument other processes see
-	path := at("--mcp-config")
-	assert.Equal(t, dir, filepath.Dir(path))
-	fi, err := os.Stat(path)
-	require.NoError(t, err)
-	assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
-	data, err := os.ReadFile(path)
-	require.NoError(t, err)
-	assert.JSONEq(t, `{"mcpServers":{"cnspec":{"type":"stdio","command":"/opt/cnspec","args":["`+BridgeCommand+`"],
-		"env":{"`+EnvSocket+`":"/tmp/s","`+EnvTokenFile+`":"/tmp/token"}}}}`, string(data))
-
-	cargs, err := codexArgs(servers, []string{"cnspec", "node_repl", "computer-use"})
-	require.NoError(t, err)
-	assert.Equal(t, "app-server", cargs[0])
-	joined := strings.Join(cargs, " ")
-	for _, f := range []string{"shell_tool", "unified_exec", "browser_use", "computer_use", "plugins", "hooks", "apps"} {
-		assert.Contains(t, joined, "--disable "+f)
-	}
-	assert.Contains(t, cargs, `web_search="disabled"`)
-	assert.Contains(t, cargs, `history.persistence="none"`)
-	// every other MCP server Codex would load is turned off
-	assert.Contains(t, cargs, `mcp_servers.node_repl.enabled=false`)
-	assert.Contains(t, cargs, `mcp_servers.computer-use.enabled=false`)
-	assert.NotContains(t, cargs, `mcp_servers.cnspec.enabled=false`)
-	assert.Contains(t, cargs, `mcp_servers.cnspec.command="/opt/cnspec"`)
-	assert.Contains(t, cargs, `mcp_servers.cnspec.args=["`+BridgeCommand+`"]`)
-	assert.Contains(t, cargs, `mcp_servers.cnspec.env={"`+EnvSocket+`"="/tmp/s","`+EnvTokenFile+`"="/tmp/token"}`)
-	assert.Contains(t, cargs, `mcp_servers.cnspec.default_tools_approval_mode="approve"`)
-	assert.NotContains(t, joined, "abc", "no token on the command line")
-
-	// a server -c cannot name cannot be turned off: Codex does not start
-	_, err = codexArgs(servers, []string{"my.server"})
-	assert.Error(t, err)
 }
 
 // Gemini CLI runs with system settings that leave only cnspec's MCP server,
@@ -635,32 +461,6 @@ func TestFindingPrompt(t *testing.T) {
 	assert.True(t, strings.HasSuffix(a.prompts[0], DefaultQuestion))
 }
 
-// TestClaudeCommands maps the answer to the initialize control request, in
-// the shape Claude Code sends it, to ACP's available commands.
-func TestClaudeCommands(t *testing.T) {
-	m := &claudeMapper{}
-	line := `{"type":"control_response","response":{"subtype":"success","request_id":"` + claudeInitID + `","response":{` +
-		`"commands":[{"name":"compact","description":"Clear conversation history but keep a summary in context","argumentHint":"<optional custom summarization instructions>"},` +
-		`{"name":"review","description":"Review a pull request","argumentHint":""}],"models":[],"pid":1}}}`
-	us, end := m.line([]byte(line))
-	assert.Nil(t, end)
-	require.Len(t, us, 1)
-	require.NotNil(t, us[0].AvailableCommandsUpdate)
-	cmds := us[0].AvailableCommandsUpdate.AvailableCommands
-	require.Len(t, cmds, 2)
-	assert.Equal(t, "compact", cmds[0].Name)
-	require.NotNil(t, cmds[0].Input)
-	assert.Equal(t, "<optional custom summarization instructions>", cmds[0].Input.Unstructured.Hint)
-	assert.Equal(t, "review", cmds[1].Name)
-	assert.Nil(t, cmds[1].Input)
-
-	// an answer to another request, or an error, adds nothing
-	us, _ = m.line([]byte(`{"type":"control_response","response":{"subtype":"success","request_id":"cnspec-1","response":{}}}`))
-	assert.Empty(t, us)
-	us, _ = m.line([]byte(`{"type":"control_response","response":{"subtype":"error","request_id":"` + claudeInitID + `","error":"no"}}`))
-	assert.Empty(t, us)
-}
-
 // Once a session closes, the agent's events and permission requests no
 // longer wait for a reader that is gone.
 func TestClosedSessionDoesNotBlock(t *testing.T) {
@@ -692,5 +492,5 @@ func TestClosedSessionDoesNotBlock(t *testing.T) {
 // connectNative speaks ACP over the given streams, for an agent that is
 // already running.
 func connectNative(w io.Writer, r io.Reader, sink Sink) Agent {
-	return &native{ClientSideConnection: acp.NewClientSideConnection(client{sink}, w, r), stderr: &tail{}}
+	return &native{ClientSideConnection: acpconn.NewClientSide(client{sink}, w, r), stderr: &tail{}}
 }
