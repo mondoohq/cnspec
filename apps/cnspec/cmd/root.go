@@ -34,12 +34,6 @@ const (
 	rootCmdDesc = "cnspec is a cloud-native security testing tool for your entire infrastructure\n"
 )
 
-const cnspecLogo = "  ___ _ __  ___ _ __   ___  ___ \n" +
-	" / __| '_ \\/ __| '_ \\ / _ \\/ __|\n" +
-	"| (__| | | \\__ \\ |_) |  __/ (__ \n" +
-	" \\___|_| |_|___/ .__/ \\___|\\___|\n" +
-	"   mondoo™     |_|              "
-
 const (
 	errorMessageServiceAccount = "invalid service account configuration"
 )
@@ -51,10 +45,10 @@ func init() {
 func landing() string {
 	// windows
 	if runtime.GOOS == "windows" {
-		return termenv.String(cnspecLogo + "\n").Foreground(colors.DefaultColorTheme.Primary).String()
+		return termenv.String(cnspec.Logo + "\n").Foreground(colors.DefaultColorTheme.Primary).String()
 	}
 	// unix
-	return termenv.String(cnspecLogo).Foreground(colors.DefaultColorTheme.Primary).String()
+	return termenv.String(cnspec.Logo).Foreground(colors.DefaultColorTheme.Primary).String()
 }
 
 // rootCmd represents the base command when called without any subcommands

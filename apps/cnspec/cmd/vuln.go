@@ -26,7 +26,7 @@ const vulnUploadSource = "cnspec"
 
 func init() {
 	rootCmd.AddCommand(vulnCmd)
-	vulnCmd.Flags().StringP("output", "o", "full", "Set the output format: "+reporter.AllFormats())
+	vulnCmd.Flags().StringP("output", "o", "full", "Set the output format: "+reporter.VulnFormats())
 	vulnCmd.Flags().String("platform-id", "", "Select a specific target asset by providing its platform ID")
 
 	// we need this for config parsing but it should not be exposed to the user
