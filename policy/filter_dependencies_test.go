@@ -117,6 +117,28 @@ func TestAssetFilterDependencies(t *testing.T) {
 		}
 	})
 
+	// Two levels only: the filter of a group is a root, also when it is the
+	// filter of a check in another group. So no filter depends on a child.
+	t.Run("a filter depends on roots only", func(t *testing.T) {
+		outer := &PolicyGroup{Filters: testFilter("is-unix"), Checks: []*Mquery{{Mrn: "c1", Filters: testFilter("is-debian")}}}
+		inner := &PolicyGroup{Filters: testFilter("is-debian"), Checks: []*Mquery{{Mrn: "c2", Filters: testFilter("has-apt")}}}
+
+		for name, groups := range map[string][]*PolicyGroup{
+			"the group of the root first":  {outer, inner},
+			"the group of the child first": {inner, outer},
+		} {
+			p := &Policy{Mrn: "p", ComputedFilters: testFilter("is-unix", "is-debian", "has-apt"), Groups: groups}
+			deps := filterDependenciesOf(t, &Bundle{Policies: []*Policy{p}}, p.ComputedFilters)
+
+			assert.Equal(t, map[string][]string{"has-apt": {"is-debian"}}, deps, name)
+			for _, roots := range deps {
+				for _, root := range roots {
+					assert.NotContains(t, deps, root, name)
+				}
+			}
+		}
+	})
+
 	t.Run("the dependencies of a child policy are kept", func(t *testing.T) {
 		child := &Policy{
 			Mrn: "child",

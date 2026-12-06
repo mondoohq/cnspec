@@ -780,6 +780,7 @@ func TestFilterRulesV2_Testdata(t *testing.T) {
 		{"28-query-pack-variant-without-filters", refused, []string{"runs-with-v2-only", "variant-used-without-filters"}},
 		{"29-framework-control-for-check-without-filters", refused, []string{"control:control-reported-with-v2-only", "runs-with-v2-only"}},
 		{"30-framework-control-for-check-with-filter-that-matches", []string{"control:control-reported", "runs-check-filter-matches"}, []string{"control:control-reported", "runs-check-filter-matches"}},
+		{"31-group-filter-that-is-also-a-check-filter", []string{"runs-check-in-group-with-shared-filter"}, []string{"runs-check-in-group-with-shared-filter"}},
 	}
 
 	files, err := os.ReadDir("testdata/filter-rules")
