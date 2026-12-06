@@ -1,0 +1,487 @@
+// Copyright Mondoo, Inc. 2024, 2026
+// SPDX-License-Identifier: BUSL-1.1
+
+package agent
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+
+	"go.mondoo.com/cnspec/cli/launcher/forms"
+	"go.mondoo.com/cnspec/cli/launcher/mqlshell"
+	"go.mondoo.com/cnspec/policy"
+	"go.mondoo.com/mql"
+	"go.mondoo.com/mql/mqlc"
+	"go.mondoo.com/mql/providers-sdk/v1/resources"
+	"go.mondoo.com/mql/types"
+)
+
+// What cnspec knows besides connectors and results: the policies that
+// would run on a target, compliance frameworks, installed providers and
+// the MQL schema. The tools that read them (search, policy_details, the
+// mql-* tools and version) only read: installing a provider, signing in
+// or changing the config stays with the user.
+
+// PolicyRef is a policy the agent can name: its UID, a title when known,
+// and where it comes from.
+type PolicyRef struct {
+	UID    string `json:"uid"`
+	Title  string `json:"title,omitempty"`
+	Source string `json:"source"`
+	URL    string `json:"-"`
+}
+
+// FrameworkRef is a compliance framework.
+type FrameworkRef struct {
+	MRN   string `json:"mrn"`
+	Title string `json:"title"`
+	State string `json:"state,omitempty"`
+}
+
+// ProviderRef is an installed provider.
+type ProviderRef struct {
+	Name       string   `json:"name"`
+	Version    string   `json:"version"`
+	Connectors []string `json:"connectors,omitempty"`
+}
+
+// About is what version tells: cnspec, its providers and the sign-in.
+type About struct {
+	Version   string        `json:"cnspec"`
+	SignedIn  bool          `json:"signed_in"`
+	Space     string        `json:"space,omitempty"`
+	Providers []ProviderRef `json:"providers"`
+}
+
+// Catalog is what the host knows besides connectors and results.
+type Catalog interface {
+	// Policies are the policies a scan of the active target would run.
+	Policies(ctx context.Context) ([]PolicyRef, error)
+	// PolicyBundle fetches the bundle a policy is in.
+	PolicyBundle(ctx context.Context, p PolicyRef) (*policy.Bundle, error)
+	// Frameworks are the frameworks of the signed-in space.
+	Frameworks(ctx context.Context) ([]FrameworkRef, error)
+	Providers() []ProviderRef
+	Schema() resources.ResourcesSchema
+	About() About
+}
+
+// sessionPolicies are the policies the session's scans ran, newest first.
+func sessionPolicies(scans []Scan) []PolicyRef {
+	var out []PolicyRef
+	seen := map[string]bool{}
+	for _, s := range slices.Backward(scans) {
+		if s.Report == nil || s.Report.Bundle == nil {
+			continue
+		}
+		for _, p := range s.Report.Bundle.Policies {
+			uid := p.Uid
+			if uid == "" {
+				uid = policyUID(p.Mrn)
+			}
+			if uid == "" || seen[uid] {
+				continue
+			}
+			seen[uid] = true
+			out = append(out, PolicyRef{UID: uid, Title: p.Name, Source: fmt.Sprintf("ran in scan %d", s.ID)})
+		}
+	}
+	return out
+}
+
+// policyUID is the last part of a policy MRN.
+func policyUID(mrn string) string {
+	if i := strings.LastIndex(mrn, "/"); i >= 0 {
+		return mrn[i+1:]
+	}
+	return mrn
+}
+
+// matchWords tells whether all words of q are in one of the texts.
+func matchWords(q string, texts ...string) bool {
+	all := strings.ToLower(strings.Join(texts, " "))
+	for _, w := range strings.Fields(strings.ToLower(q)) {
+		if !strings.Contains(all, w) {
+			return false
+		}
+	}
+	return true
+}
+
+// policies are the session's and the active target's policies, matching q.
+func policies(ctx context.Context, host Host, q string) ([]PolicyRef, error) {
+	out := sessionPolicies(host.Scans())
+	defaults, err := host.Policies(ctx)
+	for _, p := range defaults {
+		if !slices.ContainsFunc(out, func(o PolicyRef) bool { return o.UID == p.UID }) {
+			out = append(out, p)
+		}
+	}
+	if err != nil && len(out) == 0 {
+		return nil, err
+	}
+	return slices.DeleteFunc(out, func(p PolicyRef) bool { return !matchWords(q, p.UID, p.Title) }), nil
+}
+
+func searchCall(ctx context.Context, catalog []forms.Connector, host Host, kind, q, category string) (string, error) {
+	var res any
+	switch kind {
+	case "", "target":
+		out, n := searchTargets(catalog, q, category, 10)
+		if n == 0 {
+			return "", fmt.Errorf("no target matches %q; try fewer or other words", q)
+		}
+		return out, nil
+	case "policy":
+		ps, err := policies(ctx, host, q)
+		if err != nil {
+			return "", err
+		}
+		if len(ps) == 0 {
+			return "", fmt.Errorf("no policy matches %q", q)
+		}
+		res = map[string]any{"policies": ps, "note": "default policies are what a scan of the active target runs; pass uids to scan's policies to run only some"}
+	case "framework":
+		var fs []FrameworkRef
+		for _, s := range slices.Backward(host.Scans()) {
+			if s.Report != nil && s.Report.Bundle != nil {
+				for _, f := range s.Report.Bundle.Frameworks {
+					if !slices.ContainsFunc(fs, func(o FrameworkRef) bool { return o.MRN == f.Mrn }) {
+						fs = append(fs, FrameworkRef{MRN: f.Mrn, Title: f.Name})
+					}
+				}
+			}
+		}
+		more, err := host.Frameworks(ctx)
+		if err != nil && len(fs) == 0 {
+			return "", err
+		}
+		for _, f := range more {
+			if !slices.ContainsFunc(fs, func(o FrameworkRef) bool { return o.MRN == f.MRN }) {
+				fs = append(fs, f)
+			}
+		}
+		fs = slices.DeleteFunc(fs, func(f FrameworkRef) bool { return !matchWords(q, f.MRN, f.Title) })
+		if len(fs) == 0 {
+			return "", fmt.Errorf("no framework matches %q", q)
+		}
+		res = map[string]any{"frameworks": fs}
+	case "provider":
+		ps := slices.DeleteFunc(host.Providers(), func(p ProviderRef) bool {
+			return !matchWords(q, append([]string{p.Name}, p.Connectors...)...)
+		})
+		if len(ps) == 0 {
+			return "", fmt.Errorf("no installed provider matches %q; the user installs providers with /providers install", q)
+		}
+		res = map[string]any{"providers": ps}
+	default:
+		return "", fmt.Errorf("searchType must be target, policy, framework or provider")
+	}
+	return jsonText(res), nil
+}
+
+// policyDetails describes a policy: from a scan of the session, with its
+// scores, or from its bundle.
+func policyDetails(ctx context.Context, host Host, name string) (string, error) {
+	type score struct {
+		Asset string `json:"asset"`
+		Score string `json:"score"`
+	}
+	type details struct {
+		UID     string   `json:"uid"`
+		MRN     string   `json:"mrn,omitempty"`
+		Title   string   `json:"title"`
+		Version string   `json:"version,omitempty"`
+		Summary string   `json:"summary,omitempty"`
+		Checks  int      `json:"checks"`
+		Groups  []string `json:"groups,omitempty"`
+		Scores  []score  `json:"scores,omitempty"`
+		Source  string   `json:"source"`
+	}
+	describe := func(p *policy.Policy, source string) details {
+		d := details{UID: p.Uid, MRN: p.Mrn, Title: p.Name, Version: p.Version, Source: source}
+		if d.UID == "" {
+			d.UID = policyUID(p.Mrn)
+		}
+		if p.Docs != nil {
+			d.Summary = p.Summary
+			if d.Summary == "" {
+				d.Summary = p.Docs.Desc
+			}
+		} else {
+			d.Summary = p.Summary
+		}
+		if len(d.Summary) > 600 {
+			d.Summary = d.Summary[:600] + "…"
+		}
+		for _, g := range p.Groups {
+			d.Checks += len(g.Checks)
+			if g.Title != "" {
+				d.Groups = append(d.Groups, g.Title)
+			}
+		}
+		return d
+	}
+	match := func(p *policy.Policy) bool {
+		uid := p.Uid
+		if uid == "" {
+			uid = policyUID(p.Mrn)
+		}
+		n := strings.ToLower(name)
+		return strings.EqualFold(uid, name) || p.Mrn == name || strings.Contains(strings.ToLower(p.Name), n)
+	}
+	for _, s := range slices.Backward(host.Scans()) {
+		if s.Report == nil || s.Report.Bundle == nil {
+			continue
+		}
+		for _, p := range s.Report.Bundle.Policies {
+			if !match(p) {
+				continue
+			}
+			d := describe(p, fmt.Sprintf("ran in scan %d", s.ID))
+			for mrn, r := range s.Report.Reports {
+				if sc := r.Scores[p.Mrn]; sc != nil && sc.Type == policy.ScoreType_Result {
+					asset := mrn
+					if a := s.Report.Assets[mrn]; a != nil {
+						asset = a.Name
+					}
+					d.Scores = append(d.Scores, score{asset, fmt.Sprintf("%d %s", sc.Value, sc.Rating().Letter())})
+				}
+			}
+			return jsonText(d), nil
+		}
+	}
+	defaults, err := host.Policies(ctx)
+	i := slices.IndexFunc(defaults, func(p PolicyRef) bool { return strings.EqualFold(p.UID, name) })
+	if i < 0 {
+		if err != nil {
+			return "", err
+		}
+		return "", fmt.Errorf("no policy %q; search with searchType policy lists them", name)
+	}
+	bundle, err := host.PolicyBundle(ctx, defaults[i])
+	if err != nil {
+		return "", err
+	}
+	for _, p := range bundle.Policies {
+		if match(p) || len(bundle.Policies) == 1 {
+			return jsonText(describe(p, defaults[i].Source)), nil
+		}
+	}
+	return "", fmt.Errorf("the bundle of %q has no such policy", name)
+}
+
+// The mql-* tools read the schema of the installed providers.
+
+func mqlCompile(schema resources.ResourcesSchema, src string) (string, error) {
+	bundle, err := mqlc.Compile(src, mqlc.EmptyPropsHandler, mqlc.NewConfig(schema, mql.DefaultFeatures))
+	if err != nil {
+		res := map[string]any{"compiles": false, "error": err.Error()}
+		var s []string
+		if bundle != nil {
+			for _, d := range bundle.Suggestions {
+				s = append(s, d.Field)
+			}
+		}
+		if len(s) == 0 {
+			s = similarResources(schema, src)
+		}
+		if len(s) > 0 {
+			res["suggestions"] = s
+		}
+		return jsonText(res), nil
+	}
+	var returns []string
+	for _, ref := range bundle.CodeV2.Entrypoints() {
+		chunk := bundle.CodeV2.Chunk(ref)
+		label := bundle.Labels.Labels[bundle.CodeV2.Checksums[ref]]
+		returns = append(returns, strings.TrimSpace(label+" "+types.Type(chunk.DereferencedTypeV2(bundle.CodeV2)).Label()))
+	}
+	return jsonText(map[string]any{"compiles": true, "returns": returns}), nil
+}
+
+func schemaProviders(schema resources.ResourcesSchema) string {
+	count := map[string]int{}
+	for _, r := range schema.AllResources() {
+		if !r.Private {
+			count[r.Provider]++
+		}
+	}
+	versions := schema.AllProviderVersions()
+	type row struct {
+		Provider  string `json:"provider"`
+		Version   string `json:"version,omitempty"`
+		Resources int    `json:"resources"`
+	}
+	var rows []row
+	for _, p := range slices.Sorted(mapsKeys(count)) {
+		rows = append(rows, row{p, versions[p], count[p]})
+	}
+	return jsonText(map[string]any{"providers": rows})
+}
+
+func mapsKeys[V any](m map[string]V) func(func(string) bool) {
+	return func(yield func(string) bool) {
+		for k := range m {
+			if !yield(k) {
+				return
+			}
+		}
+	}
+}
+
+// providerMatches tells whether a resource's provider is p, by id or by
+// its last part (go.mondoo.com/mql/providers/os is os).
+func providerMatches(id, p string) bool {
+	return p == "" || id == p || strings.HasSuffix(id, "/"+p)
+}
+
+func schemaOverview(schema resources.ResourcesSchema, provider, filter string) (string, error) {
+	type row struct {
+		Name  string `json:"name"`
+		Title string `json:"title,omitempty"`
+	}
+	var rows []row
+	for name, r := range schema.AllResources() {
+		if r.Private || !providerMatches(r.Provider, provider) || !matchWords(filter, name, r.Title) {
+			continue
+		}
+		rows = append(rows, row{name, r.Title})
+	}
+	if len(rows) == 0 {
+		return "", fmt.Errorf("no resources for provider %q and filter %q; mql-schema-providers lists the providers", provider, filter)
+	}
+	slices.SortFunc(rows, func(a, b row) int { return strings.Compare(a.Name, b.Name) })
+	res := map[string]any{"total": len(rows)}
+	if len(rows) > 200 {
+		rows, res["note"] = rows[:200], "the first 200; narrow it with filter"
+	}
+	res["resources"] = rows
+	return jsonText(res), nil
+}
+
+func schemaResource(schema resources.ResourcesSchema, name string) (string, error) {
+	r := schema.Lookup(name)
+	if r == nil {
+		return "", fmt.Errorf("no resource %q; mql-schema-suggestion finds resources by words", name)
+	}
+	type field struct {
+		Name  string `json:"name"`
+		Type  string `json:"type"`
+		Title string `json:"title,omitempty"`
+	}
+	var fields []field
+	for n, f := range r.Fields {
+		if f.IsPrivate || f.IsEmbedded {
+			continue
+		}
+		fields = append(fields, field{n, types.Type(f.Type).Label(), f.Title})
+	}
+	slices.SortFunc(fields, func(a, b field) int { return strings.Compare(a.Name, b.Name) })
+	res := map[string]any{"name": r.Name, "title": r.Title, "provider": r.Provider, "fields": fields}
+	if r.ListType != "" {
+		res["list_of"] = r.ListType
+	}
+	if r.Defaults != "" {
+		res["defaults"] = r.Defaults
+	}
+	if r.Init != nil {
+		var args []string
+		for _, a := range r.Init.Args {
+			args = append(args, a.Name+" "+types.Type(a.Type).Label())
+		}
+		res["init"] = args
+	}
+	return jsonText(res), nil
+}
+
+func schemaSuggestion(schema resources.ResourcesSchema, q string) (string, error) {
+	words := strings.Fields(strings.ToLower(q))
+	if len(words) == 0 {
+		return "", fmt.Errorf("query is required")
+	}
+	// partial MQL completes the way the shell and the chat's MQL input do
+	if strings.ContainsAny(q, ".{(") {
+		if cs := mqlshell.CompleteWith(mqlc.NewConfig(schema, mql.DefaultFeatures), q); len(cs) > 0 {
+			return jsonText(map[string]any{"completions": cs}), nil
+		}
+	}
+	type hit struct {
+		Name  string `json:"name"`
+		Title string `json:"title,omitempty"`
+		score int
+	}
+	var hits []hit
+	for name, r := range schema.AllResources() {
+		if r.Private {
+			continue
+		}
+		s := 0
+		for _, w := range words {
+			switch {
+			case strings.Contains(strings.ToLower(name), w):
+				s += 3
+			case strings.Contains(strings.ToLower(r.Title), w):
+				s += 2
+			}
+		}
+		if s > 0 {
+			hits = append(hits, hit{name, r.Title, s})
+		}
+		for fn, f := range r.Fields {
+			if f.IsPrivate || f.IsEmbedded {
+				continue
+			}
+			fs := 0
+			for _, w := range words {
+				if strings.Contains(strings.ToLower(fn), w) || strings.Contains(strings.ToLower(f.Title), w) {
+					fs++
+				}
+			}
+			if fs == len(words) {
+				hits = append(hits, hit{name + "." + fn, f.Title, fs})
+			}
+		}
+	}
+	if len(hits) == 0 {
+		return "", fmt.Errorf("nothing in the schema matches %q", q)
+	}
+	slices.SortFunc(hits, func(a, b hit) int {
+		if a.score != b.score {
+			return b.score - a.score
+		}
+		if len(a.Name) != len(b.Name) {
+			return len(a.Name) - len(b.Name)
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
+	hits = hits[:min(len(hits), 20)]
+	return jsonText(map[string]any{"matches": hits}), nil
+}
+
+var firstIdent = regexp.MustCompile(`^\s*([A-Za-z_][A-Za-z0-9_.]*)`)
+
+// similarResources are resources named like the query's first identifier,
+// for a query that does not compile.
+func similarResources(schema resources.ResourcesSchema, src string) []string {
+	m := firstIdent.FindStringSubmatch(src)
+	if m == nil {
+		return nil
+	}
+	id := strings.ToLower(m[1])
+	if schema.Lookup(id) != nil {
+		return nil // the resource is fine: the error is elsewhere
+	}
+	stem := id[:min(len(id), max(3, len(id)-2))]
+	var out []string
+	for name, r := range schema.AllResources() {
+		if !r.Private && (strings.HasPrefix(name, stem) || strings.Contains(name, id)) {
+			out = append(out, name)
+		}
+	}
+	slices.Sort(out)
+	return out[:min(len(out), 8)]
+}
