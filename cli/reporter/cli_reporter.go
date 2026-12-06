@@ -146,6 +146,8 @@ func (r *Reporter) WriteReport(ctx context.Context, data *policy.ReportCollectio
 		}
 		_, err = r.out.Write(data)
 		return err
+	case FormatJSONFull:
+		return WriteCollection(data, r.out)
 	case FormatJUnit:
 		writer := iox.IOWriter{Writer: r.out}
 		return ConvertToJunit(data, &writer, r.Conf.detailed)
@@ -204,6 +206,8 @@ func (r *Reporter) PrintVulns(vex []*fex.VulnerabilityExchange, target string) e
 		return ocsfconvert.ConvertVexReport(target, rows, r.Conf.ocsfVersion, ocsfconvert.EncodingJSON, r.out)
 	case FormatOcsfParquet:
 		return ocsfconvert.ConvertVexReport(target, rows, r.Conf.ocsfVersion, ocsfconvert.EncodingParquet, r.out)
+	case FormatJSONFull:
+		return errors.New("'json-full' is not supported for vuln reports, please use one of the other formats")
 	case FormatCSV:
 		writer := iox.IOWriter{Writer: r.out}
 		return VulnReportToCSV(rows, &writer)
