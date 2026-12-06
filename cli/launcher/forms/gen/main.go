@@ -12,21 +12,27 @@
 package main
 
 import (
+	"archive/tar"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Masterminds/semver"
 	"github.com/rs/zerolog"
+	"github.com/ulikunitz/xz"
 	"go.mondoo.com/mql/providers"
 	"go.mondoo.com/mql/providers-sdk/v1/plugin"
 )
@@ -157,8 +163,10 @@ func pick(out string, keep bool) (map[string]string, error) {
 	return res, nil
 }
 
+var client = &http.Client{Timeout: 5 * time.Minute}
+
 func get(url string) ([]byte, error) {
-	resp, err := http.Get(url) //nolint:gosec // fixed registry URL
+	resp, err := client.Get(url)
 	if err != nil {
 		return nil, err
 	}
@@ -169,15 +177,29 @@ func get(url string) ([]byte, error) {
 	return io.ReadAll(resp.Body)
 }
 
-// fetch downloads a provider's linux/amd64 archive (the metadata is the same
-// for every platform) into the cache and reads <name>.json from it.
+// fetch reads <name>.json from a provider's linux/amd64 archive (the metadata
+// is the same for every platform). The archive is checked against the
+// release's SHA256SUMS before anything reads it, and is only ever parsed here,
+// never extracted or run. Verified archives are cached.
 func fetch(cache, name, version string) (*plugin.Provider, error) {
+	base := fmt.Sprintf("%s/%s/%s/", registry, name, version)
 	file := fmt.Sprintf("%s_%s_linux_amd64.tar.xz", name, version)
+	sums, err := get(base + fmt.Sprintf("%s_%s_SHA256SUMS", name, version))
+	if err != nil {
+		return nil, err
+	}
+	want, err := checksum(sums, file)
+	if err != nil {
+		return nil, err
+	}
 	archive := filepath.Join(cache, file)
-	if _, err := os.Stat(archive); err != nil {
-		data, err := get(fmt.Sprintf("%s/%s/%s/%s", registry, name, version, file))
-		if err != nil {
+	data, err := os.ReadFile(archive)
+	if err != nil || sha256Hex(data) != want {
+		if data, err = get(base + file); err != nil {
 			return nil, err
+		}
+		if got := sha256Hex(data); got != want {
+			return nil, fmt.Errorf("%s: sha256 %s, SHA256SUMS says %s", file, got, want)
 		}
 		if err := os.WriteFile(archive+".part", data, 0o644); err != nil {
 			return nil, err
@@ -186,12 +208,56 @@ func fetch(cache, name, version string) (*plugin.Provider, error) {
 			return nil, err
 		}
 	}
-	raw, err := exec.Command("tar", "-xJOf", archive, name+".json").Output()
+	raw, err := readMember(data, name+".json")
 	if err != nil {
 		return nil, fmt.Errorf("cannot read %s.json from %s: %w", name, file, err)
 	}
 	var p plugin.Provider
 	return &p, json.Unmarshal(raw, &p)
+}
+
+// checksum finds a file's hash in a SHA256SUMS listing.
+func checksum(sums []byte, file string) (string, error) {
+	for line := range strings.Lines(string(sums)) {
+		f := strings.Fields(line)
+		if len(f) == 2 && strings.TrimPrefix(f[1], "*") == file && len(f[0]) == sha256.Size*2 {
+			return strings.ToLower(f[0]), nil
+		}
+	}
+	return "", fmt.Errorf("SHA256SUMS lists no %s", file)
+}
+
+func sha256Hex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// maxMember bounds what one member may decompress to.
+const maxMember = 64 << 20
+
+// readMember returns one file of a .tar.xz archive.
+func readMember(archive []byte, name string) ([]byte, error) {
+	xr, err := xz.NewReader(bytes.NewReader(archive))
+	if err != nil {
+		return nil, err
+	}
+	tr := tar.NewReader(xr)
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			return nil, errors.New("not in the archive")
+		}
+		if err != nil {
+			return nil, err
+		}
+		if h.Typeflag == tar.TypeReg && path.Clean(h.Name) == name {
+			b, err := io.ReadAll(io.LimitReader(tr, maxMember+1))
+			if err == nil && len(b) > maxMember {
+				err = errors.New("too large")
+			}
+			return b, err
+		}
+	}
 }
 
 // slim keeps only what a form needs.
