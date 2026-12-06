@@ -387,6 +387,19 @@ func isReference(fl plugin.Flag) bool {
 	return strings.Contains(desc, "path to") || strings.Contains(desc, "file path") || strings.Contains(desc, "path of")
 }
 
+// fullEmit lists every option in the emit table: forms.yaml names only the
+// options that become an argument, and the rest emit nothing ("").
+func fullEmit(p Positional) map[string]string {
+	if p.Emit == nil {
+		return nil
+	}
+	emit := make(map[string]string, len(p.Options))
+	for _, o := range p.Options {
+		emit[o] = p.Emit[o]
+	}
+	return emit
+}
+
 func applySpec(fields []Field, c Connector, s Spec) []Field {
 	// Without positional overrides, a connector that needs no argument shows
 	// none: its derived slots only describe sub-commands nobody modelled.
@@ -399,7 +412,7 @@ func applySpec(fields []Field, c Connector, s Spec) []Field {
 		for i, p := range s.Positional {
 			f := Field{
 				Label: p.Label, Desc: p.Desc, Required: p.Required, Options: p.Options,
-				ShowIf: p.ShowIf, Special: p.Special, Env: p.Env, Emit: p.Emit,
+				ShowIf: p.ShowIf, Special: p.Special, Env: p.Env, Emit: fullEmit(p),
 				Source: p.Source, Pos: i, Section: SectionTarget, Kind: KindText, DependsOn: prev,
 			}
 			if p.Special != "" {

@@ -79,6 +79,17 @@ func TestSpecNamesRealFlags(t *testing.T) {
 	}
 }
 
+// An emit key that names no option would silently emit nothing.
+func TestEmitNamesOptions(t *testing.T) {
+	for name, spec := range Specs().Connectors {
+		for _, p := range spec.Positional {
+			for opt := range p.Emit {
+				assert.Contains(t, p.Options, opt, "%s: emit names an option %q that %q does not offer", name, opt, p.Label)
+			}
+		}
+	}
+}
+
 func TestBuild(t *testing.T) {
 	catalog := Catalog(Embedded())
 
