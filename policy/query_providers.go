@@ -6,6 +6,8 @@ package policy
 import (
 	"maps"
 	"slices"
+
+	"go.mondoo.com/mql/mqlc"
 )
 
 // A compiled query, filter or property keeps the names of the providers that
@@ -27,4 +29,21 @@ func providersOfCompiledMql(providerSchemas map[string]string, minProviderVersio
 	maps.Copy(names, providerSchemas)
 	maps.Copy(names, minProviderVersions)
 	return slices.Sorted(maps.Keys(names))
+}
+
+// RefreshProviders compiles the MQL of the query and sets the providers that
+// it reads. It is for a query that was compiled before and has lost its
+// providers, for example a filter that a service reads back from a store
+// that does not keep them.
+//
+// The MRN, the code ID and the checksum of the query do not change. A query
+// that does not compile keeps the providers it has, and the error says why.
+// It compiles without properties, which is what an asset filter needs.
+func (m *Mquery) RefreshProviders(conf mqlc.CompilerConfig) error {
+	bundle, err := m.Compile(nil, conf)
+	if err != nil {
+		return err
+	}
+	m.Providers = providersOfCompiledMql(bundle.ProviderSchemas, bundle.MinProviderVersions)
+	return nil
 }

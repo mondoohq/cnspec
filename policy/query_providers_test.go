@@ -160,3 +160,31 @@ func TestMquery_ProvidersAreNotInTheChecksum(t *testing.T) {
 
 	assert.Equal(t, checksumWithProviders, query.Checksum)
 }
+
+func TestMquery_RefreshProviders(t *testing.T) {
+	conf := mqlc.NewConfig(testutils.LinuxMock().Schema(), mql.DefaultFeatures)
+
+	t.Run("it sets the providers and leaves the MRN, the code ID and the checksum", func(t *testing.T) {
+		filter := &Mquery{
+			Mrn:      "//test.sth/filter/has-sshd",
+			CodeId:   "code-id-of-the-filter",
+			Checksum: "checksum-of-the-filter",
+			Mql:      `asset.family.contains("unix") && service("sshd").installed`,
+		}
+
+		require.NoError(t, filter.RefreshProviders(conf))
+
+		assert.Equal(t, []string{"core", "os"}, filter.Providers)
+		assert.Equal(t, "//test.sth/filter/has-sshd", filter.Mrn)
+		assert.Equal(t, "code-id-of-the-filter", filter.CodeId)
+		assert.Equal(t, "checksum-of-the-filter", filter.Checksum)
+	})
+
+	t.Run("a query that does not compile keeps its providers", func(t *testing.T) {
+		filter := &Mquery{Mql: `thisresourcedoesnotexist.field == 1`, Providers: []string{"os"}}
+
+		require.Error(t, filter.RefreshProviders(conf))
+
+		assert.Equal(t, []string{"os"}, filter.Providers)
+	})
+}
