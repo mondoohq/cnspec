@@ -25,44 +25,54 @@ func TestLintRequiredProviders_Fail(t *testing.T) {
 	results, err := Lint(schema, testLintOptions, file)
 	require.NoError(t, err)
 
-	// The findings are in the order of the MRNs of the policies and query
-	// packs.
+	// One finding for each rule and policy, with all its providers. The
+	// findings are in the order of the MRNs of the policies and query packs.
 	assert.Equal(t, []*Entry{
 		{
 			RuleID:   RequireMissingProviderRuleID,
 			Level:    LevelError,
-			Message:  "query pack 'pack-reads-os-without-require' reads resources of the provider os, which is not in its `require` list, for example in: users",
-			Location: []Location{{File: file, Line: 39, Column: 3}},
+			Message:  "query pack 'pack-reads-os-without-require' reads resources of providers that are not in its `require` list: os (in: users)",
+			Location: []Location{{File: file, Line: 57, Column: 3}},
 		},
 		{
 			RuleID:   RequireUnusedProviderRuleID,
 			Level:    LevelWarning,
-			Message:  "query pack 'pack-reads-os-without-require' requires the provider network and reads none of its resources",
-			Location: []Location{{File: file, Line: 43, Column: 5}},
+			Message:  "query pack 'pack-reads-os-without-require' requires providers whose resources it does not read: network",
+			Location: []Location{{File: file, Line: 57, Column: 3}},
 		},
 		{
 			RuleID:   RequireMissingProviderRuleID,
 			Level:    LevelError,
-			Message:  "policy 'reads-os-without-require' reads resources of the provider os, which is not in its `require` list, for example in: service(\"sshd\").installed",
+			Message:  "policy 'reads-os-without-require' reads resources of providers that are not in its `require` list: os (in: service(\"sshd\").installed)",
 			Location: []Location{{File: file, Line: 2, Column: 3}},
+		},
+		{
+			RuleID:   RequireMissingProviderRuleID,
+			Level:    LevelError,
+			Message:  "policy 'reads-two-providers-without-require' reads resources of providers that are not in its `require` list: network (in: dns(\"mondoo.com\").mx != empty), os (in: service(\"sshd\").installed)",
+			Location: []Location{{File: file, Line: 38, Column: 3}},
 		},
 		{
 			RuleID:   RequireUnusedProviderRuleID,
 			Level:    LevelWarning,
-			Message:  "policy 'requires-network-without-use' requires the provider network and reads none of its resources",
-			Location: []Location{{File: file, Line: 28, Column: 5}},
+			Message:  "policy 'requires-network-without-use' requires providers whose resources it does not read: network",
+			Location: []Location{{File: file, Line: 20, Column: 3}},
 		},
 	}, results.Entries)
 }
 
-func TestShortMql(t *testing.T) {
+func TestSampleMql(t *testing.T) {
 	t.Run("MQL on several lines is put on one line", func(t *testing.T) {
-		assert.Equal(t, `users.where( name == "root" ) != empty`, shortMql("users.where(\n  name == \"root\"\n) != empty\n"))
+		assert.Equal(t, `users.where( name == "root" ) != empty`, sampleMql("users.where(\n  name == \"root\"\n) != empty\n"))
 	})
 
-	t.Run("MQL of more than 120 characters is cut", func(t *testing.T) {
-		long := `users.where(name == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")`
+	t.Run("comment lines are left out", func(t *testing.T) {
+		assert.Equal(t, `vulnmgmt.advisories.length == 0`, sampleMql("# Not available, or not loadable\n// on every platform\nvulnmgmt.advisories.length == 0\n"))
+	})
 
-		assert.Equal(t, `users.where(name == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa...`, shortMql(long))
+	t.Run("long MQL is cut", func(t *testing.T) {
+		long := `users.where(name == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")`
+
+		assert.Equal(t, `users.where(name == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa...`, sampleMql(long))
 	})
 }
