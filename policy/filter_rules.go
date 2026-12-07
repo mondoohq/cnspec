@@ -3,6 +3,8 @@
 
 package policy
 
+import "slices"
+
 // The resolver has two sets of rules to decide if a policy applies to an
 // asset. It uses the V2 rules when the mql feature PolicyFiltersV2 is active
 // in the context of the resolve call. A scan has the feature in its context.
@@ -40,6 +42,10 @@ func (b *resolvedPolicyBuilder) propsBeforePolicy() PropsCache {
 // the properties that addPolicy took from it: a property of a policy that
 // does not apply must not change a check of a policy that does.
 //
+// A policy with an override in a group that applies stays, as with the V1
+// rules. An override connects nothing to its policy: it changes a check that
+// another policy has, and the properties of its policy belong to it.
+//
 // The root policy stays when a filter of the asset matched, as with the V1
 // rules: such an asset gets a policy without checks. An asset with no matched
 // filter and nothing that applies is refused, also as with the V1 rules.
@@ -50,7 +56,31 @@ func (b *resolvedPolicyBuilder) keepIfSomethingApplies(policy *Policy, propsBefo
 	if policy.Mrn == b.bundleMrn && len(b.assetFilters) != 0 {
 		return true
 	}
+	if b.hasOverrideThatApplies(policy) {
+		return true
+	}
 	delete(b.nodes, policy.Mrn)
 	b.propsCache = propsBefore
+	return false
+}
+
+// hasOverrideThatApplies reports if a group of the policy applies and has an
+// override for a check or query.
+func (b *resolvedPolicyBuilder) hasOverrideThatApplies(policy *Policy) bool {
+	for _, g := range policy.Groups {
+		if b.isGroupMatching(g) && hasOverride(g) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasOverride reports if an entry of the group is an override.
+func hasOverride(group *PolicyGroup) bool {
+	for _, q := range slices.Concat(group.Checks, group.Queries) {
+		if isOverride(q.Action, group.Type) {
+			return true
+		}
+	}
 	return false
 }

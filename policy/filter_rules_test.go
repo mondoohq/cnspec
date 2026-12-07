@@ -781,6 +781,7 @@ func TestFilterRulesV2_Testdata(t *testing.T) {
 		{"29-framework-control-for-check-without-filters", refused, []string{"control:control-reported-with-v2-only", "runs-with-v2-only"}},
 		{"30-framework-control-for-check-with-filter-that-matches", []string{"control:control-reported", "runs-check-filter-matches"}, []string{"control:control-reported", "runs-check-filter-matches"}},
 		{"31-group-filter-that-is-also-a-check-filter", []string{"runs-check-in-group-with-shared-filter"}, []string{"runs-check-in-group-with-shared-filter"}},
+		{"32-framework-control-for-check-in-group-that-does-not-match", policyWithoutChecks, refused},
 	}
 
 	files, err := os.ReadDir("testdata/filter-rules")
@@ -800,7 +801,7 @@ func TestFilterRulesV2_Testdata(t *testing.T) {
 			assert.Equal(t, tt.v2, scanResult(t, rp, err), "V2 rules, skipped filters")
 
 			rp, err = scan.v2WithEveryFilter(t)
-			if tt.file == "04-group-with-filter-that-does-not-match" {
+			if tt.file == "04-group-with-filter-that-does-not-match" || tt.file == "32-framework-control-for-check-in-group-that-does-not-match" {
 				// The filter of the check is true and has no effect. A scan
 				// that ran it has a matched filter, so the asset gets a
 				// policy without checks, as with the V1 rules.
@@ -933,6 +934,53 @@ queries:
 	assert.Equal(t, executedMql(v1), executedMql(v2))
 	assert.Contains(t, executedMql(v2), "return 1")
 	assert.NotContains(t, executedMql(v2), "return 99")
+}
+
+// A policy that has only overrides connects no check to itself. Its
+// properties still apply to the check it overrides, as with the V1 rules.
+func TestFilterRulesV2_PropertiesOfAPolicyWithOverridesOnly(t *testing.T) {
+	runtime := testutils.LinuxMock()
+	scan := newFilterRulesScan(t, runtime, `
+policies:
+  - uid: policy-one
+    groups:
+      - policies:
+          - uid: policy-with-overrides-only
+          - uid: policy-with-the-check
+  - uid: policy-with-overrides-only
+    props:
+      - uid: limit-of-the-overrides
+        for:
+          - uid: limit
+        mql: return 99
+    groups:
+      - type: override
+        filters: asset.platform != "group-filter-matches"
+        checks:
+          - uid: shared-check
+            action: modify
+            impact: 20
+  - uid: policy-with-the-check
+    groups:
+      - filters: asset.platform != "group-filter-matches-too"
+        checks:
+          - uid: shared-check
+queries:
+  - uid: shared-check
+    mql: props.limit == 1
+    props:
+      - uid: limit
+        mql: return 1
+`)
+	v1, err := scan.v1(t)
+	require.NoError(t, err)
+	v2, err := scan.v2(t)
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{"props.limit == 1", "return 99"}, executedMql(v1))
+	assert.Equal(t, []string{"props.limit == 1", "return 99"}, executedMql(v2))
+	assert.Equal(t, v1.ExecutionJob.Checksum, v2.ExecutionJob.Checksum)
+	assert.Equal(t, v1.CollectorJob.Checksum, v2.CollectorJob.Checksum)
 }
 
 // executedMql returns the MQL of every query in the execution job.
