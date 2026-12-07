@@ -211,6 +211,7 @@ func (m *Mquery) refreshChecksumAndType(queries map[string]*Mquery, props mqlc.P
 
 	// We think its ok to always use the new code id
 	m.CodeId = bundle.CodeV2.Id
+	m.Providers = providersOfCompiledMql(bundle.ProviderSchemas, bundle.MinProviderVersions)
 
 	// the compile step also dedents the code
 	m.Mql = bundle.Source

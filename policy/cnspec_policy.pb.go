@@ -2168,7 +2168,12 @@ type Property struct {
 	// prompt says that a person decides this property's value, and how to ask
 	// for it. It is descriptive: it does not change how the property compiles
 	// or what a scan runs.
-	Prompt        *PropertyPrompt `protobuf:"bytes,36,opt,name=prompt,proto3" json:"prompt,omitempty"`
+	Prompt *PropertyPrompt `protobuf:"bytes,36,opt,name=prompt,proto3" json:"prompt,omitempty"`
+	// Derived, not authored. The names of the providers whose resources or
+	// fields the MQL reads ("os", "aws"), set when the MQL is compiled. It
+	// leaves no provider out, also one that a client has built in today
+	// ("core"). Empty for MQL that was compiled before this field existed.
+	Providers     []string `protobuf:"bytes,37,rep,name=providers,proto3" json:"providers,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2276,6 +2281,13 @@ func (x *Property) GetDesc() string {
 func (x *Property) GetPrompt() *PropertyPrompt {
 	if x != nil {
 		return x.Prompt
+	}
+	return nil
+}
+
+func (x *Property) GetProviders() []string {
+	if x != nil {
+		return x.Providers
 	}
 	return nil
 }
@@ -2606,7 +2618,13 @@ type Mquery struct {
 	// the bundle already published. Without it the reporting job looks for
 	// checksums the execution job never produces and the check silently goes
 	// unscored.
-	Strict        *bool `protobuf:"varint,42,opt,name=strict,proto3,oneof" json:"strict,omitempty"`
+	Strict *bool `protobuf:"varint,42,opt,name=strict,proto3,oneof" json:"strict,omitempty"`
+	// Derived, not authored. The names of the providers whose resources or
+	// fields the MQL reads ("os", "aws"), set when the MQL is compiled. It
+	// leaves no provider out, also one that a client has built in today
+	// ("core"). Empty for a query with variants, which has no MQL of its own,
+	// and for MQL that was compiled before this field existed.
+	Providers     []string `protobuf:"bytes,43,rep,name=providers,proto3" json:"providers,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2772,6 +2790,13 @@ func (x *Mquery) GetStrict() bool {
 		return *x.Strict
 	}
 	return false
+}
+
+func (x *Mquery) GetProviders() []string {
+	if x != nil {
+		return x.Providers
+	}
+	return nil
 }
 
 type QueryPackDocs struct {
@@ -11790,7 +11815,7 @@ const file_cnspec_policy_proto_rawDesc = "" +
 	"\n" +
 	"ItemsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12.\n" +
-	"\x05value\x18\x02 \x01(\v2\x18.cnspec.policy.v1.MqueryR\x05value:\x028\x01\"\xb6\x02\n" +
+	"\x05value\x18\x02 \x01(\v2\x18.cnspec.policy.v1.MqueryR\x05value:\x028\x01\"\xd4\x02\n" +
 	"\bProperty\x12\x10\n" +
 	"\x03mql\x18\x01 \x01(\tR\x03mql\x12\x17\n" +
 	"\acode_id\x18\x02 \x01(\tR\x06codeId\x12\x1a\n" +
@@ -11802,7 +11827,8 @@ const file_cnspec_policy_proto_rawDesc = "" +
 	"\x03for\x18\b \x03(\v2\x1b.cnspec.policy.v1.ObjectRefR\x03for\x12\x14\n" +
 	"\x05title\x18\x14 \x01(\tR\x05title\x12\x12\n" +
 	"\x04desc\x18# \x01(\tR\x04desc\x128\n" +
-	"\x06prompt\x18$ \x01(\v2 .cnspec.policy.v1.PropertyPromptR\x06prompt\"\x9e\x02\n" +
+	"\x06prompt\x18$ \x01(\v2 .cnspec.policy.v1.PropertyPromptR\x06prompt\x12\x1c\n" +
+	"\tproviders\x18% \x03(\tR\tproviders\"\x9e\x02\n" +
 	"\x0ePropertyPrompt\x12\x1a\n" +
 	"\bquestion\x18\x01 \x01(\tR\bquestion\x12\x12\n" +
 	"\x04help\x18\x02 \x01(\tR\x04help\x122\n" +
@@ -11829,7 +11855,7 @@ const file_cnspec_policy_proto_rawDesc = "" +
 	"\x12PropertySuggestion\x12\x14\n" +
 	"\x05value\x18\x01 \x03(\tR\x05value\x12\x14\n" +
 	"\x05label\x18\x02 \x01(\tR\x05label\x12 \n" +
-	"\vrecommended\x18\x03 \x01(\bR\vrecommended\"\xe1\x05\n" +
+	"\vrecommended\x18\x03 \x01(\bR\vrecommended\"\xff\x05\n" +
 	"\x06Mquery\x12\x14\n" +
 	"\x05query\x18( \x01(\tR\x05query\x12/\n" +
 	"\x04refs\x18\x16 \x03(\v2\x1b.cnspec.policy.v1.MqueryRefR\x04refs\x12\x10\n" +
@@ -11849,7 +11875,8 @@ const file_cnspec_policy_proto_rawDesc = "" +
 	"\x05props\x18& \x03(\v2\x1a.cnspec.policy.v1.PropertyR\x05props\x127\n" +
 	"\bvariants\x18' \x03(\v2\x1b.cnspec.policy.v1.ObjectRefR\bvariants\x120\n" +
 	"\x06action\x18) \x01(\x0e2\x18.cnspec.policy.v1.ActionR\x06action\x12\x1b\n" +
-	"\x06strict\x18* \x01(\bH\x00R\x06strict\x88\x01\x01\x1a7\n" +
+	"\x06strict\x18* \x01(\bH\x00R\x06strict\x88\x01\x01\x12\x1c\n" +
+	"\tproviders\x18+ \x03(\tR\tproviders\x1a7\n" +
 	"\tTagsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\t\n" +

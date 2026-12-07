@@ -70,6 +70,7 @@ func (p *Property) RefreshChecksumAndType(conf mqlc.CompilerConfig) (*llx.CodeBu
 		}
 
 		p.CodeId = bundle.CodeV2.Id
+		p.Providers = providersOfCompiledMql(bundle.ProviderSchemas, bundle.MinProviderVersions)
 		p.Mql = bundle.Source
 
 		if entrypoints := bundle.CodeV2.Entrypoints(); len(entrypoints) == 1 {

@@ -1646,6 +1646,7 @@ func (c *bundleCache) compileQueries(queries []*Mquery, policy *Policy) error {
 				queries[i].Checksum = query.Checksum
 				queries[i].CodeId = query.CodeId
 				queries[i].Type = query.Type
+				queries[i].Providers = query.Providers
 				// Compilation turns implicit properties (eg: a query that uses
 				// props.name, where name is only defined on the policy) into
 				// explicit properties on the query. Shared queries are compiled
