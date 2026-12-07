@@ -83,19 +83,20 @@ func lastPartOf(uid string, mrn string) string {
 }
 
 // missingEntry returns one finding for all the providers that the policy
-// reads and does not require, or none.
+// reads and does not require, or none. Each provider has a sample of the MQL
+// that reads it.
 func (o requireOwner) missingEntry(filename string, missing []*policy.MissingProvider) []*Entry {
 	if len(missing) == 0 {
 		return nil
 	}
-	names := make([]string, len(missing))
+	samples := make([]string, len(missing))
 	for i, m := range missing {
-		names[i] = m.Provider
+		samples[i] = fmt.Sprintf("%s (in: %s)", m.Provider, sampleMql(m.Mql))
 	}
 	return []*Entry{{
 		RuleID:   RequireMissingProviderRuleID,
 		Level:    LevelError,
-		Message:  fmt.Sprintf("%s reads resources of providers that are not in its `require` list: %s", o.subject, strings.Join(names, ", ")),
+		Message:  fmt.Sprintf("%s reads resources of providers that are not in its `require` list: %s", o.subject, strings.Join(samples, ", ")),
 		Location: []Location{{File: filename, Line: o.location.Line, Column: o.location.Column}},
 	}}
 }
@@ -112,4 +113,27 @@ func (o requireOwner) unusedEntry(filename string, unused []string) []*Entry {
 		Message:  fmt.Sprintf("%s requires providers whose resources it does not read: %s", o.subject, strings.Join(unused, ", ")),
 		Location: []Location{{File: filename, Line: o.location.Line, Column: o.location.Column}},
 	}}
+}
+
+// sampleMql returns the MQL on one line, without its comment lines, cut to a
+// length that fits a message.
+func sampleMql(mql string) string {
+	const maxLen = 80
+	var code []string
+	for _, line := range strings.Split(mql, "\n") {
+		if !isCommentLine(line) {
+			code = append(code, line)
+		}
+	}
+	sample := strings.Join(strings.Fields(strings.Join(code, " ")), " ")
+	if len(sample) <= maxLen {
+		return sample
+	}
+	return sample[:maxLen] + "..."
+}
+
+// isCommentLine reports if a line of MQL has only a comment.
+func isCommentLine(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	return strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "//")
 }
