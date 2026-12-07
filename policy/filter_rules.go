@@ -25,6 +25,23 @@ import "slices"
 // nothing applies is handled as with the V1 rules: refused when no filter
 // matched, and a policy without checks when one did.
 
+// matchingFiltersOrRefusal returns the filters of the policy that matched on
+// the asset, or the refusal of the asset.
+//
+//	V1 rules: no filter matched -> refused. Every check needs a matched filter.
+//	V2 rules: no filter matched -> not refused here. A check without filters
+//	          can still apply, so the build decides (keepIfSomethingApplies).
+func matchingFiltersOrRefusal(policyMrn string, assetFilters []*Mquery, policy *Policy, policyFiltersV2 bool) ([]*Mquery, error) {
+	matching, err := MatchingAssetFilters(policyMrn, assetFilters, policy)
+	if err != nil {
+		return nil, err
+	}
+	if len(matching) == 0 && !policyFiltersV2 {
+		return matching, NewAssetMatchError(policyMrn, "policies", "no-matching-policy", assetFilters, policy.ComputedFilters)
+	}
+	return matching, nil
+}
+
 // propsBeforePolicy returns the properties as they are before addPolicy looks
 // at a policy with the V2 rules. addPolicy takes the properties of a policy
 // first, and with the V2 rules it does not know yet if the policy applies.

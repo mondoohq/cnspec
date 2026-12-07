@@ -524,10 +524,7 @@ func (s *LocalServices) tryResolve(ctx context.Context, bundleMrn string, assetF
 
 	policyObj := bundleMap.Policies[bundleMrn]
 
-	matchingFilters, err := MatchingAssetFilters(bundleMrn, assetFilters, policyObj)
-	if err != nil {
-		return nil, err
-	}
+	matchingFilters, refusal := matchingFiltersOrRefusal(bundleMrn, assetFilters, policyObj, policyFiltersV2)
 
 	reportMiss := func(storedFiltersChecksum string) {
 		if events == nil || len(exceptionGroups) != 0 {
@@ -543,13 +540,9 @@ func (s *LocalServices) tryResolve(ctx context.Context, bundleMrn string, assetF
 		})
 	}
 
-	// With the V1 rules the resolver refuses an asset for which no filter
-	// matched. With the V2 rules a check without filters applies to that asset
-	// too, so the resolver looks first. It refuses the asset when nothing
-	// applies to it (buildResolvedPolicy).
-	if len(matchingFilters) == 0 && !policyFiltersV2 {
+	if refusal != nil {
 		reportMiss("")
-		return nil, NewAssetMatchError(bundleMrn, "policies", "no-matching-policy", assetFilters, policyObj.ComputedFilters)
+		return nil, refusal
 	}
 
 	resolvedPolicy, err := buildResolvedPolicy(ctx, bundleMrn, bundle, matchingFilters, now, conf)
