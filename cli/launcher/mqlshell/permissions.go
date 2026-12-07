@@ -1,7 +1,7 @@
 // Copyright Mondoo, Inc. 2024, 2026
 // SPDX-License-Identifier: BUSL-1.1
 
-// Package mqlshell runs MQL against a connected target for cnspec ui: the
+// Package mqlshell runs MQL against a connected target for `cnspec agent`: the
 // user's queries and the agent's, with resource permissions applied.
 package mqlshell
 

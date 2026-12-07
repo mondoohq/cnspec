@@ -1,4 +1,4 @@
-# 0016. cnspec ui gives agents short rules and a guide tool
+# 0016. cnspec agent gives agents short rules and a guide tool
 
 - **Status:** Proposed
 - **Date:** 2026-12-06
@@ -7,7 +7,7 @@
 
 ## Context
 
-`cnspec ui` answers questions through an agent: a coding agent (Claude
+`cnspec agent` answers questions through an agent: a coding agent (Claude
 Code, Codex, pi, Gemini CLI) or a small local model on a model server
 (ADR-0015). With the earlier instructions, small models often answered
 without running a query ("no scan has been started"), wrote MQL that did

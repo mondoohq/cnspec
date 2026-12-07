@@ -1,7 +1,7 @@
 // Copyright Mondoo, Inc. 2024, 2026
 // SPDX-License-Identifier: BUSL-1.1
 
-// Package ui is `cnspec ui`: pick a connector, fill in its form, and scan.
+// Package ui is `cnspec agent`: pick a connector, fill in its form, and scan.
 // Scans run as a child process of this binary, so a session can run several.
 package ui
 

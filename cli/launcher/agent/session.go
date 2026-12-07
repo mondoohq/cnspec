@@ -129,7 +129,7 @@ type Opener func(f Found, dir string, sink Sink) (Agent, error)
 // record transcripts with it).
 var adapterTrace io.Writer
 
-// adapterOptions restrict an adapted CLI the way cnspec ui runs agents: no
+// adapterOptions restrict an adapted CLI the way `cnspec agent` runs agents: no
 // built-in tools, only cnspec's MCP server, whose tools need no approval
 // (they read, or open a form the user confirms; queries that run commands
 // ask the user themselves), nothing saved, generated files in the

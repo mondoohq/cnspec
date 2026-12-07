@@ -15,7 +15,7 @@ import (
 )
 
 // What cnspec shell does, in the dock's MQL mode (KEYS.md, "cnspec shell
-// → cnspec ui").
+// → cnspec agent").
 
 // shellModel is completeModel with what ran.
 func shellModel(t *testing.T) (*model, *[]string) {

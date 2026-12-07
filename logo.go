@@ -4,7 +4,7 @@
 package cnspec
 
 // Logo is the cnspec wordmark: 5 lines of 32 columns. `cnspec --help`, the
-// shell and `cnspec ui` show it.
+// shell and `cnspec agent` show it.
 const Logo = "  ___ _ __  ___ _ __   ___  ___ \n" +
 	" / __| '_ \\/ __| '_ \\ / _ \\/ __|\n" +
 	"| (__| | | \\__ \\ |_) |  __/ (__ \n" +

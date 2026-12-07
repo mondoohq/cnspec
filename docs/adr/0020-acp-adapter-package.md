@@ -7,7 +7,7 @@
 
 ## Context
 
-`cnspec ui` talks to coding agents over the Agent Client Protocol (ACP).
+`cnspec agent` talks to coding agents over the Agent Client Protocol (ACP).
 Claude Code, Codex and pi have no ACP mode, so the launcher drove each one
 through an in-process adapter in `cli/launcher/agent`: Claude Code's
 stream-json print mode, `codex app-server` and `pi --mode rpc`. Those
@@ -30,7 +30,7 @@ would drift; each CLI changes its wire format between releases.
    session. `New(cli, Options)` picks one.
 2. **Two ways to run it.** In-process, the caller gives the adapter a
    `Client` (session updates and permission requests) with `SetClient` and
-   calls its methods; `cnspec ui` does this with its session as the client.
+   calls its methods; `cnspec agent` does this with its session as the client.
    On a pair of streams, `Serve` runs it as an ACP agent until the client
    hangs up. `go.mondoo.com/cnspec/acp/acpconn` builds the SDK's connections
    with their input held back until the connection is stored, which removes a
@@ -63,7 +63,7 @@ would drift; each CLI changes its wire format between releases.
 6. **Streaming.** Text, thinking and tool calls are reported as the CLI
    streams them; the complete message the CLI repeats afterwards adds only
    what was not streamed (a tool call's input).
-7. **cnspec ui uses `NoTools`, `TrustMCP`, `Ephemeral` and
+7. **cnspec agent uses `NoTools`, `TrustMCP`, `Ephemeral` and
    `ReplaceSystemPrompt`**, with its private directory as `TempDir`. pi gets
    the launcher's instructions as an agent definition whose prompt replaces
    pi's system prompt, as before. The launcher's adapter files are deleted.
@@ -72,7 +72,7 @@ would drift; each CLI changes its wire format between releases.
 
 The restriction a session runs under is now stated by two options instead
 of being implied by each adapter's flags, and the default is the narrower
-one (no built-in tools, MCP calls asked). For `cnspec ui` the result is at
+one (no built-in tools, MCP calls asked). For `cnspec agent` the result is at
 least as narrow as before, and narrower in three places:
 
 - Claude Code now also runs with the gate hook and `--permission-prompt-tool
@@ -100,14 +100,14 @@ Codex sends no approval request for an MCP tool call that the adapter could
 forward. An adapter without `TrustMCP` therefore refuses a Codex session
 with MCP servers rather than running their tools unasked.
 
-The MCP servers' environment (for `cnspec ui`, the path of the bridge's
+The MCP servers' environment (for `cnspec agent`, the path of the bridge's
 token file) is in a 0600 file in a 0700 directory for Claude Code and pi.
 Codex takes MCP servers only as `-c` overrides, so their environment is on
 its command line, as it was before.
 
 ## Performance implications
 
-No measurable change expected for `cnspec ui`: each session still starts
+No measurable change expected for `cnspec agent`: each session still starts
 one CLI process. Codex now runs one `codex mcp list` per session, as the
 launcher did before. Claude Code's session start now waits for the CLI's
 answer to the `initialize` control request (well under the launcher's 30 s
@@ -122,7 +122,7 @@ the first prompt's error to the session's.
   adapter against a fake CLI and replay transcripts recorded from the real
   ones (`acp/adapter/testdata`, recorded by
   `TestRecordTranscripts` in `cli/launcher/agent`).
-- `cnspec ui` gains token usage and cost, plan updates from Codex, the
+- `cnspec agent` gains token usage and cost, plan updates from Codex, the
   turn's timings, and session lifetimes that end pending permission
   requests when a session closes.
 

@@ -194,7 +194,7 @@ func (h *host) PolicyBundle(ctx context.Context, p agent.PolicyRef) (*policy.Bun
 }
 
 // fetchBundle reads a policy bundle from the registry, in memory.
-// maxBundle is the largest policy bundle cnspec ui reads.
+// maxBundle is the largest policy bundle `cnspec agent` reads.
 const maxBundle = 16 << 20
 
 func fetchBundle(ctx context.Context, url string) (*policy.Bundle, error) {
@@ -256,7 +256,7 @@ func (h *host) Frameworks(ctx context.Context) ([]agent.FrameworkRef, error) {
 	if !signedIn() {
 		return nil, errors.New("frameworks come from Mondoo Platform: the user signs in with /login")
 	}
-	return nil, errors.New("listing the space's frameworks is not in cnspec ui yet; scans of the signed-in space report theirs")
+	return nil, errors.New("listing the space's frameworks is not in cnspec agent yet; scans of the signed-in space report theirs")
 }
 
 func (h *host) Providers() []agent.ProviderRef {
