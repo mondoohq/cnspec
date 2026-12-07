@@ -61,11 +61,13 @@ providers it reads.
    not know this one filter, so the absent entry says all that the client needs.
 
 2. **A service computes the map with `policy.AssetFilterProviders(filters, schema)`.**
-   The schema must have the resources of every provider. A filter reads a provider when
-   it creates one of its resources, or when it reads a field that the provider has for a
-   resource: the os provider adds `purl` to the built-in `asset` resource. When several
-   providers have a resource with the same name, the entry has all of them. cnspec's own
-   local services have only the schemas of the client, so they leave the map empty.
+   The schema must have the resources of every provider. The function compiles each
+   filter and reads what mql records on the compiled code bundle (`provider_schemas` and
+   `min_provider_versions`): each provider whose resources or fields the code touches. A
+   field counts for the provider that adds it: the os provider adds `purl` to the
+   built-in `asset` resource. cnspec has no code of its own that walks compiled code.
+   cnspec's own local services have only the schemas of the client, so they leave the
+   map empty.
 
 3. **The client installs schemas for one level at a time.** With the `PolicyFiltersV2`
    feature, `executor.ExecuteFilterQueriesByLevel` asks for the schemas of the filters of

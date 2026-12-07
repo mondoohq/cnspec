@@ -5,11 +5,9 @@ package policy
 
 import (
 	"maps"
-	"path"
 	"slices"
 
 	"go.mondoo.com/mql"
-	"go.mondoo.com/mql/llx"
 	"go.mondoo.com/mql/mqlc"
 	"go.mondoo.com/mql/providers-sdk/v1/resources"
 )
@@ -40,95 +38,28 @@ func AssetFilterProviders(filters []*Mquery, schema resources.ResourcesSchema) m
 		if err != nil {
 			continue
 		}
-		res[filter.CodeId] = &QueryProviders{Providers: providersOfCode(bundle.CodeV2, schema)}
+		res[filter.CodeId] = &QueryProviders{Providers: providersOfCompiledMql(bundle.ProviderSchemas, bundle.MinProviderVersions)}
 	}
 	return res
 }
 
-// providersOfCode returns the names of the providers that the code reads,
-// sorted. The code reads a provider when it creates one of its resources, or
-// when it reads a field that the provider has for a resource.
-func providersOfCode(code *llx.CodeV2, schema resources.ResourcesSchema) []string {
+// providersOfCompiledMql returns the names of the providers that compiled MQL
+// reads, sorted, without the built-in resources.
+//
+// mql records them when it compiles: the code bundle names each provider
+// whose resources or fields the code touches, in provider_schemas (with the
+// version the compiler saw) and in min_provider_versions (with the oldest
+// version that has them). A field that a provider adds to a resource of
+// another provider counts for the provider that adds it: the os provider has
+// asset.purl, and the asset resource is built in.
+func providersOfCompiledMql(providerSchemas map[string]string, minProviderVersions map[string]string) []string {
 	names := map[string]struct{}{}
-	for _, block := range code.Blocks {
-		for _, chunk := range block.Chunks {
-			addProviderNames(names, providerIDsOfChunk(chunk, code, schema))
-		}
+	for name := range providerSchemas {
+		names[name] = struct{}{}
 	}
+	for name := range minProviderVersions {
+		names[name] = struct{}{}
+	}
+	delete(names, coreProvider)
 	return slices.Sorted(maps.Keys(names))
-}
-
-// addProviderNames adds the names of the providers with the given IDs. The
-// name is the last part of the ID ("go.mondoo.com/mql/providers/aws"). It
-// leaves out the built-in resources.
-func addProviderNames(names map[string]struct{}, providerIDs []string) {
-	for _, id := range providerIDs {
-		if id == "" {
-			continue
-		}
-		if name := path.Base(id); name != coreProvider {
-			names[name] = struct{}{}
-		}
-	}
-}
-
-// providerIDsOfChunk returns the IDs of the providers that one call of the
-// code reads. Only a function call reads a provider.
-func providerIDsOfChunk(chunk *llx.Chunk, code *llx.CodeV2, schema resources.ResourcesSchema) []string {
-	if chunk.Call != llx.Chunk_FUNCTION {
-		return nil
-	}
-	if createsResource(chunk) {
-		return providerIDsOfResource(schema.Lookup(chunk.Id))
-	}
-	return providerIDsOfField(boundResource(chunk, code), chunk.Id, schema)
-}
-
-// createsResource reports if the call is not bound to another value: it is
-// the name of a resource.
-func createsResource(chunk *llx.Chunk) bool {
-	return chunk.Function == nil || chunk.Function.Binding == 0
-}
-
-// boundResource returns the name of the resource that the call is bound to,
-// or "" when it is bound to a value that is not a resource.
-func boundResource(chunk *llx.Chunk, code *llx.CodeV2) string {
-	typ := code.Chunk(chunk.Function.Binding).DereferencedTypeV2(code)
-	if !typ.IsResource() {
-		return ""
-	}
-	return typ.ResourceName()
-}
-
-// providerIDsOfResource returns the provider of a resource, and the other
-// providers that have a resource with the same name. Which of them a client
-// uses depends on its connection, so the filter needs all of them.
-func providerIDsOfResource(info *resources.ResourceInfo) []string {
-	if info == nil {
-		return nil
-	}
-	ids := []string{info.Provider}
-	for _, other := range info.Others {
-		ids = append(ids, other.Provider)
-	}
-	return ids
-}
-
-// providerIDsOfField returns the provider of a field of a resource. A
-// provider can add fields to a resource of another provider: the os provider
-// has asset.purl, and the asset resource is built in. A call on a resource
-// that is not a field (a built-in function) has no provider.
-func providerIDsOfField(resource string, field string, schema resources.ResourcesSchema) []string {
-	if resource == "" {
-		return nil
-	}
-	_, info := schema.LookupField(resource, field)
-	if info == nil {
-		return nil
-	}
-	ids := []string{info.Provider}
-	for _, other := range info.Others {
-		ids = append(ids, other.Provider)
-	}
-	return ids
 }
