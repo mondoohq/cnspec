@@ -304,6 +304,7 @@ func (m *Mquery) AddBase(base *Mquery) {
 		m.Mql = base.Mql
 		m.CodeId = base.CodeId
 		m.Type = base.Type
+		m.Providers = base.Providers
 	}
 	if m.Type == "" {
 		m.Type = base.Type
