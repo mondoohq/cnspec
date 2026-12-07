@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-linux-security
     name: Mondoo Linux Security
-    version: 2.9.4
+    version: 2.9.5
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -479,10 +479,27 @@ queries:
       remediation:
         - id: cli
           desc: |
+            On Debian and Ubuntu, the configuration in `/etc/aide`, the `aideinit` wrapper, and the daily schedule all come from `aide-common`, which `aide` only recommends. Where APT does not install recommended packages, as on hosts with `APT::Install-Recommends "false"` such as openmediavault, `aide` arrives without them, so install both by name:
+
+            ```bash
+            apt-get install aide aide-common
+            ```
+
             On Debian 12 and later, `aide-common` ships a `dailyaidecheck.timer` that runs the comparison every day and is enabled when the package is installed. There, build the database as in step 1 below and confirm the timer is enabled instead of adding a schedule of your own:
 
             ```bash
             systemctl enable --now dailyaidecheck.timer
+            ```
+
+            The Debian and Ubuntu configuration ends with a catch-all rule for `/`, so AIDE also hashes data volumes, container storage, and anything else mounted below it, every day. On a file server or container host, exclude those paths before you build the database by listing them in a file under `/etc/aide/aide.conf.d/`, replacing the paths with your own mount points:
+
+            ```bash
+            cat > /etc/aide/aide.conf.d/90_aide_local_excludes <<'EOF'
+            !/srv/data(/|$)
+            !/var/lib/docker(/|$)
+            !/var/lib/containerd(/|$)
+            EOF
+            aide --config /etc/aide/aide.conf --config-check
             ```
 
             **Using the CLI to setup Cron:**
@@ -15234,6 +15251,20 @@ queries:
             echo 'LogLevel VERBOSE' >> /etc/ssh/sshd_config.d/00-hardening.conf
             ```
 
+            A drop-in only wins where `/etc/ssh/sshd_config` does not already set the keyword above its `Include` line. Some systems put `Include` at the end of the file, after settings of their own, so check which comes first:
+
+            ```bash
+            grep -nEi '^\s*(Include|LogLevel)\b' /etc/ssh/sshd_config
+            ```
+
+            Where `LogLevel` appears above `Include`, change that line in `/etc/ssh/sshd_config` instead of using the drop-in. openmediavault generates the file this way and rewrites it each time it applies its SSH settings, so on openmediavault set the value through its environment file, replacing `<value>` with the value above, and redeploy:
+
+            ```bash
+            echo 'OMV_SSHD_LOGLEVEL="<value>"' >> /etc/default/openmediavault
+            omv-salt stage run prepare
+            omv-salt deploy run ssh
+            ```
+
             Validate the configuration before restarting:
 
             ```bash
@@ -15272,7 +15303,18 @@ queries:
             # openSUSE Leap 16 ships its main configuration only as /usr/etc/ssh/sshd_config.
             MAIN_CONFIG=/etc/ssh/sshd_config
             [ -f "$MAIN_CONFIG" ] || MAIN_CONFIG=/usr/etc/ssh/sshd_config
-            if grep -qE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' "$MAIN_CONFIG"; then
+            # A drop-in loses to a value that sshd_config sets above its Include line, which is
+            # where some appliances, such as openmediavault, write their own settings. Edit
+            # sshd_config itself when it already sets a keyword there.
+            set_before_include() {
+              awk -v kw="$1" '
+                tolower($1) == "include" && $2 ~ /^\/etc\/ssh\/sshd_config\.d\// { exit }
+                tolower($1) == tolower(kw) { found = 1; exit }
+                END { exit !found }
+              ' "$MAIN_CONFIG"
+            }
+            if grep -qE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' "$MAIN_CONFIG" &&
+              ! set_before_include LogLevel; then
               SSHD_CONFIG=/etc/ssh/sshd_config.d/00-hardening.conf
               mkdir -p /etc/ssh/sshd_config.d
               touch "$SSHD_CONFIG"
@@ -15325,12 +15367,23 @@ queries:
                   changed_when: false
                   failed_when: false
 
+                # A drop-in loses to a value that sshd_config sets above its Include line, which is
+                # where some appliances, such as openmediavault, write their own settings.
+                - name: Detect whether sshd_config sets the keyword above its Include line
+                  ansible.builtin.command: >-
+                    awk 'tolower($1) == "include" && $2 ~ /^\/etc\/ssh\/sshd_config\.d\// { exit }
+                    tolower($1) ~ /^(loglevel)$/ { found = 1; exit } END { exit !found }'
+                    /etc/ssh/sshd_config
+                  register: sshd_keyword_first
+                  changed_when: false
+                  failed_when: false
+
                 # sshd uses the first value it reads for each keyword, and the Include at the top of
                 # sshd_config pulls in /etc/ssh/sshd_config.d in lexical order, so a drop-in numbered
                 # below the vendor snippets is the only place a new value reliably wins.
                 - name: Select the configuration file sshd reads first
                   ansible.builtin.set_fact:
-                    sshd_target: "{{ '/etc/ssh/sshd_config.d/00-hardening.conf' if sshd_include.rc == 0 else '/etc/ssh/sshd_config' }}"
+                    sshd_target: "{{ '/etc/ssh/sshd_config.d/00-hardening.conf' if sshd_include.rc == 0 and sshd_keyword_first.rc != 0 else '/etc/ssh/sshd_config' }}"
 
                 - name: Ensure the hardening drop-in exists
                   ansible.builtin.copy:
@@ -15382,8 +15435,11 @@ queries:
             # below theirs is the only place a new value reliably wins.
             # openSUSE Leap 16 ships its main configuration only as /usr/etc/ssh/sshd_config.
             sshd_main = %w(/etc/ssh/sshd_config /usr/etc/ssh/sshd_config).find { |p| ::File.exist?(p) }
-            sshd_include = !sshd_main.nil? &&
-                           ::File.read(sshd_main).match?(%r{^\s*Include\s+/etc/ssh/sshd_config\.d/})
+            # A drop-in loses to a value that sshd_config sets above its Include line, which is
+            # where some appliances, such as openmediavault, write their own settings.
+            sshd_head = sshd_main && ::File.read(sshd_main).split(%r{^\s*Include\s+/etc/ssh/sshd_config\.d/}, 2)
+            sshd_include = !sshd_head.nil? && sshd_head.length == 2 &&
+                           %w(LogLevel).none? { |k| sshd_head.first.match?(/^\s*#{k}\s/i) }
             sshd_config = sshd_include ? '/etc/ssh/sshd_config.d/00-hardening.conf' : '/etc/ssh/sshd_config'
             ssh_service = platform_family?('debian') ? 'ssh' : 'sshd'
 
@@ -15494,6 +15550,20 @@ queries:
             echo 'X11Forwarding no' >> /etc/ssh/sshd_config.d/00-hardening.conf
             ```
 
+            A drop-in only wins where `/etc/ssh/sshd_config` does not already set the keyword above its `Include` line. Some systems put `Include` at the end of the file, after settings of their own, so check which comes first:
+
+            ```bash
+            grep -nEi '^\s*(Include|X11Forwarding)\b' /etc/ssh/sshd_config
+            ```
+
+            Where `X11Forwarding` appears above `Include`, change that line in `/etc/ssh/sshd_config` instead of using the drop-in. openmediavault generates the file this way and rewrites it each time it applies its SSH settings, so on openmediavault set the value through its environment file, replacing `<value>` with the value above, and redeploy:
+
+            ```bash
+            echo 'OMV_SSHD_X11FORWARDING="<value>"' >> /etc/default/openmediavault
+            omv-salt stage run prepare
+            omv-salt deploy run ssh
+            ```
+
             Validate the configuration before restarting:
 
             ```bash
@@ -15532,7 +15602,18 @@ queries:
             # openSUSE Leap 16 ships its main configuration only as /usr/etc/ssh/sshd_config.
             MAIN_CONFIG=/etc/ssh/sshd_config
             [ -f "$MAIN_CONFIG" ] || MAIN_CONFIG=/usr/etc/ssh/sshd_config
-            if grep -qE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' "$MAIN_CONFIG"; then
+            # A drop-in loses to a value that sshd_config sets above its Include line, which is
+            # where some appliances, such as openmediavault, write their own settings. Edit
+            # sshd_config itself when it already sets a keyword there.
+            set_before_include() {
+              awk -v kw="$1" '
+                tolower($1) == "include" && $2 ~ /^\/etc\/ssh\/sshd_config\.d\// { exit }
+                tolower($1) == tolower(kw) { found = 1; exit }
+                END { exit !found }
+              ' "$MAIN_CONFIG"
+            }
+            if grep -qE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' "$MAIN_CONFIG" &&
+              ! set_before_include X11Forwarding; then
               SSHD_CONFIG=/etc/ssh/sshd_config.d/00-hardening.conf
               mkdir -p /etc/ssh/sshd_config.d
               touch "$SSHD_CONFIG"
@@ -15585,12 +15666,23 @@ queries:
                   changed_when: false
                   failed_when: false
 
+                # A drop-in loses to a value that sshd_config sets above its Include line, which is
+                # where some appliances, such as openmediavault, write their own settings.
+                - name: Detect whether sshd_config sets the keyword above its Include line
+                  ansible.builtin.command: >-
+                    awk 'tolower($1) == "include" && $2 ~ /^\/etc\/ssh\/sshd_config\.d\// { exit }
+                    tolower($1) ~ /^(x11forwarding)$/ { found = 1; exit } END { exit !found }'
+                    /etc/ssh/sshd_config
+                  register: sshd_keyword_first
+                  changed_when: false
+                  failed_when: false
+
                 # sshd uses the first value it reads for each keyword, and the Include at the top of
                 # sshd_config pulls in /etc/ssh/sshd_config.d in lexical order, so a drop-in numbered
                 # below the vendor snippets is the only place a new value reliably wins.
                 - name: Select the configuration file sshd reads first
                   ansible.builtin.set_fact:
-                    sshd_target: "{{ '/etc/ssh/sshd_config.d/00-hardening.conf' if sshd_include.rc == 0 else '/etc/ssh/sshd_config' }}"
+                    sshd_target: "{{ '/etc/ssh/sshd_config.d/00-hardening.conf' if sshd_include.rc == 0 and sshd_keyword_first.rc != 0 else '/etc/ssh/sshd_config' }}"
 
                 - name: Ensure the hardening drop-in exists
                   ansible.builtin.copy:
@@ -15642,8 +15734,11 @@ queries:
             # below theirs is the only place a new value reliably wins.
             # openSUSE Leap 16 ships its main configuration only as /usr/etc/ssh/sshd_config.
             sshd_main = %w(/etc/ssh/sshd_config /usr/etc/ssh/sshd_config).find { |p| ::File.exist?(p) }
-            sshd_include = !sshd_main.nil? &&
-                           ::File.read(sshd_main).match?(%r{^\s*Include\s+/etc/ssh/sshd_config\.d/})
+            # A drop-in loses to a value that sshd_config sets above its Include line, which is
+            # where some appliances, such as openmediavault, write their own settings.
+            sshd_head = sshd_main && ::File.read(sshd_main).split(%r{^\s*Include\s+/etc/ssh/sshd_config\.d/}, 2)
+            sshd_include = !sshd_head.nil? && sshd_head.length == 2 &&
+                           %w(X11Forwarding).none? { |k| sshd_head.first.match?(/^\s*#{k}\s/i) }
             sshd_config = sshd_include ? '/etc/ssh/sshd_config.d/00-hardening.conf' : '/etc/ssh/sshd_config'
             ssh_service = platform_family?('debian') ? 'ssh' : 'sshd'
 
@@ -15754,6 +15849,14 @@ queries:
             echo 'MaxAuthTries 4' >> /etc/ssh/sshd_config.d/00-hardening.conf
             ```
 
+            A drop-in only wins where `/etc/ssh/sshd_config` does not already set the keyword above its `Include` line. Some systems put `Include` at the end of the file, after settings of their own, so check which comes first:
+
+            ```bash
+            grep -nEi '^\s*(Include|MaxAuthTries)\b' /etc/ssh/sshd_config
+            ```
+
+            Where `MaxAuthTries` appears above `Include`, change that line in `/etc/ssh/sshd_config` instead of using the drop-in.
+
             Validate the configuration before restarting:
 
             ```bash
@@ -15792,7 +15895,18 @@ queries:
             # openSUSE Leap 16 ships its main configuration only as /usr/etc/ssh/sshd_config.
             MAIN_CONFIG=/etc/ssh/sshd_config
             [ -f "$MAIN_CONFIG" ] || MAIN_CONFIG=/usr/etc/ssh/sshd_config
-            if grep -qE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' "$MAIN_CONFIG"; then
+            # A drop-in loses to a value that sshd_config sets above its Include line, which is
+            # where some appliances, such as openmediavault, write their own settings. Edit
+            # sshd_config itself when it already sets a keyword there.
+            set_before_include() {
+              awk -v kw="$1" '
+                tolower($1) == "include" && $2 ~ /^\/etc\/ssh\/sshd_config\.d\// { exit }
+                tolower($1) == tolower(kw) { found = 1; exit }
+                END { exit !found }
+              ' "$MAIN_CONFIG"
+            }
+            if grep -qE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' "$MAIN_CONFIG" &&
+              ! set_before_include MaxAuthTries; then
               SSHD_CONFIG=/etc/ssh/sshd_config.d/00-hardening.conf
               mkdir -p /etc/ssh/sshd_config.d
               touch "$SSHD_CONFIG"
@@ -15845,12 +15959,23 @@ queries:
                   changed_when: false
                   failed_when: false
 
+                # A drop-in loses to a value that sshd_config sets above its Include line, which is
+                # where some appliances, such as openmediavault, write their own settings.
+                - name: Detect whether sshd_config sets the keyword above its Include line
+                  ansible.builtin.command: >-
+                    awk 'tolower($1) == "include" && $2 ~ /^\/etc\/ssh\/sshd_config\.d\// { exit }
+                    tolower($1) ~ /^(maxauthtries)$/ { found = 1; exit } END { exit !found }'
+                    /etc/ssh/sshd_config
+                  register: sshd_keyword_first
+                  changed_when: false
+                  failed_when: false
+
                 # sshd uses the first value it reads for each keyword, and the Include at the top of
                 # sshd_config pulls in /etc/ssh/sshd_config.d in lexical order, so a drop-in numbered
                 # below the vendor snippets is the only place a new value reliably wins.
                 - name: Select the configuration file sshd reads first
                   ansible.builtin.set_fact:
-                    sshd_target: "{{ '/etc/ssh/sshd_config.d/00-hardening.conf' if sshd_include.rc == 0 else '/etc/ssh/sshd_config' }}"
+                    sshd_target: "{{ '/etc/ssh/sshd_config.d/00-hardening.conf' if sshd_include.rc == 0 and sshd_keyword_first.rc != 0 else '/etc/ssh/sshd_config' }}"
 
                 - name: Ensure the hardening drop-in exists
                   ansible.builtin.copy:
@@ -15902,8 +16027,11 @@ queries:
             # below theirs is the only place a new value reliably wins.
             # openSUSE Leap 16 ships its main configuration only as /usr/etc/ssh/sshd_config.
             sshd_main = %w(/etc/ssh/sshd_config /usr/etc/ssh/sshd_config).find { |p| ::File.exist?(p) }
-            sshd_include = !sshd_main.nil? &&
-                           ::File.read(sshd_main).match?(%r{^\s*Include\s+/etc/ssh/sshd_config\.d/})
+            # A drop-in loses to a value that sshd_config sets above its Include line, which is
+            # where some appliances, such as openmediavault, write their own settings.
+            sshd_head = sshd_main && ::File.read(sshd_main).split(%r{^\s*Include\s+/etc/ssh/sshd_config\.d/}, 2)
+            sshd_include = !sshd_head.nil? && sshd_head.length == 2 &&
+                           %w(MaxAuthTries).none? { |k| sshd_head.first.match?(/^\s*#{k}\s/i) }
             sshd_config = sshd_include ? '/etc/ssh/sshd_config.d/00-hardening.conf' : '/etc/ssh/sshd_config'
             ssh_service = platform_family?('debian') ? 'ssh' : 'sshd'
 
@@ -16014,6 +16142,20 @@ queries:
             echo 'IgnoreRhosts yes' >> /etc/ssh/sshd_config.d/00-hardening.conf
             ```
 
+            A drop-in only wins where `/etc/ssh/sshd_config` does not already set the keyword above its `Include` line. Some systems put `Include` at the end of the file, after settings of their own, so check which comes first:
+
+            ```bash
+            grep -nEi '^\s*(Include|IgnoreRhosts)\b' /etc/ssh/sshd_config
+            ```
+
+            Where `IgnoreRhosts` appears above `Include`, change that line in `/etc/ssh/sshd_config` instead of using the drop-in. openmediavault generates the file this way and rewrites it each time it applies its SSH settings, so on openmediavault set the value through its environment file, replacing `<value>` with the value above, and redeploy:
+
+            ```bash
+            echo 'OMV_SSHD_IGNORERHOSTS="<value>"' >> /etc/default/openmediavault
+            omv-salt stage run prepare
+            omv-salt deploy run ssh
+            ```
+
             Validate the configuration before restarting:
 
             ```bash
@@ -16052,7 +16194,18 @@ queries:
             # openSUSE Leap 16 ships its main configuration only as /usr/etc/ssh/sshd_config.
             MAIN_CONFIG=/etc/ssh/sshd_config
             [ -f "$MAIN_CONFIG" ] || MAIN_CONFIG=/usr/etc/ssh/sshd_config
-            if grep -qE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' "$MAIN_CONFIG"; then
+            # A drop-in loses to a value that sshd_config sets above its Include line, which is
+            # where some appliances, such as openmediavault, write their own settings. Edit
+            # sshd_config itself when it already sets a keyword there.
+            set_before_include() {
+              awk -v kw="$1" '
+                tolower($1) == "include" && $2 ~ /^\/etc\/ssh\/sshd_config\.d\// { exit }
+                tolower($1) == tolower(kw) { found = 1; exit }
+                END { exit !found }
+              ' "$MAIN_CONFIG"
+            }
+            if grep -qE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' "$MAIN_CONFIG" &&
+              ! set_before_include IgnoreRhosts; then
               SSHD_CONFIG=/etc/ssh/sshd_config.d/00-hardening.conf
               mkdir -p /etc/ssh/sshd_config.d
               touch "$SSHD_CONFIG"
@@ -16105,12 +16258,23 @@ queries:
                   changed_when: false
                   failed_when: false
 
+                # A drop-in loses to a value that sshd_config sets above its Include line, which is
+                # where some appliances, such as openmediavault, write their own settings.
+                - name: Detect whether sshd_config sets the keyword above its Include line
+                  ansible.builtin.command: >-
+                    awk 'tolower($1) == "include" && $2 ~ /^\/etc\/ssh\/sshd_config\.d\// { exit }
+                    tolower($1) ~ /^(ignorerhosts)$/ { found = 1; exit } END { exit !found }'
+                    /etc/ssh/sshd_config
+                  register: sshd_keyword_first
+                  changed_when: false
+                  failed_when: false
+
                 # sshd uses the first value it reads for each keyword, and the Include at the top of
                 # sshd_config pulls in /etc/ssh/sshd_config.d in lexical order, so a drop-in numbered
                 # below the vendor snippets is the only place a new value reliably wins.
                 - name: Select the configuration file sshd reads first
                   ansible.builtin.set_fact:
-                    sshd_target: "{{ '/etc/ssh/sshd_config.d/00-hardening.conf' if sshd_include.rc == 0 else '/etc/ssh/sshd_config' }}"
+                    sshd_target: "{{ '/etc/ssh/sshd_config.d/00-hardening.conf' if sshd_include.rc == 0 and sshd_keyword_first.rc != 0 else '/etc/ssh/sshd_config' }}"
 
                 - name: Ensure the hardening drop-in exists
                   ansible.builtin.copy:
@@ -16162,8 +16326,11 @@ queries:
             # below theirs is the only place a new value reliably wins.
             # openSUSE Leap 16 ships its main configuration only as /usr/etc/ssh/sshd_config.
             sshd_main = %w(/etc/ssh/sshd_config /usr/etc/ssh/sshd_config).find { |p| ::File.exist?(p) }
-            sshd_include = !sshd_main.nil? &&
-                           ::File.read(sshd_main).match?(%r{^\s*Include\s+/etc/ssh/sshd_config\.d/})
+            # A drop-in loses to a value that sshd_config sets above its Include line, which is
+            # where some appliances, such as openmediavault, write their own settings.
+            sshd_head = sshd_main && ::File.read(sshd_main).split(%r{^\s*Include\s+/etc/ssh/sshd_config\.d/}, 2)
+            sshd_include = !sshd_head.nil? && sshd_head.length == 2 &&
+                           %w(IgnoreRhosts).none? { |k| sshd_head.first.match?(/^\s*#{k}\s/i) }
             sshd_config = sshd_include ? '/etc/ssh/sshd_config.d/00-hardening.conf' : '/etc/ssh/sshd_config'
             ssh_service = platform_family?('debian') ? 'ssh' : 'sshd'
 
@@ -16274,6 +16441,20 @@ queries:
             echo 'HostbasedAuthentication no' >> /etc/ssh/sshd_config.d/00-hardening.conf
             ```
 
+            A drop-in only wins where `/etc/ssh/sshd_config` does not already set the keyword above its `Include` line. Some systems put `Include` at the end of the file, after settings of their own, so check which comes first:
+
+            ```bash
+            grep -nEi '^\s*(Include|HostbasedAuthentication)\b' /etc/ssh/sshd_config
+            ```
+
+            Where `HostbasedAuthentication` appears above `Include`, change that line in `/etc/ssh/sshd_config` instead of using the drop-in. openmediavault generates the file this way and rewrites it each time it applies its SSH settings, so on openmediavault set the value through its environment file, replacing `<value>` with the value above, and redeploy:
+
+            ```bash
+            echo 'OMV_SSHD_HOSTBASEDAUTHENTICATION="<value>"' >> /etc/default/openmediavault
+            omv-salt stage run prepare
+            omv-salt deploy run ssh
+            ```
+
             Validate the configuration before restarting:
 
             ```bash
@@ -16312,7 +16493,18 @@ queries:
             # openSUSE Leap 16 ships its main configuration only as /usr/etc/ssh/sshd_config.
             MAIN_CONFIG=/etc/ssh/sshd_config
             [ -f "$MAIN_CONFIG" ] || MAIN_CONFIG=/usr/etc/ssh/sshd_config
-            if grep -qE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' "$MAIN_CONFIG"; then
+            # A drop-in loses to a value that sshd_config sets above its Include line, which is
+            # where some appliances, such as openmediavault, write their own settings. Edit
+            # sshd_config itself when it already sets a keyword there.
+            set_before_include() {
+              awk -v kw="$1" '
+                tolower($1) == "include" && $2 ~ /^\/etc\/ssh\/sshd_config\.d\// { exit }
+                tolower($1) == tolower(kw) { found = 1; exit }
+                END { exit !found }
+              ' "$MAIN_CONFIG"
+            }
+            if grep -qE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' "$MAIN_CONFIG" &&
+              ! set_before_include HostbasedAuthentication; then
               SSHD_CONFIG=/etc/ssh/sshd_config.d/00-hardening.conf
               mkdir -p /etc/ssh/sshd_config.d
               touch "$SSHD_CONFIG"
@@ -16365,12 +16557,23 @@ queries:
                   changed_when: false
                   failed_when: false
 
+                # A drop-in loses to a value that sshd_config sets above its Include line, which is
+                # where some appliances, such as openmediavault, write their own settings.
+                - name: Detect whether sshd_config sets the keyword above its Include line
+                  ansible.builtin.command: >-
+                    awk 'tolower($1) == "include" && $2 ~ /^\/etc\/ssh\/sshd_config\.d\// { exit }
+                    tolower($1) ~ /^(hostbasedauthentication)$/ { found = 1; exit } END { exit !found }'
+                    /etc/ssh/sshd_config
+                  register: sshd_keyword_first
+                  changed_when: false
+                  failed_when: false
+
                 # sshd uses the first value it reads for each keyword, and the Include at the top of
                 # sshd_config pulls in /etc/ssh/sshd_config.d in lexical order, so a drop-in numbered
                 # below the vendor snippets is the only place a new value reliably wins.
                 - name: Select the configuration file sshd reads first
                   ansible.builtin.set_fact:
-                    sshd_target: "{{ '/etc/ssh/sshd_config.d/00-hardening.conf' if sshd_include.rc == 0 else '/etc/ssh/sshd_config' }}"
+                    sshd_target: "{{ '/etc/ssh/sshd_config.d/00-hardening.conf' if sshd_include.rc == 0 and sshd_keyword_first.rc != 0 else '/etc/ssh/sshd_config' }}"
 
                 - name: Ensure the hardening drop-in exists
                   ansible.builtin.copy:
@@ -16422,8 +16625,11 @@ queries:
             # below theirs is the only place a new value reliably wins.
             # openSUSE Leap 16 ships its main configuration only as /usr/etc/ssh/sshd_config.
             sshd_main = %w(/etc/ssh/sshd_config /usr/etc/ssh/sshd_config).find { |p| ::File.exist?(p) }
-            sshd_include = !sshd_main.nil? &&
-                           ::File.read(sshd_main).match?(%r{^\s*Include\s+/etc/ssh/sshd_config\.d/})
+            # A drop-in loses to a value that sshd_config sets above its Include line, which is
+            # where some appliances, such as openmediavault, write their own settings.
+            sshd_head = sshd_main && ::File.read(sshd_main).split(%r{^\s*Include\s+/etc/ssh/sshd_config\.d/}, 2)
+            sshd_include = !sshd_head.nil? && sshd_head.length == 2 &&
+                           %w(HostbasedAuthentication).none? { |k| sshd_head.first.match?(/^\s*#{k}\s/i) }
             sshd_config = sshd_include ? '/etc/ssh/sshd_config.d/00-hardening.conf' : '/etc/ssh/sshd_config'
             ssh_service = platform_family?('debian') ? 'ssh' : 'sshd'
 
@@ -16548,6 +16754,14 @@ queries:
             echo 'PermitRootLogin no' >> /etc/ssh/sshd_config.d/00-hardening.conf
             ```
 
+            A drop-in only wins where `/etc/ssh/sshd_config` does not already set the keyword above its `Include` line. Some systems put `Include` at the end of the file, after settings of their own, so check which comes first:
+
+            ```bash
+            grep -nEi '^\s*(Include|PermitRootLogin)\b' /etc/ssh/sshd_config
+            ```
+
+            Where `PermitRootLogin` appears above `Include`, change that line in `/etc/ssh/sshd_config` instead of using the drop-in. openmediavault generates the file this way and rewrites it each time it applies its SSH settings, so on openmediavault set it in the web interface: under **Services > SSH**, turn off **Permit root login**, or keep it on and turn off **Password authentication**, which writes `PermitRootLogin without-password`.
+
             A `Match` block overrides the global value for the connections it matches, so the global value alone does not stop root logins that a `Match` block permits. List the `Match` lines and the `PermitRootLogin` lines with their line numbers:
 
             ```bash
@@ -16594,7 +16808,18 @@ queries:
             # openSUSE Leap 16 ships its main configuration only as /usr/etc/ssh/sshd_config.
             MAIN_CONFIG=/etc/ssh/sshd_config
             [ -f "$MAIN_CONFIG" ] || MAIN_CONFIG=/usr/etc/ssh/sshd_config
-            if grep -qE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' "$MAIN_CONFIG"; then
+            # A drop-in loses to a value that sshd_config sets above its Include line, which is
+            # where some appliances, such as openmediavault, write their own settings. Edit
+            # sshd_config itself when it already sets a keyword there.
+            set_before_include() {
+              awk -v kw="$1" '
+                tolower($1) == "include" && $2 ~ /^\/etc\/ssh\/sshd_config\.d\// { exit }
+                tolower($1) == tolower(kw) { found = 1; exit }
+                END { exit !found }
+              ' "$MAIN_CONFIG"
+            }
+            if grep -qE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' "$MAIN_CONFIG" &&
+              ! set_before_include PermitRootLogin; then
               SSHD_CONFIG=/etc/ssh/sshd_config.d/00-hardening.conf
               mkdir -p /etc/ssh/sshd_config.d
               touch "$SSHD_CONFIG"
@@ -16681,12 +16906,23 @@ queries:
                   changed_when: false
                   failed_when: false
 
+                # A drop-in loses to a value that sshd_config sets above its Include line, which is
+                # where some appliances, such as openmediavault, write their own settings.
+                - name: Detect whether sshd_config sets the keyword above its Include line
+                  ansible.builtin.command: >-
+                    awk 'tolower($1) == "include" && $2 ~ /^\/etc\/ssh\/sshd_config\.d\// { exit }
+                    tolower($1) ~ /^(permitrootlogin)$/ { found = 1; exit } END { exit !found }'
+                    /etc/ssh/sshd_config
+                  register: sshd_keyword_first
+                  changed_when: false
+                  failed_when: false
+
                 # sshd uses the first value it reads for each keyword, and the Include at the top of
                 # sshd_config pulls in /etc/ssh/sshd_config.d in lexical order, so a drop-in numbered
                 # below the vendor snippets is the only place a new value reliably wins.
                 - name: Select the configuration file sshd reads first
                   ansible.builtin.set_fact:
-                    sshd_target: "{{ '/etc/ssh/sshd_config.d/00-hardening.conf' if sshd_include.rc == 0 else '/etc/ssh/sshd_config' }}"
+                    sshd_target: "{{ '/etc/ssh/sshd_config.d/00-hardening.conf' if sshd_include.rc == 0 and sshd_keyword_first.rc != 0 else '/etc/ssh/sshd_config' }}"
 
                 - name: Ensure the hardening drop-in exists
                   ansible.builtin.copy:
@@ -16779,8 +17015,11 @@ queries:
             # below theirs is the only place a new value reliably wins.
             # openSUSE Leap 16 ships its main configuration only as /usr/etc/ssh/sshd_config.
             sshd_main = %w(/etc/ssh/sshd_config /usr/etc/ssh/sshd_config).find { |p| ::File.exist?(p) }
-            sshd_include = !sshd_main.nil? &&
-                           ::File.read(sshd_main).match?(%r{^\s*Include\s+/etc/ssh/sshd_config\.d/})
+            # A drop-in loses to a value that sshd_config sets above its Include line, which is
+            # where some appliances, such as openmediavault, write their own settings.
+            sshd_head = sshd_main && ::File.read(sshd_main).split(%r{^\s*Include\s+/etc/ssh/sshd_config\.d/}, 2)
+            sshd_include = !sshd_head.nil? && sshd_head.length == 2 &&
+                           %w(PermitRootLogin).none? { |k| sshd_head.first.match?(/^\s*#{k}\s/i) }
             sshd_config = sshd_include ? '/etc/ssh/sshd_config.d/00-hardening.conf' : '/etc/ssh/sshd_config'
             ssh_service = platform_family?('debian') ? 'ssh' : 'sshd'
 
@@ -16911,6 +17150,20 @@ queries:
             echo 'PermitEmptyPasswords no' >> /etc/ssh/sshd_config.d/00-hardening.conf
             ```
 
+            A drop-in only wins where `/etc/ssh/sshd_config` does not already set the keyword above its `Include` line. Some systems put `Include` at the end of the file, after settings of their own, so check which comes first:
+
+            ```bash
+            grep -nEi '^\s*(Include|PermitEmptyPasswords)\b' /etc/ssh/sshd_config
+            ```
+
+            Where `PermitEmptyPasswords` appears above `Include`, change that line in `/etc/ssh/sshd_config` instead of using the drop-in. openmediavault generates the file this way and rewrites it each time it applies its SSH settings, so on openmediavault set the value through its environment file, replacing `<value>` with the value above, and redeploy:
+
+            ```bash
+            echo 'OMV_SSHD_PERMITEMPTYPASSWORDS="<value>"' >> /etc/default/openmediavault
+            omv-salt stage run prepare
+            omv-salt deploy run ssh
+            ```
+
             Validate the configuration before restarting:
 
             ```bash
@@ -16949,7 +17202,18 @@ queries:
             # openSUSE Leap 16 ships its main configuration only as /usr/etc/ssh/sshd_config.
             MAIN_CONFIG=/etc/ssh/sshd_config
             [ -f "$MAIN_CONFIG" ] || MAIN_CONFIG=/usr/etc/ssh/sshd_config
-            if grep -qE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' "$MAIN_CONFIG"; then
+            # A drop-in loses to a value that sshd_config sets above its Include line, which is
+            # where some appliances, such as openmediavault, write their own settings. Edit
+            # sshd_config itself when it already sets a keyword there.
+            set_before_include() {
+              awk -v kw="$1" '
+                tolower($1) == "include" && $2 ~ /^\/etc\/ssh\/sshd_config\.d\// { exit }
+                tolower($1) == tolower(kw) { found = 1; exit }
+                END { exit !found }
+              ' "$MAIN_CONFIG"
+            }
+            if grep -qE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' "$MAIN_CONFIG" &&
+              ! set_before_include PermitEmptyPasswords; then
               SSHD_CONFIG=/etc/ssh/sshd_config.d/00-hardening.conf
               mkdir -p /etc/ssh/sshd_config.d
               touch "$SSHD_CONFIG"
@@ -17002,12 +17266,23 @@ queries:
                   changed_when: false
                   failed_when: false
 
+                # A drop-in loses to a value that sshd_config sets above its Include line, which is
+                # where some appliances, such as openmediavault, write their own settings.
+                - name: Detect whether sshd_config sets the keyword above its Include line
+                  ansible.builtin.command: >-
+                    awk 'tolower($1) == "include" && $2 ~ /^\/etc\/ssh\/sshd_config\.d\// { exit }
+                    tolower($1) ~ /^(permitemptypasswords)$/ { found = 1; exit } END { exit !found }'
+                    /etc/ssh/sshd_config
+                  register: sshd_keyword_first
+                  changed_when: false
+                  failed_when: false
+
                 # sshd uses the first value it reads for each keyword, and the Include at the top of
                 # sshd_config pulls in /etc/ssh/sshd_config.d in lexical order, so a drop-in numbered
                 # below the vendor snippets is the only place a new value reliably wins.
                 - name: Select the configuration file sshd reads first
                   ansible.builtin.set_fact:
-                    sshd_target: "{{ '/etc/ssh/sshd_config.d/00-hardening.conf' if sshd_include.rc == 0 else '/etc/ssh/sshd_config' }}"
+                    sshd_target: "{{ '/etc/ssh/sshd_config.d/00-hardening.conf' if sshd_include.rc == 0 and sshd_keyword_first.rc != 0 else '/etc/ssh/sshd_config' }}"
 
                 - name: Ensure the hardening drop-in exists
                   ansible.builtin.copy:
@@ -17059,8 +17334,11 @@ queries:
             # below theirs is the only place a new value reliably wins.
             # openSUSE Leap 16 ships its main configuration only as /usr/etc/ssh/sshd_config.
             sshd_main = %w(/etc/ssh/sshd_config /usr/etc/ssh/sshd_config).find { |p| ::File.exist?(p) }
-            sshd_include = !sshd_main.nil? &&
-                           ::File.read(sshd_main).match?(%r{^\s*Include\s+/etc/ssh/sshd_config\.d/})
+            # A drop-in loses to a value that sshd_config sets above its Include line, which is
+            # where some appliances, such as openmediavault, write their own settings.
+            sshd_head = sshd_main && ::File.read(sshd_main).split(%r{^\s*Include\s+/etc/ssh/sshd_config\.d/}, 2)
+            sshd_include = !sshd_head.nil? && sshd_head.length == 2 &&
+                           %w(PermitEmptyPasswords).none? { |k| sshd_head.first.match?(/^\s*#{k}\s/i) }
             sshd_config = sshd_include ? '/etc/ssh/sshd_config.d/00-hardening.conf' : '/etc/ssh/sshd_config'
             ssh_service = platform_family?('debian') ? 'ssh' : 'sshd'
 
@@ -17173,6 +17451,14 @@ queries:
             echo 'PermitUserEnvironment no' >> /etc/ssh/sshd_config.d/00-hardening.conf
             ```
 
+            A drop-in only wins where `/etc/ssh/sshd_config` does not already set the keyword above its `Include` line. Some systems put `Include` at the end of the file, after settings of their own, so check which comes first:
+
+            ```bash
+            grep -nEi '^\s*(Include|PermitUserEnvironment)\b' /etc/ssh/sshd_config
+            ```
+
+            Where `PermitUserEnvironment` appears above `Include`, change that line in `/etc/ssh/sshd_config` instead of using the drop-in.
+
             Validate the configuration before restarting:
 
             ```bash
@@ -17211,7 +17497,18 @@ queries:
             # openSUSE Leap 16 ships its main configuration only as /usr/etc/ssh/sshd_config.
             MAIN_CONFIG=/etc/ssh/sshd_config
             [ -f "$MAIN_CONFIG" ] || MAIN_CONFIG=/usr/etc/ssh/sshd_config
-            if grep -qE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' "$MAIN_CONFIG"; then
+            # A drop-in loses to a value that sshd_config sets above its Include line, which is
+            # where some appliances, such as openmediavault, write their own settings. Edit
+            # sshd_config itself when it already sets a keyword there.
+            set_before_include() {
+              awk -v kw="$1" '
+                tolower($1) == "include" && $2 ~ /^\/etc\/ssh\/sshd_config\.d\// { exit }
+                tolower($1) == tolower(kw) { found = 1; exit }
+                END { exit !found }
+              ' "$MAIN_CONFIG"
+            }
+            if grep -qE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' "$MAIN_CONFIG" &&
+              ! set_before_include PermitUserEnvironment; then
               SSHD_CONFIG=/etc/ssh/sshd_config.d/00-hardening.conf
               mkdir -p /etc/ssh/sshd_config.d
               touch "$SSHD_CONFIG"
@@ -17264,12 +17561,23 @@ queries:
                   changed_when: false
                   failed_when: false
 
+                # A drop-in loses to a value that sshd_config sets above its Include line, which is
+                # where some appliances, such as openmediavault, write their own settings.
+                - name: Detect whether sshd_config sets the keyword above its Include line
+                  ansible.builtin.command: >-
+                    awk 'tolower($1) == "include" && $2 ~ /^\/etc\/ssh\/sshd_config\.d\// { exit }
+                    tolower($1) ~ /^(permituserenvironment)$/ { found = 1; exit } END { exit !found }'
+                    /etc/ssh/sshd_config
+                  register: sshd_keyword_first
+                  changed_when: false
+                  failed_when: false
+
                 # sshd uses the first value it reads for each keyword, and the Include at the top of
                 # sshd_config pulls in /etc/ssh/sshd_config.d in lexical order, so a drop-in numbered
                 # below the vendor snippets is the only place a new value reliably wins.
                 - name: Select the configuration file sshd reads first
                   ansible.builtin.set_fact:
-                    sshd_target: "{{ '/etc/ssh/sshd_config.d/00-hardening.conf' if sshd_include.rc == 0 else '/etc/ssh/sshd_config' }}"
+                    sshd_target: "{{ '/etc/ssh/sshd_config.d/00-hardening.conf' if sshd_include.rc == 0 and sshd_keyword_first.rc != 0 else '/etc/ssh/sshd_config' }}"
 
                 - name: Ensure the hardening drop-in exists
                   ansible.builtin.copy:
@@ -17321,8 +17629,11 @@ queries:
             # below theirs is the only place a new value reliably wins.
             # openSUSE Leap 16 ships its main configuration only as /usr/etc/ssh/sshd_config.
             sshd_main = %w(/etc/ssh/sshd_config /usr/etc/ssh/sshd_config).find { |p| ::File.exist?(p) }
-            sshd_include = !sshd_main.nil? &&
-                           ::File.read(sshd_main).match?(%r{^\s*Include\s+/etc/ssh/sshd_config\.d/})
+            # A drop-in loses to a value that sshd_config sets above its Include line, which is
+            # where some appliances, such as openmediavault, write their own settings.
+            sshd_head = sshd_main && ::File.read(sshd_main).split(%r{^\s*Include\s+/etc/ssh/sshd_config\.d/}, 2)
+            sshd_include = !sshd_head.nil? && sshd_head.length == 2 &&
+                           %w(PermitUserEnvironment).none? { |k| sshd_head.first.match?(/^\s*#{k}\s/i) }
             sshd_config = sshd_include ? '/etc/ssh/sshd_config.d/00-hardening.conf' : '/etc/ssh/sshd_config'
             ssh_service = platform_family?('debian') ? 'ssh' : 'sshd'
 
@@ -17460,6 +17771,14 @@ queries:
             echo 'Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com,aes256-ctr,aes192-ctr,aes128-ctr' >> /etc/ssh/sshd_config.d/00-hardening.conf
             ```
 
+            A drop-in only wins where `/etc/ssh/sshd_config` does not already set the keyword above its `Include` line. Some systems put `Include` at the end of the file, after settings of their own, so check which comes first:
+
+            ```bash
+            grep -nEi '^\s*(Include|Ciphers)\b' /etc/ssh/sshd_config
+            ```
+
+            Where `Ciphers` appears above `Include`, change that line in `/etc/ssh/sshd_config` instead of using the drop-in.
+
             On Red Hat Enterprise Linux 8 and its rebuilds, the system-wide cryptographic policy does not reach `sshd` through a configuration file. The `sshd` unit passes it on the command line from `/etc/crypto-policies/back-ends/opensshserver.config`, and a command-line option overrides the same keyword in `sshd_config`, so the value set above has no effect on the running server. Where the `ExecStart` line of the `sshd` unit contains `$CRYPTO_POLICY`, set that variable to an empty value so `sshd` takes its algorithms from `sshd_config`. This opts `sshd` out of the policy for every algorithm list, so set `Ciphers`, `MACs`, and `KexAlgorithms` in `sshd_config` as well:
 
             ```bash
@@ -17504,7 +17823,18 @@ queries:
             # openSUSE Leap 16 ships its main configuration only as /usr/etc/ssh/sshd_config.
             MAIN_CONFIG=/etc/ssh/sshd_config
             [ -f "$MAIN_CONFIG" ] || MAIN_CONFIG=/usr/etc/ssh/sshd_config
-            if grep -qE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' "$MAIN_CONFIG"; then
+            # A drop-in loses to a value that sshd_config sets above its Include line, which is
+            # where some appliances, such as openmediavault, write their own settings. Edit
+            # sshd_config itself when it already sets a keyword there.
+            set_before_include() {
+              awk -v kw="$1" '
+                tolower($1) == "include" && $2 ~ /^\/etc\/ssh\/sshd_config\.d\// { exit }
+                tolower($1) == tolower(kw) { found = 1; exit }
+                END { exit !found }
+              ' "$MAIN_CONFIG"
+            }
+            if grep -qE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' "$MAIN_CONFIG" &&
+              ! set_before_include Ciphers; then
               SSHD_CONFIG=/etc/ssh/sshd_config.d/00-hardening.conf
               mkdir -p /etc/ssh/sshd_config.d
               touch "$SSHD_CONFIG"
@@ -17577,12 +17907,23 @@ queries:
                   changed_when: false
                   failed_when: false
 
+                # A drop-in loses to a value that sshd_config sets above its Include line, which is
+                # where some appliances, such as openmediavault, write their own settings.
+                - name: Detect whether sshd_config sets the keyword above its Include line
+                  ansible.builtin.command: >-
+                    awk 'tolower($1) == "include" && $2 ~ /^\/etc\/ssh\/sshd_config\.d\// { exit }
+                    tolower($1) ~ /^(ciphers)$/ { found = 1; exit } END { exit !found }'
+                    /etc/ssh/sshd_config
+                  register: sshd_keyword_first
+                  changed_when: false
+                  failed_when: false
+
                 # sshd uses the first value it reads for each keyword, and the Include at the top of
                 # sshd_config pulls in /etc/ssh/sshd_config.d in lexical order, so a drop-in numbered
                 # below the vendor snippets is the only place a new value reliably wins.
                 - name: Select the configuration file sshd reads first
                   ansible.builtin.set_fact:
-                    sshd_target: "{{ '/etc/ssh/sshd_config.d/00-hardening.conf' if sshd_include.rc == 0 else '/etc/ssh/sshd_config' }}"
+                    sshd_target: "{{ '/etc/ssh/sshd_config.d/00-hardening.conf' if sshd_include.rc == 0 and sshd_keyword_first.rc != 0 else '/etc/ssh/sshd_config' }}"
 
                 - name: Ensure the hardening drop-in exists
                   ansible.builtin.copy:
@@ -17653,8 +17994,11 @@ queries:
             # below theirs is the only place a new value reliably wins.
             # openSUSE Leap 16 ships its main configuration only as /usr/etc/ssh/sshd_config.
             sshd_main = %w(/etc/ssh/sshd_config /usr/etc/ssh/sshd_config).find { |p| ::File.exist?(p) }
-            sshd_include = !sshd_main.nil? &&
-                           ::File.read(sshd_main).match?(%r{^\s*Include\s+/etc/ssh/sshd_config\.d/})
+            # A drop-in loses to a value that sshd_config sets above its Include line, which is
+            # where some appliances, such as openmediavault, write their own settings.
+            sshd_head = sshd_main && ::File.read(sshd_main).split(%r{^\s*Include\s+/etc/ssh/sshd_config\.d/}, 2)
+            sshd_include = !sshd_head.nil? && sshd_head.length == 2 &&
+                           %w(Ciphers).none? { |k| sshd_head.first.match?(/^\s*#{k}\s/i) }
             sshd_config = sshd_include ? '/etc/ssh/sshd_config.d/00-hardening.conf' : '/etc/ssh/sshd_config'
             ssh_service = platform_family?('debian') ? 'ssh' : 'sshd'
 
@@ -17784,6 +18128,14 @@ queries:
             echo 'MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com,hmac-sha2-512,hmac-sha2-256' >> /etc/ssh/sshd_config.d/00-hardening.conf
             ```
 
+            A drop-in only wins where `/etc/ssh/sshd_config` does not already set the keyword above its `Include` line. Some systems put `Include` at the end of the file, after settings of their own, so check which comes first:
+
+            ```bash
+            grep -nEi '^\s*(Include|MACs)\b' /etc/ssh/sshd_config
+            ```
+
+            Where `MACs` appears above `Include`, change that line in `/etc/ssh/sshd_config` instead of using the drop-in.
+
             On Red Hat Enterprise Linux 8 and its rebuilds, the system-wide cryptographic policy does not reach `sshd` through a configuration file. The `sshd` unit passes it on the command line from `/etc/crypto-policies/back-ends/opensshserver.config`, and a command-line option overrides the same keyword in `sshd_config`, so the value set above has no effect on the running server. Where the `ExecStart` line of the `sshd` unit contains `$CRYPTO_POLICY`, set that variable to an empty value so `sshd` takes its algorithms from `sshd_config`. This opts `sshd` out of the policy for every algorithm list, so set `Ciphers`, `MACs`, and `KexAlgorithms` in `sshd_config` as well:
 
             ```bash
@@ -17828,7 +18180,18 @@ queries:
             # openSUSE Leap 16 ships its main configuration only as /usr/etc/ssh/sshd_config.
             MAIN_CONFIG=/etc/ssh/sshd_config
             [ -f "$MAIN_CONFIG" ] || MAIN_CONFIG=/usr/etc/ssh/sshd_config
-            if grep -qE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' "$MAIN_CONFIG"; then
+            # A drop-in loses to a value that sshd_config sets above its Include line, which is
+            # where some appliances, such as openmediavault, write their own settings. Edit
+            # sshd_config itself when it already sets a keyword there.
+            set_before_include() {
+              awk -v kw="$1" '
+                tolower($1) == "include" && $2 ~ /^\/etc\/ssh\/sshd_config\.d\// { exit }
+                tolower($1) == tolower(kw) { found = 1; exit }
+                END { exit !found }
+              ' "$MAIN_CONFIG"
+            }
+            if grep -qE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' "$MAIN_CONFIG" &&
+              ! set_before_include MACs; then
               SSHD_CONFIG=/etc/ssh/sshd_config.d/00-hardening.conf
               mkdir -p /etc/ssh/sshd_config.d
               touch "$SSHD_CONFIG"
@@ -17895,12 +18258,23 @@ queries:
                   changed_when: false
                   failed_when: false
 
+                # A drop-in loses to a value that sshd_config sets above its Include line, which is
+                # where some appliances, such as openmediavault, write their own settings.
+                - name: Detect whether sshd_config sets the keyword above its Include line
+                  ansible.builtin.command: >-
+                    awk 'tolower($1) == "include" && $2 ~ /^\/etc\/ssh\/sshd_config\.d\// { exit }
+                    tolower($1) ~ /^(macs)$/ { found = 1; exit } END { exit !found }'
+                    /etc/ssh/sshd_config
+                  register: sshd_keyword_first
+                  changed_when: false
+                  failed_when: false
+
                 # sshd uses the first value it reads for each keyword, and the Include at the top of
                 # sshd_config pulls in /etc/ssh/sshd_config.d in lexical order, so a drop-in numbered
                 # below the vendor snippets is the only place a new value reliably wins.
                 - name: Select the configuration file sshd reads first
                   ansible.builtin.set_fact:
-                    sshd_target: "{{ '/etc/ssh/sshd_config.d/00-hardening.conf' if sshd_include.rc == 0 else '/etc/ssh/sshd_config' }}"
+                    sshd_target: "{{ '/etc/ssh/sshd_config.d/00-hardening.conf' if sshd_include.rc == 0 and sshd_keyword_first.rc != 0 else '/etc/ssh/sshd_config' }}"
 
                 - name: Ensure the hardening drop-in exists
                   ansible.builtin.copy:
@@ -17971,8 +18345,11 @@ queries:
             # below theirs is the only place a new value reliably wins.
             # openSUSE Leap 16 ships its main configuration only as /usr/etc/ssh/sshd_config.
             sshd_main = %w(/etc/ssh/sshd_config /usr/etc/ssh/sshd_config).find { |p| ::File.exist?(p) }
-            sshd_include = !sshd_main.nil? &&
-                           ::File.read(sshd_main).match?(%r{^\s*Include\s+/etc/ssh/sshd_config\.d/})
+            # A drop-in loses to a value that sshd_config sets above its Include line, which is
+            # where some appliances, such as openmediavault, write their own settings.
+            sshd_head = sshd_main && ::File.read(sshd_main).split(%r{^\s*Include\s+/etc/ssh/sshd_config\.d/}, 2)
+            sshd_include = !sshd_head.nil? && sshd_head.length == 2 &&
+                           %w(MACs).none? { |k| sshd_head.first.match?(/^\s*#{k}\s/i) }
             sshd_config = sshd_include ? '/etc/ssh/sshd_config.d/00-hardening.conf' : '/etc/ssh/sshd_config'
             ssh_service = platform_family?('debian') ? 'ssh' : 'sshd'
 
@@ -18184,6 +18561,14 @@ queries:
             echo 'KexAlgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256@libssh.org,diffie-hellman-group18-sha512' >> /etc/ssh/sshd_config.d/00-hardening.conf
             ```
 
+            A drop-in only wins where `/etc/ssh/sshd_config` does not already set the keyword above its `Include` line. Some systems put `Include` at the end of the file, after settings of their own, so check which comes first:
+
+            ```bash
+            grep -nEi '^\s*(Include|KexAlgorithms)\b' /etc/ssh/sshd_config
+            ```
+
+            Where `KexAlgorithms` appears above `Include`, change that line in `/etc/ssh/sshd_config` instead of using the drop-in.
+
             On Red Hat Enterprise Linux 8 and its rebuilds, the system-wide cryptographic policy does not reach `sshd` through a configuration file. The `sshd` unit passes it on the command line from `/etc/crypto-policies/back-ends/opensshserver.config`, and a command-line option overrides the same keyword in `sshd_config`, so the value set above has no effect on the running server. Where the `ExecStart` line of the `sshd` unit contains `$CRYPTO_POLICY`, set that variable to an empty value so `sshd` takes its algorithms from `sshd_config`. This opts `sshd` out of the policy for every algorithm list, so set `Ciphers`, `MACs`, and `KexAlgorithms` in `sshd_config` as well:
 
             ```bash
@@ -18232,7 +18617,18 @@ queries:
             # openSUSE Leap 16 ships its main configuration only as /usr/etc/ssh/sshd_config.
             MAIN_CONFIG=/etc/ssh/sshd_config
             [ -f "$MAIN_CONFIG" ] || MAIN_CONFIG=/usr/etc/ssh/sshd_config
-            if grep -qE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' "$MAIN_CONFIG"; then
+            # A drop-in loses to a value that sshd_config sets above its Include line, which is
+            # where some appliances, such as openmediavault, write their own settings. Edit
+            # sshd_config itself when it already sets a keyword there.
+            set_before_include() {
+              awk -v kw="$1" '
+                tolower($1) == "include" && $2 ~ /^\/etc\/ssh\/sshd_config\.d\// { exit }
+                tolower($1) == tolower(kw) { found = 1; exit }
+                END { exit !found }
+              ' "$MAIN_CONFIG"
+            }
+            if grep -qE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' "$MAIN_CONFIG" &&
+              ! set_before_include KexAlgorithms; then
               SSHD_CONFIG=/etc/ssh/sshd_config.d/00-hardening.conf
               mkdir -p /etc/ssh/sshd_config.d
               touch "$SSHD_CONFIG"
@@ -18324,12 +18720,23 @@ queries:
                   changed_when: false
                   failed_when: false
 
+                # A drop-in loses to a value that sshd_config sets above its Include line, which is
+                # where some appliances, such as openmediavault, write their own settings.
+                - name: Detect whether sshd_config sets the keyword above its Include line
+                  ansible.builtin.command: >-
+                    awk 'tolower($1) == "include" && $2 ~ /^\/etc\/ssh\/sshd_config\.d\// { exit }
+                    tolower($1) ~ /^(kexalgorithms)$/ { found = 1; exit } END { exit !found }'
+                    /etc/ssh/sshd_config
+                  register: sshd_keyword_first
+                  changed_when: false
+                  failed_when: false
+
                 # sshd uses the first value it reads for each keyword, and the Include at the top of
                 # sshd_config pulls in /etc/ssh/sshd_config.d in lexical order, so a drop-in numbered
                 # below the vendor snippets is the only place a new value reliably wins.
                 - name: Select the configuration file sshd reads first
                   ansible.builtin.set_fact:
-                    sshd_target: "{{ '/etc/ssh/sshd_config.d/00-hardening.conf' if sshd_include.rc == 0 else '/etc/ssh/sshd_config' }}"
+                    sshd_target: "{{ '/etc/ssh/sshd_config.d/00-hardening.conf' if sshd_include.rc == 0 and sshd_keyword_first.rc != 0 else '/etc/ssh/sshd_config' }}"
 
                 - name: Ensure the hardening drop-in exists
                   ansible.builtin.copy:
@@ -18433,8 +18840,11 @@ queries:
             # below theirs is the only place a new value reliably wins.
             # openSUSE Leap 16 ships its main configuration only as /usr/etc/ssh/sshd_config.
             sshd_main = %w(/etc/ssh/sshd_config /usr/etc/ssh/sshd_config).find { |p| ::File.exist?(p) }
-            sshd_include = !sshd_main.nil? &&
-                           ::File.read(sshd_main).match?(%r{^\s*Include\s+/etc/ssh/sshd_config\.d/})
+            # A drop-in loses to a value that sshd_config sets above its Include line, which is
+            # where some appliances, such as openmediavault, write their own settings.
+            sshd_head = sshd_main && ::File.read(sshd_main).split(%r{^\s*Include\s+/etc/ssh/sshd_config\.d/}, 2)
+            sshd_include = !sshd_head.nil? && sshd_head.length == 2 &&
+                           %w(KexAlgorithms).none? { |k| sshd_head.first.match?(/^\s*#{k}\s/i) }
             sshd_config = sshd_include ? '/etc/ssh/sshd_config.d/00-hardening.conf' : '/etc/ssh/sshd_config'
             ssh_service = platform_family?('debian') ? 'ssh' : 'sshd'
 
@@ -18615,6 +19025,14 @@ queries:
             echo 'ClientAliveCountMax 2' >> /etc/ssh/sshd_config.d/00-hardening.conf
             ```
 
+            A drop-in only wins where `/etc/ssh/sshd_config` does not already set the keyword above its `Include` line. Some systems put `Include` at the end of the file, after settings of their own, so check which comes first:
+
+            ```bash
+            grep -nEi '^\s*(Include|ClientAliveInterval|ClientAliveCountMax)\b' /etc/ssh/sshd_config
+            ```
+
+            Where `ClientAliveInterval` or `ClientAliveCountMax` appears above `Include`, change that line in `/etc/ssh/sshd_config` instead of using the drop-in.
+
             Validate the configuration and reload the SSH service to apply the changes:
 
             ```bash
@@ -18651,7 +19069,18 @@ queries:
             # openSUSE Leap 16 ships its main configuration only as /usr/etc/ssh/sshd_config.
             MAIN_CONFIG=/etc/ssh/sshd_config
             [ -f "$MAIN_CONFIG" ] || MAIN_CONFIG=/usr/etc/ssh/sshd_config
-            if grep -qE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' "$MAIN_CONFIG"; then
+            # A drop-in loses to a value that sshd_config sets above its Include line, which is
+            # where some appliances, such as openmediavault, write their own settings. Edit
+            # sshd_config itself when it already sets a keyword there.
+            set_before_include() {
+              awk -v kw="$1" '
+                tolower($1) == "include" && $2 ~ /^\/etc\/ssh\/sshd_config\.d\// { exit }
+                tolower($1) == tolower(kw) { found = 1; exit }
+                END { exit !found }
+              ' "$MAIN_CONFIG"
+            }
+            if grep -qE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' "$MAIN_CONFIG" &&
+              ! set_before_include ClientAliveInterval && ! set_before_include ClientAliveCountMax; then
               SSHD_CONFIG=/etc/ssh/sshd_config.d/00-hardening.conf
               mkdir -p /etc/ssh/sshd_config.d
               touch "$SSHD_CONFIG"
@@ -18712,12 +19141,23 @@ queries:
                   changed_when: false
                   failed_when: false
 
+                # A drop-in loses to a value that sshd_config sets above its Include line, which is
+                # where some appliances, such as openmediavault, write their own settings.
+                - name: Detect whether sshd_config sets the keyword above its Include line
+                  ansible.builtin.command: >-
+                    awk 'tolower($1) == "include" && $2 ~ /^\/etc\/ssh\/sshd_config\.d\// { exit }
+                    tolower($1) ~ /^(clientaliveinterval|clientalivecountmax)$/ { found = 1; exit } END { exit !found }'
+                    /etc/ssh/sshd_config
+                  register: sshd_keyword_first
+                  changed_when: false
+                  failed_when: false
+
                 # sshd uses the first value it reads for each keyword, and the Include at the top of
                 # sshd_config pulls in /etc/ssh/sshd_config.d in lexical order, so a drop-in numbered
                 # below the vendor snippets is the only place a new value reliably wins.
                 - name: Select the configuration file sshd reads first
                   ansible.builtin.set_fact:
-                    sshd_target: "{{ '/etc/ssh/sshd_config.d/00-hardening.conf' if sshd_include.rc == 0 else '/etc/ssh/sshd_config' }}"
+                    sshd_target: "{{ '/etc/ssh/sshd_config.d/00-hardening.conf' if sshd_include.rc == 0 and sshd_keyword_first.rc != 0 else '/etc/ssh/sshd_config' }}"
 
                 - name: Ensure the hardening drop-in exists
                   ansible.builtin.copy:
@@ -18781,8 +19221,11 @@ queries:
             # below theirs is the only place a new value reliably wins.
             # openSUSE Leap 16 ships its main configuration only as /usr/etc/ssh/sshd_config.
             sshd_main = %w(/etc/ssh/sshd_config /usr/etc/ssh/sshd_config).find { |p| ::File.exist?(p) }
-            sshd_include = !sshd_main.nil? &&
-                           ::File.read(sshd_main).match?(%r{^\s*Include\s+/etc/ssh/sshd_config\.d/})
+            # A drop-in loses to a value that sshd_config sets above its Include line, which is
+            # where some appliances, such as openmediavault, write their own settings.
+            sshd_head = sshd_main && ::File.read(sshd_main).split(%r{^\s*Include\s+/etc/ssh/sshd_config\.d/}, 2)
+            sshd_include = !sshd_head.nil? && sshd_head.length == 2 &&
+                           %w(ClientAliveInterval ClientAliveCountMax).none? { |k| sshd_head.first.match?(/^\s*#{k}\s/i) }
             sshd_config = sshd_include ? '/etc/ssh/sshd_config.d/00-hardening.conf' : '/etc/ssh/sshd_config'
             ssh_service = platform_family?('debian') ? 'ssh' : 'sshd'
 
@@ -18896,6 +19339,20 @@ queries:
             echo 'LoginGraceTime 60' >> /etc/ssh/sshd_config.d/00-hardening.conf
             ```
 
+            A drop-in only wins where `/etc/ssh/sshd_config` does not already set the keyword above its `Include` line. Some systems put `Include` at the end of the file, after settings of their own, so check which comes first:
+
+            ```bash
+            grep -nEi '^\s*(Include|LoginGraceTime)\b' /etc/ssh/sshd_config
+            ```
+
+            Where `LoginGraceTime` appears above `Include`, change that line in `/etc/ssh/sshd_config` instead of using the drop-in. openmediavault generates the file this way and rewrites it each time it applies its SSH settings, so on openmediavault set the value through its environment file, replacing `<value>` with the value above, and redeploy:
+
+            ```bash
+            echo 'OMV_SSHD_LOGINGRACETIME="<value>"' >> /etc/default/openmediavault
+            omv-salt stage run prepare
+            omv-salt deploy run ssh
+            ```
+
             Validate the configuration and reload the SSH service to apply the changes:
 
             ```bash
@@ -18932,7 +19389,18 @@ queries:
             # openSUSE Leap 16 ships its main configuration only as /usr/etc/ssh/sshd_config.
             MAIN_CONFIG=/etc/ssh/sshd_config
             [ -f "$MAIN_CONFIG" ] || MAIN_CONFIG=/usr/etc/ssh/sshd_config
-            if grep -qE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' "$MAIN_CONFIG"; then
+            # A drop-in loses to a value that sshd_config sets above its Include line, which is
+            # where some appliances, such as openmediavault, write their own settings. Edit
+            # sshd_config itself when it already sets a keyword there.
+            set_before_include() {
+              awk -v kw="$1" '
+                tolower($1) == "include" && $2 ~ /^\/etc\/ssh\/sshd_config\.d\// { exit }
+                tolower($1) == tolower(kw) { found = 1; exit }
+                END { exit !found }
+              ' "$MAIN_CONFIG"
+            }
+            if grep -qE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' "$MAIN_CONFIG" &&
+              ! set_before_include LoginGraceTime; then
               SSHD_CONFIG=/etc/ssh/sshd_config.d/00-hardening.conf
               mkdir -p /etc/ssh/sshd_config.d
               touch "$SSHD_CONFIG"
@@ -18985,12 +19453,23 @@ queries:
                   changed_when: false
                   failed_when: false
 
+                # A drop-in loses to a value that sshd_config sets above its Include line, which is
+                # where some appliances, such as openmediavault, write their own settings.
+                - name: Detect whether sshd_config sets the keyword above its Include line
+                  ansible.builtin.command: >-
+                    awk 'tolower($1) == "include" && $2 ~ /^\/etc\/ssh\/sshd_config\.d\// { exit }
+                    tolower($1) ~ /^(logingracetime)$/ { found = 1; exit } END { exit !found }'
+                    /etc/ssh/sshd_config
+                  register: sshd_keyword_first
+                  changed_when: false
+                  failed_when: false
+
                 # sshd uses the first value it reads for each keyword, and the Include at the top of
                 # sshd_config pulls in /etc/ssh/sshd_config.d in lexical order, so a drop-in numbered
                 # below the vendor snippets is the only place a new value reliably wins.
                 - name: Select the configuration file sshd reads first
                   ansible.builtin.set_fact:
-                    sshd_target: "{{ '/etc/ssh/sshd_config.d/00-hardening.conf' if sshd_include.rc == 0 else '/etc/ssh/sshd_config' }}"
+                    sshd_target: "{{ '/etc/ssh/sshd_config.d/00-hardening.conf' if sshd_include.rc == 0 and sshd_keyword_first.rc != 0 else '/etc/ssh/sshd_config' }}"
 
                 - name: Ensure the hardening drop-in exists
                   ansible.builtin.copy:
@@ -19044,8 +19523,11 @@ queries:
             # below theirs is the only place a new value reliably wins.
             # openSUSE Leap 16 ships its main configuration only as /usr/etc/ssh/sshd_config.
             sshd_main = %w(/etc/ssh/sshd_config /usr/etc/ssh/sshd_config).find { |p| ::File.exist?(p) }
-            sshd_include = !sshd_main.nil? &&
-                           ::File.read(sshd_main).match?(%r{^\s*Include\s+/etc/ssh/sshd_config\.d/})
+            # A drop-in loses to a value that sshd_config sets above its Include line, which is
+            # where some appliances, such as openmediavault, write their own settings.
+            sshd_head = sshd_main && ::File.read(sshd_main).split(%r{^\s*Include\s+/etc/ssh/sshd_config\.d/}, 2)
+            sshd_include = !sshd_head.nil? && sshd_head.length == 2 &&
+                           %w(LoginGraceTime).none? { |k| sshd_head.first.match?(/^\s*#{k}\s/i) }
             sshd_config = sshd_include ? '/etc/ssh/sshd_config.d/00-hardening.conf' : '/etc/ssh/sshd_config'
             ssh_service = platform_family?('debian') ? 'ssh' : 'sshd'
 
@@ -19443,6 +19925,14 @@ queries:
             echo 'Banner /etc/issue.net' >> /etc/ssh/sshd_config.d/00-hardening.conf
             ```
 
+            A drop-in only wins where `/etc/ssh/sshd_config` does not already set the keyword above its `Include` line. Some systems put `Include` at the end of the file, after settings of their own, so check which comes first:
+
+            ```bash
+            grep -nEi '^\s*(Include|Banner)\b' /etc/ssh/sshd_config
+            ```
+
+            Where `Banner` appears above `Include`, change that line in `/etc/ssh/sshd_config` instead of using the drop-in.
+
             Validate the configuration and reload the SSH service to apply the changes:
 
             ```bash
@@ -19479,7 +19969,18 @@ queries:
             # openSUSE Leap 16 ships its main configuration only as /usr/etc/ssh/sshd_config.
             MAIN_CONFIG=/etc/ssh/sshd_config
             [ -f "$MAIN_CONFIG" ] || MAIN_CONFIG=/usr/etc/ssh/sshd_config
-            if grep -qE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' "$MAIN_CONFIG"; then
+            # A drop-in loses to a value that sshd_config sets above its Include line, which is
+            # where some appliances, such as openmediavault, write their own settings. Edit
+            # sshd_config itself when it already sets a keyword there.
+            set_before_include() {
+              awk -v kw="$1" '
+                tolower($1) == "include" && $2 ~ /^\/etc\/ssh\/sshd_config\.d\// { exit }
+                tolower($1) == tolower(kw) { found = 1; exit }
+                END { exit !found }
+              ' "$MAIN_CONFIG"
+            }
+            if grep -qE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' "$MAIN_CONFIG" &&
+              ! set_before_include Banner; then
               SSHD_CONFIG=/etc/ssh/sshd_config.d/00-hardening.conf
               mkdir -p /etc/ssh/sshd_config.d
               touch "$SSHD_CONFIG"
@@ -19533,12 +20034,23 @@ queries:
                   changed_when: false
                   failed_when: false
 
+                # A drop-in loses to a value that sshd_config sets above its Include line, which is
+                # where some appliances, such as openmediavault, write their own settings.
+                - name: Detect whether sshd_config sets the keyword above its Include line
+                  ansible.builtin.command: >-
+                    awk 'tolower($1) == "include" && $2 ~ /^\/etc\/ssh\/sshd_config\.d\// { exit }
+                    tolower($1) ~ /^(banner)$/ { found = 1; exit } END { exit !found }'
+                    /etc/ssh/sshd_config
+                  register: sshd_keyword_first
+                  changed_when: false
+                  failed_when: false
+
                 # sshd uses the first value it reads for each keyword, and the Include at the top of
                 # sshd_config pulls in /etc/ssh/sshd_config.d in lexical order, so a drop-in numbered
                 # below the vendor snippets is the only place a new value reliably wins.
                 - name: Select the configuration file sshd reads first
                   ansible.builtin.set_fact:
-                    sshd_target: "{{ '/etc/ssh/sshd_config.d/00-hardening.conf' if sshd_include.rc == 0 else '/etc/ssh/sshd_config' }}"
+                    sshd_target: "{{ '/etc/ssh/sshd_config.d/00-hardening.conf' if sshd_include.rc == 0 and sshd_keyword_first.rc != 0 else '/etc/ssh/sshd_config' }}"
 
                 - name: Ensure the hardening drop-in exists
                   ansible.builtin.copy:
@@ -19592,8 +20104,11 @@ queries:
             # below theirs is the only place a new value reliably wins.
             # openSUSE Leap 16 ships its main configuration only as /usr/etc/ssh/sshd_config.
             sshd_main = %w(/etc/ssh/sshd_config /usr/etc/ssh/sshd_config).find { |p| ::File.exist?(p) }
-            sshd_include = !sshd_main.nil? &&
-                           ::File.read(sshd_main).match?(%r{^\s*Include\s+/etc/ssh/sshd_config\.d/})
+            # A drop-in loses to a value that sshd_config sets above its Include line, which is
+            # where some appliances, such as openmediavault, write their own settings.
+            sshd_head = sshd_main && ::File.read(sshd_main).split(%r{^\s*Include\s+/etc/ssh/sshd_config\.d/}, 2)
+            sshd_include = !sshd_head.nil? && sshd_head.length == 2 &&
+                           %w(Banner).none? { |k| sshd_head.first.match?(/^\s*#{k}\s/i) }
             sshd_config = sshd_include ? '/etc/ssh/sshd_config.d/00-hardening.conf' : '/etc/ssh/sshd_config'
             ssh_service = platform_family?('debian') ? 'ssh' : 'sshd'
 
@@ -22171,12 +22686,14 @@ queries:
         auth required pam_wheel.so use_uid
         ```
 
-        If the PAM line does not specify a `group=` option, verify users in the `wheel` or `sudo` group match site policy:
+        If the PAM line does not specify a `group=` option, list the members of the `wheel` or `sudo` group and verify they match site policy:
 
         ```console
-        # grep wheel /etc/group
-        wheel:x:10:root,<user list>
+        # getent group wheel sudo
+        sudo:x:27:alice,bob
         ```
+
+        The output is for comparison only. Do not copy it into `/etc/group`: group IDs differ between distributions, and on Debian and Ubuntu GID 10 already belongs to `uucp`. Create a missing group with `groupadd`, which picks a free GID.
       remediation:
         - id: cli
           desc: |
@@ -23235,6 +23752,8 @@ queries:
             **Using CLI**
 
             To enforce signature verification using the CLI, remove the trusted flag from the offending entry and pin the repository to its signing key instead. In the commands, replace `example.list` or `example.sources` with the file the audit reported, and `example-archive-keyring.gpg` with a name for the repository's key.
+
+            These steps need a repository whose vendor signs it. A local `file:` archive that a management tool builds on the host has no signature to verify, and the tool rewrites the entry with `trusted=yes` each time it regenerates it. openmediavault does this with `deb [trusted=yes] file:/var/cache/openmediavault/archives ./` in `/etc/apt/sources.list.d/openmediavault-local.list`. Removing the flag there makes `apt-get update` reject the archive until the tool puts the flag back. For such an entry, confirm that only root can write to the archive directory and record a documented exception for this check rather than editing the file.
 
             1. Download the repository's ASCII-armored signing key from the URL its vendor publishes and store it as a binary keyring, replacing `<key-url>` with that URL. If the vendor publishes a binary `.gpg` keyring instead, save it to the same path without `gpg --dearmor`:
 
