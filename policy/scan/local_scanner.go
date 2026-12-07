@@ -1043,7 +1043,7 @@ func syncBatchWithUpstream(
 	trigger policy.AssetActivityTrigger,
 ) error {
 	if services != nil {
-		log.Debug().Int("batch-size", len(batch)).Msg("synchronizing assets with upstream")
+		log.Debug().Int("batch-size", len(batch)).Msg("synchronizing assets with Mondoo Platform")
 		assetsToSync := make([]*inventory.Asset, 0, len(batch))
 		for _, tracked := range batch {
 			assetsToSync = append(assetsToSync, tracked.Asset)
