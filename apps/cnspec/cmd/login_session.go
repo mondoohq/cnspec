@@ -47,10 +47,10 @@ func serviceAccountNote(opts *config.Config) string {
 	}
 	scope := opts.GetScopeMrn()
 	if id, err := mrn.GetResource(scope, "spaces"); err == nil && id != "" {
-		return note + " of space " + id
+		return note + " from space " + id
 	}
 	if id, err := mrn.GetResource(scope, "organizations"); err == nil && id != "" {
-		return note + " of organization " + id
+		return note + " from organization " + id
 	}
 	return note
 }
