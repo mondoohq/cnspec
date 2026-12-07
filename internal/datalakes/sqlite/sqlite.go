@@ -280,7 +280,7 @@ func uploadScanDataStore(ctx context.Context, services *policy.Services, assetMr
 		receipt.SessionID = out.sessionID
 	}
 
-	log.Info().
+	log.Debug().
 		Str("session", out.sessionID).
 		Int64("bytes", out.okRes.BytesSent).
 		Dur("duration", out.okRes.Duration).
