@@ -16,8 +16,8 @@ import (
 //   - ignores-missing: an ignore on the policy drops its missing provider and
 //     keeps its unused provider, which is another rule.
 //   - next-policy: the same missing provider, without an ignore, stays.
-//   - ignores-in-require: a line comment and a head comment on two entries of
-//     require drop their unused providers.
+//   - ignores-in-a-line-comment: a line comment on the first line of the policy
+//     drops its unused providers.
 //   - two-ignores: two ignores on one policy drop one finding each.
 //   - invalid-and-unused-ignores: an ignore without a reason and one with an
 //     unknown rule drop nothing, and an ignore that matches nothing is unused.
@@ -32,38 +32,38 @@ func TestLintIgnore(t *testing.T) {
 		{
 			RuleID:   RequireUnusedProviderRuleID,
 			Level:    LevelWarning,
-			Message:  "policy 'ignores-missing' requires the provider aws and reads none of its resources",
-			Location: []Location{{File: file, Line: 11, Column: 5}},
+			Message:  "policy 'ignores-missing' requires providers whose resources it does not read: aws",
+			Location: []Location{{File: file, Line: 3, Column: 3}},
 		},
 		{
 			RuleID:   RequireMissingProviderRuleID,
 			Level:    LevelError,
-			Message:  "policy 'invalid-and-unused-ignores' reads resources of the provider os, which is not in its `require` list, for example in: service(\"sshd\").installed",
-			Location: []Location{{File: file, Line: 82, Column: 3}},
+			Message:  "policy 'invalid-and-unused-ignores' reads resources of providers that are not in its `require` list: os (in: service(\"sshd\").installed)",
+			Location: []Location{{File: file, Line: 81, Column: 3}},
 		},
 		{
 			RuleID:   RequireMissingProviderRuleID,
 			Level:    LevelError,
-			Message:  "policy 'next-policy' reads resources of the provider os, which is not in its `require` list, for example in: service(\"sshd\").installed",
+			Message:  "policy 'next-policy' reads resources of providers that are not in its `require` list: os (in: service(\"sshd\").installed)",
 			Location: []Location{{File: file, Line: 22, Column: 3}},
 		},
 		{
 			RuleID:   LintIgnoreInvalidRuleID,
 			Level:    LevelWarning,
 			Message:  "'# lint:ignore require-missing-provider' drops no finding: it has no reason. Use '# lint:ignore <rule-id> <reason>'",
-			Location: []Location{{File: file, Line: 82, Column: 1}},
+			Location: []Location{{File: file, Line: 81, Column: 1}},
 		},
 		{
 			RuleID:   LintIgnoreInvalidRuleID,
 			Level:    LevelWarning,
 			Message:  "'# lint:ignore no-such-rule the rule does not exist' drops no finding: the rule no-such-rule does not exist. Use '# lint:ignore <rule-id> <reason>'",
-			Location: []Location{{File: file, Line: 82, Column: 1}},
+			Location: []Location{{File: file, Line: 81, Column: 1}},
 		},
 		{
 			RuleID:   LintIgnoreUnusedRuleID,
 			Level:    LevelWarning,
 			Message:  "'lint:ignore query-title-too-long' drops no finding. Remove it",
-			Location: []Location{{File: file, Line: 82, Column: 1}},
+			Location: []Location{{File: file, Line: 81, Column: 1}},
 		},
 	}, results.Entries)
 }
@@ -134,6 +134,5 @@ func TestLintIgnore_FormatKeepsTheComments(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Contains(t, string(formatted), "  # lint:ignore require-missing-provider the os provider comes with the connection of each host\n  - uid: ignores-missing\n")
-	assert.Contains(t, string(formatted), "      - provider: network # lint:ignore require-unused-provider a later version of the policy reads it\n")
-	assert.Contains(t, string(formatted), "      # lint:ignore require-unused-provider a later version of the policy reads it\n      - provider: terraform\n")
+	assert.Contains(t, string(formatted), "  - uid: ignores-in-a-line-comment # lint:ignore require-unused-provider a later version of the policy reads them\n")
 }

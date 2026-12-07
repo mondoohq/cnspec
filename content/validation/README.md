@@ -186,8 +186,12 @@ policies:
   - uid: asset-overview
     require:
       - provider: os
-      - provider: network # lint:ignore require-unused-provider a later version reads it
+  - uid: next-release # lint:ignore require-unused-provider the next version reads it
+    require:
+      - provider: network
 ```
+
+The `require` rules give their finding on the line of the policy, so an ignore for them goes on the policy.
 
 - Put the comment above the item (`- uid:`, `- provider:`) or at the end of its first line. `cnspec policy fmt` keeps a comment in these places.
 - One rule for each line. A comment can have several `lint:ignore` lines.
