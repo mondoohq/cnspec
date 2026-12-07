@@ -238,6 +238,7 @@ func TestPiGatedTurn(t *testing.T) {
 	id := s.newSession(t, cwd, nil, nil)
 	assert.True(t, isUUID(string(id)))
 	resp := s.prompt(t, id, "fix it")
+	s.client.assertComplete(t)
 	assert.Equal(t, acp.StopReasonEndTurn, resp.StopReason)
 
 	rec := s.recorded()

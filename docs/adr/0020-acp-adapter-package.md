@@ -32,10 +32,12 @@ would drift; each CLI changes its wire format between releases.
    `Client` (session updates and permission requests) with `SetClient` and
    calls its methods; `cnspec ui` does this with its session as the client.
    On a pair of streams, `Serve` runs it as an ACP agent until the client
-   hangs up. `internal/acpconn` builds the SDK's connections with their input
-   held back until the connection is stored, which removes a data race in
-   acp-go-sdk v0.20.0's constructors; the launcher's native-agent client uses
-   it too.
+   hangs up. `go.mondoo.com/cnspec/acp/acpconn` builds the SDK's connections
+   with their input held back until the connection is stored, which removes a
+   data race in acp-go-sdk v0.20.0's constructors. It is public so that a
+   program on either end of ACP (an ACP client, or one that serves these
+   adapters) can use the same fix; the launcher's native-agent client uses it
+   too.
 3. **The restriction is two options.** `Options.Tools` is `NoTools` (the
    zero value: every built-in tool off) or `GatedTools` (file, search and
    shell tools on). The MCP servers passed in `session/new` are the only ones
@@ -83,6 +85,17 @@ least as narrow as before, and narrower in three places:
 - Codex now also has its browser and computer use features off, and the
   shell tools are turned off by name as well as by the read-only sandbox.
 
+Codex switches off the user's MCP servers and adds the session's in one
+`-c mcp_servers={...}` override whose inline table quotes every server name.
+Codex splits a `-c` key at every dot, quoted or not (`-c
+'mcp_servers."a.b".enabled=false'` fails to load with "invalid transport"), so
+a name cannot go into the key; the value is parsed as TOML and merged into the
+configuration key by key, so a quoted key there reaches any name. Measured on
+codex-cli 0.174.0: with servers named `a.b`, `sp ace`, `q"uote`,
+`back\slash` and `e=q` in `config.toml`, `codex mcp list --json` lists every
+one with `enabled: false` and the same command, and `codex app-server` starts
+none of them on `thread/start`.
+
 Codex sends no approval request for an MCP tool call that the adapter could
 forward. An adapter without `TrustMCP` therefore refuses a Codex session
 with MCP servers rather than running their tools unasked.
@@ -117,14 +130,21 @@ the first prompt's error to the session's.
 
 - The package is a public API of cnspec; changes to `Options` or the
   `_meta` keys are breaking for importers.
-- Codex servers whose names hold `.`, `"`, `\`, `=` or blanks cannot be
-  switched off with a `-c` override; a session refuses to start while the
-  user has one.
 
 **Follow-up**
 
 - Programs that serve these adapters on stdio import the package and call
   `Serve` with `GatedTools`.
+
+## Revisions
+
+- 2026-12-07: `internal/acpconn` became the public `acp/acpconn`. Codex
+  sessions no longer refuse to start while the user has an MCP server whose
+  name a `-c` key cannot hold: one inline-table override switches every one
+  off, whatever its name (see Security implications). The package states
+  what a client may rely on when a CLI streams a tool call: the first update
+  can lack the call's input, and every permission request describes the call
+  in full; the tests check the latter for all three adapters.
 
 ## Alternatives considered
 

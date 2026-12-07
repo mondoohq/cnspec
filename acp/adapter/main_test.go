@@ -18,7 +18,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/stretchr/testify/require"
 
-	"go.mondoo.com/cnspec/internal/acpconn"
+	"go.mondoo.com/cnspec/acp/acpconn"
 )
 
 // The test binary stands in for the CLIs: run with ACP_FAKE_CLI set to
@@ -122,6 +122,7 @@ func replay(lines []string, skip func(string) bool, isText func(string) bool, st
 type testClient struct {
 	mu      sync.Mutex
 	asked   []string // "<tool>:<kind>"
+	partial []string // permission requests without a title, kind or input
 	updates []acp.SessionUpdate
 	reason  string // sent as the refusal reason, if set
 }
@@ -129,8 +130,13 @@ type testClient struct {
 func (c *testClient) RequestPermission(_ context.Context, p acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
 	name, _ := p.ToolCall.Name.Value()
 	kind, _ := p.ToolCall.Kind.Value()
+	_, hasTitle := p.ToolCall.Title.Value()
+	_, hasInput := p.ToolCall.RawInput.Value()
 	c.mu.Lock()
 	c.asked = append(c.asked, name+":"+string(kind))
+	if !hasTitle || kind == "" || !hasInput {
+		c.partial = append(c.partial, name)
+	}
 	c.mu.Unlock()
 	want := acp.PermissionOptionKindRejectOnce
 	if kind == acp.ToolKindEdit {
@@ -148,6 +154,17 @@ func (c *testClient) RequestPermission(_ context.Context, p acp.RequestPermissio
 		}
 	}
 	return acp.RequestPermissionResponse{Outcome: acp.NewRequestPermissionOutcomeCancelled()}, nil
+}
+
+// assertComplete checks that every permission request described its call in
+// full: a client can judge it without the call's earlier updates, which a
+// streaming CLI sends before the input is known.
+func (c *testClient) assertComplete(t *testing.T) {
+	t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	require.NotEmpty(t, c.asked, "no permission was asked")
+	require.Empty(t, c.partial, "permission requests without a title, kind or input")
 }
 
 func (c *testClient) SessionUpdate(_ context.Context, n acp.SessionNotification) error {

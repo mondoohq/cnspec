@@ -18,8 +18,8 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.mondoo.com/cnspec/acp/acpconn"
 	"go.mondoo.com/cnspec/cli/launcher/forms"
-	"go.mondoo.com/cnspec/internal/acpconn"
 )
 
 // fakeAgent is a native ACP agent in this process: it streams a message,

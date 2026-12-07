@@ -16,7 +16,11 @@
 //
 // The adapters speak ACP v1 and use only what v2 keeps: no client file system
 // or terminal, no session/load, no session modes. Each tool call is reported
-// from its first update under a stable toolCallId.
+// from its first update under a stable toolCallId. A CLI that streams a tool
+// call announces it before its input is complete, so the first update may
+// hold only the tool's name and kind; its title, locations and input follow
+// in a tool_call_update. A session/request_permission always describes the
+// call in full, so a client can judge it on the request alone.
 //
 // # Restriction
 //
@@ -70,7 +74,7 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 
-	"go.mondoo.com/cnspec/internal/acpconn"
+	"go.mondoo.com/cnspec/acp/acpconn"
 )
 
 // Tools says which of a CLI's built-in tools a session gets.

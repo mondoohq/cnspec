@@ -199,6 +199,7 @@ func TestClaudeGatedTurn(t *testing.T) {
 	id := s.newSession(t, cwd, nil, nil)
 	assert.True(t, isUUID(string(id)), "the CLI needs a UUID session id")
 	resp := s.prompt(t, id, "fix it")
+	s.client.assertComplete(t)
 	assert.Equal(t, acp.StopReasonEndTurn, resp.StopReason)
 	require.NotNil(t, resp.Usage)
 	assert.Equal(t, int64(10), resp.Usage.InputTokens)

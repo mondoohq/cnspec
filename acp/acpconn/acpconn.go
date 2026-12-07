@@ -1,14 +1,16 @@
 // Copyright Mondoo, Inc. 2024, 2026
 // SPDX-License-Identifier: BUSL-1.1
 
-// Package acpconn builds acp-go-sdk connections for both ends of ACP: the
-// client in cli/launcher/agent and the agent side in acp/adapter.
+// Package acpconn builds acp-go-sdk connections for either end of the Agent
+// Client Protocol: NewClientSide for a program that drives an ACP agent,
+// NewAgentSide for one that serves as an agent (adapter.Serve uses it).
 //
 // acp-go-sdk v0.20.0's connection constructors start reading before they
 // store the connection their handlers use, so a message that arrives at once
 // is handled concurrently with that store (a data race the race detector
 // reports). These constructors hold the input back until the connection is
-// built, which orders the two.
+// built, which orders the two. They are drop-in replacements for
+// acp.NewClientSideConnection and acp.NewAgentSideConnection.
 package acpconn
 
 import (
