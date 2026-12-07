@@ -838,6 +838,12 @@ func inventoryAnnotation(inv *inventory.Inventory, key string) string {
 	return inv.Metadata.Annotations[key]
 }
 
+// needsDelayedDiscovery reports whether the asset is resolved only when its
+// scan starts (a container registry image, for example).
+func needsDelayedDiscovery(asset *inventory.Asset) bool {
+	return len(asset.Connections) > 0 && asset.Connections[0].DelayDiscovery
+}
+
 // isReportableChildConnectError tells whether a failed child connection is a
 // scan error. A duplicate asset and a child its provider declined are not.
 func isReportableChildConnectError(err error) bool {
@@ -850,9 +856,11 @@ func isReportableChildConnectError(err error) bool {
 // scanDispatcher (which manages the worker pool). Branch nodes flush the
 // batcher and drain the dispatcher before recursing.
 //
-// After all children are connected and dispatched, the node itself is
-// dispatched for scanning without waiting for child scans to finish first.
-// This lets the node scan run concurrently with any still-running children.
+// The node itself is synced and dispatched first, so it scans while its
+// children connect and scan, and is known upstream before they are. Its
+// runtime stays open until the last child is connected, because children
+// connect through it. A node that needs delayed discovery is dispatched after
+// its children instead: its scan rewrites the asset the children read.
 func (sc *scanContext) scanSubtree(ctx context.Context, node *discovery.TrackedAsset) error {
 	// A registered root's children were reported by registerRootTasks.
 	if _, registered := sc.registeredRoots[node]; !registered && len(node.Children) > 0 {
@@ -862,6 +870,24 @@ func (sc *scanContext) scanSubtree(ctx context.Context, node *discovery.TrackedA
 	// Claim lane pre-pass: once per subtree, before any child is
 	// connected.
 	sc.claimSubtreeChildren(ctx, node)
+
+	scannable := len(node.Asset.PlatformIds) > 0
+	var nodeDone <-chan struct{}
+	if scannable && !needsDelayedDiscovery(node.Asset) {
+		select {
+		case sc.connSem <- struct{}{}:
+		case <-ctx.Done():
+			sc.multiprogress.Close()
+			return ctx.Err()
+		}
+		nodeDone = sc.dispatcher.hold(node)
+		if err := sc.batcher.Add(ctx, node); err != nil {
+			return err
+		}
+		if err := sc.batcher.Flush(ctx); err != nil {
+			return err
+		}
+	}
 
 	for _, child := range node.Children {
 		select {
@@ -944,12 +970,13 @@ func (sc *scanContext) scanSubtree(ctx context.Context, node *discovery.TrackedA
 		return err
 	}
 
-	// Dispatch the node itself for scanning. All children are already
-	// connected and dispatched, so closing the node's runtime after its
-	// scan won't interfere with child connections. The node scan runs
-	// concurrently with any still-running child scans — no need to wait
-	// for children to finish first.
-	if len(node.Asset.PlatformIds) > 0 {
+	// Every child is connected, so the node's runtime may close once its
+	// scan is over. A node not dispatched yet is dispatched now, to scan
+	// concurrently with any still-running child scans.
+	switch {
+	case nodeDone != nil:
+		sc.dispatcher.release(node)
+	case scannable:
 		select {
 		case sc.connSem <- struct{}{}:
 		case <-ctx.Done():
@@ -962,7 +989,7 @@ func (sc *scanContext) scanSubtree(ctx context.Context, node *discovery.TrackedA
 		if err := sc.batcher.Flush(ctx); err != nil {
 			return err
 		}
-	} else {
+	default:
 		sc.multiprogress.Filtered(1)
 		nodeName := ""
 		if node.Asset != nil {
@@ -976,6 +1003,9 @@ func (sc *scanContext) scanSubtree(ctx context.Context, node *discovery.TrackedA
 
 	// Wait for all scans (children + node) to complete before returning.
 	sc.dispatcher.Wait()
+	if nodeDone != nil {
+		<-nodeDone
+	}
 
 	// Release the subtree's children references. All children have been
 	// scanned and closed, so these pointers only prevent GC. Clearing

@@ -156,6 +156,84 @@ type scanDispatcher struct {
 	spaceMrn        string
 	scannedAssets   *atomic.Int64
 	resourceTracker *scanstats.ResourceTracker
+
+	// held are the assets whose runtime stays open after their scan, until
+	// release: a node scanned before its children, which connect through it.
+	heldMu sync.Mutex
+	held   map[*discovery.TrackedAsset]*heldAsset
+}
+
+// heldAsset is the state of a held asset's scan.
+type heldAsset struct {
+	// scanned is set when the scan has finished and left the closing to
+	// release
+	scanned bool
+	// done is closed when the scan's goroutine returns
+	done chan struct{}
+}
+
+// hold keeps tracked open after its scan, until release, and runs its scan
+// outside Wait: Wait drains the children of a subtree before the walk
+// recurses, and a node scanned before its children must not hold that up.
+// The returned channel is closed when the scan is over. hold must be called
+// before tracked is submitted.
+func (d *scanDispatcher) hold(tracked *discovery.TrackedAsset) <-chan struct{} {
+	d.heldMu.Lock()
+	defer d.heldMu.Unlock()
+	if d.held == nil {
+		d.held = map[*discovery.TrackedAsset]*heldAsset{}
+	}
+	h := &heldAsset{done: make(chan struct{})}
+	d.held[tracked] = h
+	return h.done
+}
+
+// heldDone returns the done channel of a held asset, nil for any other.
+func (d *scanDispatcher) heldDone(tracked *discovery.TrackedAsset) chan struct{} {
+	d.heldMu.Lock()
+	defer d.heldMu.Unlock()
+	if h, ok := d.held[tracked]; ok {
+		return h.done
+	}
+	return nil
+}
+
+// release ends a hold. An asset whose scan has finished is closed now; one
+// still scanning is closed when its scan finishes.
+func (d *scanDispatcher) release(tracked *discovery.TrackedAsset) {
+	d.heldMu.Lock()
+	h, ok := d.held[tracked]
+	delete(d.held, tracked)
+	d.heldMu.Unlock()
+	if ok && h.scanned {
+		d.closeAsset(tracked)
+	}
+}
+
+// closeScanned closes tracked once its scan is over, unless it is held, in
+// which case release closes it.
+func (d *scanDispatcher) closeScanned(tracked *discovery.TrackedAsset) {
+	d.heldMu.Lock()
+	if h, ok := d.held[tracked]; ok {
+		h.scanned = true
+		d.heldMu.Unlock()
+		return
+	}
+	d.heldMu.Unlock()
+	d.closeAsset(tracked)
+}
+
+// closeAsset closes tracked and drops its asset, so the proto data
+// (connections, platform, labels, etc.) becomes GC-eligible.
+func (d *scanDispatcher) closeAsset(tracked *discovery.TrackedAsset) {
+	assetName := ""
+	if tracked.Asset != nil {
+		assetName = tracked.Asset.Name
+	}
+	if err := d.explorer.CloseAsset(tracked); err != nil {
+		log.Error().Err(err).Str("asset", assetName).Msg("failed to close asset")
+	}
+	tracked.Asset = nil
 }
 
 func newScanDispatcher(
@@ -194,7 +272,7 @@ func newScanDispatcher(
 // availability. The asset's connSem slot is released after the scan
 // completes and the asset is closed.
 func (d *scanDispatcher) Submit(ctx context.Context, tracked *discovery.TrackedAsset) {
-	d.wg.Go(func() {
+	run := func() {
 		defer func() { <-d.connSem }()
 		defer d.reportPanic(tracked)
 
@@ -203,14 +281,7 @@ func (d *scanDispatcher) Submit(ctx context.Context, tracked *discovery.TrackedA
 		case d.scanSem <- struct{}{}:
 			defer func() { <-d.scanSem }()
 		case <-ctx.Done():
-			assetName := ""
-			if tracked.Asset != nil {
-				assetName = tracked.Asset.Name
-			}
-			if err := d.explorer.CloseAsset(tracked); err != nil {
-				log.Error().Err(err).Str("asset", assetName).Msg("failed to close asset")
-			}
-			tracked.Asset = nil
+			d.closeScanned(tracked)
 			return
 		}
 
@@ -221,7 +292,15 @@ func (d *scanDispatcher) Submit(ctx context.Context, tracked *discovery.TrackedA
 		}
 
 		d.scanSingleAsset(ctx, tracked)
-	})
+	}
+	if done := d.heldDone(tracked); done != nil {
+		go func() {
+			defer close(done)
+			run()
+		}()
+		return
+	}
+	d.wg.Go(run)
 }
 
 // Wait blocks until all submitted scans have completed.
@@ -246,10 +325,7 @@ func (d *scanDispatcher) scanSingleAsset(ctx context.Context, tracked *discovery
 		updatedAsset, err := discovery.HandleDelayedDiscovery(ctx, asset, runtime)
 		if err != nil {
 			d.reporter.AddScanError(asset, err)
-			if err := d.explorer.CloseAsset(tracked); err != nil {
-				log.Error().Err(err).Str("asset", asset.Name).Msg("failed to close asset")
-			}
-			tracked.Asset = nil
+			d.closeScanned(tracked)
 			return
 		}
 		asset = updatedAsset
@@ -263,20 +339,14 @@ func (d *scanDispatcher) scanSingleAsset(ctx context.Context, tracked *discovery
 			if len(asset.PlatformIds) > 0 {
 				d.multiprogress.Errored(asset.PlatformIds[0])
 			}
-			if err := d.explorer.CloseAsset(tracked); err != nil {
-				log.Error().Err(err).Str("asset", asset.Name).Msg("failed to close asset")
-			}
-			tracked.Asset = nil
+			d.closeScanned(tracked)
 			return
 		}
 	}
 
 	if len(asset.PlatformIds) == 0 {
 		log.Warn().Str("name", asset.Name).Msg("asset has no platform IDs after discovery, skipping")
-		if err := d.explorer.CloseAsset(tracked); err != nil {
-			log.Error().Err(err).Str("asset", asset.Name).Msg("failed to close asset")
-		}
-		tracked.Asset = nil
+		d.closeScanned(tracked)
 		return
 	}
 
@@ -299,17 +369,11 @@ func (d *scanDispatcher) scanSingleAsset(ctx context.Context, tracked *discovery
 	// asset as failed.
 	reportCriticalErrors(asset, runtime.CriticalErrors())
 
-	// Close asset after scanning to free the gRPC connection.
-	if err := d.explorer.CloseAsset(tracked); err != nil {
-		log.Error().Err(err).Str("asset", asset.Name).Msg("failed to close asset")
-	}
-
-	// Break the allAssets → Asset reference so the proto data (connections,
-	// platform, labels, etc.) becomes GC-eligible immediately. The local
-	// `asset` variable still holds a reference for logResourceStats below;
-	// reporters that need the data (AggregateReporter) already captured
-	// their own reference via AddReport.
-	tracked.Asset = nil
+	// Close asset after scanning to free the gRPC connection, and break the
+	// allAssets → Asset reference. The local `asset` variable still holds a
+	// reference for logResourceStats below; reporters that need the data
+	// (AggregateReporter) already captured their own reference via AddReport.
+	d.closeScanned(tracked)
 
 	debug.FreeOSMemory()
 
