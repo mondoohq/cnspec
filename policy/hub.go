@@ -339,6 +339,9 @@ func (s *LocalServices) GetPolicyFiltersV2(ctx context.Context, req *GetPolicyFi
 		return nil, errors.New("failed to get the bundle of the policy filters: " + err.Error())
 	}
 
+	// The providers of the filters stay unknown here: these services have
+	// only the schemas of the client, and AssetFilterProviders needs the
+	// schema of every provider.
 	return &GetPolicyFiltersV2Resp{
 		Filters:      filters,
 		Dependencies: bundle.AssetFilterDependencies(filters),
