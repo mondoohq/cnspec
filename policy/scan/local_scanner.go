@@ -604,7 +604,7 @@ func (s *LocalScanner) distributeJob(job *Job, ctx context.Context, upstream *up
 	parallelism := resolveScanParallelism(int(job.Parallelism), rootAssets, serverMax)
 
 	maxConn := getMaxConnections()
-	log.Info().
+	log.Debug().
 		Int("max_connections", maxConn).
 		Int("parallelism", parallelism).
 		Bool("parallelism_explicit", job.Parallelism > 0).
