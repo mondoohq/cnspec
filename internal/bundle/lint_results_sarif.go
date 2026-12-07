@@ -107,6 +107,16 @@ func sarifLinterRules() []Rule {
 		Name:        "Filter filters a list by a condition that ignores its element",
 		Description: "A filter on a query, policy group, query pack or pack group filters a resource list with a condition that never references the list element",
 	})
+	rules = append(rules, Rule{
+		ID:          RequireMissingProviderRuleID,
+		Name:        "Policy or query pack reads a provider it does not require",
+		Description: "The MQL of a policy or query pack reads resources of a provider that is not in its `require` list",
+	})
+	rules = append(rules, Rule{
+		ID:          RequireUnusedProviderRuleID,
+		Name:        "Policy or query pack requires a provider it does not read",
+		Description: "The `require` list of a policy or query pack has a provider whose resources its MQL does not read",
+	})
 	rules = append(rules, propertyPromptRules...)
 
 	return rules
