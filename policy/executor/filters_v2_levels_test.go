@@ -138,11 +138,11 @@ func TestKnownFiltersThatDoNotCompile(t *testing.T) {
 	notKnown := &policy.Mquery{CodeId: "not-known", Mql: `thisresourcedoesnotexist.field == 1`}
 
 	filters := []*policy.Mquery{compiles, osFieldMissing, builtinFieldMissing, azureNotInstalled, notKnown}
-	providers := map[string][]string{
-		"compiles":              {"os"},
-		"os-field-missing":      {"os"},
-		"builtin-field-missing": nil,
-		"azure-not-installed":   {"azure"},
+	providers := map[string]*policy.QueryProviders{
+		"compiles":              {Providers: []string{"os"}},
+		"os-field-missing":      {Providers: []string{"os"}},
+		"builtin-field-missing": {},
+		"azure-not-installed":   {Providers: []string{"azure"}},
 	}
 
 	// Left out: the filter that compiles, the filter whose provider is not

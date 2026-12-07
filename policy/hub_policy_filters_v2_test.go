@@ -153,7 +153,6 @@ func TestGetPolicyFiltersV2_Local(t *testing.T) {
 	// The local services have only the schemas of the client, so they cannot
 	// name the providers of a filter. A client then installs as without them.
 	t.Run("the providers of the filters are not known", func(t *testing.T) {
-		assert.False(t, resp.ProvidersKnown)
 		assert.Empty(t, resp.Providers)
 	})
 

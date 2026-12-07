@@ -24,16 +24,16 @@ var (
 	azureTag        = &policy.Mquery{CodeId: "azure-tag"}
 	awsAndAzure     = &policy.Mquery{CodeId: "aws-and-azure"}
 	notListed       = &policy.Mquery{CodeId: "not-listed"}
-	listedProviders = []*policy.FilterProviders{
-		{CodeId: "is-unix"},
-		{CodeId: "has-sshd", Providers: []string{"os"}},
-		{CodeId: "azure-tag", Providers: []string{"azure"}},
-		{CodeId: "aws-and-azure", Providers: []string{"aws", "azure"}},
+	listedProviders = map[string]*policy.QueryProviders{
+		"is-unix":       {},
+		"has-sshd":      {Providers: []string{"os"}},
+		"azure-tag":     {Providers: []string{"azure"}},
+		"aws-and-azure": {Providers: []string{"aws", "azure"}},
 	}
 )
 
 func TestAssetFilterSchemas_ProvidersOf(t *testing.T) {
-	known := newAssetFilterSchemas(nil, &policy.GetPolicyFiltersV2Resp{ProvidersKnown: true, Providers: listedProviders})
+	known := newAssetFilterSchemas(nil, &policy.GetPolicyFiltersV2Resp{Providers: listedProviders})
 
 	t.Run("the providers of the filters of the level, sorted and once each", func(t *testing.T) {
 		names, ok := known.providersOf([]*policy.Mquery{hasSshd, azureTag, awsAndAzure, isUnix})
@@ -63,8 +63,8 @@ func TestAssetFilterSchemas_ProvidersOf(t *testing.T) {
 		assert.Empty(t, names)
 	})
 
-	t.Run("without providers_known no level is known", func(t *testing.T) {
-		notKnown := newAssetFilterSchemas(nil, &policy.GetPolicyFiltersV2Resp{Providers: listedProviders})
+	t.Run("a response without providers knows no level", func(t *testing.T) {
+		notKnown := newAssetFilterSchemas(nil, &policy.GetPolicyFiltersV2Resp{})
 
 		names, ok := notKnown.providersOf([]*policy.Mquery{hasSshd})
 
@@ -138,9 +138,8 @@ func (knownProvidersUpstream) GetPolicyFiltersV2(context.Context, *policy.GetPol
 			{CodeId: "group", Mql: "1 == 1"},
 			{CodeId: "query", Mql: "2 == 2"},
 		},
-		Dependencies:   []*policy.FilterDependency{{CodeId: "query", DependsOn: []string{"group"}}},
-		ProvidersKnown: true,
-		Providers:      []*policy.FilterProviders{{CodeId: "group"}, {CodeId: "query"}},
+		Dependencies: []*policy.FilterDependency{{CodeId: "query", DependsOn: []string{"group"}}},
+		Providers:    map[string]*policy.QueryProviders{"group": {}, "query": {}},
 	}, nil
 }
 

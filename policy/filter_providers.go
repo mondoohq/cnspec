@@ -24,36 +24,23 @@ import (
 // coreProvider has the resources that every client has built in.
 const coreProvider = "core"
 
-// AssetFilterProviders returns, for each filter that compiles with the
-// schema, the names of the providers whose resources the filter reads. The
-// schema must have the resources of every provider.
+// AssetFilterProviders returns, by the code ID of each filter that compiles
+// with the schema, the names of the providers whose resources the filter
+// reads. The schema must have the resources of every provider. The result is
+// the providers field of a GetPolicyFiltersV2 response.
 //
 // A filter that reads only built-in resources has an entry with no
 // providers. A filter that does not compile has no entry: its providers are
 // not known.
-func AssetFilterProviders(filters []*Mquery, schema resources.ResourcesSchema) []*FilterProviders {
+func AssetFilterProviders(filters []*Mquery, schema resources.ResourcesSchema) map[string]*QueryProviders {
 	conf := mqlc.NewConfig(schema, mql.DefaultFeatures)
-	res := []*FilterProviders{}
+	res := map[string]*QueryProviders{}
 	for _, filter := range filters {
 		bundle, err := mqlc.Compile(filter.Mql, nil, conf)
 		if err != nil {
 			continue
 		}
-		res = append(res, &FilterProviders{CodeId: filter.CodeId, Providers: providersOfCode(bundle.CodeV2, schema)})
-	}
-	return res
-}
-
-// ProvidersByFilter returns the providers of each filter by code ID, for the
-// filters whose providers the service knows. A filter without an entry is
-// not known. Without providers_known no filter is known.
-func (r *GetPolicyFiltersV2Resp) ProvidersByFilter() map[string][]string {
-	res := map[string][]string{}
-	if !r.GetProvidersKnown() {
-		return res
-	}
-	for _, p := range r.GetProviders() {
-		res[p.CodeId] = p.Providers
+		res[filter.CodeId] = &QueryProviders{Providers: providersOfCode(bundle.CodeV2, schema)}
 	}
 	return res
 }

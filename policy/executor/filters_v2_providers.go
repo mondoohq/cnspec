@@ -25,7 +25,7 @@ import (
 // service could compile and the client cannot, with its providers.
 func (r filterRun) warnOfKnownFiltersThatDoNotCompile(filters []*policy.Mquery) {
 	for _, m := range knownFiltersThatDoNotCompile(filters, r.providers, r.runtime.Schema()) {
-		log.Warn().Str("mql", m.Mql).Strs("providers", r.providers[m.CodeId]).
+		log.Warn().Str("mql", m.Mql).Strs("providers", r.providers[m.CodeId].GetProviders()).
 			Msg("asset filter does not compile with the schemas of its providers, it counts as not matched")
 	}
 }
@@ -34,18 +34,18 @@ func (r filterRun) warnOfKnownFiltersThatDoNotCompile(filters []*policy.Mquery) 
 // do not compile with the schema, when the schema has those providers. A
 // filter whose provider is not installed is left out: the scan already said
 // that the provider is missing.
-func knownFiltersThatDoNotCompile(filters []*policy.Mquery, providers map[string][]string, schema resources.ResourcesSchema) []*policy.Mquery {
+func knownFiltersThatDoNotCompile(filters []*policy.Mquery, providers map[string]*policy.QueryProviders, schema resources.ResourcesSchema) []*policy.Mquery {
 	conf := mqlc.NewConfig(schema, mql.DefaultFeatures)
 	var res []*policy.Mquery
 	for _, m := range filters {
-		names, known := providers[m.CodeId]
+		entry, known := providers[m.CodeId]
 		if !known {
 			continue
 		}
 		if _, err := mqlc.Compile(m.Mql, nil, conf); err == nil {
 			continue
 		}
-		if hasProviders(schema, names) {
+		if hasProviders(schema, entry.GetProviders()) {
 			res = append(res, m)
 		}
 	}

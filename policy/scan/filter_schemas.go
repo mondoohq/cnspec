@@ -24,7 +24,7 @@ import (
 //
 //	the service knows the providers of every filter of the level
 //	    -> the schemas of those providers
-//	a filter of the level is not listed, or the service knows no providers
+//	a filter of the level has no entry, or the response has no providers
 //	    -> the schema of every required provider, as a scan without the feature
 //
 // The binaries are not installed here. A filter that starts a provider
@@ -120,15 +120,15 @@ type assetFilterSchemas struct {
 	installs *filterSchemaInstalls
 	// providers has the providers of each filter by code ID. A filter
 	// without an entry is not known.
-	providers map[string][]string
+	providers map[string]*policy.QueryProviders
 }
 
 var _ executor.FilterSchemas = assetFilterSchemas{}
 
 // newAssetFilterSchemas takes the providers of the filters from the response.
-// Without providers_known no filter is known.
+// A response without providers knows no filter.
 func newAssetFilterSchemas(installs *filterSchemaInstalls, filters *policy.GetPolicyFiltersV2Resp) assetFilterSchemas {
-	return assetFilterSchemas{installs: installs, providers: filters.ProvidersByFilter()}
+	return assetFilterSchemas{installs: installs, providers: filters.GetProviders()}
 }
 
 func (s assetFilterSchemas) EnsureSchemasOfFilters(filters []*policy.Mquery) error {
@@ -145,11 +145,11 @@ func (s assetFilterSchemas) EnsureSchemasOfFilters(filters []*policy.Mquery) err
 func (s assetFilterSchemas) providersOf(filters []*policy.Mquery) ([]string, bool) {
 	names := map[string]struct{}{}
 	for _, m := range filters {
-		providers, known := s.providers[m.CodeId]
+		entry, known := s.providers[m.CodeId]
 		if !known {
 			return nil, false
 		}
-		for _, name := range providers {
+		for _, name := range entry.GetProviders() {
 			names[name] = struct{}{}
 		}
 	}

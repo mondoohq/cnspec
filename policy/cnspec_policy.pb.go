@@ -8585,18 +8585,15 @@ type GetPolicyFiltersV2Resp struct {
 	// service that sends dependencies must resolve the asset with the V2
 	// filter rules (the mql feature PolicyFiltersV2).
 	Dependencies []*FilterDependency `protobuf:"bytes,2,rep,name=dependencies,proto3" json:"dependencies,omitempty"`
-	// True when the service knows which providers the filters read, and lists
-	// them in providers. Without it a client makes the resource schema of every
-	// provider that the policies require available before it runs the filters.
-	ProvidersKnown bool `protobuf:"varint,3,opt,name=providers_known,json=providersKnown,proto3" json:"providers_known,omitempty"`
-	// The providers that each filter reads. Only with providers_known. A client
-	// needs the resource schemas of these providers to compile the filter, so
-	// it can install them for the filters it runs and for no others.
+	// The providers that each filter reads, by the code ID of the filter. A
+	// client needs the resource schemas of these providers to compile the
+	// filter, so it can install them for the filters it runs and for no others.
 	//
-	// A filter that is not listed is unknown: the service could not compile
-	// it. For such a filter a client makes the schema of every required
-	// provider available, as it does without providers_known.
-	Providers     []*FilterProviders `protobuf:"bytes,4,rep,name=providers,proto3" json:"providers,omitempty"`
+	// A filter without an entry is unknown: the service could not compile it,
+	// or it does not know the providers of any filter. For such a filter a
+	// client makes the resource schema of every provider that the policies
+	// require available before it runs the filter.
+	Providers     map[string]*QueryProviders `protobuf:"bytes,3,rep,name=providers,proto3" json:"providers,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -8645,47 +8642,38 @@ func (x *GetPolicyFiltersV2Resp) GetDependencies() []*FilterDependency {
 	return nil
 }
 
-func (x *GetPolicyFiltersV2Resp) GetProvidersKnown() bool {
-	if x != nil {
-		return x.ProvidersKnown
-	}
-	return false
-}
-
-func (x *GetPolicyFiltersV2Resp) GetProviders() []*FilterProviders {
+func (x *GetPolicyFiltersV2Resp) GetProviders() map[string]*QueryProviders {
 	if x != nil {
 		return x.Providers
 	}
 	return nil
 }
 
-// FilterProviders names the providers whose resources an asset filter reads.
-type FilterProviders struct {
+// QueryProviders names the providers whose resources a query reads.
+type QueryProviders struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// The code ID of the filter.
-	CodeId string `protobuf:"bytes,1,opt,name=code_id,json=codeId,proto3" json:"code_id,omitempty"`
 	// The names of the providers, as a policy names them in its requirements
-	// ("aws", "os"). An empty list means that the filter reads only resources
+	// ("aws", "os"). An empty list means that the query reads only resources
 	// that every client has built in.
-	Providers     []string `protobuf:"bytes,2,rep,name=providers,proto3" json:"providers,omitempty"`
+	Providers     []string `protobuf:"bytes,1,rep,name=providers,proto3" json:"providers,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *FilterProviders) Reset() {
-	*x = FilterProviders{}
+func (x *QueryProviders) Reset() {
+	*x = QueryProviders{}
 	mi := &file_cnspec_policy_proto_msgTypes[84]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *FilterProviders) String() string {
+func (x *QueryProviders) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*FilterProviders) ProtoMessage() {}
+func (*QueryProviders) ProtoMessage() {}
 
-func (x *FilterProviders) ProtoReflect() protoreflect.Message {
+func (x *QueryProviders) ProtoReflect() protoreflect.Message {
 	mi := &file_cnspec_policy_proto_msgTypes[84]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -8697,19 +8685,12 @@ func (x *FilterProviders) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use FilterProviders.ProtoReflect.Descriptor instead.
-func (*FilterProviders) Descriptor() ([]byte, []int) {
+// Deprecated: Use QueryProviders.ProtoReflect.Descriptor instead.
+func (*QueryProviders) Descriptor() ([]byte, []int) {
 	return file_cnspec_policy_proto_rawDescGZIP(), []int{84}
 }
 
-func (x *FilterProviders) GetCodeId() string {
-	if x != nil {
-		return x.CodeId
-	}
-	return ""
-}
-
-func (x *FilterProviders) GetProviders() []string {
+func (x *QueryProviders) GetProviders() []string {
 	if x != nil {
 		return x.Providers
 	}
@@ -12734,15 +12715,16 @@ const file_cnspec_policy_proto_rawDesc = "" +
 	"\bMqueries\x12.\n" +
 	"\x05items\x18\x02 \x03(\v2\x18.cnspec.policy.v1.MqueryR\x05items\")\n" +
 	"\x15GetPolicyFiltersV2Req\x12\x10\n" +
-	"\x03mrn\x18\x01 \x01(\tR\x03mrn\"\xfe\x01\n" +
+	"\x03mrn\x18\x01 \x01(\tR\x03mrn\"\xcb\x02\n" +
 	"\x16GetPolicyFiltersV2Resp\x122\n" +
 	"\afilters\x18\x01 \x03(\v2\x18.cnspec.policy.v1.MqueryR\afilters\x12F\n" +
-	"\fdependencies\x18\x02 \x03(\v2\".cnspec.policy.v1.FilterDependencyR\fdependencies\x12'\n" +
-	"\x0fproviders_known\x18\x03 \x01(\bR\x0eprovidersKnown\x12?\n" +
-	"\tproviders\x18\x04 \x03(\v2!.cnspec.policy.v1.FilterProvidersR\tproviders\"H\n" +
-	"\x0fFilterProviders\x12\x17\n" +
-	"\acode_id\x18\x01 \x01(\tR\x06codeId\x12\x1c\n" +
-	"\tproviders\x18\x02 \x03(\tR\tproviders\"J\n" +
+	"\fdependencies\x18\x02 \x03(\v2\".cnspec.policy.v1.FilterDependencyR\fdependencies\x12U\n" +
+	"\tproviders\x18\x03 \x03(\v27.cnspec.policy.v1.GetPolicyFiltersV2Resp.ProvidersEntryR\tproviders\x1a^\n" +
+	"\x0eProvidersEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x126\n" +
+	"\x05value\x18\x02 \x01(\v2 .cnspec.policy.v1.QueryProvidersR\x05value:\x028\x01\".\n" +
+	"\x0eQueryProviders\x12\x1c\n" +
+	"\tproviders\x18\x01 \x03(\tR\tproviders\"J\n" +
 	"\x10FilterDependency\x12\x17\n" +
 	"\acode_id\x18\x01 \x01(\tR\x06codeId\x12\x1d\n" +
 	"\n" +
@@ -13206,7 +13188,7 @@ func file_cnspec_policy_proto_rawDescGZIP() []byte {
 }
 
 var file_cnspec_policy_proto_enumTypes = make([]protoimpl.EnumInfo, 23)
-var file_cnspec_policy_proto_msgTypes = make([]protoimpl.MessageInfo, 178)
+var file_cnspec_policy_proto_msgTypes = make([]protoimpl.MessageInfo, 179)
 var file_cnspec_policy_proto_goTypes = []any{
 	(Action)(0),                                 // 0: cnspec.policy.v1.Action
 	(ScoringSystem)(0),                          // 1: cnspec.policy.v1.ScoringSystem
@@ -13315,7 +13297,7 @@ var file_cnspec_policy_proto_goTypes = []any{
 	(*Mqueries)(nil),                            // 104: cnspec.policy.v1.Mqueries
 	(*GetPolicyFiltersV2Req)(nil),               // 105: cnspec.policy.v1.GetPolicyFiltersV2Req
 	(*GetPolicyFiltersV2Resp)(nil),              // 106: cnspec.policy.v1.GetPolicyFiltersV2Resp
-	(*FilterProviders)(nil),                     // 107: cnspec.policy.v1.FilterProviders
+	(*QueryProviders)(nil),                      // 107: cnspec.policy.v1.QueryProviders
 	(*FilterDependency)(nil),                    // 108: cnspec.policy.v1.FilterDependency
 	(*ListReq)(nil),                             // 109: cnspec.policy.v1.ListReq
 	(*DefaultPoliciesReq)(nil),                  // 110: cnspec.policy.v1.DefaultPoliciesReq
@@ -13399,28 +13381,29 @@ var file_cnspec_policy_proto_goTypes = []any{
 	nil,                                         // 188: cnspec.policy.v1.ReportCollection.ExceptionDecisionsEntry
 	nil,                                         // 189: cnspec.policy.v1.ReportCollection.VulnAssessmentsEntry
 	nil,                                         // 190: cnspec.policy.v1.ScoredRiskFactor.DataEntry
-	nil,                                         // 191: cnspec.policy.v1.PolicyMutationDelta.PolicyDeltasEntry
-	nil,                                         // 192: cnspec.policy.v1.StoreResultsReq.DataEntry
-	nil,                                         // 193: cnspec.policy.v1.StoreResultsReq.ResourcesEntry
-	nil,                                         // 194: cnspec.policy.v1.UploadURL.HeadersEntry
-	nil,                                         // 195: cnspec.policy.v1.DownloadURL.HeadersEntry
-	nil,                                         // 196: cnspec.policy.v1.SynchronizeAssetsRespAssetDetail.AnnotationsEntry
-	nil,                                         // 197: cnspec.policy.v1.SynchronizeAssetsResp.DetailsEntry
-	nil,                                         // 198: cnspec.policy.v1.PurgeAssetsRequest.LabelsEntry
-	nil,                                         // 199: cnspec.policy.v1.PurgeAssetsConfirmation.ErrorsEntry
-	nil,                                         // 200: cnspec.policy.v1.RefreshAssetScoresRequest.LabelsEntry
-	(*timestamppb.Timestamp)(nil),               // 201: google.protobuf.Timestamp
-	(*inventory.Platform)(nil),                  // 202: cnquery.providers.v1.Platform
-	(*llx.CodeBundle)(nil),                      // 203: mql.llx.CodeBundle
-	(*llx.ErrorDetail)(nil),                     // 204: mql.llx.ErrorDetail
-	(*anypb.Any)(nil),                           // 205: google.protobuf.Any
-	(*mvd.VulnReport)(nil),                      // 206: mondoo.mvd.v1.VulnReport
-	(*durationpb.Duration)(nil),                 // 207: google.protobuf.Duration
-	(*inventory.Asset)(nil),                     // 208: cnquery.providers.v1.Asset
-	(*llx.Result)(nil),                          // 209: mql.llx.Result
-	(*llx.ResourceRecording)(nil),               // 210: mql.llx.ResourceRecording
-	(*recording.EntityResourcesReq)(nil),        // 211: mql.providers.v1.recording.EntityResourcesReq
-	(*recording.EntityResourcesRes)(nil),        // 212: mql.providers.v1.recording.EntityResourcesRes
+	nil,                                         // 191: cnspec.policy.v1.GetPolicyFiltersV2Resp.ProvidersEntry
+	nil,                                         // 192: cnspec.policy.v1.PolicyMutationDelta.PolicyDeltasEntry
+	nil,                                         // 193: cnspec.policy.v1.StoreResultsReq.DataEntry
+	nil,                                         // 194: cnspec.policy.v1.StoreResultsReq.ResourcesEntry
+	nil,                                         // 195: cnspec.policy.v1.UploadURL.HeadersEntry
+	nil,                                         // 196: cnspec.policy.v1.DownloadURL.HeadersEntry
+	nil,                                         // 197: cnspec.policy.v1.SynchronizeAssetsRespAssetDetail.AnnotationsEntry
+	nil,                                         // 198: cnspec.policy.v1.SynchronizeAssetsResp.DetailsEntry
+	nil,                                         // 199: cnspec.policy.v1.PurgeAssetsRequest.LabelsEntry
+	nil,                                         // 200: cnspec.policy.v1.PurgeAssetsConfirmation.ErrorsEntry
+	nil,                                         // 201: cnspec.policy.v1.RefreshAssetScoresRequest.LabelsEntry
+	(*timestamppb.Timestamp)(nil),               // 202: google.protobuf.Timestamp
+	(*inventory.Platform)(nil),                  // 203: cnquery.providers.v1.Platform
+	(*llx.CodeBundle)(nil),                      // 204: mql.llx.CodeBundle
+	(*llx.ErrorDetail)(nil),                     // 205: mql.llx.ErrorDetail
+	(*anypb.Any)(nil),                           // 206: google.protobuf.Any
+	(*mvd.VulnReport)(nil),                      // 207: mondoo.mvd.v1.VulnReport
+	(*durationpb.Duration)(nil),                 // 208: google.protobuf.Duration
+	(*inventory.Asset)(nil),                     // 209: cnquery.providers.v1.Asset
+	(*llx.Result)(nil),                          // 210: mql.llx.Result
+	(*llx.ResourceRecording)(nil),               // 211: mql.llx.ResourceRecording
+	(*recording.EntityResourcesReq)(nil),        // 212: mql.providers.v1.recording.EntityResourcesReq
+	(*recording.EntityResourcesRes)(nil),        // 213: mql.providers.v1.recording.EntityResourcesRes
 }
 var file_cnspec_policy_proto_depIdxs = []int32{
 	23,  // 0: cnspec.policy.v1.Impact.value:type_name -> cnspec.policy.v1.ImpactValue
@@ -13499,7 +13482,7 @@ var file_cnspec_policy_proto_depIdxs = []int32{
 	54,  // 73: cnspec.policy.v1.MigrationGroup.metadata:type_name -> cnspec.policy.v1.MigrationMetadata
 	51,  // 74: cnspec.policy.v1.MigrationConditions.source_policy:type_name -> cnspec.policy.v1.MigrationPolicyRef
 	51,  // 75: cnspec.policy.v1.MigrationConditions.target_policy:type_name -> cnspec.policy.v1.MigrationPolicyRef
-	201, // 76: cnspec.policy.v1.MigrationMetadata.created_at:type_name -> google.protobuf.Timestamp
+	202, // 76: cnspec.policy.v1.MigrationMetadata.created_at:type_name -> google.protobuf.Timestamp
 	164, // 77: cnspec.policy.v1.MigrationMetadata.labels:type_name -> cnspec.policy.v1.MigrationMetadata.LabelsEntry
 	56,  // 78: cnspec.policy.v1.MigrationStage.query_migrations:type_name -> cnspec.policy.v1.Migration
 	56,  // 79: cnspec.policy.v1.MigrationStage.policy_migrations:type_name -> cnspec.policy.v1.Migration
@@ -13550,14 +13533,14 @@ var file_cnspec_policy_proto_depIdxs = []int32{
 	75,  // 124: cnspec.policy.v1.ControlMap.queries:type_name -> cnspec.policy.v1.ControlRef
 	27,  // 125: cnspec.policy.v1.ControlDocs.refs:type_name -> cnspec.policy.v1.MqueryRef
 	0,   // 126: cnspec.policy.v1.ControlRef.action:type_name -> cnspec.policy.v1.Action
-	202, // 127: cnspec.policy.v1.Asset.platform:type_name -> cnquery.providers.v1.Platform
+	203, // 127: cnspec.policy.v1.Asset.platform:type_name -> cnquery.providers.v1.Platform
 	78,  // 128: cnspec.policy.v1.ResolvedPolicy.execution_job:type_name -> cnspec.policy.v1.ExecutionJob
 	80,  // 129: cnspec.policy.v1.ResolvedPolicy.collector_job:type_name -> cnspec.policy.v1.CollectorJob
 	38,  // 130: cnspec.policy.v1.ResolvedPolicy.filters:type_name -> cnspec.policy.v1.Mquery
 	6,   // 131: cnspec.policy.v1.ResolvedPolicy.features:type_name -> cnspec.policy.v1.ServerFeature
 	168, // 132: cnspec.policy.v1.ExecutionJob.queries:type_name -> cnspec.policy.v1.ExecutionJob.QueriesEntry
 	169, // 133: cnspec.policy.v1.ExecutionQuery.properties:type_name -> cnspec.policy.v1.ExecutionQuery.PropertiesEntry
-	203, // 134: cnspec.policy.v1.ExecutionQuery.code:type_name -> mql.llx.CodeBundle
+	204, // 134: cnspec.policy.v1.ExecutionQuery.code:type_name -> mql.llx.CodeBundle
 	170, // 135: cnspec.policy.v1.CollectorJob.reporting_jobs:type_name -> cnspec.policy.v1.CollectorJob.ReportingJobsEntry
 	171, // 136: cnspec.policy.v1.CollectorJob.reporting_queries:type_name -> cnspec.policy.v1.CollectorJob.ReportingQueriesEntry
 	172, // 137: cnspec.policy.v1.CollectorJob.datapoints:type_name -> cnspec.policy.v1.CollectorJob.DatapointsEntry
@@ -13595,7 +13578,7 @@ var file_cnspec_policy_proto_depIdxs = []int32{
 	95,  // 169: cnspec.policy.v1.Score.risk_factors:type_name -> cnspec.policy.v1.ScoredRiskFactors
 	157, // 170: cnspec.policy.v1.Score.source:type_name -> cnspec.policy.v1.Source
 	156, // 171: cnspec.policy.v1.Score.sources:type_name -> cnspec.policy.v1.Sources
-	204, // 172: cnspec.policy.v1.Score.error_details:type_name -> mql.llx.ErrorDetail
+	205, // 172: cnspec.policy.v1.Score.error_details:type_name -> mql.llx.ErrorDetail
 	190, // 173: cnspec.policy.v1.ScoredRiskFactor.data:type_name -> cnspec.policy.v1.ScoredRiskFactor.DataEntry
 	94,  // 174: cnspec.policy.v1.ScoredRiskFactors.items:type_name -> cnspec.policy.v1.ScoredRiskFactor
 	96,  // 175: cnspec.policy.v1.RiskFactorsStats.items:type_name -> cnspec.policy.v1.RiskFactorStats
@@ -13607,10 +13590,10 @@ var file_cnspec_policy_proto_depIdxs = []int32{
 	38,  // 181: cnspec.policy.v1.Mqueries.items:type_name -> cnspec.policy.v1.Mquery
 	38,  // 182: cnspec.policy.v1.GetPolicyFiltersV2Resp.filters:type_name -> cnspec.policy.v1.Mquery
 	108, // 183: cnspec.policy.v1.GetPolicyFiltersV2Resp.dependencies:type_name -> cnspec.policy.v1.FilterDependency
-	107, // 184: cnspec.policy.v1.GetPolicyFiltersV2Resp.providers:type_name -> cnspec.policy.v1.FilterProviders
+	191, // 184: cnspec.policy.v1.GetPolicyFiltersV2Resp.providers:type_name -> cnspec.policy.v1.GetPolicyFiltersV2Resp.ProvidersEntry
 	0,   // 185: cnspec.policy.v1.PolicyAssignment.action:type_name -> cnspec.policy.v1.Action
 	1,   // 186: cnspec.policy.v1.PolicyAssignment.scoring_system:type_name -> cnspec.policy.v1.ScoringSystem
-	191, // 187: cnspec.policy.v1.PolicyMutationDelta.policy_deltas:type_name -> cnspec.policy.v1.PolicyMutationDelta.PolicyDeltasEntry
+	192, // 187: cnspec.policy.v1.PolicyMutationDelta.policy_deltas:type_name -> cnspec.policy.v1.PolicyMutationDelta.PolicyDeltasEntry
 	0,   // 188: cnspec.policy.v1.PolicyMutationDelta.action:type_name -> cnspec.policy.v1.Action
 	20,  // 189: cnspec.policy.v1.PolicyDelta.action:type_name -> cnspec.policy.v1.PolicyDelta.PolicyAssignmentActionType
 	1,   // 190: cnspec.policy.v1.PolicyDelta.scoring_system:type_name -> cnspec.policy.v1.ScoringSystem
@@ -13628,40 +13611,40 @@ var file_cnspec_policy_proto_depIdxs = []int32{
 	119, // 202: cnspec.policy.v1.SubmitExceptionsReq.sources:type_name -> cnspec.policy.v1.ExceptionSourceDeclaration
 	120, // 203: cnspec.policy.v1.SubmitExceptionsResp.decisions:type_name -> cnspec.policy.v1.ExceptionDecision
 	92,  // 204: cnspec.policy.v1.StoreResultsReq.scores:type_name -> cnspec.policy.v1.Score
-	192, // 205: cnspec.policy.v1.StoreResultsReq.data:type_name -> cnspec.policy.v1.StoreResultsReq.DataEntry
-	193, // 206: cnspec.policy.v1.StoreResultsReq.resources:type_name -> cnspec.policy.v1.StoreResultsReq.ResourcesEntry
+	193, // 205: cnspec.policy.v1.StoreResultsReq.data:type_name -> cnspec.policy.v1.StoreResultsReq.DataEntry
+	194, // 206: cnspec.policy.v1.StoreResultsReq.resources:type_name -> cnspec.policy.v1.StoreResultsReq.ResourcesEntry
 	94,  // 207: cnspec.policy.v1.StoreResultsReq.risks:type_name -> cnspec.policy.v1.ScoredRiskFactor
 	90,  // 208: cnspec.policy.v1.StoreResultsReq.cvssScores:type_name -> cnspec.policy.v1.Cvss
-	204, // 209: cnspec.policy.v1.ReportAssetScanFailedReq.error_detail:type_name -> mql.llx.ErrorDetail
+	205, // 209: cnspec.policy.v1.ReportAssetScanFailedReq.error_detail:type_name -> mql.llx.ErrorDetail
 	9,   // 210: cnspec.policy.v1.ReportAssetActivityStartedReq.kind:type_name -> cnspec.policy.v1.AssetActivityKind
 	10,  // 211: cnspec.policy.v1.ReportAssetActivityStartedReq.trigger:type_name -> cnspec.policy.v1.AssetActivityTrigger
 	11,  // 212: cnspec.policy.v1.GetUploadURLReq.kind:type_name -> cnspec.policy.v1.UploadURLKind
 	130, // 213: cnspec.policy.v1.GetUploadURLResp.upload_url:type_name -> cnspec.policy.v1.UploadURL
-	194, // 214: cnspec.policy.v1.UploadURL.headers:type_name -> cnspec.policy.v1.UploadURL.HeadersEntry
-	205, // 215: cnspec.policy.v1.ReportUploadCompletedReq.details:type_name -> google.protobuf.Any
-	202, // 216: cnspec.policy.v1.GetUploadVulnResultReq.platform:type_name -> cnquery.providers.v1.Platform
+	195, // 214: cnspec.policy.v1.UploadURL.headers:type_name -> cnspec.policy.v1.UploadURL.HeadersEntry
+	206, // 215: cnspec.policy.v1.ReportUploadCompletedReq.details:type_name -> google.protobuf.Any
+	203, // 216: cnspec.policy.v1.GetUploadVulnResultReq.platform:type_name -> cnquery.providers.v1.Platform
 	12,  // 217: cnspec.policy.v1.GetUploadVulnResultResp.state:type_name -> cnspec.policy.v1.VulnResultState
-	206, // 218: cnspec.policy.v1.GetUploadVulnResultResp.report:type_name -> mondoo.mvd.v1.VulnReport
-	207, // 219: cnspec.policy.v1.GetUploadVulnResultResp.estimated_wait:type_name -> google.protobuf.Duration
+	207, // 218: cnspec.policy.v1.GetUploadVulnResultResp.report:type_name -> mondoo.mvd.v1.VulnReport
+	208, // 219: cnspec.policy.v1.GetUploadVulnResultResp.estimated_wait:type_name -> google.protobuf.Duration
 	12,  // 220: cnspec.policy.v1.VulnAssessment.state:type_name -> cnspec.policy.v1.VulnResultState
-	207, // 221: cnspec.policy.v1.VulnAssessment.estimated_wait:type_name -> google.protobuf.Duration
+	208, // 221: cnspec.policy.v1.VulnAssessment.estimated_wait:type_name -> google.protobuf.Duration
 	13,  // 222: cnspec.policy.v1.GetDownloadURLReq.kind:type_name -> cnspec.policy.v1.DownloadKind
 	137, // 223: cnspec.policy.v1.GetDownloadURLResp.download_url:type_name -> cnspec.policy.v1.DownloadURL
-	195, // 224: cnspec.policy.v1.DownloadURL.headers:type_name -> cnspec.policy.v1.DownloadURL.HeadersEntry
+	196, // 224: cnspec.policy.v1.DownloadURL.headers:type_name -> cnspec.policy.v1.DownloadURL.HeadersEntry
 	139, // 225: cnspec.policy.v1.ScanStatistics.metrics:type_name -> cnspec.policy.v1.Metric
-	208, // 226: cnspec.policy.v1.SynchronizeAssetsReq.list:type_name -> cnquery.providers.v1.Asset
-	196, // 227: cnspec.policy.v1.SynchronizeAssetsRespAssetDetail.annotations:type_name -> cnspec.policy.v1.SynchronizeAssetsRespAssetDetail.AnnotationsEntry
+	209, // 226: cnspec.policy.v1.SynchronizeAssetsReq.list:type_name -> cnquery.providers.v1.Asset
+	197, // 227: cnspec.policy.v1.SynchronizeAssetsRespAssetDetail.annotations:type_name -> cnspec.policy.v1.SynchronizeAssetsRespAssetDetail.AnnotationsEntry
 	143, // 228: cnspec.policy.v1.SynchronizeAssetsRespAssetDetail.rejected_annotations:type_name -> cnspec.policy.v1.RejectedAnnotation
-	197, // 229: cnspec.policy.v1.SynchronizeAssetsResp.details:type_name -> cnspec.policy.v1.SynchronizeAssetsResp.DetailsEntry
-	208, // 230: cnspec.policy.v1.ClaimAssetsReq.list:type_name -> cnquery.providers.v1.Asset
+	198, // 229: cnspec.policy.v1.SynchronizeAssetsResp.details:type_name -> cnspec.policy.v1.SynchronizeAssetsResp.DetailsEntry
+	209, // 230: cnspec.policy.v1.ClaimAssetsReq.list:type_name -> cnquery.providers.v1.Asset
 	21,  // 231: cnspec.policy.v1.ClaimAssetVerdict.action:type_name -> cnspec.policy.v1.ClaimAssetVerdict.Action
 	146, // 232: cnspec.policy.v1.ClaimAssetsResp.verdicts:type_name -> cnspec.policy.v1.ClaimAssetVerdict
 	151, // 233: cnspec.policy.v1.PurgeAssetsRequest.date_filter:type_name -> cnspec.policy.v1.DateFilter
-	198, // 234: cnspec.policy.v1.PurgeAssetsRequest.labels:type_name -> cnspec.policy.v1.PurgeAssetsRequest.LabelsEntry
+	199, // 234: cnspec.policy.v1.PurgeAssetsRequest.labels:type_name -> cnspec.policy.v1.PurgeAssetsRequest.LabelsEntry
 	15,  // 235: cnspec.policy.v1.DateFilter.comparison:type_name -> cnspec.policy.v1.Comparison
 	16,  // 236: cnspec.policy.v1.DateFilter.field:type_name -> cnspec.policy.v1.DateFilterField
-	199, // 237: cnspec.policy.v1.PurgeAssetsConfirmation.errors:type_name -> cnspec.policy.v1.PurgeAssetsConfirmation.ErrorsEntry
-	200, // 238: cnspec.policy.v1.RefreshAssetScoresRequest.labels:type_name -> cnspec.policy.v1.RefreshAssetScoresRequest.LabelsEntry
+	200, // 237: cnspec.policy.v1.PurgeAssetsConfirmation.errors:type_name -> cnspec.policy.v1.PurgeAssetsConfirmation.ErrorsEntry
+	201, // 238: cnspec.policy.v1.RefreshAssetScoresRequest.labels:type_name -> cnspec.policy.v1.RefreshAssetScoresRequest.LabelsEntry
 	155, // 239: cnspec.policy.v1.RefreshAssetScoresResponse.refreshed:type_name -> cnspec.policy.v1.AssetRefreshResult
 	155, // 240: cnspec.policy.v1.RefreshAssetScoresResponse.missing:type_name -> cnspec.policy.v1.AssetRefreshResult
 	157, // 241: cnspec.policy.v1.Sources.items:type_name -> cnspec.policy.v1.Source
@@ -13676,97 +13659,98 @@ var file_cnspec_policy_proto_depIdxs = []int32{
 	81,  // 250: cnspec.policy.v1.CollectorJob.RiskDataQueriesEntry.value:type_name -> cnspec.policy.v1.RiskDataInfo
 	24,  // 251: cnspec.policy.v1.ReportingJob.ChildJobsEntry.value:type_name -> cnspec.policy.v1.Impact
 	92,  // 252: cnspec.policy.v1.Report.ScoresEntry.value:type_name -> cnspec.policy.v1.Score
-	209, // 253: cnspec.policy.v1.Report.DataEntry.value:type_name -> mql.llx.Result
+	210, // 253: cnspec.policy.v1.Report.DataEntry.value:type_name -> mql.llx.Result
 	90,  // 254: cnspec.policy.v1.Report.CvssScoresEntry.value:type_name -> cnspec.policy.v1.Cvss
-	208, // 255: cnspec.policy.v1.ReportCollection.AssetsEntry.value:type_name -> cnquery.providers.v1.Asset
+	209, // 255: cnspec.policy.v1.ReportCollection.AssetsEntry.value:type_name -> cnquery.providers.v1.Asset
 	85,  // 256: cnspec.policy.v1.ReportCollection.ReportsEntry.value:type_name -> cnspec.policy.v1.Report
 	77,  // 257: cnspec.policy.v1.ReportCollection.ResolvedPoliciesEntry.value:type_name -> cnspec.policy.v1.ResolvedPolicy
-	206, // 258: cnspec.policy.v1.ReportCollection.VulnReportsEntry.value:type_name -> mondoo.mvd.v1.VulnReport
-	204, // 259: cnspec.policy.v1.ReportCollection.ErrorDetailsEntry.value:type_name -> mql.llx.ErrorDetail
+	207, // 258: cnspec.policy.v1.ReportCollection.VulnReportsEntry.value:type_name -> mondoo.mvd.v1.VulnReport
+	205, // 259: cnspec.policy.v1.ReportCollection.ErrorDetailsEntry.value:type_name -> mql.llx.ErrorDetail
 	121, // 260: cnspec.policy.v1.ReportCollection.ExceptionDecisionsEntry.value:type_name -> cnspec.policy.v1.ExceptionDecisions
 	134, // 261: cnspec.policy.v1.ReportCollection.VulnAssessmentsEntry.value:type_name -> cnspec.policy.v1.VulnAssessment
-	209, // 262: cnspec.policy.v1.ScoredRiskFactor.DataEntry.value:type_name -> mql.llx.Result
-	114, // 263: cnspec.policy.v1.PolicyMutationDelta.PolicyDeltasEntry.value:type_name -> cnspec.policy.v1.PolicyDelta
-	209, // 264: cnspec.policy.v1.StoreResultsReq.DataEntry.value:type_name -> mql.llx.Result
-	210, // 265: cnspec.policy.v1.StoreResultsReq.ResourcesEntry.value:type_name -> mql.llx.ResourceRecording
-	142, // 266: cnspec.policy.v1.SynchronizeAssetsResp.DetailsEntry.value:type_name -> cnspec.policy.v1.SynchronizeAssetsRespAssetDetail
-	50,  // 267: cnspec.policy.v1.PolicyHub.SetBundle:input_type -> cnspec.policy.v1.Bundle
-	50,  // 268: cnspec.policy.v1.PolicyHub.ValidateBundle:input_type -> cnspec.policy.v1.Bundle
-	103, // 269: cnspec.policy.v1.PolicyHub.GetBundle:input_type -> cnspec.policy.v1.Mrn
-	103, // 270: cnspec.policy.v1.PolicyHub.GetPolicy:input_type -> cnspec.policy.v1.Mrn
-	103, // 271: cnspec.policy.v1.PolicyHub.DeletePolicy:input_type -> cnspec.policy.v1.Mrn
-	103, // 272: cnspec.policy.v1.PolicyHub.GetPolicyFilters:input_type -> cnspec.policy.v1.Mrn
-	105, // 273: cnspec.policy.v1.PolicyHub.GetPolicyFiltersV2:input_type -> cnspec.policy.v1.GetPolicyFiltersV2Req
-	109, // 274: cnspec.policy.v1.PolicyHub.List:input_type -> cnspec.policy.v1.ListReq
-	110, // 275: cnspec.policy.v1.PolicyHub.DefaultPolicies:input_type -> cnspec.policy.v1.DefaultPoliciesReq
-	103, // 276: cnspec.policy.v1.PolicyHub.GetFramework:input_type -> cnspec.policy.v1.Mrn
-	103, // 277: cnspec.policy.v1.PolicyHub.DeleteFramework:input_type -> cnspec.policy.v1.Mrn
-	109, // 278: cnspec.policy.v1.PolicyHub.ListFrameworks:input_type -> cnspec.policy.v1.ListReq
-	112, // 279: cnspec.policy.v1.PolicyResolver.Assign:input_type -> cnspec.policy.v1.PolicyAssignment
-	112, // 280: cnspec.policy.v1.PolicyResolver.Unassign:input_type -> cnspec.policy.v1.PolicyAssignment
-	42,  // 281: cnspec.policy.v1.PolicyResolver.SetProps:input_type -> cnspec.policy.v1.PropsReq
-	115, // 282: cnspec.policy.v1.PolicyResolver.Resolve:input_type -> cnspec.policy.v1.ResolveReq
-	116, // 283: cnspec.policy.v1.PolicyResolver.UpdateAssetJobs:input_type -> cnspec.policy.v1.UpdateAssetJobsReq
-	116, // 284: cnspec.policy.v1.PolicyResolver.ResolveAndUpdateJobs:input_type -> cnspec.policy.v1.UpdateAssetJobsReq
-	103, // 285: cnspec.policy.v1.PolicyResolver.GetResolvedPolicy:input_type -> cnspec.policy.v1.Mrn
-	122, // 286: cnspec.policy.v1.PolicyResolver.SubmitExceptions:input_type -> cnspec.policy.v1.SubmitExceptionsReq
-	124, // 287: cnspec.policy.v1.PolicyResolver.StoreResults:input_type -> cnspec.policy.v1.StoreResultsReq
-	125, // 288: cnspec.policy.v1.PolicyResolver.ReportAssetScanFailed:input_type -> cnspec.policy.v1.ReportAssetScanFailedReq
-	126, // 289: cnspec.policy.v1.PolicyResolver.ReportAssetActivityStarted:input_type -> cnspec.policy.v1.ReportAssetActivityStartedReq
-	128, // 290: cnspec.policy.v1.PolicyResolver.GetUploadURL:input_type -> cnspec.policy.v1.GetUploadURLReq
-	131, // 291: cnspec.policy.v1.PolicyResolver.ReportUploadCompleted:input_type -> cnspec.policy.v1.ReportUploadCompletedReq
-	135, // 292: cnspec.policy.v1.PolicyResolver.GetDownloadURL:input_type -> cnspec.policy.v1.GetDownloadURLReq
-	132, // 293: cnspec.policy.v1.PolicyResolver.GetUploadVulnResult:input_type -> cnspec.policy.v1.GetUploadVulnResultReq
-	140, // 294: cnspec.policy.v1.PolicyResolver.GetReport:input_type -> cnspec.policy.v1.EntityScoreReq
-	140, // 295: cnspec.policy.v1.PolicyResolver.GetFrameworkReport:input_type -> cnspec.policy.v1.EntityScoreReq
-	140, // 296: cnspec.policy.v1.PolicyResolver.GetScore:input_type -> cnspec.policy.v1.EntityScoreReq
-	211, // 297: cnspec.policy.v1.PolicyResolver.GetResourcesData:input_type -> mql.providers.v1.recording.EntityResourcesReq
-	141, // 298: cnspec.policy.v1.PolicyResolver.SynchronizeAssets:input_type -> cnspec.policy.v1.SynchronizeAssetsReq
-	150, // 299: cnspec.policy.v1.PolicyResolver.PurgeAssets:input_type -> cnspec.policy.v1.PurgeAssetsRequest
-	153, // 300: cnspec.policy.v1.PolicyResolver.RefreshAssetScores:input_type -> cnspec.policy.v1.RefreshAssetScoresRequest
-	148, // 301: cnspec.policy.v1.PolicyResolver.GetScanParameters:input_type -> cnspec.policy.v1.GetScanParametersReq
-	145, // 302: cnspec.policy.v1.PolicyResolver.ClaimAssets:input_type -> cnspec.policy.v1.ClaimAssetsReq
-	102, // 303: cnspec.policy.v1.PolicyHub.SetBundle:output_type -> cnspec.policy.v1.Empty
-	102, // 304: cnspec.policy.v1.PolicyHub.ValidateBundle:output_type -> cnspec.policy.v1.Empty
-	50,  // 305: cnspec.policy.v1.PolicyHub.GetBundle:output_type -> cnspec.policy.v1.Bundle
-	46,  // 306: cnspec.policy.v1.PolicyHub.GetPolicy:output_type -> cnspec.policy.v1.Policy
-	102, // 307: cnspec.policy.v1.PolicyHub.DeletePolicy:output_type -> cnspec.policy.v1.Empty
-	104, // 308: cnspec.policy.v1.PolicyHub.GetPolicyFilters:output_type -> cnspec.policy.v1.Mqueries
-	106, // 309: cnspec.policy.v1.PolicyHub.GetPolicyFiltersV2:output_type -> cnspec.policy.v1.GetPolicyFiltersV2Resp
-	47,  // 310: cnspec.policy.v1.PolicyHub.List:output_type -> cnspec.policy.v1.Policies
-	111, // 311: cnspec.policy.v1.PolicyHub.DefaultPolicies:output_type -> cnspec.policy.v1.URLs
-	66,  // 312: cnspec.policy.v1.PolicyHub.GetFramework:output_type -> cnspec.policy.v1.Framework
-	102, // 313: cnspec.policy.v1.PolicyHub.DeleteFramework:output_type -> cnspec.policy.v1.Empty
-	67,  // 314: cnspec.policy.v1.PolicyHub.ListFrameworks:output_type -> cnspec.policy.v1.Frameworks
-	102, // 315: cnspec.policy.v1.PolicyResolver.Assign:output_type -> cnspec.policy.v1.Empty
-	102, // 316: cnspec.policy.v1.PolicyResolver.Unassign:output_type -> cnspec.policy.v1.Empty
-	102, // 317: cnspec.policy.v1.PolicyResolver.SetProps:output_type -> cnspec.policy.v1.Empty
-	77,  // 318: cnspec.policy.v1.PolicyResolver.Resolve:output_type -> cnspec.policy.v1.ResolvedPolicy
-	102, // 319: cnspec.policy.v1.PolicyResolver.UpdateAssetJobs:output_type -> cnspec.policy.v1.Empty
-	77,  // 320: cnspec.policy.v1.PolicyResolver.ResolveAndUpdateJobs:output_type -> cnspec.policy.v1.ResolvedPolicy
-	77,  // 321: cnspec.policy.v1.PolicyResolver.GetResolvedPolicy:output_type -> cnspec.policy.v1.ResolvedPolicy
-	123, // 322: cnspec.policy.v1.PolicyResolver.SubmitExceptions:output_type -> cnspec.policy.v1.SubmitExceptionsResp
-	102, // 323: cnspec.policy.v1.PolicyResolver.StoreResults:output_type -> cnspec.policy.v1.Empty
-	102, // 324: cnspec.policy.v1.PolicyResolver.ReportAssetScanFailed:output_type -> cnspec.policy.v1.Empty
-	127, // 325: cnspec.policy.v1.PolicyResolver.ReportAssetActivityStarted:output_type -> cnspec.policy.v1.ReportAssetActivityStartedResp
-	129, // 326: cnspec.policy.v1.PolicyResolver.GetUploadURL:output_type -> cnspec.policy.v1.GetUploadURLResp
-	102, // 327: cnspec.policy.v1.PolicyResolver.ReportUploadCompleted:output_type -> cnspec.policy.v1.Empty
-	136, // 328: cnspec.policy.v1.PolicyResolver.GetDownloadURL:output_type -> cnspec.policy.v1.GetDownloadURLResp
-	133, // 329: cnspec.policy.v1.PolicyResolver.GetUploadVulnResult:output_type -> cnspec.policy.v1.GetUploadVulnResultResp
-	85,  // 330: cnspec.policy.v1.PolicyResolver.GetReport:output_type -> cnspec.policy.v1.Report
-	88,  // 331: cnspec.policy.v1.PolicyResolver.GetFrameworkReport:output_type -> cnspec.policy.v1.FrameworkReport
-	85,  // 332: cnspec.policy.v1.PolicyResolver.GetScore:output_type -> cnspec.policy.v1.Report
-	212, // 333: cnspec.policy.v1.PolicyResolver.GetResourcesData:output_type -> mql.providers.v1.recording.EntityResourcesRes
-	144, // 334: cnspec.policy.v1.PolicyResolver.SynchronizeAssets:output_type -> cnspec.policy.v1.SynchronizeAssetsResp
-	152, // 335: cnspec.policy.v1.PolicyResolver.PurgeAssets:output_type -> cnspec.policy.v1.PurgeAssetsConfirmation
-	154, // 336: cnspec.policy.v1.PolicyResolver.RefreshAssetScores:output_type -> cnspec.policy.v1.RefreshAssetScoresResponse
-	149, // 337: cnspec.policy.v1.PolicyResolver.GetScanParameters:output_type -> cnspec.policy.v1.ScanParameters
-	147, // 338: cnspec.policy.v1.PolicyResolver.ClaimAssets:output_type -> cnspec.policy.v1.ClaimAssetsResp
-	303, // [303:339] is the sub-list for method output_type
-	267, // [267:303] is the sub-list for method input_type
-	267, // [267:267] is the sub-list for extension type_name
-	267, // [267:267] is the sub-list for extension extendee
-	0,   // [0:267] is the sub-list for field type_name
+	210, // 262: cnspec.policy.v1.ScoredRiskFactor.DataEntry.value:type_name -> mql.llx.Result
+	107, // 263: cnspec.policy.v1.GetPolicyFiltersV2Resp.ProvidersEntry.value:type_name -> cnspec.policy.v1.QueryProviders
+	114, // 264: cnspec.policy.v1.PolicyMutationDelta.PolicyDeltasEntry.value:type_name -> cnspec.policy.v1.PolicyDelta
+	210, // 265: cnspec.policy.v1.StoreResultsReq.DataEntry.value:type_name -> mql.llx.Result
+	211, // 266: cnspec.policy.v1.StoreResultsReq.ResourcesEntry.value:type_name -> mql.llx.ResourceRecording
+	142, // 267: cnspec.policy.v1.SynchronizeAssetsResp.DetailsEntry.value:type_name -> cnspec.policy.v1.SynchronizeAssetsRespAssetDetail
+	50,  // 268: cnspec.policy.v1.PolicyHub.SetBundle:input_type -> cnspec.policy.v1.Bundle
+	50,  // 269: cnspec.policy.v1.PolicyHub.ValidateBundle:input_type -> cnspec.policy.v1.Bundle
+	103, // 270: cnspec.policy.v1.PolicyHub.GetBundle:input_type -> cnspec.policy.v1.Mrn
+	103, // 271: cnspec.policy.v1.PolicyHub.GetPolicy:input_type -> cnspec.policy.v1.Mrn
+	103, // 272: cnspec.policy.v1.PolicyHub.DeletePolicy:input_type -> cnspec.policy.v1.Mrn
+	103, // 273: cnspec.policy.v1.PolicyHub.GetPolicyFilters:input_type -> cnspec.policy.v1.Mrn
+	105, // 274: cnspec.policy.v1.PolicyHub.GetPolicyFiltersV2:input_type -> cnspec.policy.v1.GetPolicyFiltersV2Req
+	109, // 275: cnspec.policy.v1.PolicyHub.List:input_type -> cnspec.policy.v1.ListReq
+	110, // 276: cnspec.policy.v1.PolicyHub.DefaultPolicies:input_type -> cnspec.policy.v1.DefaultPoliciesReq
+	103, // 277: cnspec.policy.v1.PolicyHub.GetFramework:input_type -> cnspec.policy.v1.Mrn
+	103, // 278: cnspec.policy.v1.PolicyHub.DeleteFramework:input_type -> cnspec.policy.v1.Mrn
+	109, // 279: cnspec.policy.v1.PolicyHub.ListFrameworks:input_type -> cnspec.policy.v1.ListReq
+	112, // 280: cnspec.policy.v1.PolicyResolver.Assign:input_type -> cnspec.policy.v1.PolicyAssignment
+	112, // 281: cnspec.policy.v1.PolicyResolver.Unassign:input_type -> cnspec.policy.v1.PolicyAssignment
+	42,  // 282: cnspec.policy.v1.PolicyResolver.SetProps:input_type -> cnspec.policy.v1.PropsReq
+	115, // 283: cnspec.policy.v1.PolicyResolver.Resolve:input_type -> cnspec.policy.v1.ResolveReq
+	116, // 284: cnspec.policy.v1.PolicyResolver.UpdateAssetJobs:input_type -> cnspec.policy.v1.UpdateAssetJobsReq
+	116, // 285: cnspec.policy.v1.PolicyResolver.ResolveAndUpdateJobs:input_type -> cnspec.policy.v1.UpdateAssetJobsReq
+	103, // 286: cnspec.policy.v1.PolicyResolver.GetResolvedPolicy:input_type -> cnspec.policy.v1.Mrn
+	122, // 287: cnspec.policy.v1.PolicyResolver.SubmitExceptions:input_type -> cnspec.policy.v1.SubmitExceptionsReq
+	124, // 288: cnspec.policy.v1.PolicyResolver.StoreResults:input_type -> cnspec.policy.v1.StoreResultsReq
+	125, // 289: cnspec.policy.v1.PolicyResolver.ReportAssetScanFailed:input_type -> cnspec.policy.v1.ReportAssetScanFailedReq
+	126, // 290: cnspec.policy.v1.PolicyResolver.ReportAssetActivityStarted:input_type -> cnspec.policy.v1.ReportAssetActivityStartedReq
+	128, // 291: cnspec.policy.v1.PolicyResolver.GetUploadURL:input_type -> cnspec.policy.v1.GetUploadURLReq
+	131, // 292: cnspec.policy.v1.PolicyResolver.ReportUploadCompleted:input_type -> cnspec.policy.v1.ReportUploadCompletedReq
+	135, // 293: cnspec.policy.v1.PolicyResolver.GetDownloadURL:input_type -> cnspec.policy.v1.GetDownloadURLReq
+	132, // 294: cnspec.policy.v1.PolicyResolver.GetUploadVulnResult:input_type -> cnspec.policy.v1.GetUploadVulnResultReq
+	140, // 295: cnspec.policy.v1.PolicyResolver.GetReport:input_type -> cnspec.policy.v1.EntityScoreReq
+	140, // 296: cnspec.policy.v1.PolicyResolver.GetFrameworkReport:input_type -> cnspec.policy.v1.EntityScoreReq
+	140, // 297: cnspec.policy.v1.PolicyResolver.GetScore:input_type -> cnspec.policy.v1.EntityScoreReq
+	212, // 298: cnspec.policy.v1.PolicyResolver.GetResourcesData:input_type -> mql.providers.v1.recording.EntityResourcesReq
+	141, // 299: cnspec.policy.v1.PolicyResolver.SynchronizeAssets:input_type -> cnspec.policy.v1.SynchronizeAssetsReq
+	150, // 300: cnspec.policy.v1.PolicyResolver.PurgeAssets:input_type -> cnspec.policy.v1.PurgeAssetsRequest
+	153, // 301: cnspec.policy.v1.PolicyResolver.RefreshAssetScores:input_type -> cnspec.policy.v1.RefreshAssetScoresRequest
+	148, // 302: cnspec.policy.v1.PolicyResolver.GetScanParameters:input_type -> cnspec.policy.v1.GetScanParametersReq
+	145, // 303: cnspec.policy.v1.PolicyResolver.ClaimAssets:input_type -> cnspec.policy.v1.ClaimAssetsReq
+	102, // 304: cnspec.policy.v1.PolicyHub.SetBundle:output_type -> cnspec.policy.v1.Empty
+	102, // 305: cnspec.policy.v1.PolicyHub.ValidateBundle:output_type -> cnspec.policy.v1.Empty
+	50,  // 306: cnspec.policy.v1.PolicyHub.GetBundle:output_type -> cnspec.policy.v1.Bundle
+	46,  // 307: cnspec.policy.v1.PolicyHub.GetPolicy:output_type -> cnspec.policy.v1.Policy
+	102, // 308: cnspec.policy.v1.PolicyHub.DeletePolicy:output_type -> cnspec.policy.v1.Empty
+	104, // 309: cnspec.policy.v1.PolicyHub.GetPolicyFilters:output_type -> cnspec.policy.v1.Mqueries
+	106, // 310: cnspec.policy.v1.PolicyHub.GetPolicyFiltersV2:output_type -> cnspec.policy.v1.GetPolicyFiltersV2Resp
+	47,  // 311: cnspec.policy.v1.PolicyHub.List:output_type -> cnspec.policy.v1.Policies
+	111, // 312: cnspec.policy.v1.PolicyHub.DefaultPolicies:output_type -> cnspec.policy.v1.URLs
+	66,  // 313: cnspec.policy.v1.PolicyHub.GetFramework:output_type -> cnspec.policy.v1.Framework
+	102, // 314: cnspec.policy.v1.PolicyHub.DeleteFramework:output_type -> cnspec.policy.v1.Empty
+	67,  // 315: cnspec.policy.v1.PolicyHub.ListFrameworks:output_type -> cnspec.policy.v1.Frameworks
+	102, // 316: cnspec.policy.v1.PolicyResolver.Assign:output_type -> cnspec.policy.v1.Empty
+	102, // 317: cnspec.policy.v1.PolicyResolver.Unassign:output_type -> cnspec.policy.v1.Empty
+	102, // 318: cnspec.policy.v1.PolicyResolver.SetProps:output_type -> cnspec.policy.v1.Empty
+	77,  // 319: cnspec.policy.v1.PolicyResolver.Resolve:output_type -> cnspec.policy.v1.ResolvedPolicy
+	102, // 320: cnspec.policy.v1.PolicyResolver.UpdateAssetJobs:output_type -> cnspec.policy.v1.Empty
+	77,  // 321: cnspec.policy.v1.PolicyResolver.ResolveAndUpdateJobs:output_type -> cnspec.policy.v1.ResolvedPolicy
+	77,  // 322: cnspec.policy.v1.PolicyResolver.GetResolvedPolicy:output_type -> cnspec.policy.v1.ResolvedPolicy
+	123, // 323: cnspec.policy.v1.PolicyResolver.SubmitExceptions:output_type -> cnspec.policy.v1.SubmitExceptionsResp
+	102, // 324: cnspec.policy.v1.PolicyResolver.StoreResults:output_type -> cnspec.policy.v1.Empty
+	102, // 325: cnspec.policy.v1.PolicyResolver.ReportAssetScanFailed:output_type -> cnspec.policy.v1.Empty
+	127, // 326: cnspec.policy.v1.PolicyResolver.ReportAssetActivityStarted:output_type -> cnspec.policy.v1.ReportAssetActivityStartedResp
+	129, // 327: cnspec.policy.v1.PolicyResolver.GetUploadURL:output_type -> cnspec.policy.v1.GetUploadURLResp
+	102, // 328: cnspec.policy.v1.PolicyResolver.ReportUploadCompleted:output_type -> cnspec.policy.v1.Empty
+	136, // 329: cnspec.policy.v1.PolicyResolver.GetDownloadURL:output_type -> cnspec.policy.v1.GetDownloadURLResp
+	133, // 330: cnspec.policy.v1.PolicyResolver.GetUploadVulnResult:output_type -> cnspec.policy.v1.GetUploadVulnResultResp
+	85,  // 331: cnspec.policy.v1.PolicyResolver.GetReport:output_type -> cnspec.policy.v1.Report
+	88,  // 332: cnspec.policy.v1.PolicyResolver.GetFrameworkReport:output_type -> cnspec.policy.v1.FrameworkReport
+	85,  // 333: cnspec.policy.v1.PolicyResolver.GetScore:output_type -> cnspec.policy.v1.Report
+	213, // 334: cnspec.policy.v1.PolicyResolver.GetResourcesData:output_type -> mql.providers.v1.recording.EntityResourcesRes
+	144, // 335: cnspec.policy.v1.PolicyResolver.SynchronizeAssets:output_type -> cnspec.policy.v1.SynchronizeAssetsResp
+	152, // 336: cnspec.policy.v1.PolicyResolver.PurgeAssets:output_type -> cnspec.policy.v1.PurgeAssetsConfirmation
+	154, // 337: cnspec.policy.v1.PolicyResolver.RefreshAssetScores:output_type -> cnspec.policy.v1.RefreshAssetScoresResponse
+	149, // 338: cnspec.policy.v1.PolicyResolver.GetScanParameters:output_type -> cnspec.policy.v1.ScanParameters
+	147, // 339: cnspec.policy.v1.PolicyResolver.ClaimAssets:output_type -> cnspec.policy.v1.ClaimAssetsResp
+	304, // [304:340] is the sub-list for method output_type
+	268, // [268:304] is the sub-list for method input_type
+	268, // [268:268] is the sub-list for extension type_name
+	268, // [268:268] is the sub-list for extension extendee
+	0,   // [0:268] is the sub-list for field type_name
 }
 
 func init() { file_cnspec_policy_proto_init() }
@@ -13789,7 +13773,7 @@ func file_cnspec_policy_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_cnspec_policy_proto_rawDesc), len(file_cnspec_policy_proto_rawDesc)),
 			NumEnums:      23,
-			NumMessages:   178,
+			NumMessages:   179,
 			NumExtensions: 0,
 			NumServices:   2,
 		},

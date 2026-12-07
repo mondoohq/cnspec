@@ -63,7 +63,7 @@ func (installedSchemas) EnsureSchemasOfFilters([]*policy.Mquery) error { return 
 // filters of checks and queries read is installed only for an asset whose
 // group filter matched.
 func ExecuteFilterQueriesByLevel(ctx context.Context, runtime llx.Runtime, filters *policy.GetPolicyFiltersV2Resp, timeout time.Duration, schemas FilterSchemas) ([]*policy.Mquery, []error) {
-	run := filterRun{ctx: ctx, runtime: runtime, timeout: timeout, providers: filters.ProvidersByFilter()}
+	run := filterRun{ctx: ctx, runtime: runtime, timeout: timeout, providers: filters.GetProviders()}
 	level := filterLevel{schemas: schemas, execute: run.execute}
 	return runRootsThenChildren(newFilterHierarchy(filters), level.run)
 }
@@ -89,7 +89,7 @@ type filterRun struct {
 	timeout time.Duration
 	// providers has the providers of each filter by code ID, for the filters
 	// whose providers the service knows.
-	providers map[string][]string
+	providers map[string]*policy.QueryProviders
 }
 
 func (r filterRun) execute(filters []*policy.Mquery) ([]*policy.Mquery, []error) {

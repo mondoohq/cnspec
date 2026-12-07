@@ -35,31 +35,37 @@ providers it reads.
 
 ## Decision
 
-1. **The response names the providers.** `GetPolicyFiltersV2Resp` gets two fields:
+1. **The response names the providers.** `GetPolicyFiltersV2Resp` gets one field, a
+   map from the code ID of a filter to the providers that filter reads:
 
    ```proto
-   bool providers_known = 3;
-   repeated FilterProviders providers = 4;
+   map<string, QueryProviders> providers = 3;   // key: the code ID of a filter
 
-   message FilterProviders {
-     string code_id = 1;            // the filter
-     repeated string providers = 2; // "aws", "os": the names `require:` uses
+   message QueryProviders {
+     repeated string providers = 1; // "aws", "os": the names `require:` uses
    }
    ```
 
+   A client looks a filter up with one map access. The message is named for a query,
+   not for a filter, so that a later response can name the providers of other queries
+   with it.
+
    | In the response | Meaning for the client |
    |---|---|
-   | `providers_known` is false | No filter is known. The client makes every required schema available, as before. |
    | A filter has an entry | It reads exactly these providers. An empty list means built-in resources only. |
-   | A filter has no entry | The service could not compile it. It is not known. |
+   | A filter has no entry | It is not known: the service could not compile it. |
+   | The map is empty | No filter is known. The client makes every required schema available, as before. |
 
-2. **A service computes the list with `policy.AssetFilterProviders(filters, schema)`.**
+   There is no separate field for "the service knows the providers". A filter without
+   an entry is handled in the same way when the service knows nothing and when it does
+   not know this one filter, so the absent entry says all that the client needs.
+
+2. **A service computes the map with `policy.AssetFilterProviders(filters, schema)`.**
    The schema must have the resources of every provider. A filter reads a provider when
    it creates one of its resources, or when it reads a field that the provider has for a
    resource: the os provider adds `purl` to the built-in `asset` resource. When several
-   providers have a resource with the same name, the list has all of them. cnspec's own
-   local services have only the schemas of the client, so they leave `providers_known`
-   false.
+   providers have a resource with the same name, the entry has all of them. cnspec's own
+   local services have only the schemas of the client, so they leave the map empty.
 
 3. **The client installs schemas for one level at a time.** With the `PolicyFiltersV2`
    feature, `executor.ExecuteFilterQueriesByLevel` asks for the schemas of the filters of
@@ -78,7 +84,7 @@ providers it reads.
    | The level | The scan makes available |
    |---|---|
    | Every filter of the level is known | The schemas of the providers of those filters (`policy.EnsureProviderSchemas`) |
-   | One filter of the level is not known, or `providers_known` is false | The schema of every required provider (`Bundle.EnsureRequirementSchemas`), once for the scan job |
+   | One filter of the level has no entry | The schema of every required provider (`Bundle.EnsureRequirementSchemas`), once for the scan job |
 
    A missing provider is installed schema-only, behind the lock of the provider installs.
    A provider that is installed stays as it is. The assets of one scan job share the
@@ -156,7 +162,7 @@ Costs:
 - A filter that should compile and does not is visible in the log.
 
 **Negative**
-- The result of a scan now depends on the list of the service. A wrong list hides
+- The result of a scan now depends on the answer of the service. A wrong entry hides
   checks, with a warning and no error.
 - A provider with a resource name that another provider also has is installed for a
   filter that reads that name, although the asset needs one of them.
@@ -185,11 +191,15 @@ Costs:
   resource.
 - **Install the schema of every provider in the registry.** More downloads than today,
   for providers no policy of the space uses.
+- **A list of entries, each with a code ID and its providers, next to a field
+  `providers_known`.** This was the first shape of this change. Rejected: a client must
+  build the lookup from the list itself, and the extra field says nothing that an
+  absent entry does not say.
 
 ## References
 
 - [`policy/cnspec_policy.proto`](../../policy/cnspec_policy.proto): `GetPolicyFiltersV2Resp`,
-  `FilterProviders`
+  `QueryProviders`
 - [`policy/filter_providers.go`](../../policy/filter_providers.go): `AssetFilterProviders`
 - [`policy/executor/filters_v2.go`](../../policy/executor/filters_v2.go):
   `ExecuteFilterQueriesByLevel`, `FilterSchemas`
