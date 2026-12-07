@@ -31,23 +31,12 @@ type Rule struct {
 func sarifLinterRules() []Rule {
 	var rules []Rule
 
-	// Add rules from registered policy checks
-	for _, check := range GetPolicyLintRules() {
-		rules = append(rules, Rule{
-			ID:          check.ID,
-			Name:        check.Name,
-			Description: check.Description,
-		})
-	}
-
-	// Add rules from registered query checks
-	for _, check := range GetQueryLintRules() {
-		rules = append(rules, Rule{
-			ID:          check.ID,
-			Name:        check.Name,
-			Description: check.Description,
-		})
-	}
+	// Add rules from registered checks
+	rules = appendLintRules(rules, GetPolicyLintRules())
+	rules = appendLintRules(rules, []LintRule{StrictDeclarationLintRule()})
+	rules = appendLintRules(rules, GetQueryPackLintRules())
+	rules = appendLintRules(rules, GetQueryLintRules())
+	rules = appendLintRules(rules, GetBundleMigrationsLintRules())
 
 	// Add bundle-level static rules (those not tied to a specific policy/query item)
 	// These were previously in LinterRules and are typically checked outside the item-loop.
@@ -118,7 +107,20 @@ func sarifLinterRules() []Rule {
 		Description: "The `require` list of a policy or query pack has a provider whose resources its MQL does not read",
 	})
 	rules = append(rules, propertyPromptRules...)
+	rules = append(rules, lintIgnoreRules...)
 
+	return rules
+}
+
+// appendLintRules adds the registered checks to the rules.
+func appendLintRules(rules []Rule, checks []LintRule) []Rule {
+	for _, check := range checks {
+		rules = append(rules, Rule{
+			ID:          check.ID,
+			Name:        check.Name,
+			Description: check.Description,
+		})
+	}
 	return rules
 }
 

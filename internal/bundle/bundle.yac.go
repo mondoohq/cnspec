@@ -23,6 +23,35 @@ type Comments struct {
 	FootComment string
 }
 
+// nodeWithComments encodes v into a YAML node and keeps the comments of the
+// nodes inside it. yaml.Node.Encode drops them: it parses its own output
+// without comments.
+func nodeWithComments(v any) (yaml.Node, error) {
+	data, err := yaml.Marshal(v)
+	if err != nil {
+		return yaml.Node{}, err
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return yaml.Node{}, err
+	}
+	if len(doc.Content) == 0 {
+		return yaml.Node{}, errors.New("failed to encode a YAML node: the document is empty")
+	}
+	return *doc.Content[0], nil
+}
+
+// setLineComment puts a line comment where UnmarshalYAML reads it: on the
+// first value of a mapping when that value is on the same line, or on the
+// node itself.
+func setLineComment(node *yaml.Node, comment string) {
+	if node.Kind == yaml.MappingNode && len(node.Content) > 1 && node.Content[1].Kind == yaml.ScalarNode {
+		node.Content[1].LineComment = comment
+		return
+	}
+	node.LineComment = comment
+}
+
 type Action policy.Action
 
 func (s *Action) UnmarshalYAML(node *yaml.Node) error {
@@ -72,6 +101,9 @@ func (x *Author) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -87,13 +119,12 @@ func (x *Author) UnmarshalYAML(node *yaml.Node) error {
 
 func (d Author) MarshalYAML() (any, error) {
 	type alias Author
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }
@@ -129,6 +160,9 @@ func (x *Bundle) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -144,13 +178,12 @@ func (x *Bundle) UnmarshalYAML(node *yaml.Node) error {
 
 func (d Bundle) MarshalYAML() (any, error) {
 	type alias Bundle
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }
@@ -186,6 +219,9 @@ func (x *Control) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -201,13 +237,12 @@ func (x *Control) UnmarshalYAML(node *yaml.Node) error {
 
 func (d Control) MarshalYAML() (any, error) {
 	type alias Control
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }
@@ -236,6 +271,9 @@ func (x *ControlDocs) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -251,13 +289,12 @@ func (x *ControlDocs) UnmarshalYAML(node *yaml.Node) error {
 
 func (d ControlDocs) MarshalYAML() (any, error) {
 	type alias ControlDocs
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }
@@ -290,6 +327,9 @@ func (x *ControlMap) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -305,13 +345,12 @@ func (x *ControlMap) UnmarshalYAML(node *yaml.Node) error {
 
 func (d ControlMap) MarshalYAML() (any, error) {
 	type alias ControlMap
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }
@@ -341,6 +380,9 @@ func (x *ControlRef) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -356,13 +398,12 @@ func (x *ControlRef) UnmarshalYAML(node *yaml.Node) error {
 
 func (d ControlRef) MarshalYAML() (any, error) {
 	type alias ControlRef
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }
@@ -396,6 +437,9 @@ func (x *Evidence) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -411,13 +455,12 @@ func (x *Evidence) UnmarshalYAML(node *yaml.Node) error {
 
 func (d Evidence) MarshalYAML() (any, error) {
 	type alias Evidence
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }
@@ -477,6 +520,9 @@ func (x *Framework) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -492,13 +538,12 @@ func (x *Framework) UnmarshalYAML(node *yaml.Node) error {
 
 func (d Framework) MarshalYAML() (any, error) {
 	type alias Framework
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }
@@ -538,6 +583,9 @@ func (x *FrameworkGroup) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -553,13 +601,12 @@ func (x *FrameworkGroup) UnmarshalYAML(node *yaml.Node) error {
 
 func (d FrameworkGroup) MarshalYAML() (any, error) {
 	type alias FrameworkGroup
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }
@@ -595,6 +642,9 @@ func (x *FrameworkMap) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -610,13 +660,12 @@ func (x *FrameworkMap) UnmarshalYAML(node *yaml.Node) error {
 
 func (d FrameworkMap) MarshalYAML() (any, error) {
 	type alias FrameworkMap
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }
@@ -646,6 +695,9 @@ func (x *FrameworkRef) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -661,13 +713,12 @@ func (x *FrameworkRef) UnmarshalYAML(node *yaml.Node) error {
 
 func (d FrameworkRef) MarshalYAML() (any, error) {
 	type alias FrameworkRef
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }
@@ -770,6 +821,9 @@ func (x *Migration) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -785,13 +839,12 @@ func (x *Migration) UnmarshalYAML(node *yaml.Node) error {
 
 func (d Migration) MarshalYAML() (any, error) {
 	type alias Migration
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }
@@ -820,6 +873,9 @@ func (x *MigrationConditions) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -835,13 +891,12 @@ func (x *MigrationConditions) UnmarshalYAML(node *yaml.Node) error {
 
 func (d MigrationConditions) MarshalYAML() (any, error) {
 	type alias MigrationConditions
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }
@@ -875,6 +930,9 @@ func (x *MigrationGroup) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -890,13 +948,12 @@ func (x *MigrationGroup) UnmarshalYAML(node *yaml.Node) error {
 
 func (d MigrationGroup) MarshalYAML() (any, error) {
 	type alias MigrationGroup
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }
@@ -926,6 +983,9 @@ func (x *MigrationMetadata) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -941,13 +1001,12 @@ func (x *MigrationMetadata) UnmarshalYAML(node *yaml.Node) error {
 
 func (d MigrationMetadata) MarshalYAML() (any, error) {
 	type alias MigrationMetadata
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }
@@ -976,6 +1035,9 @@ func (x *MigrationPolicyRef) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -991,13 +1053,12 @@ func (x *MigrationPolicyRef) UnmarshalYAML(node *yaml.Node) error {
 
 func (d MigrationPolicyRef) MarshalYAML() (any, error) {
 	type alias MigrationPolicyRef
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }
@@ -1026,6 +1087,9 @@ func (x *MigrationSource) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -1041,13 +1105,12 @@ func (x *MigrationSource) UnmarshalYAML(node *yaml.Node) error {
 
 func (d MigrationSource) MarshalYAML() (any, error) {
 	type alias MigrationSource
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }
@@ -1077,6 +1140,9 @@ func (x *MigrationStage) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -1092,13 +1158,12 @@ func (x *MigrationStage) UnmarshalYAML(node *yaml.Node) error {
 
 func (d MigrationStage) MarshalYAML() (any, error) {
 	type alias MigrationStage
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }
@@ -1127,6 +1192,9 @@ func (x *MigrationTarget) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -1142,13 +1210,12 @@ func (x *MigrationTarget) UnmarshalYAML(node *yaml.Node) error {
 
 func (d MigrationTarget) MarshalYAML() (any, error) {
 	type alias MigrationTarget
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }
@@ -1223,6 +1290,7 @@ type Mquery struct {
 	Desc        string            `protobuf:"bytes,35,opt,name=desc,proto3" json:"desc,omitempty" yaml:"desc,omitempty"`
 	Action      Action            `protobuf:"varint,41,opt,name=action,proto3,enum=cnspec.policy.v1.Action" json:"action,omitempty" yaml:"action,omitempty"`
 	Strict      *bool             `protobuf:"varint,42,opt,name=strict,proto3,oneof" json:"strict,omitempty" yaml:"strict,omitempty"`
+	Providers   []string          `protobuf:"bytes,43,rep,name=providers,proto3" json:"providers,omitempty" yaml:"providers,omitempty"`
 	FileContext FileContext       `json:"-" yaml:"-"`
 	Comments    Comments          `json:"-" yaml:"-"`
 }
@@ -1244,6 +1312,9 @@ func (x *Mquery) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -1259,13 +1330,12 @@ func (x *Mquery) UnmarshalYAML(node *yaml.Node) error {
 
 func (d Mquery) MarshalYAML() (any, error) {
 	type alias Mquery
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }
@@ -1296,6 +1366,9 @@ func (x *MqueryDocs) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -1311,13 +1384,12 @@ func (x *MqueryDocs) UnmarshalYAML(node *yaml.Node) error {
 
 func (d MqueryDocs) MarshalYAML() (any, error) {
 	type alias MqueryDocs
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }
@@ -1346,6 +1418,9 @@ func (x *MqueryRef) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -1361,13 +1436,12 @@ func (x *MqueryRef) UnmarshalYAML(node *yaml.Node) error {
 
 func (d MqueryRef) MarshalYAML() (any, error) {
 	type alias MqueryRef
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }
@@ -1397,6 +1471,9 @@ func (x *ObjectRef) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -1412,13 +1489,12 @@ func (x *ObjectRef) UnmarshalYAML(node *yaml.Node) error {
 
 func (d ObjectRef) MarshalYAML() (any, error) {
 	type alias ObjectRef
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }
@@ -1469,6 +1545,9 @@ func (x *Policy) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -1484,13 +1563,12 @@ func (x *Policy) UnmarshalYAML(node *yaml.Node) error {
 
 func (d Policy) MarshalYAML() (any, error) {
 	type alias Policy
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }
@@ -1518,6 +1596,9 @@ func (x *PolicyDocs) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -1533,13 +1614,12 @@ func (x *PolicyDocs) UnmarshalYAML(node *yaml.Node) error {
 
 func (d PolicyDocs) MarshalYAML() (any, error) {
 	type alias PolicyDocs
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }
@@ -1583,6 +1663,9 @@ func (x *PolicyGroup) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -1598,13 +1681,12 @@ func (x *PolicyGroup) UnmarshalYAML(node *yaml.Node) error {
 
 func (d PolicyGroup) MarshalYAML() (any, error) {
 	type alias PolicyGroup
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }
@@ -1633,6 +1715,9 @@ func (x *PolicyGroupDocs) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -1648,13 +1733,12 @@ func (x *PolicyGroupDocs) UnmarshalYAML(node *yaml.Node) error {
 
 func (d PolicyGroupDocs) MarshalYAML() (any, error) {
 	type alias PolicyGroupDocs
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }
@@ -1688,6 +1772,9 @@ func (x *PolicyRef) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -1703,13 +1790,12 @@ func (x *PolicyRef) UnmarshalYAML(node *yaml.Node) error {
 
 func (d PolicyRef) MarshalYAML() (any, error) {
 	type alias PolicyRef
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }
@@ -1725,6 +1811,7 @@ type Property struct {
 	For         []*ObjectRef    `protobuf:"bytes,8,rep,name=for,proto3" json:"for,omitempty" yaml:"for,omitempty"`
 	Desc        string          `protobuf:"bytes,35,opt,name=desc,proto3" json:"desc,omitempty" yaml:"desc,omitempty"`
 	Prompt      *PropertyPrompt `protobuf:"bytes,36,opt,name=prompt,proto3" json:"prompt,omitempty" yaml:"prompt,omitempty"`
+	Providers   []string        `protobuf:"bytes,37,rep,name=providers,proto3" json:"providers,omitempty" yaml:"providers,omitempty"`
 	Mql         string          `protobuf:"bytes,1,opt,name=mql,proto3" json:"mql,omitempty" yaml:"mql,omitempty"`
 	FileContext FileContext     `json:"-" yaml:"-"`
 	Comments    Comments        `json:"-" yaml:"-"`
@@ -1747,6 +1834,9 @@ func (x *Property) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -1762,13 +1852,12 @@ func (x *Property) UnmarshalYAML(node *yaml.Node) error {
 
 func (d Property) MarshalYAML() (any, error) {
 	type alias Property
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }
@@ -1801,6 +1890,9 @@ func (x *PropertyPrompt) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -1816,13 +1908,12 @@ func (x *PropertyPrompt) UnmarshalYAML(node *yaml.Node) error {
 
 func (d PropertyPrompt) MarshalYAML() (any, error) {
 	type alias PropertyPrompt
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }
@@ -1852,6 +1943,9 @@ func (x *PropertySuggestion) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -1867,13 +1961,12 @@ func (x *PropertySuggestion) UnmarshalYAML(node *yaml.Node) error {
 
 func (d PropertySuggestion) MarshalYAML() (any, error) {
 	type alias PropertySuggestion
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }
@@ -1910,6 +2003,9 @@ func (x *PropertyValidation) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -1925,13 +2021,12 @@ func (x *PropertyValidation) UnmarshalYAML(node *yaml.Node) error {
 
 func (d PropertyValidation) MarshalYAML() (any, error) {
 	type alias PropertyValidation
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }
@@ -1961,6 +2056,9 @@ func (x *QueryCounts) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -1976,13 +2074,12 @@ func (x *QueryCounts) UnmarshalYAML(node *yaml.Node) error {
 
 func (d QueryCounts) MarshalYAML() (any, error) {
 	type alias QueryCounts
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }
@@ -2015,6 +2112,9 @@ func (x *QueryGroup) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -2030,13 +2130,12 @@ func (x *QueryGroup) UnmarshalYAML(node *yaml.Node) error {
 
 func (d QueryGroup) MarshalYAML() (any, error) {
 	type alias QueryGroup
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }
@@ -2085,6 +2184,9 @@ func (x *QueryPack) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -2100,13 +2202,12 @@ func (x *QueryPack) UnmarshalYAML(node *yaml.Node) error {
 
 func (d QueryPack) MarshalYAML() (any, error) {
 	type alias QueryPack
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }
@@ -2134,6 +2235,9 @@ func (x *QueryPackDocs) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -2149,13 +2253,12 @@ func (x *QueryPackDocs) UnmarshalYAML(node *yaml.Node) error {
 
 func (d QueryPackDocs) MarshalYAML() (any, error) {
 	type alias QueryPackDocs
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }
@@ -2201,6 +2304,9 @@ func (x *RemediationSecret) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -2216,13 +2322,12 @@ func (x *RemediationSecret) UnmarshalYAML(node *yaml.Node) error {
 
 func (d RemediationSecret) MarshalYAML() (any, error) {
 	type alias RemediationSecret
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }
@@ -2252,6 +2357,9 @@ func (x *Requirement) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -2267,13 +2375,12 @@ func (x *Requirement) UnmarshalYAML(node *yaml.Node) error {
 
 func (d Requirement) MarshalYAML() (any, error) {
 	type alias Requirement
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }
@@ -2301,6 +2408,9 @@ func (x *ResourceSelector) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -2316,13 +2426,12 @@ func (x *ResourceSelector) UnmarshalYAML(node *yaml.Node) error {
 
 func (d ResourceSelector) MarshalYAML() (any, error) {
 	type alias ResourceSelector
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }
@@ -2391,6 +2500,9 @@ func (x *RiskFactor) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -2406,13 +2518,12 @@ func (x *RiskFactor) UnmarshalYAML(node *yaml.Node) error {
 
 func (d RiskFactor) MarshalYAML() (any, error) {
 	type alias RiskFactor
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }
@@ -2441,6 +2552,9 @@ func (x *RiskFactorDocs) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -2456,13 +2570,12 @@ func (x *RiskFactorDocs) UnmarshalYAML(node *yaml.Node) error {
 
 func (d RiskFactorDocs) MarshalYAML() (any, error) {
 	type alias RiskFactorDocs
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }
@@ -2534,6 +2647,9 @@ func (x *SoftwareSelector) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -2549,13 +2665,12 @@ func (x *SoftwareSelector) UnmarshalYAML(node *yaml.Node) error {
 
 func (d SoftwareSelector) MarshalYAML() (any, error) {
 	type alias SoftwareSelector
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }
@@ -2584,6 +2699,9 @@ func (x *Timestamp) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -2599,13 +2717,12 @@ func (x *Timestamp) UnmarshalYAML(node *yaml.Node) error {
 
 func (d Timestamp) MarshalYAML() (any, error) {
 	type alias Timestamp
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }
@@ -2638,6 +2755,9 @@ func (x *TypedDoc) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -2653,13 +2773,12 @@ func (x *TypedDoc) UnmarshalYAML(node *yaml.Node) error {
 
 func (d TypedDoc) MarshalYAML() (any, error) {
 	type alias TypedDoc
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }
@@ -2688,6 +2807,9 @@ func (x *Validity) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -2703,13 +2825,12 @@ func (x *Validity) UnmarshalYAML(node *yaml.Node) error {
 
 func (d Validity) MarshalYAML() (any, error) {
 	type alias Validity
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }

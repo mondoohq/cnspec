@@ -176,6 +176,34 @@ Each rule gives at most one finding for a policy, with all its providers.
 
 A check that a policy only overrides belongs to the policy that defines it. The rule uses the schemas of the installed providers, and MQL that reads a provider which is neither required nor installed fails to compile first (`bundle-compile-error`).
 
+#### Ignore a finding
+
+A comment `# lint:ignore <rule-id> <reason>` drops the findings of one rule in the YAML node that has the comment, and in the nodes inside it. The node covers its own line and the lines up to the next node at the same level.
+
+```yaml
+policies:
+  # lint:ignore require-missing-provider every group runs only on an asset of its own platform
+  - uid: asset-overview
+    require:
+      - provider: os
+  - uid: next-release # lint:ignore require-unused-provider the next version reads it
+    require:
+      - provider: network
+```
+
+The `require` rules give their finding on the line of the policy, so an ignore for them goes on the policy.
+
+- Put the comment above the item (`- uid:`, `- provider:`) or at the end of its first line. `cnspec policy fmt` keeps a comment in these places.
+- One rule for each line. A comment can have several `lint:ignore` lines.
+- The reason is required.
+- A comment at the top of the file applies to the whole file. Only such a comment drops a finding of the whole file, which is on line 1 (for example `bundle-unknown-field`).
+- An ignored finding is not printed, is not in the SARIF output and does not change the exit code.
+
+Two rules check the comments:
+
+- `lint-ignore-invalid` (warning): the comment has no reason, or names a rule that does not exist. It drops nothing, so the finding it was for stays.
+- `lint-ignore-unused` (warning): the comment drops no finding. Remove it.
+
 ### Bundle smoke scans (`scans/bundles_test.go`)
 
 One sample project per policy that should score 100, and one that should score 0, under `scans/fixtures/bundles/`. These run end to end against the whole bundle, so they catch a new check that fires on a clean project. Untagged, so they run in the ordinary `go test ./...`.

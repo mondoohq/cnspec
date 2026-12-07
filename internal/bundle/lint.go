@@ -169,7 +169,7 @@ func LintPolicyBundle(schema resources.ResourcesSchema, filename string, data []
 
 	aggregatedEntries = append(aggregatedEntries, lintParsedBundle(schema, filename, policyBundle, opts)...)
 
-	return aggregatedEntries
+	return applyLintIgnores(filename, data, aggregatedEntries)
 }
 
 // lintParsedBundle lints parsed bundle with the default set of rules
