@@ -512,16 +512,11 @@ func (s *LocalScanner) distributeJob(job *Job, ctx context.Context, upstream *up
 		return nil, err
 	}
 
-	// Make the schema of each required provider available before we try to
-	// run the scan, so that the asset filters compile. The bundle of a space
-	// requires many providers that do not apply to the scanned assets, so
-	// their binaries are not installed here: a filter that starts a provider
-	// completes it, and each asset installs the providers that its resolved
-	// policy needs (installProvidersOfResolvedPolicy).
+	// Ensure all required providers are installed before we try to run the scan.
 	// We only check here for bundles fetched from the server. Local policy bundles
 	// already have their requirements ensured before compilation in loadPolicies().
 	if job.Bundle != nil && upstream != nil && upstream.Creds != nil && job.Bundle.HasRequirements() {
-		if err := job.Bundle.EnsureRequirementSchemas(s.autoUpdate); err != nil {
+		if err := job.Bundle.EnsureRequirements(s.autoUpdate); err != nil {
 			return nil, errors.Wrap(err, "failed to ensure policy requirements")
 		}
 	}
@@ -1287,7 +1282,6 @@ func (s *LocalScanner) runMotorizedAsset(job *AssetJob) (*AssetReport, error) {
 		scanner := &localAssetScanner{
 			services:         services,
 			job:              job,
-			autoUpdate:       s.autoUpdate,
 			fetcher:          s.fetcher,
 			Runtime:          job.runtime,
 			ProgressReporter: job.ProgressReporter,
@@ -1477,8 +1471,6 @@ type localAssetScanner struct {
 	services *policy.LocalServices
 	job      *AssetJob
 	fetcher  *fetcher
-	// autoUpdate says if the scan installs providers.
-	autoUpdate bool
 
 	Runtime          llx.Runtime
 	ProgressReporter progress.Progress
@@ -1876,10 +1868,6 @@ func (s *localAssetScanner) runPolicy() (*policy.ResolvedPolicy, error) {
 	}
 	log.Debug().Str("asset", s.job.Asset.Mrn).Msg("client> got resolved policy bundle for asset")
 	scandump.JSON(s.job.Ctx, "resolvedPolicy", resolvedPolicy)
-
-	if err := s.installProvidersOfResolvedPolicy(resolvedPolicy); err != nil {
-		return nil, err
-	}
 
 	features := mql.GetFeatures(s.job.Ctx)
 	err = executor.ExecuteResolvedPolicy(s.job.Ctx, s.Runtime, resolver, s.job.Asset.Mrn, resolvedPolicy, features, s.ProgressReporter)
