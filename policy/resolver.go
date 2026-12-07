@@ -685,6 +685,7 @@ func mquery2executionQuery(query queryLike, props mqlc.PropsHandler, propsToChec
 		Properties: eqProps,
 		Datapoints: datapoints,
 		Code:       bundle,
+		Providers:  providersOfCompiledMql(bundle.ProviderSchemas, bundle.MinProviderVersions),
 	}
 
 	return &res, dataChecksum, nil

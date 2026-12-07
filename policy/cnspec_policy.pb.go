@@ -6351,7 +6351,14 @@ type ExecutionQuery struct {
 	// must not run it and instead report this error for all of its datapoints,
 	// so the query is scored as an error. Clients that predate this field run
 	// the stand-in, which leaves the query skipped.
-	CompileError  string `protobuf:"bytes,6,opt,name=compile_error,json=compileError,proto3" json:"compile_error,omitempty"`
+	CompileError string `protobuf:"bytes,6,opt,name=compile_error,json=compileError,proto3" json:"compile_error,omitempty"`
+	// Derived, not authored. The names of the providers whose resources or
+	// fields the code reads ("os", "aws"), set when the resolver compiles the
+	// query. It leaves no provider out, also one that a client has built in
+	// today ("core"). Empty for a query that reads no resource, for the stand-in
+	// of a query with a compile error, and for a resolved policy from a service
+	// that does not set it.
+	Providers     []string `protobuf:"bytes,7,rep,name=providers,proto3" json:"providers,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -6426,6 +6433,13 @@ func (x *ExecutionQuery) GetCompileError() string {
 		return x.CompileError
 	}
 	return ""
+}
+
+func (x *ExecutionQuery) GetProviders() []string {
+	if x != nil {
+		return x.Providers
+	}
+	return nil
 }
 
 // The scoring job used by the collector, to know what happens with all
@@ -12221,7 +12235,7 @@ const file_cnspec_policy_proto_rawDesc = "" +
 	"\aqueries\x18\x02 \x03(\v2+.cnspec.policy.v1.ExecutionJob.QueriesEntryR\aqueries\x1a\\\n" +
 	"\fQueriesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x126\n" +
-	"\x05value\x18\x02 \x01(\v2 .cnspec.policy.v1.ExecutionQueryR\x05value:\x028\x01\"\xc1\x02\n" +
+	"\x05value\x18\x02 \x01(\v2 .cnspec.policy.v1.ExecutionQueryR\x05value:\x028\x01\"\xdf\x02\n" +
 	"\x0eExecutionQuery\x12\x14\n" +
 	"\x05query\x18\x01 \x01(\tR\x05query\x12\x1a\n" +
 	"\bchecksum\x18\x02 \x01(\tR\bchecksum\x12P\n" +
@@ -12232,7 +12246,8 @@ const file_cnspec_policy_proto_rawDesc = "" +
 	"datapoints\x18\x04 \x03(\tR\n" +
 	"datapoints\x12'\n" +
 	"\x04code\x18\x05 \x01(\v2\x13.mql.llx.CodeBundleR\x04code\x12#\n" +
-	"\rcompile_error\x18\x06 \x01(\tR\fcompileError\x1a=\n" +
+	"\rcompile_error\x18\x06 \x01(\tR\fcompileError\x12\x1c\n" +
+	"\tproviders\x18\a \x03(\tR\tproviders\x1a=\n" +
 	"\x0fPropertiesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xfb\b\n" +
