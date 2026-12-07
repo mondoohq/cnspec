@@ -36,7 +36,7 @@ func TestLintRequiredProviders_Fail(t *testing.T) {
 		},
 		{
 			RuleID:   RequireUnusedProviderRuleID,
-			Level:    LevelError,
+			Level:    LevelWarning,
 			Message:  "query pack 'pack-reads-os-without-require' requires the provider network and reads none of its resources",
 			Location: []Location{{File: file, Line: 43, Column: 5}},
 		},
@@ -48,7 +48,7 @@ func TestLintRequiredProviders_Fail(t *testing.T) {
 		},
 		{
 			RuleID:   RequireUnusedProviderRuleID,
-			Level:    LevelError,
+			Level:    LevelWarning,
 			Message:  "policy 'requires-network-without-use' requires the provider network and reads none of its resources",
 			Location: []Location{{File: file, Line: 28, Column: 5}},
 		},

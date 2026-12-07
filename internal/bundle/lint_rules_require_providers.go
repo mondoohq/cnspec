@@ -113,7 +113,7 @@ func (o requireOwner) unusedEntries(filename string, unused []string) []*Entry {
 		at := o.requirements[provider]
 		entries = append(entries, &Entry{
 			RuleID:   RequireUnusedProviderRuleID,
-			Level:    LevelError,
+			Level:    LevelWarning,
 			Message:  fmt.Sprintf("%s requires the provider %s and reads none of its resources", o.subject, provider),
 			Location: []Location{{File: filename, Line: at.Line, Column: at.Column}},
 		})

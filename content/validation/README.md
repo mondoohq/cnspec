@@ -169,8 +169,8 @@ Deprecated-symbol reporting splits by site: `query-deprecated-symbol` covers `mq
 
 `require-missing-provider` and `require-unused-provider` compare the `require:` list of a policy or query pack with the providers that its MQL reads. The MQL of a policy is its checks, data queries and variants, the filters at every level, the properties and the risk factors. A scan installs the providers of the `require:` list, so the list must be accurate:
 
-- `require-missing-provider`: the policy reads resources of a provider that is not in the list. Add the provider. The message quotes the first MQL that reads it. A policy with Terraform variants reads the `terraform` provider, and a field that a provider adds to a built-in resource counts too: `asset.purl` reads the `os` provider.
-- `require-unused-provider`: the list has a provider that the policy does not read. Remove it. A policy that reads only built-in resources is the exception: it keeps the provider of the assets it is for.
+- `require-missing-provider` (error): the policy reads resources of a provider that is not in the list. Add the provider. The message quotes the first MQL that reads it. A policy with Terraform variants reads the `terraform` provider, and a field that a provider adds to a built-in resource counts too: `asset.purl` reads the `os` provider.
+- `require-unused-provider` (warning): the list has a provider that the policy does not read. Remove it. A policy that reads only built-in resources is the exception: it keeps the provider of the assets it is for.
 
 A check that a policy only overrides belongs to the policy that defines it. The rule uses the schemas of the installed providers, and MQL that reads a provider which is neither required nor installed fails to compile first (`bundle-compile-error`).
 
