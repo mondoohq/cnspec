@@ -23,12 +23,8 @@ import (
 // version that has them). A field that a provider adds to a resource of
 // another provider counts for the provider that adds it.
 func providersOfCompiledMql(providerSchemas map[string]string, minProviderVersions map[string]string) []string {
-	names := map[string]struct{}{}
-	for name := range providerSchemas {
-		names[name] = struct{}{}
-	}
-	for name := range minProviderVersions {
-		names[name] = struct{}{}
-	}
+	names := map[string]string{}
+	maps.Copy(names, providerSchemas)
+	maps.Copy(names, minProviderVersions)
 	return slices.Sorted(maps.Keys(names))
 }
