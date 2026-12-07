@@ -95,7 +95,7 @@ func TestSessionScans(t *testing.T) {
 		for _, e := range entries {
 			// the agent bridge's socket, while the session runs; it holds
 			// no results and goes when the session ends
-			if !strings.HasPrefix(e.Name(), "cnspec-ui-mcp-") {
+			if !strings.HasPrefix(e.Name(), "cnspec-agent-mcp-") {
 				kept = append(kept, e.Name())
 			}
 		}

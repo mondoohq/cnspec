@@ -23,7 +23,7 @@ import (
 	"time"
 )
 
-// Model servers: besides coding agents, cnspec ui talks to a model server
+// Model servers: besides coding agents, `cnspec agent` talks to a model server
 // directly, through its OpenAI-compatible chat API, with cnspec's tools
 // (adapter_openai.go). Presets are servers on this machine, found by
 // asking them; any other server is used only when the user names it:
@@ -129,7 +129,7 @@ var probeTimeout = 2 * time.Second
 // CNSPEC_LLM_BASE_URL which models they have. getenv reads the
 // environment and pathEnv is PATH; tests pass their own.
 // IsAgentEnv tells whether variable k chooses or configures an agent or a
-// model server for cnspec ui; tests clear them.
+// model server for `cnspec agent`; tests clear them.
 func IsAgentEnv(k string) bool {
 	for _, p := range []string{"CNSPEC_LLM_", "CNSPEC_ACP_", "CNSPEC_UI_MCP_", "OPENAI_", "OLLAMA_"} {
 		if strings.HasPrefix(k, p) {

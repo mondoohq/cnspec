@@ -14,7 +14,7 @@ import (
 	"go.mondoo.com/cnspec/policy"
 )
 
-// These are the tools an agent gets in a cnspec ui session, named after
+// These are the tools an agent gets in a `cnspec agent` session, named after
 // the Mondoo Platform's MCP tools where they do the same. They are the
 // only way it acts:
 //

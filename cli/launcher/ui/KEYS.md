@@ -1,6 +1,6 @@
-# cnspec ui: keys and taps
+# cnspec agent: keys and taps
 
-How the interactive UI (`cnspec ui`) is driven from the keyboard and by
+How the interactive UI (`cnspec agent`) is driven from the keyboard and by
 tapping. `keys.go` holds the bindings that `/help` lists, and
 `keys_test.go` presses them on every screen. Keep this file, `keys.go`
 and the tests in step.
@@ -173,12 +173,12 @@ or the scan), `/results`, `/scan` (the chip's target; `/scan name` finds
 another), `/mql`, `/connect` (the menu; `/connect n|name` switches),
 `/quit`, `/help` and the rest that `/` lists.
 
-## cnspec shell → cnspec ui
+## cnspec shell → cnspec agent
 
 What `cnspec shell` does, and how the dock's MQL mode (ctrl+t) does it.
 ✓ is the same; otherwise the row says what differs and why.
 
-| cnspec shell | cnspec ui | |
+| cnspec shell | cnspec agent | |
 |---|---|---|
 | `help` lists the resources | `/help mql` (or `/help resources`); `/help` itself lists the commands and keys and points to it | ✓ as a command: a bare word could be MQL |
 | `help <resource>` | `/help <resource>`, also a path such as `/help users.groups`: fields with their types and titles, and methods; from the target's schema, in Ask and MQL mode, without an agent; resource names complete after `/help ` | ✓ |
@@ -190,7 +190,7 @@ What `cnspec shell` does, and how the dock's MQL mode (ctrl+t) does it.
 | ctrl+j: a new line | ctrl+j, alt+enter | ✓ |
 | ↑↓: history | ↑↓ on the first or last line | ✓ |
 | ctrl+r: reverse history search | ctrl+r with text typed finds the newest query sent with that text, older ones on each press; on home with an empty input ctrl+r still goes to the running scan or the last results. In a form ctrl+r runs the scan: the dock has no focus there | ✓ with text typed |
-| history in `~/.mondoo_history`, kept across sessions | this session only, in memory: cnspec ui writes nothing to disk. Reading `~/.mondoo_history` as seed history is possible, not done | differs, open question |
+| history in `~/.mondoo_history`, kept across sessions | this session only, in memory: cnspec agent writes nothing to disk. Reading `~/.mondoo_history` as seed history is possible, not done | differs, open question |
 | tab, shift+tab, ↓↑ cycle completions; enter or tab takes one; esc closes | the same, in a popup in the dock | ✓ |
 | ctrl+←/→: a word left or right | ctrl+←/→, alt+←/→, alt+b/f | ✓ |
 | ctrl+o: asset info | the chip and its menu (ctrl+k): platform, version, arch, status. ctrl+o opens what the agent offers | differs: ctrl+o was taken |

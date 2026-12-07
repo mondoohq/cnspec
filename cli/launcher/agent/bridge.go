@@ -32,7 +32,7 @@ import (
 // also opens no port another local user could reach.
 
 // BridgeCommand is the hidden cnspec command that runs the bridge.
-const BridgeCommand = "ui-mcp" // short: cobra pads the help to the longest name, hidden ones too
+const BridgeCommand = "agent-mcp" // short: cobra pads the help to the longest name, hidden ones too
 
 // Environment of the bridge process: paths, never the token itself.
 const (
@@ -70,7 +70,7 @@ func writePrivate(path string, data []byte) error {
 
 // Listen starts serving srv for bridges that know the token.
 func Listen(ctx context.Context, srv *MCPServer) (*Listener, error) {
-	dir, err := os.MkdirTemp("", "cnspec-ui-mcp-")
+	dir, err := os.MkdirTemp("", "cnspec-agent-mcp-")
 	if err != nil {
 		return nil, err
 	}
@@ -159,7 +159,7 @@ func (l *Listener) Server(self string) StdioServer {
 func RunBridge(stdin io.Reader, stdout io.Writer) error {
 	sock, tokenFile := os.Getenv(EnvSocket), os.Getenv(EnvTokenFile)
 	if sock == "" || tokenFile == "" {
-		return errors.New("this command is started by cnspec ui")
+		return errors.New("this command is started by `cnspec agent`")
 	}
 	b, err := os.ReadFile(tokenFile)
 	if err != nil {

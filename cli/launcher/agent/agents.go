@@ -1,7 +1,7 @@
 // Copyright Mondoo, Inc. 2024, 2026
 // SPDX-License-Identifier: BUSL-1.1
 
-// Package agent lets cnspec ui hand a request to an AI coding agent installed
+// Package agent lets `cnspec agent` hand a request to an AI coding agent installed
 // on this machine, over the Agent Client Protocol (ACP,
 // https://agentclientprotocol.com). cnspec is the ACP client: the agent runs
 // as a child process without a shell, as the user. cnspec grants it no
@@ -68,7 +68,7 @@ const (
 	adapterPi     = adapter.PiCLI
 )
 
-// Agents are the agents cnspec ui can talk to, in the order offered.
+// Agents are the agents `cnspec agent` can talk to, in the order offered.
 var Agents = []Spec{
 	{
 		ID: "claude", Name: "Claude Code", Bin: "claude", Adapter: adapterClaude,

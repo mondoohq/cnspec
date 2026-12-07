@@ -1,4 +1,4 @@
-# 0018. cnspec ui shows a scan's results in the details pane
+# 0018. cnspec agent shows a scan's results in the details pane
 
 - **Status:** Proposed
 - **Date:** 2026-12-06
@@ -7,7 +7,7 @@
 
 ## Context
 
-`cnspec ui` is a chat: queries, scans and the agent's tools are steps in
+`cnspec agent` is a chat: queries, scans and the agent's tools are steps in
 one conversation, and a query's step opens a details pane beside the chat
 (over it on a narrow screen). A scan's results had their own full-screen
 screen instead, with a tree of assets → policies → checks, its own keys,

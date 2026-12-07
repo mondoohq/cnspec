@@ -17,24 +17,24 @@ import (
 )
 
 func init() {
-	uiCmd.Flags().String("report", "", "Open a report written with --output json-full")
+	agentCmd.Flags().String("report", "", "Open a report written with --output json-full")
 	// Run one request non-interactively, for scripting: no terminal needed;
 	// the transcript is printed as JSON.
-	uiCmd.Flags().String("ask", "", "Run one request non-interactively and print the transcript as JSON")
-	uiCmd.Flags().String("agent", "", "With --ask: the agent to run (claude, codex, gemini, opencode, pi, ollama, ollama:<model> or llm)")
-	uiCmd.Flags().Duration("timeout", 5*time.Minute, "With --ask: the time the whole run may take")
-	uiCmd.Flags().String("commands", "deny", "With --ask: deny or allow the agent's queries that run commands")
-	for _, f := range []string{"ask", "agent", "timeout", "commands"} {
-		_ = uiCmd.Flags().MarkHidden(f)
+	agentCmd.Flags().String("ask", "", "Run one request non-interactively and print the transcript as JSON")
+	agentCmd.Flags().String("with", "", "With --ask: the agent to run (claude, codex, gemini, opencode, pi, ollama, ollama:<model> or llm)")
+	agentCmd.Flags().Duration("timeout", 5*time.Minute, "With --ask: the time the whole run may take")
+	agentCmd.Flags().String("commands", "deny", "With --ask: deny or allow the agent's queries that run commands")
+	for _, f := range []string{"ask", "with", "timeout", "commands"} {
+		_ = agentCmd.Flags().MarkHidden(f)
 	}
-	rootCmd.AddCommand(uiCmd, uiBridgeCmd)
+	rootCmd.AddCommand(agentCmd, agentBridgeCmd)
 }
 
-// uiBridgeCmd connects an agent started by `cnspec ui` to the launcher's
+// agentBridgeCmd connects an agent started by `cnspec agent` to the launcher's
 // tools: the agent runs it as an MCP server over stdio.
-var uiBridgeCmd = &cobra.Command{
+var agentBridgeCmd = &cobra.Command{
 	Use:    agent.BridgeCommand,
-	Short:  "Relay an agent's MCP requests to a running cnspec ui",
+	Short:  "Relay an agent's MCP requests to a running `cnspec agent`",
 	Hidden: true,
 	Args:   cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -42,10 +42,12 @@ var uiBridgeCmd = &cobra.Command{
 	},
 }
 
-// uiCmd is hidden while it is experimental.
-var uiCmd = &cobra.Command{
-	Use:   "ui",
-	Short: "Chat with an agent or MQL about a target, and scan it (experimental)",
+// agentCmd is hidden while it is experimental.
+var agentCmd = &cobra.Command{
+	Use: "agent",
+	// The command's first name, kept for anyone who tried it under that name.
+	Aliases: []string{"ui"},
+	Short:   "Chat with an agent or MQL about a target, and scan it (experimental)",
 	Long: `A chat about the target in the top right, This computer to start with (experimental).
 
 Ask in plain words, or switch the prompt to MQL (ctrl+t) and query the
@@ -84,16 +86,16 @@ and policies.`,
 			os.Exit(askOnce(cmd))
 		}
 		if os.Getenv("TERM") == "dumb" || !isatty.IsTerminal(os.Stdin.Fd()) || !isatty.IsTerminal(os.Stdout.Fd()) {
-			log.Fatal().Msg("cnspec ui needs a terminal; try `cnspec scan --help`")
+			log.Fatal().Msg("cnspec agent needs a terminal; try `cnspec scan --help`")
 		}
 		// The UI owns the screen; scans log in their own process.
 		prev := zerolog.GlobalLevel()
 		zerolog.SetGlobalLevel(zerolog.Disabled)
 		report, _ := cmd.Flags().GetString("report")
-		err := ui.Run(ui.Options{Report: report, Pick: pickers.Local().Values, Modes: uiModes()})
+		err := ui.Run(ui.Options{Report: report, Pick: pickers.Local().Values, Modes: agentModes()})
 		zerolog.SetGlobalLevel(prev)
 		if err != nil {
-			log.Fatal().Err(err).Msg("cnspec ui failed")
+			log.Fatal().Err(err).Msg("cnspec agent failed")
 		}
 	},
 }
@@ -102,15 +104,15 @@ and policies.`,
 // JSON on stdout; logs go to stderr. It returns the exit code.
 func askOnce(cmd *cobra.Command) int {
 	req, _ := cmd.Flags().GetString("ask")
-	id, _ := cmd.Flags().GetString("agent")
+	id, _ := cmd.Flags().GetString("with")
 	timeout, _ := cmd.Flags().GetDuration("timeout")
 	commands, _ := cmd.Flags().GetString("commands")
-	return ui.Ask(cmd.Context(), ui.AskOptions{Request: req, Agent: id, Timeout: timeout, Commands: commands, Modes: uiModes()}, os.Stdout)
+	return ui.Ask(cmd.Context(), ui.AskOptions{Request: req, Agent: id, Timeout: timeout, Commands: commands, Modes: agentModes()}, os.Stdout)
 }
 
-// uiModes are the connectors each of vuln, sbom, aibom and discover runs
+// agentModes are the connectors each of vuln, sbom, aibom and discover runs
 // on: their provider subcommands.
-func uiModes() map[string][]string {
+func agentModes() map[string][]string {
 	out := map[string][]string{}
 	for mode, c := range map[string]*cobra.Command{"vuln": vulnCmd, "sbom": sbomCmd, "aibom": aibomCmd, "discover": discoverCommand()} {
 		if c == nil {

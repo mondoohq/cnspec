@@ -216,7 +216,7 @@ func pickAgent(found []agent.Found, hints []string, id string) (agent.Found, err
 	return f, nil
 }
 
-// askID is the id --agent takes for an agent.
+// askID is the id --with takes for an agent.
 func askID(f agent.Found) string {
 	if f.ID == "custom" {
 		return "llm"

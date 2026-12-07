@@ -24,7 +24,7 @@ import (
 	"go.mondoo.com/cnspec/internal/reportfixture"
 )
 
-// noAgentModel is cnspec ui on a machine without a coding agent.
+// noAgentModel is `cnspec agent` on a machine without a coding agent.
 func noAgentModel(t *testing.T, w, h int) *model {
 	t.Helper()
 	catalog := forms.Catalog(forms.Embedded())

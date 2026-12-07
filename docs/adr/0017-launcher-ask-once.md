@@ -1,4 +1,4 @@
-# 0017. cnspec ui runs one request non-interactively, for scripting
+# 0017. cnspec agent runs one request non-interactively, for scripting
 
 - **Status:** Proposed
 - **Date:** 2026-12-06
@@ -7,7 +7,7 @@
 
 ## Context
 
-`cnspec ui` answers requests through an agent, with cnspec's tools and a
+`cnspec agent` answers requests through an agent, with cnspec's tools and a
 live MQL connection to This computer. Scripts need the same path without a
 terminal: one request in, a machine-readable transcript out, with the same
 agents, tools and connection a user gets, and nobody at the keys to approve
@@ -15,13 +15,13 @@ commands or start scans.
 
 ## Decision
 
-1. **A hidden flag.** `cnspec ui --ask "<request>"` runs one request and
+1. **A hidden flag.** `cnspec agent --ask "<request>"` runs one request and
    prints the transcript as one JSON object on stdout; stderr carries logs
-   only. `--agent` picks the agent by id (`claude`, `codex`, `gemini`,
+   only. `--with` picks the agent by id (`claude`, `codex`, `gemini`,
    `opencode`, `pi`, `ollama`, `ollama:<model>`, or `llm` for the
    `CNSPEC_LLM_*` server); the default is the UI's. `--timeout` caps the
    run (5m), `--commands deny|allow` answers the agent's queries that run
-   commands (deny by default). The flags are hidden, like `ui`.
+   commands (deny by default). The flags are hidden, like `agent`.
 2. **The UI's code, driven headless.** `ui.Ask` runs the launcher's model
    without a screen: the same agent adapters, MCP tool server and mqlshell
    connection. It answers what the user would: a query that runs commands

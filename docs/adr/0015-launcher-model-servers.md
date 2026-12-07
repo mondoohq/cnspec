@@ -1,4 +1,4 @@
-# 0015. cnspec ui talks to model servers through their OpenAI-compatible API
+# 0015. cnspec agent talks to model servers through their OpenAI-compatible API
 
 - **Status:** Proposed
 - **Date:** 2026-12-06
@@ -7,7 +7,7 @@
 
 ## Context
 
-`cnspec ui` lets a user ask about their systems through an AI coding agent on
+`cnspec agent` lets a user ask about their systems through an AI coding agent on
 the same machine (Claude Code, Codex, Gemini CLI). The agent reaches cnspec's
 tools through the stdio MCP bridge (`cli/launcher/agent/bridge.go`). Users
 without one of those agents, or who want their data to stay on the machine,
@@ -79,7 +79,7 @@ own API lets a request set the context size (`options.num_ctx`).
 
 ## Consequences
 
-- With a local model server, cnspec ui works without a coding agent, and data
+- With a local model server, cnspec agent works without a coding agent, and data
   stays on the machine.
 - Small models call tools less reliably than coding agents. The round cap
   bounds a model that loops, and invalid arguments come back to the model as a
