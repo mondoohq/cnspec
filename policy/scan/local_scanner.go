@@ -40,7 +40,6 @@ import (
 	"go.mondoo.com/mql/providers-sdk/v1/plugin"
 	"go.mondoo.com/mql/providers-sdk/v1/recording"
 	"go.mondoo.com/mql/providers-sdk/v1/upstream"
-	"go.mondoo.com/mql/providers-sdk/v1/upstream/gql"
 	"go.mondoo.com/mql/providers-sdk/v1/upstream/health"
 	"go.mondoo.com/mql/utils/multierr"
 	ranger "go.mondoo.com/ranger-rpc"
@@ -87,6 +86,9 @@ type LocalScanner struct {
 	strict bool
 	// exceptions is how exceptions from config files are treated (ADR-0006).
 	exceptions *exceptionsConfig
+	// vulnResultsTimeout bounds the per-asset wait for the upstream's
+	// vulnerability result. Zero skips the wait.
+	vulnResultsTimeout time.Duration
 }
 
 const (
@@ -163,6 +165,16 @@ func WithStrict(strict bool) ScannerOption {
 func WithScanSource(source string) ScannerOption {
 	return func(s *LocalScanner) {
 		s.scanSource = source
+	}
+}
+
+// WithVulnResults makes the scanner wait up to timeout per asset for the
+// upstream's vulnerability result for that asset's upload. Zero, the default,
+// skips the wait: the upload is processed either way, and only a reader of
+// this scan's output needs the result.
+func WithVulnResults(timeout time.Duration) ScannerOption {
+	return func(s *LocalScanner) {
+		s.vulnResultsTimeout = timeout
 	}
 }
 
@@ -1161,6 +1173,11 @@ func (s *LocalScanner) upstreamServices(ctx context.Context, conf *upstream.Upst
 func (s *LocalScanner) RunAssetJob(job *AssetJob) {
 	log.Debug().Msgf("connecting to asset %s", job.Asset.HumanName())
 
+	// The bucket upload fills in its session; the vulnerability result is
+	// asked for by it.
+	receipt := &sqlite.UploadReceipt{}
+	job.Ctx = sqlite.WithUploadReceipt(job.Ctx, receipt)
+
 	results, err := s.runMotorizedAsset(job)
 	if err != nil {
 		log.Debug().Err(err).Str("asset", job.Asset.Name).Msg("could not complete scan for asset")
@@ -1186,22 +1203,34 @@ func (s *LocalScanner) RunAssetJob(job *AssetJob) {
 		}
 	}()
 
-	upstream := s.upstreamServices(job.Ctx, job.UpstreamConfig)
-	// The vuln report is relevant only when we have an aggregate reporter
-	if vulnReporter, isAggregateReporter := job.Reporter.(VulnReporter); upstream != nil && isAggregateReporter {
-		// get new gql client
-		mondooClient, err := gql.NewClient(job.UpstreamConfig, s._upstreamClient.HttpClient)
-		if err != nil {
-			return
-		}
-
-		gqlVulnReport, err := mondooClient.GetVulnCompactReport(job.Asset.Mrn)
-		if err != nil {
-			log.Error().Err(err).Msg("could not get vulnerability report")
-			return
-		}
-		vulnReporter.AddVulnReport(job.Asset, gqlVulnReport)
+	// The vuln result is relevant only when we have an aggregate reporter,
+	// and someone reads this scan's output (see WithVulnResults).
+	vulnReporter, isAggregateReporter := job.Reporter.(VulnReporter)
+	if !isAggregateReporter || s.vulnResultsTimeout <= 0 {
+		return
 	}
+	upstream := s.upstreamServices(job.Ctx, job.UpstreamConfig)
+	if upstream == nil {
+		return
+	}
+
+	// Results sent with StoreResults have no upload session, and the
+	// platform keeps no vulnerability result for them.
+	if receipt.SessionID == "" {
+		vulnReporter.AddVulnResult(job.Asset, &policy.VulnAssessment{
+			State:   policy.VulnResultState_VULN_RESULT_STATE_NOT_ASSESSED,
+			Message: "Mondoo Platform reports vulnerability results only for scans uploaded as a file",
+		}, nil)
+		return
+	}
+
+	req := &policy.GetUploadVulnResultReq{
+		UploadSessionId: receipt.SessionID,
+		ScopeMrn:        job.Asset.Mrn,
+		Platform:        job.Asset.Platform,
+	}
+	assessment, vulnReport := awaitVulnResult(job.Ctx, upstream, req, s.vulnResultsTimeout)
+	vulnReporter.AddVulnResult(job.Asset, assessment, vulnReport)
 }
 
 func (s *LocalScanner) upstreamClient(ctx context.Context, conf *upstream.UpstreamConfig) (*upstream.UpstreamClient, error) {
