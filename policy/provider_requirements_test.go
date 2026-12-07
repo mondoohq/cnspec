@@ -34,11 +34,11 @@ func TestUnusedProviders(t *testing.T) {
 	}
 
 	t.Run("a required provider that no MQL reads is unused", func(t *testing.T) {
-		assert.Equal(t, []string{"aws", "network"}, unusedProviders(reads, []string{"os", "network", "aws"}))
+		assert.Equal(t, []string{"aws", "network"}, unusedProviders(reads, []string{"os", "network", "aws"}, nil))
 	})
 
 	t.Run("a policy without reads has no unused provider", func(t *testing.T) {
-		assert.Empty(t, unusedProviders(nil, []string{"os"}))
+		assert.Empty(t, unusedProviders(nil, []string{"os"}, nil))
 	})
 }
 
@@ -47,7 +47,7 @@ func TestRequireMismatchOf_BuiltInProviders(t *testing.T) {
 		{provider: "core", mql: "asset.platform"},
 		{provider: "os", mql: "users"},
 	}
-	builtIn := builtInProviders{"core"}
+	builtIn := []string{"core"}
 
 	t.Run("a built-in provider that is read needs no entry", func(t *testing.T) {
 		policy := &Policy{Mrn: "p", Require: []*Requirement{{Provider: "os"}}}

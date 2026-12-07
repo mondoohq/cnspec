@@ -60,7 +60,7 @@ type MissingProvider struct {
 func (p *Bundle) RequireMismatches() []*RequireMismatch {
 	bundleMap := p.ToMap()
 	reads := providerReads{queries: bundleMap.Queries}
-	builtIn := builtInProviders(providers.GetBuiltinProviderNames())
+	builtIn := providers.GetBuiltinProviderNames()
 	res := []*RequireMismatch{}
 	for _, mrn := range slices.Sorted(maps.Keys(bundleMap.Policies)) {
 		policy := bundleMap.Policies[mrn]
@@ -78,11 +78,10 @@ func (p *Bundle) RequireMismatches() []*RequireMismatch {
 // A provider that the client has built in needs no entry in `require`, and an
 // entry for it is not an error. Which providers are built in is not decided
 // here: builtIn has the names that mql reports for this binary.
-func requireMismatchOf(policy *Policy, reads []providerRead, builtIn builtInProviders) *RequireMismatch {
-	required := slices.DeleteFunc(requiredProviderNames(policy.Require), builtIn.has)
-	reads = slices.DeleteFunc(slices.Clone(reads), builtIn.hasProviderOf)
-	missing := missingProviders(reads, required)
-	unused := unusedProviders(reads, required)
+func requireMismatchOf(policy *Policy, reads []providerRead, builtIn []string) *RequireMismatch {
+	required := requiredProviderNames(policy.Require)
+	missing := missingProviders(reads, slices.Concat(required, builtIn))
+	unused := unusedProviders(reads, required, builtIn)
 	if len(missing) == 0 && len(unused) == 0 {
 		return nil
 	}
@@ -105,25 +104,14 @@ func requiredProviderNames(require []*Requirement) []string {
 	return res
 }
 
-// builtInProviders has the names of the providers that a client has built
-// in.
-type builtInProviders []string
-
-func (b builtInProviders) has(name string) bool {
-	return slices.Contains(b, name)
-}
-
-func (b builtInProviders) hasProviderOf(read providerRead) bool {
-	return b.has(read.provider)
-}
-
-// missingProviders returns the providers of the reads that are not required,
-// sorted and without duplicates. Each one has the MQL of the first read that
-// needs it.
-func missingProviders(reads []providerRead, required []string) []*MissingProvider {
+// missingProviders returns the providers of the reads that are not
+// available, sorted and without duplicates. Each one has the MQL of the first
+// read that needs it. The available providers are the required ones and the
+// ones that the client has built in.
+func missingProviders(reads []providerRead, available []string) []*MissingProvider {
 	byProvider := map[string]*MissingProvider{}
 	for _, read := range reads {
-		if slices.Contains(required, read.provider) {
+		if slices.Contains(available, read.provider) {
 			continue
 		}
 		if _, ok := byProvider[read.provider]; !ok {
@@ -139,24 +127,26 @@ func missingProviders(reads []providerRead, required []string) []*MissingProvide
 }
 
 // unusedProviders returns the required providers that no read needs, sorted.
+// A built-in provider does not count, as a read or as an entry of `require`.
 //
-// A policy without reads has no unused provider. Such a policy reads only
-// providers that the client has built in, and the bundle linter still wants
-// a `require` list for each policy (policy-missing-require). So its list
-// names the provider of the assets it is for, and that is not an error.
-func unusedProviders(reads []providerRead, required []string) []string {
-	if len(reads) == 0 {
-		return nil
-	}
-
+// A policy that reads only built-in providers has no unused provider. Such a
+// policy needs no provider, and the bundle linter still wants a `require`
+// list for each policy (policy-missing-require). So its list names the
+// provider of the assets it is for, and that is not an error.
+func unusedProviders(reads []providerRead, required []string, builtIn []string) []string {
 	used := map[string]struct{}{}
 	for _, read := range reads {
-		used[read.provider] = struct{}{}
+		if !slices.Contains(builtIn, read.provider) {
+			used[read.provider] = struct{}{}
+		}
+	}
+	if len(used) == 0 {
+		return nil
 	}
 
 	unused := map[string]struct{}{}
 	for _, name := range required {
-		if _, ok := used[name]; !ok {
+		if _, ok := used[name]; !ok && !slices.Contains(builtIn, name) {
 			unused[name] = struct{}{}
 		}
 	}
