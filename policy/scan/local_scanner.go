@@ -544,7 +544,7 @@ func (s *LocalScanner) distributeJob(job *Job, ctx context.Context, upstream *up
 		}
 	}
 
-	log.Info().Msgf("discover related assets for %d asset(s)", len(job.Inventory.Spec.Assets))
+	log.Debug().Int("inventory_assets", len(job.Inventory.Spec.Assets)).Msg("connecting to inventory assets and discovering the assets they contain")
 	explorer, err := discovery.NewAssetExplorer(ctx, discovery.AssetExplorerConfig{
 		Inventory: job.Inventory,
 		Upstream:  upstream,
