@@ -35,6 +35,9 @@ func nodeWithComments(v any) (yaml.Node, error) {
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		return yaml.Node{}, err
 	}
+	if len(doc.Content) == 0 {
+		return yaml.Node{}, errors.New("failed to encode a YAML node: the document is empty")
+	}
 	return *doc.Content[0], nil
 }
 
