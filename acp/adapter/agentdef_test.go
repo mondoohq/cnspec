@@ -36,19 +36,21 @@ func TestParseAgentDef(t *testing.T) {
 		{`{"name":"a","prompt":"p","skills":{"dir":"rel","names":["x"]}}`, "skills.dir"},
 		{`{"name":"a","prompt":"p","skills":{"dir":` + string(root) + `,"names":[]}}`, "skills.names"},
 		{`{"name":"a","prompt":"p","skills":{"dir":` + string(root) + `,"names":["../etc"]}}`, "skills.names"},
-		{`{"name":"a","prompt":"p","permissions":["Bash(*)"]}`, "unknown"},
+		{`{"name":"a","prompt":"p","permissions":["Bash(*)"]}`, "permissions"},
 	} {
-		d, err := parseAgentDef(acp.Meta{MetaAgent: json.RawMessage(tc.def)}, tools)
-		switch {
-		case tc.field == "" && err != nil:
-			t.Errorf("%s: %v", tc.def, err)
-		case tc.field == "" && d == nil:
-			t.Errorf("%s: no definition", tc.def)
-		case tc.field != "" && err == nil:
-			t.Errorf("%s: accepted, want an error about %s", tc.def, tc.field)
-		case tc.field != "" && !strings.Contains(err.Error(), tc.field):
-			t.Errorf("%s: %v does not name %s", tc.def, err, tc.field)
-		}
+		t.Run(tc.def, func(t *testing.T) {
+			d, err := parseAgentDef(acp.Meta{MetaAgent: json.RawMessage(tc.def)}, tools)
+			switch {
+			case tc.field == "" && err != nil:
+				t.Error(err)
+			case tc.field == "" && d == nil:
+				t.Error("no definition")
+			case tc.field != "" && err == nil:
+				t.Errorf("accepted, want an error about %s", tc.field)
+			case tc.field != "" && !strings.Contains(err.Error(), tc.field):
+				t.Errorf("%v does not name %s", err, tc.field)
+			}
+		})
 	}
 	none, _ := parseAgentDef(acp.Meta{MetaAgent: json.RawMessage(`{"name":"a","prompt":"p","tools":[]}`)}, tools)
 	if none.Tools == nil || len(*none.Tools) != 0 {
