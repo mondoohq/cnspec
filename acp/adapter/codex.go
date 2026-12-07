@@ -11,7 +11,6 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -50,8 +49,8 @@ var codexAgentFields = []string{"name", "prompt", "model", "outputSchema"}
 // The user's Codex setup is kept out with config overrides: the features in
 // codexFeaturesOff and web search are off, and every MCP server Codex would
 // load (`codex mcp list`) is switched off by name, since an empty mcp_servers
-// table merges instead of replacing. The session's MCP servers are added with
-// -c mcp_servers.<name>.* overrides.
+// table merges instead of replacing. The session's MCP servers are added in
+// the same override (serverArgs).
 //
 // With GatedTools, threads run with approval policy "untrusted" in the
 // workspace-write sandbox without network: Codex asks before every command,
@@ -215,51 +214,52 @@ func (c *Codex) configArgs() []string {
 	return args
 }
 
-// codexKey checks that a server name can be a -c key: Codex splits keys at
-// dots and takes the rest as is.
-func codexKey(name string) error {
-	if name == "" || strings.ContainsAny(name, ".\"\\= \t") {
-		return fmt.Errorf("codex has an MCP server named %q, which a config override cannot name; rename it to use codex here", name)
-	}
-	return nil
-}
-
-// serverArgs are the overrides that switch off the MCP servers Codex would
-// load (others) and add the session's.
-func serverArgs(servers []acp.McpServerStdio, others []string) ([]string, error) {
-	var args []string
+// serverArgs is the override that switches off the MCP servers Codex would
+// load (others) and adds the session's: one -c mcp_servers={...} with an
+// inline table. Codex splits a -c key at every dot, quotes or not, so a
+// server whose name holds a dot cannot be named in the key; the value is
+// parsed as TOML and merged into the configuration key by key, so a quoted
+// key there names any server.
+func serverArgs(servers []acp.McpServerStdio, others []string) []string {
+	var entries []string
 	for _, name := range others {
 		if slices.ContainsFunc(servers, func(s acp.McpServerStdio) bool { return s.Name == name }) {
 			continue
 		}
-		if err := codexKey(name); err != nil {
-			return nil, err
-		}
-		args = append(args, "-c", "mcp_servers."+name+".enabled=false")
+		entries = append(entries, tomlString(name)+"={enabled=false}")
 	}
 	for _, s := range servers {
-		if err := codexKey(s.Name); err != nil {
-			return nil, acp.NewInvalidParams(map[string]any{"error": fmt.Sprintf("MCP server name %q cannot be passed to codex", s.Name)})
-		}
-		key := "mcp_servers." + s.Name
 		quoted := make([]string, len(s.Args))
 		for i, a := range s.Args {
-			quoted[i] = strconv.Quote(a)
+			quoted[i] = tomlString(a)
 		}
 		env := envMap(s.Env)
 		var kv []string
 		for _, k := range slices.Sorted(maps.Keys(env)) {
-			kv = append(kv, strconv.Quote(k)+"="+strconv.Quote(env[k]))
+			kv = append(kv, tomlString(k)+"="+tomlString(env[k]))
 		}
-		args = append(args,
-			"-c", key+".command="+strconv.Quote(s.Command),
-			"-c", key+".args=["+strings.Join(quoted, ",")+"]",
-			"-c", key+".env={"+strings.Join(kv, ",")+"}",
+		entries = append(entries, tomlString(s.Name)+"={"+strings.Join([]string{
+			"command=" + tomlString(s.Command),
+			"args=[" + strings.Join(quoted, ",") + "]",
+			"env={" + strings.Join(kv, ",") + "}",
 			// trusted: their calls need no approval
-			"-c", key+`.default_tools_approval_mode="approve"`,
-		)
+			`default_tools_approval_mode="approve"`,
+		}, ",")+"}")
 	}
-	return args, nil
+	if len(entries) == 0 {
+		return nil
+	}
+	return []string{"-c", "mcp_servers={" + strings.Join(entries, ",") + "}"}
+}
+
+// tomlString is s as a TOML basic string. A JSON string is one: TOML has
+// every escape JSON uses, and invalid UTF-8 becomes U+FFFD.
+func tomlString(s string) string {
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(s)
+	return strings.TrimSuffix(b.String(), "\n")
 }
 
 // otherServers lists the MCP servers Codex would load in cwd with the
@@ -339,10 +339,7 @@ func (s *codexSession) startServer(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	mcp, err := serverArgs(s.servers, others)
-	if err != nil {
-		return err
-	}
+	mcp := serverArgs(s.servers, others)
 	argv := append(c.opts.command("codex"), "app-server")
 	argv = append(argv, c.configArgs()...)
 	argv = append(argv, mcp...)

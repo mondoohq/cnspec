@@ -16,8 +16,8 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 	"go.mondoo.com/cnspec"
+	"go.mondoo.com/cnspec/acp/acpconn"
 	"go.mondoo.com/cnspec/acp/adapter"
-	"go.mondoo.com/cnspec/internal/acpconn"
 )
 
 // ProtocolVersion is the ACP version cnspec implements.

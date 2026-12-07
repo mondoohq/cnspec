@@ -140,12 +140,13 @@ func TestCodexGatedTurn(t *testing.T) {
 	cwd := t.TempDir()
 	id := s.newSession(t, cwd, nil, nil)
 	resp := s.prompt(t, id, "fix it")
+	s.client.assertComplete(t)
 	assert.Equal(t, acp.StopReasonEndTurn, resp.StopReason)
 
 	rec := s.recorded()
 	assert.Contains(t, rec, "mcp list --json", "the user's servers are listed")
 	for _, want := range []string{"app-server", "features.hooks=false", "features.plugins=false", "features.computer_use=false",
-		`web_search="disabled"`, "mcp_servers.node_repl.enabled=false", "mcp_servers.computer-use.enabled=false",
+		`web_search="disabled"`, `mcp_servers={"node_repl"={enabled=false},"computer-use"={enabled=false}}`,
 		`"approvalPolicy":"untrusted"`, `"sandbox":"workspace-write"`} {
 		assert.Contains(t, rec, want)
 	}
@@ -185,23 +186,45 @@ func TestCodexMCPSession(t *testing.T) {
 	s.newSession(t, t.TempDir(), testServers(), nil)
 	rec := s.recorded()
 	for _, want := range []string{"features.shell_tool=false", "features.unified_exec=false", `history.persistence="none"`,
-		"mcp_servers.node_repl.enabled=false", `mcp_servers.scanner.command="/opt/scanner"`, `mcp_servers.scanner.args=["mcp"]`,
-		`mcp_servers.scanner.env={"SCANNER_TOKEN_FILE"="/run/private/token"}`, `mcp_servers.scanner.default_tools_approval_mode="approve"`,
+		`mcp_servers={"node_repl"={enabled=false},"scanner"={command="/opt/scanner",args=["mcp"],env={"SCANNER_TOKEN_FILE"="/run/private/token"},default_tools_approval_mode="approve"}}`,
 		`"approvalPolicy":"never"`, `"sandbox":"read-only"`, `"ephemeral":true`} {
 		assert.Contains(t, rec, want)
 	}
-	assert.NotContains(t, rec, "mcp_servers.scanner.enabled=false", "the session's own server stays on")
+	assert.NotContains(t, rec, `"scanner"={enabled=false}`, "the session's own server stays on")
 
 	// Codex cannot ask before an MCP tool call: untrusted servers are refused.
 	s = serve(t, CodexCLI, Options{})
 	_, err := s.conn.NewSession(context.Background(), acp.NewSessionRequest{Cwd: t.TempDir(), McpServers: testServers()})
 	assert.ErrorContains(t, err, "trusted")
 
-	// A server of the user's that an override cannot name stops the session.
-	t.Setenv(envCodexServers, "my.server")
+	// Servers whose names a -c key cannot hold are switched off all the same.
+	t.Setenv(envCodexServers, `my.server,sp ace,q"uote,back\slash,e=q`)
 	s = serve(t, CodexCLI, Options{})
-	_, err = s.conn.NewSession(context.Background(), acp.NewSessionRequest{Cwd: t.TempDir(), McpServers: []acp.McpServer{}})
-	assert.ErrorContains(t, err, `my.server`)
+	s.newSession(t, t.TempDir(), nil, nil)
+	assert.Contains(t, s.recorded(),
+		`mcp_servers={"my.server"={enabled=false},"sp ace"={enabled=false},"q\"uote"={enabled=false},"back\\slash"={enabled=false},"e=q"={enabled=false}}`)
+}
+
+// serverArgs' override is one inline table, which codex-cli 0.174.0 merges
+// into its configuration key by key: `codex -c '<override>' mcp list --json`
+// lists each of the user's servers with enabled false and the session's
+// server as given, whatever their names hold.
+func TestCodexServerArgs(t *testing.T) {
+	assert.Nil(t, serverArgs(nil, nil), "no override without servers")
+
+	session := []acp.McpServerStdio{{
+		Name:    "my.srv",
+		Command: "/bin/echo",
+		Args:    []string{"x y", `z"w`, "tab\there", "line\nbreak\u2028"},
+		Env:     []acp.EnvVariable{{Name: "K", Value: "<v&>"}},
+	}}
+	got := serverArgs(session, []string{"a.b", "my.srv", "plain"})
+	require.Len(t, got, 2)
+	assert.Equal(t, "-c", got[0])
+	assert.Equal(t, `mcp_servers={"a.b"={enabled=false},"plain"={enabled=false},`+
+		`"my.srv"={command="/bin/echo",args=["x y","z\"w","tab\there","line\nbreak\u2028"],env={"K"="<v&>"},default_tools_approval_mode="approve"}}`, got[1])
+
+	assert.Equal(t, `"a\tb\n\u0000\u2028`+"\ufffd"+`"`, tomlString("a\tb\n\x00\u2028\xff"), "TOML escapes; invalid UTF-8 replaced")
 }
 
 func TestCodexAgentDefinition(t *testing.T) {
