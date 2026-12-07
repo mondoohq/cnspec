@@ -15,10 +15,10 @@ import (
 func TestAssetFilterProviders(t *testing.T) {
 	schema := testutils.LinuxMock().Schema()
 
-	t.Run("a filter that reads only built-in resources has an entry without providers", func(t *testing.T) {
+	t.Run("a filter that reads only the asset resource has the provider of that resource", func(t *testing.T) {
 		filters := []*Mquery{{CodeId: "is-debian", Mql: `asset.platform == "debian"`}}
 
-		assert.Equal(t, map[string]*QueryProviders{"is-debian": {}}, AssetFilterProviders(filters, schema))
+		assert.Equal(t, map[string]*QueryProviders{"is-debian": {Providers: []string{"core"}}}, AssetFilterProviders(filters, schema))
 	})
 
 	t.Run("a filter that creates a resource of a provider", func(t *testing.T) {
@@ -27,10 +27,10 @@ func TestAssetFilterProviders(t *testing.T) {
 		assert.Equal(t, map[string]*QueryProviders{"has-sshd": {Providers: []string{"os"}}}, AssetFilterProviders(filters, schema))
 	})
 
-	t.Run("a filter that reads a provider next to a built-in resource", func(t *testing.T) {
+	t.Run("a filter that reads the asset resource and a resource of another provider", func(t *testing.T) {
 		filters := []*Mquery{{CodeId: "unix-with-sshd", Mql: `asset.family.contains("unix") && service("sshd").installed`}}
 
-		assert.Equal(t, map[string]*QueryProviders{"unix-with-sshd": {Providers: []string{"os"}}}, AssetFilterProviders(filters, schema))
+		assert.Equal(t, map[string]*QueryProviders{"unix-with-sshd": {Providers: []string{"core", "os"}}}, AssetFilterProviders(filters, schema))
 	})
 
 	t.Run("a filter that reads two providers has both, sorted", func(t *testing.T) {
@@ -45,11 +45,12 @@ func TestAssetFilterProviders(t *testing.T) {
 		assert.Equal(t, map[string]*QueryProviders{"has-root": {Providers: []string{"os"}}}, AssetFilterProviders(filters, schema))
 	})
 
-	// The asset resource is built in. The os provider adds the field purl.
-	t.Run("a field that another provider adds to a built-in resource", func(t *testing.T) {
+	// The core provider has the asset resource. The os provider adds the
+	// field purl.
+	t.Run("a field that a provider adds to a resource of another provider", func(t *testing.T) {
 		filters := []*Mquery{{CodeId: "has-purl", Mql: `asset.purl != empty`}}
 
-		assert.Equal(t, map[string]*QueryProviders{"has-purl": {Providers: []string{"os"}}}, AssetFilterProviders(filters, schema))
+		assert.Equal(t, map[string]*QueryProviders{"has-purl": {Providers: []string{"core", "os"}}}, AssetFilterProviders(filters, schema))
 	})
 
 	t.Run("a filter that does not compile has no entry", func(t *testing.T) {
@@ -58,7 +59,7 @@ func TestAssetFilterProviders(t *testing.T) {
 			{CodeId: "is-debian", Mql: `asset.platform == "debian"`},
 		}
 
-		assert.Equal(t, map[string]*QueryProviders{"is-debian": {}}, AssetFilterProviders(filters, schema))
+		assert.Equal(t, map[string]*QueryProviders{"is-debian": {Providers: []string{"core"}}}, AssetFilterProviders(filters, schema))
 	})
 
 	t.Run("no filters", func(t *testing.T) {

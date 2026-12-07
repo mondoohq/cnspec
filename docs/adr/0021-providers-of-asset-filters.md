@@ -24,7 +24,8 @@ Two things changed since:
   run first: the group filters, and the filters with no group filter in front of them. A
   child, the filter of a check or query in a group with filters, runs only when a root
   above it matched.
-- Most roots read only the built-in `asset` resource (`asset.platform == "..."`). The
+- Most roots read only the `asset` resource (`asset.platform == "..."`), which every
+  client has built in today. The
   filters that read a provider are mostly children.
 
 So for an asset whose group filters do not match, no filter that runs reads a provider.
@@ -52,7 +53,7 @@ providers it reads.
 
    | In the response | Meaning for the client |
    |---|---|
-   | A filter has an entry | It reads exactly these providers. An empty list means built-in resources only. |
+   | A filter has an entry | It reads exactly these providers. The list has every provider, also one that a client has built in today, such as `core`. |
    | A filter has no entry | It is not known: the service could not compile it. |
    | The map is empty | No filter is known. The client makes every required schema available, as before. |
 
@@ -65,7 +66,10 @@ providers it reads.
    filter and reads what mql records on the compiled code bundle (`provider_schemas` and
    `min_provider_versions`): each provider whose resources or fields the code touches. A
    field counts for the provider that adds it: the os provider adds `purl` to the
-   built-in `asset` resource. cnspec has no code of its own that walks compiled code.
+   `asset` resource of the core provider. The function leaves no provider out. It does
+   not assume which providers a client has built in: the client installs a provider only
+   when it does not have it, and a built-in provider is one it has. cnspec has no code of
+   its own that walks compiled code.
    cnspec's own local services have only the schemas of the client, so they leave the
    map empty.
 

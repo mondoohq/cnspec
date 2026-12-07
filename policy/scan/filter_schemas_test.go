@@ -25,7 +25,7 @@ var (
 	awsAndAzure     = &policy.Mquery{CodeId: "aws-and-azure"}
 	notListed       = &policy.Mquery{CodeId: "not-listed"}
 	listedProviders = map[string]*policy.QueryProviders{
-		"is-unix":       {},
+		"is-unix":       {Providers: []string{"core"}},
 		"has-sshd":      {Providers: []string{"os"}},
 		"azure-tag":     {Providers: []string{"azure"}},
 		"aws-and-azure": {Providers: []string{"aws", "azure"}},
@@ -39,14 +39,16 @@ func TestAssetFilterSchemas_ProvidersOf(t *testing.T) {
 		names, ok := known.providersOf([]*policy.Mquery{hasSshd, azureTag, awsAndAzure, isUnix})
 
 		assert.True(t, ok)
-		assert.Equal(t, []string{"aws", "azure", "os"}, names)
+		assert.Equal(t, []string{"aws", "azure", "core", "os"}, names)
 	})
 
-	t.Run("filters of built-in resources need no provider", func(t *testing.T) {
+	// The list has every provider. A provider that the client has built in
+	// is installed already, so the scan installs nothing for it.
+	t.Run("the provider of the asset resource is in the list like any other", func(t *testing.T) {
 		names, ok := known.providersOf([]*policy.Mquery{isUnix})
 
 		assert.True(t, ok)
-		assert.Empty(t, names)
+		assert.Equal(t, []string{"core"}, names)
 	})
 
 	t.Run("no providers of filters that are not in the level", func(t *testing.T) {
@@ -127,7 +129,7 @@ func TestFilterSchemaInstalls(t *testing.T) {
 }
 
 // knownProvidersUpstream answers GetPolicyFiltersV2 with the providers of
-// each filter. All filters read built-in resources only.
+// each filter. The filters read no resource, so no provider.
 type knownProvidersUpstream struct {
 	policy.PolicyHub
 }

@@ -8652,9 +8652,10 @@ func (x *GetPolicyFiltersV2Resp) GetProviders() map[string]*QueryProviders {
 // QueryProviders names the providers whose resources a query reads.
 type QueryProviders struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// The names of the providers, as a policy names them in its requirements
-	// ("aws", "os"). An empty list means that the query reads only resources
-	// that every client has built in.
+	// The names of every provider whose resources the query reads, as a policy
+	// names them in its requirements ("aws", "os"). A provider that a client has
+	// built in today, such as "core", is in the list too: the client decides
+	// what it must install.
 	Providers     []string `protobuf:"bytes,1,rep,name=providers,proto3" json:"providers,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
