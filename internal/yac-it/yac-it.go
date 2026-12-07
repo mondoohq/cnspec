@@ -44,6 +44,32 @@ type Comments struct {
 	FootComment string
 }
 
+// nodeWithComments encodes v into a YAML node and keeps the comments of the
+// nodes inside it. yaml.Node.Encode drops them: it parses its own output
+// without comments.
+func nodeWithComments(v any) (yaml.Node, error) {
+	data, err := yaml.Marshal(v)
+	if err != nil {
+		return yaml.Node{}, err
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return yaml.Node{}, err
+	}
+	return *doc.Content[0], nil
+}
+
+// setLineComment puts a line comment where UnmarshalYAML reads it: on the
+// first value of a mapping when that value is on the same line, or on the
+// node itself.
+func setLineComment(node *yaml.Node, comment string) {
+	if node.Kind == yaml.MappingNode && len(node.Content) > 1 && node.Content[1].Kind == yaml.ScalarNode {
+		node.Content[1].LineComment = comment
+		return
+	}
+	node.LineComment = comment
+}
+
 `
 
 func New(conf YacItConfig) *YacIt {
@@ -186,6 +212,9 @@ func (x *%s) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
 
 	footComment := node.FootComment
 	if footComment == "" && len(node.Content) > 1 {
@@ -201,13 +230,12 @@ func (x *%s) UnmarshalYAML(node *yaml.Node) error {
 
 func (d %s) MarshalYAML() (any, error) {
 	type alias %s
-	node := yaml.Node{}
-	err := node.Encode(alias(d))
+	node, err := nodeWithComments(alias(d))
 	if err != nil {
 		return nil, err
 	}
 	node.HeadComment = d.Comments.HeadComment
-	node.LineComment = d.Comments.LineComment
+	setLineComment(&node, d.Comments.LineComment)
 	node.FootComment = d.Comments.FootComment
 	return node, nil
 }
