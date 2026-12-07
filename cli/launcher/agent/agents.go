@@ -11,10 +11,11 @@
 // that run commands wait for the user's approval.
 //
 // Agents that speak ACP natively are started in their ACP mode. Claude Code,
-// Codex and pi are driven through in-process adapters (adapter_*.go) that
-// present the same ACP agent interface, and so is a model server such as
-// Ollama (llm.go, adapter_openai.go), with which cnspec runs the
-// conversation and the tool calls itself.
+// Codex and pi are driven through the in-process adapters of
+// go.mondoo.com/cnspec/acp/adapter, which present the same ACP agent
+// interface, and so is a model server such as Ollama (llm.go,
+// adapter_openai.go), with which cnspec runs the conversation and the tool
+// calls itself.
 //
 // Each agent is restricted by its own configuration, generated into the
 // launcher's private directory: its built-in tools (files, search, shell,
@@ -25,12 +26,15 @@
 package agent
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
+
+	"go.mondoo.com/cnspec/acp/adapter"
 )
 
 // Spec is how to start an agent. Keep every agent in Agents.
@@ -57,10 +61,11 @@ type Spec struct {
 	Config func(dir string) ([]string, error)
 }
 
-// Adapters.
+// Adapters: the CLIs of go.mondoo.com/cnspec/acp/adapter.
 const (
-	adapterClaude = "claude"
-	adapterCodex  = "codex"
+	adapterClaude = adapter.ClaudeCode
+	adapterCodex  = adapter.CodexCLI
+	adapterPi     = adapter.PiCLI
 )
 
 // Agents are the agents cnspec ui can talk to, in the order offered.
@@ -76,7 +81,7 @@ var Agents = []Spec{
 		Install: "npm install -g @openai/codex",
 	},
 	{
-		// no ACP mode: driven over its RPC mode (adapter_pi.go); skills are off
+		// no ACP mode: driven over its RPC mode; skills are off
 		ID: "pi", Name: "pi", Bin: "pi", Adapter: adapterPi, SystemPrompt: true,
 		Install: "npm install -g @earendil-works/pi-coding-agent",
 		Note:    "uses the provider and model of pi's settings",
@@ -234,4 +239,32 @@ func command(f Found, dir string, args ...string) (*exec.Cmd, error) {
 	cmd.WaitDelay = 2 * time.Second
 	ownGroup(cmd)
 	return cmd, nil
+}
+
+// piDir is pi's config directory: PI_CODING_AGENT_DIR, else ~/.pi/agent.
+func piDir(home string) string {
+	if d := os.Getenv("PI_CODING_AGENT_DIR"); d != "" {
+		return d
+	}
+	if home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".pi", "agent")
+}
+
+// piModel is the provider and model pi uses by default, from its settings:
+// "ollama/qwen3.5:4b", or "".
+func piModel(home string) string {
+	data, err := os.ReadFile(filepath.Join(piDir(home), "settings.json"))
+	if err != nil {
+		return ""
+	}
+	var s struct{ DefaultProvider, DefaultModel string }
+	if json.Unmarshal(data, &s) != nil || s.DefaultModel == "" {
+		return ""
+	}
+	if s.DefaultProvider == "" {
+		return s.DefaultModel
+	}
+	return s.DefaultProvider + "/" + s.DefaultModel
 }

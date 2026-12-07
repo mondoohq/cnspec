@@ -6,6 +6,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"io"
 	"maps"
 	"os/exec"
 	"slices"
@@ -15,6 +16,8 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 	"go.mondoo.com/cnspec"
+	"go.mondoo.com/cnspec/acp/adapter"
+	"go.mondoo.com/cnspec/internal/acpconn"
 )
 
 // ProtocolVersion is the ACP version cnspec implements.
@@ -122,15 +125,52 @@ func AuthProblem(err error) bool {
 // replace it.
 type Opener func(f Found, dir string, sink Sink) (Agent, error)
 
+// adapterTrace, when set, gets every line the adapted CLIs write (tests
+// record transcripts with it).
+var adapterTrace io.Writer
+
+// adapterOptions restrict an adapted CLI the way cnspec ui runs agents: no
+// built-in tools, only cnspec's MCP server, whose tools need no approval
+// (they read, or open a form the user confirms; queries that run commands
+// ask the user themselves), nothing saved, generated files in the
+// launcher's private directory.
+func adapterOptions(f Found, dir string) (adapter.Options, error) {
+	opts := adapter.Options{
+		Command:             []string{f.Path},
+		Tools:               adapter.NoTools,
+		TrustMCP:            true,
+		Ephemeral:           true,
+		ReplaceSystemPrompt: true,
+		Name:                "cnspec",
+		Version:             cnspec.GetVersion(),
+		TempDir:             dir,
+		StopTimeout:         time.Second,
+		Trace:               adapterTrace,
+	}
+	if f.Config != nil {
+		env, err := f.Config(dir)
+		if err != nil {
+			return opts, err
+		}
+		opts.Env = env
+	}
+	return opts, nil
+}
+
 // Open starts the agent's process: its ACP mode, or its adapter.
 func Open(f Found, dir string, sink Sink) (Agent, error) {
 	switch f.Adapter {
-	case adapterClaude:
-		return newClaudeAdapter(f, dir, sink), nil
-	case adapterCodex:
-		return newCodexAdapter(f, dir, sink), nil
-	case adapterPi:
-		return newPiAdapter(f, dir, sink), nil
+	case adapterClaude, adapterCodex, adapterPi:
+		opts, err := adapterOptions(f, dir)
+		if err != nil {
+			return nil, err
+		}
+		a, err := adapter.New(f.Adapter, opts)
+		if err != nil {
+			return nil, err
+		}
+		a.SetClient(sink)
+		return a, nil
 	case adapterOpenAI:
 		if f.LLM == nil {
 			return nil, fmt.Errorf("%s has no model server", f.Name)
@@ -174,8 +214,16 @@ func Start(ctx context.Context, open Opener, f Found, dir string, tools StdioSer
 	}
 	sctx, cancel2 := context.WithTimeout(ctx, SessionTimeout)
 	defer cancel2()
+	req := acp.NewSessionRequest{Cwd: cwd, McpServers: []acp.McpServer{tools.acp()}}
+	if f.SystemPrompt && f.Adapter == adapterPi {
+		// the adapter puts the instructions in place of pi's system prompt
+		if req.Meta, err = (adapter.AgentDefinition{Name: "cnspec", Prompt: Instructions(false)}).Meta(); err != nil {
+			a.Close()
+			return nil, err
+		}
+	}
 	sess, err := within(sctx, func() (acp.NewSessionResponse, error) {
-		return a.NewSession(sctx, acp.NewSessionRequest{Cwd: cwd, McpServers: []acp.McpServer{tools.acp()}})
+		return a.NewSession(sctx, req)
 	})
 	if err != nil {
 		a.Close()
@@ -325,7 +373,7 @@ func startNative(f Found, dir string, sink Sink) (Agent, error) {
 		return nil, err
 	}
 	n.done = done
-	n.ClientSideConnection = acp.NewClientSideConnection(client{sink}, stdin, stdout)
+	n.ClientSideConnection = acpconn.NewClientSide(client{sink}, stdin, stdout)
 	return n, nil
 }
 
@@ -422,4 +470,24 @@ func (t *tail) String() string {
 	defer t.mu.Unlock()
 	lines := strings.Split(strings.TrimSpace(string(t.buf)), "\n")
 	return strings.Join(lines[max(len(lines)-3, 0):], " ")
+}
+
+// startPiped starts cmd with pipes to its stdin and from its stdout;
+// exited is closed once it exited and was waited for.
+func startPiped(cmd *exec.Cmd) (stdin io.WriteCloser, stdout io.ReadCloser, exited chan struct{}, err error) {
+	if stdin, err = cmd.StdinPipe(); err != nil {
+		return nil, nil, nil, err
+	}
+	if stdout, err = cmd.StdoutPipe(); err != nil {
+		return nil, nil, nil, err
+	}
+	if err = cmd.Start(); err != nil {
+		return nil, nil, nil, err
+	}
+	exited = make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(exited)
+	}()
+	return stdin, stdout, exited, nil
 }

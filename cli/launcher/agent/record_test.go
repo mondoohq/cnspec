@@ -26,7 +26,8 @@ import (
 
 // TestRecordTranscripts runs the installed Claude Code, Codex and pi through
 // their adapters with tiny prompts and writes what the CLIs emit, scrubbed,
-// to testdata. It uses the agents' own logins, so it only runs on request:
+// to the adapters' testdata (acp/adapter/testdata). It uses the agents' own
+// logins, so it only runs on request:
 //
 //	go build -o /tmp/cnspec ./apps/cnspec
 //	CNSPEC_ACP_RECORD=1 CNSPEC_BIN=/tmp/cnspec go test ./cli/launcher/agent -run TestRecordTranscripts
@@ -50,19 +51,9 @@ func TestRecordTranscripts(t *testing.T) {
 				require.NoError(t, err)
 				defer ln.Close()
 				dir := ln.Dir()
-				open := func(f Found, dir string, sink Sink) (Agent, error) {
-					a, err := Open(f, dir, sink)
-					switch x := a.(type) {
-					case *claudeAdapter:
-						x.raw = &raw
-					case *codexAdapter:
-						x.raw = &raw
-					case *piAdapter:
-						x.raw = &raw
-					}
-					return a, err
-				}
-				s, err := Start(context.Background(), open, f, dir, ln.Server(bin))
+				adapterTrace = &raw
+				defer func() { adapterTrace = nil }()
+				s, err := Start(context.Background(), Open, f, dir, ln.Server(bin))
 				require.NoError(t, err)
 				defer s.Close()
 				s.started = true // no instructions: keep the prompt tiny
@@ -227,8 +218,9 @@ func writeFixture(t *testing.T, name string, raw []byte, home, dir string) {
 		}
 		out.WriteString(scrubNumbers(s) + "\n")
 	}
-	require.NoError(t, os.MkdirAll("testdata", 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join("testdata", name), out.Bytes(), 0o644))
+	testdata := filepath.Join("..", "..", "..", "acp", "adapter", "testdata")
+	require.NoError(t, os.MkdirAll(testdata, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(testdata, name), out.Bytes(), 0o644))
 }
 
 // dropped are fields that change every run (usage, cost, timing) or say

@@ -1,0 +1,273 @@
+// Copyright Mondoo, Inc. 2024, 2026
+// SPDX-License-Identifier: BUSL-1.1
+
+package adapter
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	acp "github.com/coder/acp-go-sdk"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// envCodexServers lists the MCP servers the fake's `mcp list` reports.
+const envCodexServers = "ACP_FAKE_CODEX_SERVERS"
+
+// fakeCodex stands in for `codex mcp list --json` and `codex app-server`, as
+// codex-cli 0.174.0 speaks them. A prompt "block" waits for turn/interrupt;
+// any other prompt streams a message, runs `echo hi` and writes out.txt, each
+// after asking approval, then completes the turn.
+func fakeCodex() {
+	logLine("ARGV " + strings.Join(os.Args[1:], " "))
+	if len(os.Args) > 3 && os.Args[len(os.Args)-3] == "mcp" && os.Args[len(os.Args)-2] == "list" {
+		list := []map[string]any{}
+		for _, n := range strings.Split(os.Getenv(envCodexServers), ",") {
+			if n != "" {
+				list = append(list, map[string]any{"name": n, "enabled": true})
+			}
+		}
+		_ = json.NewEncoder(os.Stdout).Encode(list)
+		return
+	}
+	enc := json.NewEncoder(os.Stdout)
+	lines := stdinLines()
+	thread, turn := "01a24a1c-0000-7000-8000-000000000001", "turn-1"
+	if os.Getenv(envFixture) != "" {
+		thread, turn = "id-001", "id-002" // the recorded ids
+	}
+	notify := func(method string, params map[string]any) {
+		_ = enc.Encode(map[string]any{"method": method, "params": params})
+	}
+	reqID := 0
+	// ask sends an approval request and returns the decision.
+	ask := func(method string, params map[string]any) string {
+		reqID++
+		_ = enc.Encode(map[string]any{"method": method, "id": reqID, "params": params})
+		for m := range lines {
+			if _, isReq := m["method"]; !isReq && m["id"] == float64(reqID) {
+				r, _ := m["result"].(map[string]any)
+				d, _ := r["decision"].(string)
+				return d
+			}
+		}
+		return ""
+	}
+	item := func(event string, it map[string]any) {
+		notify(event, map[string]any{"threadId": thread, "turnId": turn, "item": it})
+	}
+	waitInterrupt := func() {
+		for m := range lines {
+			if m["method"] == "turn/interrupt" {
+				_ = enc.Encode(map[string]any{"id": m["id"], "result": map[string]any{}})
+				return
+			}
+		}
+	}
+	for m := range lines {
+		method, _ := m["method"].(string)
+		id := m["id"]
+		if method == "thread/start" || method == "thread/resume" || method == "turn/start" {
+			b, _ := json.Marshal(m["params"])
+			logLine(method + " " + string(b))
+		}
+		switch method {
+		case "initialize":
+			_ = enc.Encode(map[string]any{"id": id, "result": map[string]any{"userAgent": "fake"}})
+		case "thread/start", "thread/resume":
+			_ = enc.Encode(map[string]any{"id": id, "result": map[string]any{"thread": map[string]any{"id": thread}}})
+		case "turn/start":
+			_ = enc.Encode(map[string]any{"id": id, "result": map[string]any{"turn": map[string]any{"id": turn}}})
+			if os.Getenv(envFixture) != "" {
+				replay(fixtureLines(), nil, func(l string) bool { return strings.Contains(l, "item/agentMessage/delta") }, waitInterrupt)
+				continue
+			}
+			notify("turn/started", map[string]any{"threadId": thread, "turn": map[string]any{"id": turn, "status": "inProgress"}})
+			params := m["params"].(map[string]any)
+			text := params["input"].([]any)[0].(map[string]any)["text"]
+			if text == "block" {
+				waitInterrupt()
+				notify("turn/completed", map[string]any{"threadId": thread, "turn": map[string]any{"id": turn, "status": "interrupted"}})
+				continue
+			}
+			item("item/started", map[string]any{"type": "agentMessage", "id": "m1", "text": ""})
+			notify("item/agentMessage/delta", map[string]any{"threadId": thread, "turnId": turn, "itemId": "m1", "delta": "Work"})
+			notify("item/agentMessage/delta", map[string]any{"threadId": thread, "turnId": turn, "itemId": "m1", "delta": "ing."})
+			item("item/completed", map[string]any{"type": "agentMessage", "id": "m1", "text": "Working."})
+			cmd := map[string]any{"type": "commandExecution", "id": "c1", "command": "/bin/zsh -lc 'echo hi'", "status": "inProgress"}
+			item("item/started", cmd)
+			d := ask("item/commandExecution/requestApproval", map[string]any{"threadId": thread, "turnId": turn, "itemId": "c1", "command": "/bin/zsh -lc 'echo hi'"})
+			cmd["status"] = map[string]string{"accept": "completed"}[d]
+			if cmd["status"] == "" {
+				cmd["status"] = "declined"
+			}
+			item("item/completed", cmd)
+			fc := map[string]any{"type": "fileChange", "id": "f1", "status": "inProgress",
+				"changes": []any{map[string]any{"path": "out.txt", "diff": "x\n", "kind": map[string]any{"type": "add"}}}}
+			item("item/started", fc)
+			if ask("item/fileChange/requestApproval", map[string]any{"threadId": thread, "turnId": turn, "itemId": "f1"}) == "accept" {
+				_ = os.WriteFile("out.txt", []byte("x\n"), 0o600)
+				fc["status"] = "completed"
+			} else {
+				fc["status"] = "declined"
+			}
+			item("item/completed", fc)
+			item("item/completed", map[string]any{"type": "agentMessage", "id": "m2", "text": "Done."})
+			for range 2 { // two model calls
+				notify("thread/tokenUsage/updated", map[string]any{"threadId": thread, "turnId": turn, "tokenUsage": map[string]any{
+					"last":  map[string]any{"inputTokens": 100, "cachedInputTokens": 40, "cacheWriteInputTokens": 3, "outputTokens": 10, "reasoningOutputTokens": 4, "totalTokens": 110},
+					"total": map[string]any{"inputTokens": 999, "cachedInputTokens": 0, "outputTokens": 999, "reasoningOutputTokens": 0, "totalTokens": 1998},
+				}})
+			}
+			notify("turn/completed", map[string]any{"threadId": thread, "turn": map[string]any{"id": turn, "status": "completed"}})
+		default:
+			if id != nil {
+				_ = enc.Encode(map[string]any{"id": id, "result": map[string]any{}})
+			}
+		}
+	}
+}
+
+func TestCodexGatedTurn(t *testing.T) {
+	t.Setenv(envCodexServers, "node_repl,computer-use")
+	s := serve(t, CodexCLI, Options{Tools: GatedTools})
+	cwd := t.TempDir()
+	id := s.newSession(t, cwd, nil, nil)
+	resp := s.prompt(t, id, "fix it")
+	assert.Equal(t, acp.StopReasonEndTurn, resp.StopReason)
+
+	rec := s.recorded()
+	assert.Contains(t, rec, "mcp list --json", "the user's servers are listed")
+	for _, want := range []string{"app-server", "features.hooks=false", "features.plugins=false", "features.computer_use=false",
+		`web_search="disabled"`, "mcp_servers.node_repl.enabled=false", "mcp_servers.computer-use.enabled=false",
+		`"approvalPolicy":"untrusted"`, `"sandbox":"workspace-write"`} {
+		assert.Contains(t, rec, want)
+	}
+	for _, unwanted := range []string{"features.shell_tool=false", "developerInstructions", "outputSchema", "ephemeral", "history.persistence"} {
+		assert.NotContains(t, rec, unwanted)
+	}
+
+	s.client.mu.Lock()
+	asked := strings.Join(s.client.asked, ",")
+	s.client.mu.Unlock()
+	assert.Equal(t, "shell:execute,apply_patch:edit", asked, "the test client refuses commands and allows edits")
+	assert.FileExists(t, filepath.Join(cwd, "out.txt"))
+	assert.Equal(t, "Working.\n\nDone.", s.client.text(), "a streamed message is not repeated")
+	status, starts := s.client.statuses()
+	assert.Equal(t, acp.ToolCallStatusFailed, status["c1"])
+	assert.Equal(t, acp.ToolCallStatusCompleted, status["f1"])
+	var editPath string
+	for _, st := range starts {
+		if st.Kind == acp.ToolKindEdit && len(st.Locations) > 0 {
+			editPath = st.Locations[0].Path
+		}
+	}
+	assert.Equal(t, filepath.Join(cwd, "out.txt"), editPath, "the absolute path in the session's cwd")
+	require.NotNil(t, resp.Usage)
+	u := resp.Usage
+	assert.Equal(t, []int64{114, 20, 80, 6, 8, 220}, []int64{u.InputTokens, u.OutputTokens, *u.CachedReadTokens, *u.CachedWriteTokens, *u.ThoughtTokens, u.TotalTokens},
+		"two model calls added up, the cached input taken out of inputTokens")
+	assert.Contains(t, resp.Meta, MetaRun)
+}
+
+// With no built-in tools, the shell is off and threads are read-only and
+// never ask; the session's MCP servers are added and pre-approved, the
+// user's are switched off.
+func TestCodexMCPSession(t *testing.T) {
+	t.Setenv(envCodexServers, "scanner,node_repl")
+	s := serve(t, CodexCLI, Options{TrustMCP: true, Ephemeral: true})
+	s.newSession(t, t.TempDir(), testServers(), nil)
+	rec := s.recorded()
+	for _, want := range []string{"features.shell_tool=false", "features.unified_exec=false", `history.persistence="none"`,
+		"mcp_servers.node_repl.enabled=false", `mcp_servers.scanner.command="/opt/scanner"`, `mcp_servers.scanner.args=["mcp"]`,
+		`mcp_servers.scanner.env={"SCANNER_TOKEN_FILE"="/run/private/token"}`, `mcp_servers.scanner.default_tools_approval_mode="approve"`,
+		`"approvalPolicy":"never"`, `"sandbox":"read-only"`, `"ephemeral":true`} {
+		assert.Contains(t, rec, want)
+	}
+	assert.NotContains(t, rec, "mcp_servers.scanner.enabled=false", "the session's own server stays on")
+
+	// Codex cannot ask before an MCP tool call: untrusted servers are refused.
+	s = serve(t, CodexCLI, Options{})
+	_, err := s.conn.NewSession(context.Background(), acp.NewSessionRequest{Cwd: t.TempDir(), McpServers: testServers()})
+	assert.ErrorContains(t, err, "trusted")
+
+	// A server of the user's that an override cannot name stops the session.
+	t.Setenv(envCodexServers, "my.server")
+	s = serve(t, CodexCLI, Options{})
+	_, err = s.conn.NewSession(context.Background(), acp.NewSessionRequest{Cwd: t.TempDir(), McpServers: []acp.McpServer{}})
+	assert.ErrorContains(t, err, `my.server`)
+}
+
+func TestCodexAgentDefinition(t *testing.T) {
+	s := serve(t, CodexCLI, Options{Tools: GatedTools})
+	cwd := t.TempDir()
+	def := json.RawMessage(`{"name":"reviewer","prompt":"You review code.","model":"gpt-5.5","outputSchema":{"type":"object"}}`)
+	id := s.newSession(t, cwd, nil, acp.Meta{MetaAgent: def})
+	s.prompt(t, id, "review")
+	rec := s.recorded()
+	for _, want := range []string{`"developerInstructions":"You review code."`, `"model":"gpt-5.5"`, `"outputSchema":{"type":"object"}`} {
+		assert.Contains(t, rec, want)
+	}
+	_, err := s.conn.NewSession(context.Background(), acp.NewSessionRequest{Cwd: cwd, McpServers: []acp.McpServer{}, Meta: acp.Meta{MetaAgent: json.RawMessage(`{"name":"x"}`)}})
+	assert.Error(t, err, "a definition without a prompt")
+}
+
+func TestCodexResumeAndCancel(t *testing.T) {
+	s := serve(t, CodexCLI, Options{Tools: GatedTools})
+	cwd := t.TempDir()
+	const id = "01a24a1c-0000-7000-8000-000000000001"
+	_, err := s.conn.ResumeSession(context.Background(), acp.ResumeSessionRequest{SessionId: id, Cwd: cwd})
+	require.NoError(t, err)
+	assert.Contains(t, s.recorded(), `thread/resume {`)
+	done := make(chan acp.PromptResponse, 1)
+	go func() {
+		resp, _ := s.conn.Prompt(context.Background(), acp.PromptRequest{SessionId: id, Prompt: []acp.ContentBlock{acp.TextBlock("block")}})
+		done <- resp
+	}()
+	time.Sleep(300 * time.Millisecond)
+	require.NoError(t, s.conn.Cancel(context.Background(), acp.CancelNotification{SessionId: id}))
+	select {
+	case resp := <-done:
+		assert.Equal(t, acp.StopReasonCancelled, resp.StopReason)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the turn did not end after session/cancel")
+	}
+}
+
+func TestCodexTranscripts(t *testing.T) {
+	run := func(name string, cancel bool) (*served, acp.PromptResponse) {
+		t.Setenv(envFixture, fixturePath(t, name))
+		s := serve(t, CodexCLI, Options{TrustMCP: true, Ephemeral: true})
+		id := s.newSession(t, t.TempDir(), nil, nil)
+		if !cancel {
+			return s, s.prompt(t, id, "go")
+		}
+		done := make(chan acp.PromptResponse, 1)
+		go func() { done <- s.prompt(t, id, "go") }()
+		require.Eventually(t, func() bool { return s.client.text() != "" }, 10*time.Second, 10*time.Millisecond)
+		require.NoError(t, s.conn.Cancel(context.Background(), acp.CancelNotification{SessionId: id}))
+		return s, <-done
+	}
+
+	s, resp := run("codex-text.jsonl", false)
+	assert.Equal(t, acp.StopReasonEndTurn, resp.StopReason)
+	assert.Equal(t, "ok", s.client.text())
+
+	s, resp = run("codex-tool.jsonl", false)
+	assert.Equal(t, acp.StopReasonEndTurn, resp.StopReason)
+	assert.Contains(t, s.client.text(), "ok")
+	status, starts := s.client.statuses()
+	require.Len(t, starts, 1)
+	assert.Equal(t, "cnspec: search", starts[0].Title)
+	assert.JSONEq(t, `{"query":"kubernetes"}`, string(starts[0].RawInput))
+	assert.Equal(t, acp.ToolCallStatusCompleted, status[starts[0].ToolCallId])
+
+	_, resp = run("codex-cancel.jsonl", true)
+	assert.Equal(t, acp.StopReasonCancelled, resp.StopReason)
+}

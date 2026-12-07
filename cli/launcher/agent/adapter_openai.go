@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -573,4 +574,32 @@ func (f *thinkFilter) flush() string {
 	f.emit(f.pending, &passed)
 	f.pending = ""
 	return passed.String()
+}
+
+// promptText joins the text blocks of a prompt.
+func promptText(blocks []acp.ContentBlock) string {
+	var s string
+	for _, b := range blocks {
+		if b.Text != nil {
+			if s != "" {
+				s += "\n\n"
+			}
+			s += b.Text.Text
+		}
+	}
+	return s
+}
+
+// toolKind guesses the ACP kind of one of cnspec's tools from its name.
+func toolKind(tool string) acp.ToolKind {
+	switch {
+	case tool == "search" || tool == "mql-schema-suggestion":
+		return acp.ToolKindSearch
+	case slices.Contains([]string{"findings", "query_details", "policy_details", "version"}, tool),
+		strings.HasPrefix(tool, "mql-"):
+		return acp.ToolKindRead
+	case tool == "query":
+		return acp.ToolKindExecute
+	}
+	return acp.ToolKindOther
 }
