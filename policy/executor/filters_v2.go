@@ -36,8 +36,50 @@ import (
 // feature PolicyFiltersV2 in the context of the resolver). With the V1 rules,
 // a filter that is skipped here can decide if the resolver looks at a policy.
 func ExecuteFilterQueriesWithDependencies(ctx context.Context, runtime llx.Runtime, filters *policy.GetPolicyFiltersV2Resp, timeout time.Duration) ([]*policy.Mquery, []error) {
-	run := filterRun{ctx: ctx, runtime: runtime, timeout: timeout}
-	return runRootsThenChildren(newFilterHierarchy(filters), run.execute)
+	return ExecuteFilterQueriesByLevel(ctx, runtime, filters, timeout, installedSchemas{})
+}
+
+// FilterSchemas makes the resource schemas available that asset filters need
+// to compile: the schemas of the providers the filters read.
+type FilterSchemas interface {
+	// EnsureSchemasOfFilters gets the filters of one level, before that level
+	// runs. An error stops the level.
+	EnsureSchemasOfFilters(filters []*policy.Mquery) error
+}
+
+// installedSchemas is for a run with the schemas that are installed.
+type installedSchemas struct{}
+
+func (installedSchemas) EnsureSchemasOfFilters([]*policy.Mquery) error { return nil }
+
+// ExecuteFilterQueriesByLevel is ExecuteFilterQueriesWithDependencies for a
+// client that installs the schemas of providers when a filter needs them.
+// Each level asks for the schemas of its filters before it runs:
+//
+//  1. the schemas of the roots, then the roots
+//  2. the schemas of the children of matched roots, then those children
+//
+// A child that does not run asks for nothing. So a provider that only the
+// filters of checks and queries read is installed only for an asset whose
+// group filter matched.
+func ExecuteFilterQueriesByLevel(ctx context.Context, runtime llx.Runtime, filters *policy.GetPolicyFiltersV2Resp, timeout time.Duration, schemas FilterSchemas) ([]*policy.Mquery, []error) {
+	run := filterRun{ctx: ctx, runtime: runtime, timeout: timeout, providers: filters.ProvidersByFilter()}
+	level := filterLevel{schemas: schemas, execute: run.execute}
+	return runRootsThenChildren(newFilterHierarchy(filters), level.run)
+}
+
+// filterLevel runs the filters of one level: it makes their schemas
+// available, and then it executes them.
+type filterLevel struct {
+	schemas FilterSchemas
+	execute executeFilters
+}
+
+func (l filterLevel) run(filters []*policy.Mquery) ([]*policy.Mquery, []error) {
+	if err := l.schemas.EnsureSchemasOfFilters(filters); err != nil {
+		return nil, []error{err}
+	}
+	return l.execute(filters)
 }
 
 // filterRun executes a list of filters on one asset.
@@ -45,9 +87,13 @@ type filterRun struct {
 	ctx     context.Context
 	runtime llx.Runtime
 	timeout time.Duration
+	// providers has the providers of each filter by code ID, for the filters
+	// whose providers the service knows.
+	providers map[string][]string
 }
 
 func (r filterRun) execute(filters []*policy.Mquery) ([]*policy.Mquery, []error) {
+	r.warnOfKnownFiltersThatDoNotCompile(filters)
 	return ExecuteFilterQueries(r.ctx, r.runtime, filters, r.timeout)
 }
 

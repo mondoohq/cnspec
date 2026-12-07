@@ -78,6 +78,8 @@ func (p *Bundle) EnsureRequirements(autoUpdate bool) error {
 //
 //  1. EnsureRequirementSchemas, before the scan: the schema of each required
 //     provider, without its binary. The asset filters compile with that.
+//     A scan that knows which providers its filters read installs the schema
+//     of those only, when a filter runs (EnsureProviderSchemas).
 //  2. The filters run. A filter that starts a provider completes its
 //     installation (providers.TryProviderUpdate in the provider coordinator).
 //  3. EnsureProviderBinaries, after the policy is resolved: the binary of
@@ -125,6 +127,9 @@ func (r requirement) lookup() providers.ProviderLookup {
 //
 // Without auto-update it installs nothing, as EnsureRequirements.
 func (p *Bundle) EnsureRequirementSchemas(autoUpdate bool) error {
+	installRequirements.Lock()
+	defer installRequirements.Unlock()
+
 	existing, err := providers.ListActive()
 	if err != nil {
 		return err
@@ -161,8 +166,44 @@ func (p *Bundle) RequiredProviders(ownerMrns map[string]struct{}) []string {
 	return slices.Sorted(maps.Keys(names))
 }
 
-// installRequirements guards the installation of provider binaries: several
-// assets of one scan resolve at the same time and can require one provider.
+// EnsureProviderSchemas makes sure that the resource schema of each of the
+// named providers is installed. It installs a missing provider schema-only,
+// without its binary. A provider that is installed stays as it is.
+//
+// Without auto-update it installs nothing, and warns for each missing
+// provider.
+func EnsureProviderSchemas(names []string, autoUpdate bool) error {
+	if len(names) == 0 {
+		return nil
+	}
+
+	installRequirements.Lock()
+	defer installRequirements.Unlock()
+
+	existing, err := providers.ListActive()
+	if err != nil {
+		return err
+	}
+
+	for _, name := range names {
+		if existing.Lookup(providers.ProviderLookup{ProviderName: name}) != nil {
+			continue
+		}
+		if !autoUpdate {
+			log.Warn().Str("provider", name).Msg("provider is not installed, an asset filter reads it")
+			continue
+		}
+		installed, err := providers.InstallSchemaOnly(name, "")
+		if err != nil {
+			return multierr.Wrap(err, "failed to install the schema of provider '"+name+"', which an asset filter reads")
+		}
+		existing.Add(installed)
+	}
+	return nil
+}
+
+// installRequirements guards the installation of providers: several assets
+// of one scan run at the same time and can need one provider.
 // It is one lock for the process, because it guards the providers folder,
 // which every scanner of the process installs into.
 var installRequirements sync.Mutex

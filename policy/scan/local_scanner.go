@@ -500,20 +500,6 @@ func (s *LocalScanner) distributeJob(job *Job, ctx context.Context, upstream *up
 		return nil, err
 	}
 
-	// Make the schema of each required provider available before we try to
-	// run the scan, so that the asset filters compile. The bundle of a space
-	// requires many providers that do not apply to the scanned assets, so
-	// their binaries are not installed here: a filter that starts a provider
-	// completes it, and each asset installs the providers of the policies
-	// that apply to it (installProvidersOfAppliedPolicies).
-	// We only check here for bundles fetched from the server. Local policy bundles
-	// already have their requirements ensured before compilation in loadPolicies().
-	if job.Bundle != nil && upstream != nil && upstream.Creds != nil && job.Bundle.HasRequirements() {
-		if err := job.Bundle.EnsureRequirementSchemas(s.autoUpdate); err != nil {
-			return nil, errors.Wrap(err, "failed to ensure policy requirements")
-		}
-	}
-
 	// Enable staged discovery on root inventory assets so that providers
 	// supporting it can split discovery into phases (e.g. cluster first,
 	// workloads per namespace later), matching the batched scan approach.
@@ -532,6 +518,24 @@ func (s *LocalScanner) distributeJob(job *Job, ctx context.Context, upstream *up
 	ctx, services, spaceMrn, scanParams, err := s.resolveServerScanParameters(ctx, upstream)
 	if err != nil {
 		return nil, err
+	}
+
+	// Make the schema of each required provider available before we try to
+	// run the scan, so that the asset filters compile. The bundle of a space
+	// requires many providers that do not apply to the scanned assets, so
+	// their binaries are not installed here: a filter that starts a provider
+	// completes it, and each asset installs the providers of the policies
+	// that apply to it (installProvidersOfAppliedPolicies).
+	// We only check here for bundles fetched from the server. Local policy bundles
+	// already have their requirements ensured before compilation in loadPolicies().
+	//
+	// This is after the scan parameters, because a scan with the
+	// PolicyFiltersV2 feature of the server installs the schemas for the
+	// filters it runs (filter_schemas.go), not all of them here.
+	if installsSchemasBeforeScan(ctx, job, upstream) {
+		if err := job.Bundle.EnsureRequirementSchemas(s.autoUpdate); err != nil {
+			return nil, errors.Wrap(err, "failed to ensure policy requirements")
+		}
 	}
 
 	log.Info().Msgf("discover related assets for %d asset(s)", len(job.Inventory.Spec.Assets))
@@ -626,6 +630,7 @@ func (s *LocalScanner) distributeJob(job *Job, ctx context.Context, upstream *up
 		reporter, multiprogress, services, spaceMrn, &scannedAssets,
 		resourceTracker,
 	)
+	dispatcher.filterSchemas = newFilterSchemaInstalls(job, upstream, s.autoUpdate)
 	// Registered before Start so the sampler's immediate first sample —
 	// which can end up being the run's peak — already has an accessor to
 	// call, instead of recording an in-flight count of zero that would be

@@ -40,8 +40,9 @@ func filtersScanner(features mql.Features, hub policy.PolicyHub) *localAssetScan
 	return &localAssetScanner{
 		services: &policy.LocalServices{Upstream: &policy.Services{PolicyHub: hub}},
 		job: &AssetJob{
-			Ctx:   mql.SetFeatures(context.Background(), features),
-			Asset: &inventory.Asset{Mrn: "asset1"},
+			Ctx:           mql.SetFeatures(context.Background(), features),
+			Asset:         &inventory.Asset{Mrn: "asset1"},
+			filterSchemas: newFilterSchemaInstalls(&Job{}, nil, false),
 		},
 	}
 }

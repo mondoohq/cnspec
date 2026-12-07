@@ -19,7 +19,9 @@ import (
 // uses it in place of GetPolicyFilters and UpdateFilters when the feature is
 // on. It gets the asset filters of the asset together with the dependencies
 // between them, runs them against the backend and returns the matching ones.
-// It skips a dependent filter when no filter it depends on matched.
+// It skips a dependent filter when no filter it depends on matched. Before
+// each level of filters runs, it installs the schemas of the providers that
+// those filters read (filter_schemas.go).
 func (s *localAssetScanner) matchingFiltersV2(hub policy.PolicyHub, timeout time.Duration) ([]*policy.Mquery, error) {
 	var rawFilters *policy.GetPolicyFiltersV2Resp
 	err := s.retryUpstream("GetPolicyFiltersV2", func() error {
@@ -35,7 +37,8 @@ func (s *localAssetScanner) matchingFiltersV2(hub policy.PolicyHub, timeout time
 	logger.TraceJSON(rawFilters)
 	scandump.YAML(s.job.Ctx, "policyFilters", rawFilters)
 
-	matching, errs := executor.ExecuteFilterQueriesWithDependencies(s.job.Ctx, s.Runtime, rawFilters, timeout)
+	schemas := newAssetFilterSchemas(s.job.filterSchemas, rawFilters)
+	matching, errs := executor.ExecuteFilterQueriesByLevel(s.job.Ctx, s.Runtime, rawFilters, timeout, schemas)
 	return matching, multipleErrors(errs)
 }
 

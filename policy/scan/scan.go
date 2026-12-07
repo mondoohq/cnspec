@@ -29,4 +29,7 @@ type AssetJob struct {
 	Reporter         Reporter
 	runtime          *providers.Runtime
 	ProgressReporter progress.Progress
+	// filterSchemas installs provider schemas for the asset filters. The
+	// assets of one scan job share it.
+	filterSchemas *filterSchemaInstalls
 }

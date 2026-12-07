@@ -156,6 +156,9 @@ type scanDispatcher struct {
 	spaceMrn        string
 	scannedAssets   *atomic.Int64
 	resourceTracker *scanstats.ResourceTracker
+	// filterSchemas installs provider schemas for the asset filters of the
+	// job. Every asset of the job gets it.
+	filterSchemas *filterSchemaInstalls
 }
 
 func newScanDispatcher(
@@ -293,6 +296,7 @@ func (d *scanDispatcher) scanSingleAsset(ctx context.Context, tracked *discovery
 		Reporter:         d.reporter,
 		ProgressReporter: p,
 		runtime:          runtime,
+		filterSchemas:    d.filterSchemas,
 	})
 
 	// Surface any recovered provider panics/crashes without treating the
