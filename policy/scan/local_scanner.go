@@ -405,7 +405,7 @@ func withServerFeatures(ctx context.Context, featureNames []string) context.Cont
 	if len(featureNames) == 0 {
 		return ctx
 	}
-	log.Info().Strs("features", featureNames).Msg("server activated features")
+	log.Debug().Strs("features", featureNames).Msg("server activated features")
 	for _, name := range featureNames {
 		f, ok := mql.FeaturesValue[name]
 		if !ok {
