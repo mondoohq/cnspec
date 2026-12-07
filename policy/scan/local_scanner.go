@@ -516,8 +516,8 @@ func (s *LocalScanner) distributeJob(job *Job, ctx context.Context, upstream *up
 	// run the scan, so that the asset filters compile. The bundle of a space
 	// requires many providers that do not apply to the scanned assets, so
 	// their binaries are not installed here: a filter that starts a provider
-	// completes it, and each asset installs the providers of the policies
-	// that apply to it (installProvidersOfAppliedPolicies).
+	// completes it, and each asset installs the providers that its resolved
+	// policy needs (installProvidersOfResolvedPolicy).
 	// We only check here for bundles fetched from the server. Local policy bundles
 	// already have their requirements ensured before compilation in loadPolicies().
 	if job.Bundle != nil && upstream != nil && upstream.Creds != nil && job.Bundle.HasRequirements() {
@@ -1877,7 +1877,7 @@ func (s *localAssetScanner) runPolicy() (*policy.ResolvedPolicy, error) {
 	log.Debug().Str("asset", s.job.Asset.Mrn).Msg("client> got resolved policy bundle for asset")
 	scandump.JSON(s.job.Ctx, "resolvedPolicy", resolvedPolicy)
 
-	if err := s.installProvidersOfAppliedPolicies(resolvedPolicy); err != nil {
+	if err := s.installProvidersOfResolvedPolicy(resolvedPolicy); err != nil {
 		return nil, err
 	}
 
