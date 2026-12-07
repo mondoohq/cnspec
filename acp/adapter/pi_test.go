@@ -480,11 +480,10 @@ func TestPiDialogsAndWarnings(t *testing.T) {
 }
 
 func TestDescribePiTool(t *testing.T) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip(err)
-	}
-	cwd := filepath.FromSlash("/work/proj")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	cwd := filepath.Join(t.TempDir(), "proj")
 	for _, tc := range []struct {
 		tool, input string
 		kind        acp.ToolKind

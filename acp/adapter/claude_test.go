@@ -11,7 +11,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -446,10 +445,9 @@ func TestClaudeTranscripts(t *testing.T) {
 }
 
 func TestDescribeClaudeTool(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the cases use Unix absolute paths")
-	}
-	cwd := "/repo"
+	cwd := t.TempDir()
+	abs := func(rel string) string { return filepath.Join(cwd, filepath.FromSlash(rel)) }
+	q := func(path string) string { b, _ := json.Marshal(path); return string(b) }
 	for _, tc := range []struct {
 		tool, input string
 		kind        acp.ToolKind
@@ -457,10 +455,10 @@ func TestDescribeClaudeTool(t *testing.T) {
 		title       string
 	}{
 		{"Bash", `{"command":"go version"}`, acp.ToolKindExecute, "", "go version"},
-		{"Read", `{"file_path":"/repo/a.go"}`, acp.ToolKindRead, "/repo/a.go", "Read /repo/a.go"},
-		{"Edit", `{"file_path":"a.go"}`, acp.ToolKindEdit, "/repo/a.go", "Edit a.go"},
-		{"Write", `{"file_path":"/repo/b.go"}`, acp.ToolKindEdit, "/repo/b.go", "Write /repo/b.go"},
-		{"Grep", `{"pattern":"x","path":"src"}`, acp.ToolKindSearch, "/repo/src", "Grep x"},
+		{"Read", `{"file_path":` + q(abs("a.go")) + `}`, acp.ToolKindRead, abs("a.go"), "Read " + abs("a.go")},
+		{"Edit", `{"file_path":"a.go"}`, acp.ToolKindEdit, abs("a.go"), "Edit a.go"},
+		{"Write", `{"file_path":` + q(abs("b.go")) + `}`, acp.ToolKindEdit, abs("b.go"), "Write " + abs("b.go")},
+		{"Grep", `{"pattern":"x","path":"src"}`, acp.ToolKindSearch, abs("src"), "Grep x"},
 		{"WebFetch", `{"url":"https://x"}`, acp.ToolKindFetch, "", "Fetch https://x"},
 		{"mcp__scanner__lookup", `{"q":1}`, acp.ToolKindOther, "", "scanner: lookup"},
 		{"Read", ``, acp.ToolKindRead, "", "Read"},
@@ -471,7 +469,7 @@ func TestDescribeClaudeTool(t *testing.T) {
 		assert.Equal(t, tc.title, info.title, tc.tool)
 		var path string
 		if len(info.locations) > 0 {
-			path = filepath.ToSlash(info.locations[0].Path)
+			path = info.locations[0].Path
 		}
 		assert.Equal(t, tc.path, path, tc.tool)
 	}
