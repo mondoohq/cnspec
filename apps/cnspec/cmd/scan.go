@@ -76,7 +76,7 @@ func init() {
 	_ = scanCmd.Flags().String("trace-id", "", "Set a trace identifier")
 
 	// v6 should make detect-cicd and category flag public
-	_ = scanCmd.Flags().Bool("detect-cicd", true, "Try to detect CI/CD environments. If detected, set the asset category to 'cicd'")
+	_ = scanCmd.Flags().Bool("detect-cicd", true, "Try to detect CI/CD environments. If detected, set the asset category to 'cicd', except on the default branch")
 	_ = scanCmd.Flags().String("category", "inventory", "Set the category for the assets to 'inventory|cicd'")
 	_ = scanCmd.Flags().MarkHidden("category")
 	// Experimental: This is not intended to be used by users. It is internal use only.
@@ -551,7 +551,7 @@ func getCobraScanConfig(cmd *cobra.Command, runtime *providers.Runtime, cliRes *
 			runtimeLabels := runtimeEnv.Labels()
 			conf.Inventory.ApplyLabels(runtimeLabels)
 		}
-		conf.Inventory.ApplyCategory(inventory.AssetCategory_CATEGORY_CICD)
+		conf.Inventory.ApplyCategory(cicdRunCategory(opts.Category, runtimeEnv))
 	}
 
 	serviceAccount := opts.GetServiceCredential()
@@ -717,6 +717,21 @@ func (c *scanConfig) loadPolicies(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+// cicdRunCategory returns the category of the root assets of a CI/CD run.
+//
+// A run of the default branch scans the state the repository is in, so its
+// assets are inventory assets, one per target, that each run updates. A run of
+// a feature branch, tag or pull request scans a state that may never merge,
+// and its assets are CI/CD assets that belong to that run. Where the default
+// branch cannot be told (see OnDefaultBranch), a run counts as the latter.
+// An explicit --category cicd always wins.
+func cicdRunCategory(explicit string, env *execruntime.RuntimeEnv) inventory.AssetCategory {
+	if explicit != "cicd" && env != nil && env.OnDefaultBranch() {
+		return inventory.AssetCategory_CATEGORY_INVENTORY
+	}
+	return inventory.AssetCategory_CATEGORY_CICD
 }
 
 // submitExceptions decides whether a run submits exceptions from config files

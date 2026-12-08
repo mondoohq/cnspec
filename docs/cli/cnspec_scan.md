@@ -182,7 +182,7 @@ cnspec scan --inventory-file FILENAME
 ```
       --annotation stringToString     Add an annotation to the asset in the form KEY=VALUE (default [])
       --asset-name string             User-override for the asset name
-      --detect-cicd                   Try to detect CI/CD environments. If detected, set the asset category to 'cicd'. (default true)
+      --detect-cicd                   Try to detect CI/CD environments. If detected, set the asset category to 'cicd', except on the default branch. (default true)
   -h, --help                          help for scan
       --incognito                     Run in incognito mode. Do not report scan results to Mondoo Platform.
       --inventory-file string         Set the path to the inventory file.
