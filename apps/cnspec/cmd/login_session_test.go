@@ -38,14 +38,14 @@ func TestCredentialsNote(t *testing.T) {
 	t.Run("a service account names its ID and its space", func(t *testing.T) {
 		opts := &config.Config{}
 		opts.ServiceAccountMrn = "//agents.api.mondoo.app/spaces/my-space/serviceaccounts/test-space-sa"
-		opts.SpaceMrn = "//captain.api.mondoo.app/spaces/my-space"
+		opts.ScopeMrn = "//captain.api.mondoo.app/spaces/my-space"
 		assert.Equal(t, "using service account test-space-sa from space my-space", credentialsNote(opts))
 	})
 
 	t.Run("a service account names its organization", func(t *testing.T) {
 		opts := &config.Config{}
 		opts.ServiceAccountMrn = "//agents.api.mondoo.app/organizations/my-org/serviceaccounts/test-org-sa"
-		opts.ParentMrn = "//captain.api.mondoo.app/organizations/my-org"
+		opts.ScopeMrn = "//captain.api.mondoo.app/organizations/my-org"
 		assert.Equal(t, "using service account test-org-sa from organization my-org", credentialsNote(opts))
 	})
 
