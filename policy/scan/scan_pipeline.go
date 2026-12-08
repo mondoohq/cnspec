@@ -156,6 +156,9 @@ type scanDispatcher struct {
 	spaceMrn        string
 	scannedAssets   *atomic.Int64
 	resourceTracker *scanstats.ResourceTracker
+	// providers installs providers for the job, each one once
+	// (policy_providers.go).
+	providers *jobProviders
 }
 
 func newScanDispatcher(
@@ -185,6 +188,7 @@ func newScanDispatcher(
 		spaceMrn:        spaceMrn,
 		scannedAssets:   scannedAssets,
 		resourceTracker: resourceTracker,
+		providers:       newJobProviders(job, up, scanner.autoUpdate),
 	}
 }
 
@@ -293,6 +297,7 @@ func (d *scanDispatcher) scanSingleAsset(ctx context.Context, tracked *discovery
 		Reporter:         d.reporter,
 		ProgressReporter: p,
 		runtime:          runtime,
+		providers:        d.providers,
 	})
 
 	// Surface any recovered provider panics/crashes without treating the

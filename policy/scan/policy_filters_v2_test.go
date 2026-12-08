@@ -42,6 +42,9 @@ func filtersScanner(features mql.Features, hub policy.PolicyHub) *localAssetScan
 		job: &AssetJob{
 			Ctx:   mql.SetFeatures(context.Background(), features),
 			Asset: &inventory.Asset{Mrn: "asset1"},
+			// The filters of these tests name no providers, so the scan asks
+			// for the requirements of the job. This job has none.
+			providers: &jobProviders{requirementsDone: true},
 		},
 	}
 }

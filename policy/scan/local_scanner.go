@@ -512,15 +512,6 @@ func (s *LocalScanner) distributeJob(job *Job, ctx context.Context, upstream *up
 		return nil, err
 	}
 
-	// Ensure all required providers are installed before we try to run the scan.
-	// We only check here for bundles fetched from the server. Local policy bundles
-	// already have their requirements ensured before compilation in loadPolicies().
-	if job.Bundle != nil && upstream != nil && upstream.Creds != nil && job.Bundle.HasRequirements() {
-		if err := job.Bundle.EnsureRequirements(s.autoUpdate); err != nil {
-			return nil, errors.Wrap(err, "failed to ensure policy requirements")
-		}
-	}
-
 	// Enable staged discovery on root inventory assets so that providers
 	// supporting it can split discovery into phases (e.g. cluster first,
 	// workloads per namespace later), matching the batched scan approach.
@@ -539,6 +530,18 @@ func (s *LocalScanner) distributeJob(job *Job, ctx context.Context, upstream *up
 	ctx, services, spaceMrn, scanParams, err := s.resolveServerScanParameters(ctx, upstream)
 	if err != nil {
 		return nil, err
+	}
+
+	// Ensure all required providers are installed before we try to run the scan.
+	// We only check here for bundles fetched from the server. Local policy bundles
+	// already have their requirements ensured before compilation in loadPolicies().
+	// This is after the scan parameters, because a server feature decides it:
+	// with PolicyFiltersV2 each asset installs the providers that the service
+	// names for its filters and its execution queries (policy_providers.go).
+	if installsRequirementsBeforeScan(ctx, job, upstream) {
+		if err := job.Bundle.EnsureRequirements(s.autoUpdate); err != nil {
+			return nil, errors.Wrap(err, "failed to ensure policy requirements")
+		}
 	}
 
 	log.Info().Msgf("discover related assets for %d asset(s)", len(job.Inventory.Spec.Assets))
@@ -1881,6 +1884,10 @@ func (s *localAssetScanner) runPolicy() (*policy.ResolvedPolicy, error) {
 	}
 	log.Debug().Str("asset", s.job.Asset.Mrn).Msg("client> got resolved policy bundle for asset")
 	scandump.JSON(s.job.Ctx, "resolvedPolicy", resolvedPolicy)
+
+	if err := s.installProvidersOfExecutionQueries(resolvedPolicy); err != nil {
+		return nil, err
+	}
 
 	features := mql.GetFeatures(s.job.Ctx)
 	err = executor.ExecuteResolvedPolicy(s.job.Ctx, s.Runtime, resolver, s.job.Asset.Mrn, resolvedPolicy, features, s.ProgressReporter)

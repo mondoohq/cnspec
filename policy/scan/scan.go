@@ -29,4 +29,7 @@ type AssetJob struct {
 	Reporter         Reporter
 	runtime          *providers.Runtime
 	ProgressReporter progress.Progress
+	// providers installs providers for the scan job, each one once. The
+	// assets of the job share it.
+	providers *jobProviders
 }
