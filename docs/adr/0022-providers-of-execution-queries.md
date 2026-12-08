@@ -43,9 +43,9 @@ names, for each asset, and not the ones that the bundle requires.
    because the feature comes with them.
 2. **Before a level of filters runs,** the scan installs the providers that the
    filters of that level name (`installProvidersOfFilterLevel`,
-   `policy/scan/policy_providers.go`). The filters run in two levels (ADR 0021): the
-   group filters first, and the filter of a check or query only when a filter of its
-   group matched. So the provider that only the filter of a check reads is installed
+   `policy/scan/policy_providers.go`). The filters run level by level, to any depth
+   (ADR 0021): the group filters first, and a filter under another one, such as the
+   filter of a check or query, only when a filter above it matched. So the provider that only the filter of a check reads is installed
    only when that filter has to run. The scan runs each level through
    `executor.ExecuteFilterQueriesByLevel`.
 3. **After the resolve of an asset,** the scan installs the providers that the

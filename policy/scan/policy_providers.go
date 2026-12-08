@@ -29,10 +29,10 @@ import (
 //	before a level of filters runs -> the providers of the filters of that level
 //	after the resolve              -> the providers of the execution queries
 //
-// The filters run in two levels (executor.ExecuteFilterQueriesByLevel): the
-// group filters first, and the filter of a check or query only when a filter
-// of its group matched. So the provider of such a filter is installed only
-// when the filter has to run.
+// The filters run level by level (executor.ExecuteFilterQueriesByLevel): the
+// group filters first, and a filter under another one, such as the filter of
+// a check or query, only when a filter above it matched. So the provider of
+// such a filter is installed only when the filter has to run.
 //
 // A service that names no providers in one of the two places gets the install
 // of every required provider in that place, once for the scan job. Each place
