@@ -35,8 +35,15 @@ execution query of a resolved policy. mql makes the record when it compiles.
 
 ## Decision
 
-With the mql feature `PolicyFiltersV2`, a scan installs the providers that the service
-names, for each asset, and not the ones that the bundle requires.
+The rule is one sentence. With the mql feature `PolicyFiltersV2`, and a service that
+names the providers that its filters and execution queries read, each asset installs
+the named providers. In every other case the scan installs the providers that the
+bundle requires, as before.
+
+The scan does not install a provider itself. It asks mql for each named provider
+(`providers.EnsureProvider`), the same call that `EnsureRequirements` makes for a
+provider that a bundle requires. All of the scan side is in one file,
+`policy/scan/policy_providers.go`.
 
 1. **No install before the scan.** `distributeJob` does not call `EnsureRequirements`
    (`installsRequirementsBeforeScan`). The call is now after the scan parameters,
@@ -111,8 +118,7 @@ This decision does not widen what a scan can reach.
   `GetPolicyFiltersV2`.
 - For each asset: a walk over the filters of each level and over the execution queries,
   and a look at the record of the job, behind the lock of the job. Only a provider
-  that no asset of the job asked for before goes to the install, which is behind one
-  lock for the process and looks at the list of installed providers.
+  that no asset of the job asked for before goes to mql.
 - A provider is downloaded when the first asset that needs it reaches that step, in the
   middle of the scan, and not before the scan.
 
@@ -168,8 +174,8 @@ This decision does not widen what a scan can reach.
   `ExecuteFilterQueriesByLevel`
 - [`policy/scan/local_scanner.go`](../../policy/scan/local_scanner.go): `distributeJob`,
   `runPolicy`
-- [`policy/bundle_require.go`](../../policy/bundle_require.go): `EnsureRequirements`,
-  `EnsureProviders`
+- [`policy/bundle_require.go`](../../policy/bundle_require.go): `EnsureRequirements`
+  (not changed)
 - [`policy/resolver.go`](../../policy/resolver.go): `mquery2executionQuery`, which sets
   `ExecutionQuery.providers`
 - [`policy/explorer_mquery.go`](../../policy/explorer_mquery.go): the compile sets

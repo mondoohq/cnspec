@@ -18,31 +18,26 @@ import (
 	"go.mondoo.com/mql/providers-sdk/v1/upstream"
 )
 
-// A scan that reports to a platform gets the bundle of its space, and it
-// installs every provider that this bundle requires before it looks at an
-// asset (Bundle.EnsureRequirements). Most of those providers do not apply to
-// the scanned assets.
+// A scan that reports to a platform installs every provider that the bundle
+// of its space requires, before it looks at an asset. Most of those providers
+// do not apply to the scanned assets.
 //
-// With the PolicyFiltersV2 feature the scan does not do that. A service names
-// the providers that compiled MQL reads, and each asset installs the ones
-// that the service names for it, in two places:
+// This file has the other way, and all of it:
+//
+//	the PolicyFiltersV2 feature is on, and the service names the providers
+//	that its filters and its execution queries read
+//	    -> each asset installs the named providers
+//	in every other case
+//	    -> the scan installs the providers that the bundle requires, as before
+//
+// An asset installs the named providers in two places:
 //
 //	before a level of filters runs -> the providers of the filters of that level
 //	after the resolve              -> the providers of the execution queries
 //
-// The filters run level by level (executor.ExecuteFilterQueriesByLevel): the
-// group filters first, and a filter under another one, such as the filter of
-// a check or query, only when a filter above it matched. So the provider of
-// such a filter is installed only when the filter has to run.
-//
-// A service that names no providers in one of the two places gets the install
-// of every required provider in that place. Each place
-// decides for itself: a service can name the providers of the filters, which
-// it compiles for the request, and still send a resolved policy that it
-// stored before it named any.
-//
-// Without the feature a scan installs every required provider before it
-// starts, as it always did, and nothing here runs.
+// The filters run level by level (executor.ExecuteFilterQueriesByLevel), so
+// the provider of a filter under a group filter is installed only when that
+// group filter matched.
 
 // hasRequirementsOfUpstream reports if the job has a bundle from the server
 // with provider requirements. A local bundle has its requirements ensured
@@ -53,15 +48,14 @@ func hasRequirementsOfUpstream(job *Job, upstream *upstream.UpstreamConfig) bool
 
 // installsRequirementsBeforeScan reports if the scan installs every required
 // provider before it looks at an asset. With the PolicyFiltersV2 feature each
-// asset installs what the service names for it.
+// asset decides what to install.
 func installsRequirementsBeforeScan(ctx context.Context, job *Job, upstream *upstream.UpstreamConfig) bool {
 	return hasRequirementsOfUpstream(job, upstream) && !mql.GetFeatures(ctx).IsActive(mql.PolicyFiltersV2)
 }
 
 // filterLevelRun runs the filters of one level for an asset: the group
 // filters, or the filters under a matched filter. It installs the providers
-// of the level first. So the provider that only the filter of a check reads
-// is not installed when the group of that check does not apply to the asset.
+// of the level first.
 type filterLevelRun struct {
 	scanner *localAssetScanner
 	timeout time.Duration
@@ -84,15 +78,14 @@ func (r filterLevelRun) execute(level []*policy.Mquery) ([]*policy.Mquery, []err
 func (r filterLevelRun) installProviders(level []*policy.Mquery) error {
 	const failed = "failed to install the providers of the asset filters"
 	if !r.namesProviders {
-		return errors.Wrap(r.scanner.installRequirements(), failed)
+		return errors.Wrap(r.scanner.job.providers.ensureRequirements(), failed)
 	}
-	return errors.Wrap(r.scanner.installNamedProviders(providersOfFilters(level)), failed)
+	return errors.Wrap(r.scanner.job.providers.ensureNamed(providersOfFilters(level)), failed)
 }
 
 // installProvidersOfExecutionQueries installs the providers that the asset
-// needs to run its resolved policy, after the resolve. The list is for this
-// asset, after the filters and the variants. It does nothing without the
-// PolicyFiltersV2 feature.
+// needs to run its resolved policy, after the resolve. It does nothing
+// without the PolicyFiltersV2 feature.
 func (s *localAssetScanner) installProvidersOfExecutionQueries(resolved *policy.ResolvedPolicy) error {
 	if !mql.GetFeatures(s.job.Ctx).IsActive(mql.PolicyFiltersV2) {
 		return nil
@@ -101,27 +94,9 @@ func (s *localAssetScanner) installProvidersOfExecutionQueries(resolved *policy.
 	const failed = "failed to install the providers of the execution queries of the asset"
 	named := providersOfExecutionQueries(resolved)
 	if !namesProviders(named) {
-		return errors.Wrap(s.installRequirements(), failed)
+		return errors.Wrap(s.job.providers.ensureRequirements(), failed)
 	}
-	return errors.Wrap(s.installNamedProviders(named), failed)
-}
-
-// installRequirements installs every provider that the bundle of the job
-// requires, once for the job. It is for a service that names no providers.
-func (s *localAssetScanner) installRequirements() error {
-	log.Debug().Str("asset", s.job.Asset.GetMrn()).
-		Msg("the service names no providers, the scan uses the requirements of the bundle")
-	return s.job.providers.ensureRequirements()
-}
-
-// installNamedProviders installs the named providers that this binary does
-// not have built in, each one once for the job. Without auto-update it
-// installs nothing.
-func (s *localAssetScanner) installNamedProviders(named [][]string) error {
-	names := providersToInstall(named, providers.GetBuiltinProviderNames())
-	log.Debug().Str("asset", s.job.Asset.GetMrn()).Strs("providers", names).
-		Msg("providers that the service names for the asset")
-	return s.job.providers.ensureNamed(names)
+	return errors.Wrap(s.job.providers.ensureNamed(named), failed)
 }
 
 // providersOfFilters returns the providers that each asset filter names.
@@ -147,10 +122,6 @@ func providersOfExecutionQueries(resolved *policy.ResolvedPolicy) [][]string {
 // namesProviders reports if the service names providers: one of the items
 // has a provider. One response comes from one version of a service, so its
 // items all have their providers or none has.
-//
-// What this cannot tell: an item whose MQL the service could not compile has
-// no providers, as an item that reads no resource. Next to items that name
-// providers, the provider of such an item is not installed.
 func namesProviders(named [][]string) bool {
 	for _, names := range named {
 		if len(names) > 0 {
@@ -161,8 +132,7 @@ func namesProviders(named [][]string) bool {
 }
 
 // providersToInstall returns the named providers without the ones that this
-// binary has built in, sorted and once each. The built-in ones are there
-// without an installation, and mql says which ones they are.
+// binary has built in, sorted and once each.
 func providersToInstall(named [][]string, builtIn []string) []string {
 	install := map[string]struct{}{}
 	for _, names := range named {
@@ -177,33 +147,30 @@ func providersToInstall(named [][]string, builtIn []string) []string {
 
 // jobProviders installs providers for a scan job with the PolicyFiltersV2
 // feature. The assets of a job run at the same time and share it, so a
-// provider is asked for once for the job, and not once for each asset: the
-// first asset that needs it installs it.
+// provider is asked for once for the job, and not once for each asset.
 type jobProviders struct {
 	// installRequirements installs every provider that the bundle of the job
 	// requires (Bundle.EnsureRequirements).
 	installRequirements func(autoUpdate bool) error
-	// installNamed installs the named providers (policy.EnsureProviders).
-	installNamed func(names []string, autoUpdate bool) error
-	autoUpdate   bool
+	// ensureProvider installs one provider that is not there
+	// (providers.EnsureProvider of mql).
+	ensureProvider func(providers.ProviderLookup, bool, providers.Providers) (*providers.Provider, error)
+	autoUpdate     bool
 
 	mu sync.Mutex
-	// requirementsDone says that the required providers were installed for
-	// this job.
+	// requirementsDone says that the required providers were installed.
 	requirementsDone bool
-	// namedDone has the named providers that an asset of the job asked for
-	// before.
-	namedDone map[string]struct{}
+	// namedDone has the named providers that an asset asked for before.
+	namedDone map[string]bool
 }
 
 // newJobProviders is for the bundle of the job. A job without a bundle from
-// the server has no requirements, so there is nothing left to install for
-// them.
+// the server has no requirements, so they count as installed.
 func newJobProviders(job *Job, upstream *upstream.UpstreamConfig, autoUpdate bool) *jobProviders {
 	res := &jobProviders{
-		installNamed: policy.EnsureProviders,
-		autoUpdate:   autoUpdate,
-		namedDone:    map[string]struct{}{},
+		ensureProvider: providers.EnsureProvider,
+		autoUpdate:     autoUpdate,
+		namedDone:      map[string]bool{},
 	}
 	if hasRequirementsOfUpstream(job, upstream) {
 		res.installRequirements = job.Bundle.EnsureRequirements
@@ -213,9 +180,10 @@ func newJobProviders(job *Job, upstream *upstream.UpstreamConfig, autoUpdate boo
 	return res
 }
 
-// ensureRequirements installs the required providers when no asset of the
-// job did it before. It is for a service that names no providers. After an
-// error the next asset tries again.
+// ensureRequirements installs the providers that the bundle requires, when
+// no asset of the job did it before. It is what a scan does without the
+// feature, and it is for a service that names no providers. After an error
+// the next asset tries again.
 func (p *jobProviders) ensureRequirements() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -230,28 +198,27 @@ func (p *jobProviders) ensureRequirements() error {
 	return nil
 }
 
-// ensureNamed installs the named providers that no asset of the job asked
-// for before. After an error the next asset tries again. Without auto-update
-// nothing is installed, and a missing provider is reported once for the job.
-func (p *jobProviders) ensureNamed(names []string) error {
+// ensureNamed installs the named providers that this binary does not have
+// built in and that no asset of the job asked for before. After an error the
+// next asset tries again.
+//
+// Without auto-update nothing is installed. A provider that is not there is
+// reported, as for a requirement of a bundle.
+func (p *jobProviders) ensureNamed(named [][]string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	var missing []string
-	for _, name := range names {
-		if _, done := p.namedDone[name]; !done {
-			missing = append(missing, name)
+	for _, name := range providersToInstall(named, providers.GetBuiltinProviderNames()) {
+		if p.namedDone[name] {
+			continue
 		}
-	}
-	if len(missing) == 0 {
-		return nil
-	}
-
-	if err := p.installNamed(missing, p.autoUpdate); err != nil {
-		return err
-	}
-	for _, name := range missing {
-		p.namedDone[name] = struct{}{}
+		if _, err := p.ensureProvider(providers.ProviderLookup{ProviderName: name}, p.autoUpdate, nil); err != nil {
+			if p.autoUpdate {
+				return errors.Wrap(err, "failed to install provider '"+name+"'")
+			}
+			log.Warn().Str("provider", name).Msg("provider is not installed, the asset reads it")
+		}
+		p.namedDone[name] = true
 	}
 	return nil
 }

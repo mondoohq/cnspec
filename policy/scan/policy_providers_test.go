@@ -11,16 +11,17 @@ import (
 	"github.com/stretchr/testify/assert"
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/mql"
+	"go.mondoo.com/mql/providers"
 	"go.mondoo.com/mql/providers-sdk/v1/inventory"
 	"go.mondoo.com/mql/providers-sdk/v1/upstream"
 )
 
 // recordedInstalls stands in for the installs of a scan job. It records the
-// auto-update value of each install of the requirements, and the names of
-// each install of named providers.
+// auto-update value of each install of the requirements, and the name of each
+// provider that the job asked mql for.
 type recordedInstalls struct {
 	requirements []bool
-	named        [][]string
+	named        []string
 	err          error
 }
 
@@ -29,18 +30,19 @@ func (r *recordedInstalls) installRequirements(autoUpdate bool) error {
 	return r.err
 }
 
-func (r *recordedInstalls) installNamed(names []string, _ bool) error {
-	r.named = append(r.named, names)
-	return r.err
+// ensureProvider has the signature of providers.EnsureProvider of mql.
+func (r *recordedInstalls) ensureProvider(search providers.ProviderLookup, _ bool, _ providers.Providers) (*providers.Provider, error) {
+	r.named = append(r.named, search.ProviderName)
+	return nil, r.err
 }
 
 // forJob returns the providers of a job that install into the record.
 func (r *recordedInstalls) forJob(autoUpdate bool) *jobProviders {
 	return &jobProviders{
 		installRequirements: r.installRequirements,
-		installNamed:        r.installNamed,
+		ensureProvider:      r.ensureProvider,
 		autoUpdate:          autoUpdate,
-		namedDone:           map[string]struct{}{},
+		namedDone:           map[string]bool{},
 	}
 }
 
@@ -141,7 +143,7 @@ func TestInstallProvidersOfFiltersAndExecutionQueries(t *testing.T) {
 
 		assert.NoError(t, filterLevelRun{scanner: scanner, namesProviders: true}.installProviders(filtersWithProviders))
 		assert.NoError(t, scanner.installProvidersOfExecutionQueries(resolvedWithProviders))
-		assert.Equal(t, [][]string{{"aws"}, {"gcp"}}, installs.named)
+		assert.Equal(t, []string{"aws", "gcp"}, installs.named)
 		assert.Empty(t, installs.requirements)
 	})
 
@@ -176,7 +178,7 @@ func TestInstallProvidersOfFiltersAndExecutionQueries(t *testing.T) {
 		assert.Empty(t, installs.requirements)
 		assert.NoError(t, scanner.installProvidersOfExecutionQueries(resolvedWithoutProviders))
 		assert.Equal(t, []bool{false}, installs.requirements)
-		assert.Equal(t, [][]string{{"aws"}}, installs.named)
+		assert.Equal(t, []string{"aws"}, installs.named)
 	})
 
 	t.Run("an error of the install fails the step", func(t *testing.T) {
@@ -218,33 +220,46 @@ func TestJobProviders_Requirements(t *testing.T) {
 	})
 }
 
+// core is built in, so the job never asks mql for it.
 func TestJobProviders_Named(t *testing.T) {
 	t.Run("the second asset asks only for the providers that the first one did not ask for", func(t *testing.T) {
 		installs := &recordedInstalls{}
 		job := installs.forJob(true)
 
-		assert.NoError(t, job.ensureNamed([]string{"aws", "os"}))
-		assert.NoError(t, job.ensureNamed([]string{"aws", "gcp", "os"}))
-		assert.Equal(t, [][]string{{"aws", "os"}, {"gcp"}}, installs.named)
+		assert.NoError(t, job.ensureNamed([][]string{{"aws", "core"}, {"os"}}))
+		assert.NoError(t, job.ensureNamed([][]string{{"aws"}, {"gcp", "os"}}))
+		assert.Equal(t, []string{"aws", "os", "gcp"}, installs.named)
 	})
 
 	t.Run("no install when an asset needs nothing new", func(t *testing.T) {
 		installs := &recordedInstalls{}
 		job := installs.forJob(true)
 
-		assert.NoError(t, job.ensureNamed([]string{"os"}))
-		assert.NoError(t, job.ensureNamed([]string{"os"}))
+		assert.NoError(t, job.ensureNamed([][]string{{"os"}}))
+		assert.NoError(t, job.ensureNamed([][]string{{"os"}, {"core"}}))
 		assert.NoError(t, job.ensureNamed(nil))
-		assert.Equal(t, [][]string{{"os"}}, installs.named)
+		assert.Equal(t, []string{"os"}, installs.named)
 	})
 
-	t.Run("after an error the next asset asks again", func(t *testing.T) {
+	t.Run("with auto-update, after an error the next asset asks again", func(t *testing.T) {
 		installs := &recordedInstalls{err: errors.New("download failed")}
 		job := installs.forJob(true)
 
-		assert.ErrorContains(t, job.ensureNamed([]string{"aws"}), "download failed")
-		assert.ErrorContains(t, job.ensureNamed([]string{"aws"}), "download failed")
-		assert.Equal(t, [][]string{{"aws"}, {"aws"}}, installs.named)
+		assert.ErrorContains(t, job.ensureNamed([][]string{{"aws"}}), "failed to install provider 'aws': download failed")
+		assert.ErrorContains(t, job.ensureNamed([][]string{{"aws"}}), "failed to install provider 'aws': download failed")
+		assert.Equal(t, []string{"aws", "aws"}, installs.named)
+	})
+
+	// Without auto-update mql installs nothing and reports a provider that
+	// is not there. The scan goes on, as for a requirement of a bundle, and
+	// the job reports each missing provider once.
+	t.Run("without auto-update a missing provider is reported once and does not fail the asset", func(t *testing.T) {
+		installs := &recordedInstalls{err: errors.New("provider is not installed")}
+		job := installs.forJob(false)
+
+		assert.NoError(t, job.ensureNamed([][]string{{"aws"}}))
+		assert.NoError(t, job.ensureNamed([][]string{{"aws"}}))
+		assert.Equal(t, []string{"aws"}, installs.named)
 	})
 }
 
