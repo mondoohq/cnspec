@@ -1289,7 +1289,6 @@ func (s *LocalScanner) runMotorizedAsset(job *AssetJob) (*AssetReport, error) {
 			Runtime:          job.runtime,
 			ProgressReporter: job.ProgressReporter,
 			exceptions:       s.exceptions,
-			autoUpdate:       s.autoUpdate,
 		}
 		log.Debug().Str("asset", job.Asset.Name).Msg("run scan")
 		res, policyErr = scanner.run()
@@ -1485,8 +1484,6 @@ type localAssetScanner struct {
 	// compiledQueries are the queries of the asset's compiled bundle, set
 	// when the bundle is compiled locally; they translate excepted check UIDs.
 	compiledQueries []*policy.Mquery
-	// autoUpdate says if the scan installs providers.
-	autoUpdate bool
 }
 
 // run() runs a bundle on a single asset. It returns the results of the scan and an error if the scan failed. Even in

@@ -29,7 +29,7 @@ type AssetJob struct {
 	Reporter         Reporter
 	runtime          *providers.Runtime
 	ProgressReporter progress.Progress
-	// requirements installs the providers that the bundle of the scan job
-	// requires, once for the job. The assets of the job share it.
-	requirements *jobRequirements
+	// providers installs providers for the scan job, each one once. The
+	// assets of the job share it.
+	providers *jobProviders
 }

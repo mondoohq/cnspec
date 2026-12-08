@@ -15,16 +15,33 @@ import (
 	"go.mondoo.com/mql/providers-sdk/v1/upstream"
 )
 
-// recordedInstall stands in for the install of every provider that the bundle
-// of a job requires. It records the auto-update value of each call.
-type recordedInstall struct {
-	calls []bool
-	err   error
+// recordedInstalls stands in for the installs of a scan job. It records the
+// auto-update value of each install of the requirements, and the names of
+// each install of named providers.
+type recordedInstalls struct {
+	requirements []bool
+	named        [][]string
+	err          error
 }
 
-func (r *recordedInstall) install(autoUpdate bool) error {
-	r.calls = append(r.calls, autoUpdate)
+func (r *recordedInstalls) installRequirements(autoUpdate bool) error {
+	r.requirements = append(r.requirements, autoUpdate)
 	return r.err
+}
+
+func (r *recordedInstalls) installNamed(names []string, _ bool) error {
+	r.named = append(r.named, names)
+	return r.err
+}
+
+// forJob returns the providers of a job that install into the record.
+func (r *recordedInstalls) forJob(autoUpdate bool) *jobProviders {
+	return &jobProviders{
+		installRequirements: r.installRequirements,
+		installNamed:        r.installNamed,
+		autoUpdate:          autoUpdate,
+		namedDone:           map[string]struct{}{},
+	}
 }
 
 func TestProvidersToInstall(t *testing.T) {
@@ -90,132 +107,144 @@ func TestProvidersOfExecutionQueries(t *testing.T) {
 	assert.Empty(t, providersOfExecutionQueries(&policy.ResolvedPolicy{}))
 }
 
-// The filters and the execution queries name a provider that does not exist.
-// An install of it fails. So "no error" proves that the scan did not try to
-// install it.
+// core is built in, so it is never installed.
 func TestInstallProvidersOfFiltersAndExecutionQueries(t *testing.T) {
 	asset := &inventory.Asset{Mrn: "asset1"}
 	withFeature := mql.WithFeature(context.Background(), mql.PolicyFiltersV2)
-	filtersWithProviders := []*policy.Mquery{{Mql: "reads-a-provider", Providers: []string{"this-provider-does-not-exist"}}}
-	filtersWithoutProviders := []*policy.Mquery{{Mql: "reads-a-provider"}}
+	filtersWithProviders := []*policy.Mquery{{Mql: "reads-aws", Providers: []string{"aws", "core"}}}
+	filtersWithoutProviders := []*policy.Mquery{{Mql: "reads-no-resource"}}
 	resolvedWithProviders := &policy.ResolvedPolicy{ExecutionJob: &policy.ExecutionJob{Queries: map[string]*policy.ExecutionQuery{
-		"reads-a-provider": {Providers: []string{"this-provider-does-not-exist"}},
+		"reads-aws-and-gcp": {Providers: []string{"aws", "gcp"}},
 	}}}
 	resolvedWithoutProviders := &policy.ResolvedPolicy{ExecutionJob: &policy.ExecutionJob{Queries: map[string]*policy.ExecutionQuery{
-		"reads-a-provider": {},
+		"reads-no-resource": {},
 	}}}
 
 	// Without the feature the filters do not run by level, so nothing asks
 	// for their providers. The install after the resolve is the one that runs
 	// on every scan.
-	t.Run("without the feature the scan installs nothing after the resolve, also with auto-update", func(t *testing.T) {
-		requirements := &recordedInstall{}
-		scanner := &localAssetScanner{autoUpdate: true, job: &AssetJob{
-			Ctx:          context.Background(),
-			Asset:        asset,
-			requirements: &jobRequirements{install: requirements.install, autoUpdate: true},
-		}}
+	t.Run("without the feature the scan installs nothing after the resolve", func(t *testing.T) {
+		installs := &recordedInstalls{}
+		scanner := &localAssetScanner{job: &AssetJob{Ctx: context.Background(), Asset: asset, providers: installs.forJob(true)}}
 
 		assert.NoError(t, scanner.installProvidersOfExecutionQueries(resolvedWithProviders))
 		assert.NoError(t, scanner.installProvidersOfExecutionQueries(resolvedWithoutProviders))
-		assert.Empty(t, requirements.calls)
+		assert.Empty(t, installs.requirements)
+		assert.Empty(t, installs.named)
 	})
 
-	t.Run("with the feature and named providers the scan does not use the requirements of the bundle", func(t *testing.T) {
-		// Without auto-update the named provider is not installed, only
-		// reported.
-		requirements := &recordedInstall{}
-		scanner := &localAssetScanner{job: &AssetJob{
-			Ctx:          withFeature,
-			Asset:        asset,
-			requirements: &jobRequirements{install: requirements.install},
-		}}
+	// aws is installed for the filters. The execution queries name it again,
+	// and only gcp is new.
+	t.Run("with the feature the scan installs the named providers, each one once", func(t *testing.T) {
+		installs := &recordedInstalls{}
+		scanner := &localAssetScanner{job: &AssetJob{Ctx: withFeature, Asset: asset, providers: installs.forJob(true)}}
 
 		assert.NoError(t, filterLevelRun{scanner: scanner, namesProviders: true}.installProviders(filtersWithProviders))
 		assert.NoError(t, scanner.installProvidersOfExecutionQueries(resolvedWithProviders))
-		assert.Empty(t, requirements.calls)
+		assert.Equal(t, [][]string{{"aws"}, {"gcp"}}, installs.named)
+		assert.Empty(t, installs.requirements)
 	})
 
 	// The response decides if the service names providers, not the level: a
 	// level can have only filters that read no resource.
-	t.Run("a level without named providers does not use the requirements when the response names providers", func(t *testing.T) {
-		requirements := &recordedInstall{}
-		scanner := &localAssetScanner{autoUpdate: true, job: &AssetJob{
-			Ctx:          withFeature,
-			Asset:        asset,
-			requirements: &jobRequirements{install: requirements.install, autoUpdate: true},
-		}}
+	t.Run("a level without named providers installs nothing when the response names providers", func(t *testing.T) {
+		installs := &recordedInstalls{}
+		scanner := &localAssetScanner{job: &AssetJob{Ctx: withFeature, Asset: asset, providers: installs.forJob(true)}}
 
 		assert.NoError(t, filterLevelRun{scanner: scanner, namesProviders: true}.installProviders(filtersWithoutProviders))
-		assert.Empty(t, requirements.calls)
+		assert.Empty(t, installs.requirements)
+		assert.Empty(t, installs.named)
 	})
 
 	t.Run("with the feature and no named providers the scan installs the requirements of the bundle, once for the job", func(t *testing.T) {
-		requirements := &recordedInstall{}
-		scanner := &localAssetScanner{autoUpdate: true, job: &AssetJob{
-			Ctx:          withFeature,
-			Asset:        asset,
-			requirements: &jobRequirements{install: requirements.install, autoUpdate: true},
-		}}
+		installs := &recordedInstalls{}
+		scanner := &localAssetScanner{job: &AssetJob{Ctx: withFeature, Asset: asset, providers: installs.forJob(true)}}
 
 		assert.NoError(t, filterLevelRun{scanner: scanner}.installProviders(filtersWithoutProviders))
 		assert.NoError(t, scanner.installProvidersOfExecutionQueries(resolvedWithoutProviders))
-		assert.Equal(t, []bool{true}, requirements.calls)
+		assert.Equal(t, []bool{true}, installs.requirements)
+		assert.Empty(t, installs.named)
 	})
 
 	// A service can compile the filters for the request, and send a resolved
 	// policy that it stored before it named providers.
 	t.Run("each place decides for itself", func(t *testing.T) {
-		requirements := &recordedInstall{}
-		scanner := &localAssetScanner{job: &AssetJob{
-			Ctx:          withFeature,
-			Asset:        asset,
-			requirements: &jobRequirements{install: requirements.install},
-		}}
+		installs := &recordedInstalls{}
+		scanner := &localAssetScanner{job: &AssetJob{Ctx: withFeature, Asset: asset, providers: installs.forJob(false)}}
 
 		assert.NoError(t, filterLevelRun{scanner: scanner, namesProviders: true}.installProviders(filtersWithProviders))
-		assert.Empty(t, requirements.calls)
+		assert.Empty(t, installs.requirements)
 		assert.NoError(t, scanner.installProvidersOfExecutionQueries(resolvedWithoutProviders))
-		assert.Equal(t, []bool{false}, requirements.calls)
+		assert.Equal(t, []bool{false}, installs.requirements)
+		assert.Equal(t, [][]string{{"aws"}}, installs.named)
 	})
 
 	t.Run("an error of the install fails the step", func(t *testing.T) {
-		requirements := &recordedInstall{err: errors.New("download failed")}
-		scanner := &localAssetScanner{job: &AssetJob{
-			Ctx:          withFeature,
-			Asset:        asset,
-			requirements: &jobRequirements{install: requirements.install},
-		}}
+		installs := &recordedInstalls{err: errors.New("download failed")}
+		scanner := &localAssetScanner{job: &AssetJob{Ctx: withFeature, Asset: asset, providers: installs.forJob(true)}}
 
 		assert.ErrorContains(t, filterLevelRun{scanner: scanner}.installProviders(filtersWithoutProviders), "failed to install the providers of the asset filters")
+		assert.ErrorContains(t, filterLevelRun{scanner: scanner, namesProviders: true}.installProviders(filtersWithProviders), "failed to install the providers of the asset filters")
 		assert.ErrorContains(t, scanner.installProvidersOfExecutionQueries(resolvedWithoutProviders), "failed to install the providers of the execution queries of the asset")
 	})
 }
 
-func TestJobRequirements(t *testing.T) {
+// The assets of a job run at the same time and share the providers of the
+// job. A provider is asked for once for the job, not once for each asset.
+func TestJobProviders_Requirements(t *testing.T) {
 	t.Run("two assets of a job install the requirements once", func(t *testing.T) {
-		install := &recordedInstall{}
-		requirements := &jobRequirements{install: install.install, autoUpdate: true}
+		installs := &recordedInstalls{}
+		job := installs.forJob(true)
 
-		assert.NoError(t, requirements.ensure())
-		assert.NoError(t, requirements.ensure())
-		assert.Equal(t, []bool{true}, install.calls)
+		assert.NoError(t, job.ensureRequirements())
+		assert.NoError(t, job.ensureRequirements())
+		assert.Equal(t, []bool{true}, installs.requirements)
 	})
 
 	t.Run("after an error the next asset tries again", func(t *testing.T) {
-		install := &recordedInstall{err: errors.New("download failed")}
-		requirements := &jobRequirements{install: install.install}
+		installs := &recordedInstalls{err: errors.New("download failed")}
+		job := installs.forJob(false)
 
-		assert.ErrorContains(t, requirements.ensure(), "download failed")
-		assert.ErrorContains(t, requirements.ensure(), "download failed")
-		assert.Equal(t, []bool{false, false}, install.calls)
+		assert.ErrorContains(t, job.ensureRequirements(), "download failed")
+		assert.ErrorContains(t, job.ensureRequirements(), "download failed")
+		assert.Equal(t, []bool{false, false}, installs.requirements)
 	})
 
 	t.Run("a job without a bundle from the server has nothing to install", func(t *testing.T) {
-		requirements := newJobRequirements(&Job{}, nil, true)
+		job := newJobProviders(&Job{}, nil, true)
 
-		assert.NoError(t, requirements.ensure())
-		assert.True(t, requirements.done)
+		assert.True(t, job.requirementsDone)
+		assert.NoError(t, job.ensureRequirements())
+	})
+}
+
+func TestJobProviders_Named(t *testing.T) {
+	t.Run("the second asset asks only for the providers that the first one did not ask for", func(t *testing.T) {
+		installs := &recordedInstalls{}
+		job := installs.forJob(true)
+
+		assert.NoError(t, job.ensureNamed([]string{"aws", "os"}))
+		assert.NoError(t, job.ensureNamed([]string{"aws", "gcp", "os"}))
+		assert.Equal(t, [][]string{{"aws", "os"}, {"gcp"}}, installs.named)
+	})
+
+	t.Run("no install when an asset needs nothing new", func(t *testing.T) {
+		installs := &recordedInstalls{}
+		job := installs.forJob(true)
+
+		assert.NoError(t, job.ensureNamed([]string{"os"}))
+		assert.NoError(t, job.ensureNamed([]string{"os"}))
+		assert.NoError(t, job.ensureNamed(nil))
+		assert.Equal(t, [][]string{{"os"}}, installs.named)
+	})
+
+	t.Run("after an error the next asset asks again", func(t *testing.T) {
+		installs := &recordedInstalls{err: errors.New("download failed")}
+		job := installs.forJob(true)
+
+		assert.ErrorContains(t, job.ensureNamed([]string{"aws"}), "download failed")
+		assert.ErrorContains(t, job.ensureNamed([]string{"aws"}), "download failed")
+		assert.Equal(t, [][]string{{"aws"}, {"aws"}}, installs.named)
 	})
 }
 

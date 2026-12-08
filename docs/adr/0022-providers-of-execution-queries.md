@@ -50,18 +50,23 @@ names, for each asset, and not the ones that the bundle requires.
    `executor.ExecuteFilterQueriesByLevel`.
 3. **After the resolve of an asset,** the scan installs the providers that the
    execution queries of its resolved policy name (`installProvidersOfExecutionQueries`).
-4. **Built-in providers are left out.** The lists leave no provider out, so `core` is in
+4. **Each provider once for a scan job.** The assets of a job run at the same time
+   and share one record of what was asked for (`jobProviders`). The first asset that
+   needs a provider installs it. The assets after it do not ask again: no lock, no
+   look at the installed providers. Before, a scan asked once for the job, before it
+   started; an install for each asset would be a step back.
+5. **Built-in providers are left out.** The lists leave no provider out, so `core` is in
    them. The scan asks mql which providers are built in
    (`providers.GetBuiltinProviderNames`) and does not name them itself.
-5. **Fallback: a service that names no providers.** When no filter of the response
+6. **Fallback: a service that names no providers.** When no filter of the response
    names a provider (the whole response, not one level), or no execution query of the
    resolved policy does, the scan
    installs every provider that the bundle requires, as before, at that place. It does
-   that once for a scan job (`jobRequirements`), behind a lock, because the assets of a
+   that once for a scan job (`jobProviders`), behind a lock, because the assets of a
    job run at the same time. The two places decide for themselves: a service can name
    the providers of the filters, which it compiles for the request, and still send a
    resolved policy that it stored before it named any.
-6. **The list is known when one item names a provider.** One response comes from one
+7. **The list is known when one item names a provider.** One response comes from one
    version of a service, so its items all have their providers or none has.
 
 Without the feature a scan is as before: it installs every required provider before it
@@ -104,8 +109,10 @@ This decision does not widen what a scan can reach.
   filter of the space ran. The execution queries of that asset named 2 providers. No
   scan has measured the install by level yet: it needs a service that implements
   `GetPolicyFiltersV2`.
-- Two more steps for each asset, each behind one lock for the process: a walk over the
-  filters or the execution queries, and a look at the list of installed providers.
+- For each asset: a walk over the filters of each level and over the execution queries,
+  and a look at the record of the job, behind the lock of the job. Only a provider
+  that no asset of the job asked for before goes to the install, which is behind one
+  lock for the process and looks at the list of installed providers.
 - A provider is downloaded when the first asset that needs it reaches that step, in the
   middle of the scan, and not before the scan.
 
@@ -154,7 +161,7 @@ This decision does not widen what a scan can reach.
 - [`policy/scan/policy_providers.go`](../../policy/scan/policy_providers.go):
   `installsRequirementsBeforeScan`, `filterLevelRun`,
   `installProvidersOfExecutionQueries`, `namesProviders`, `providersToInstall`,
-  `jobRequirements`
+  `jobProviders`
 - [`policy/scan/policy_filters_v2.go`](../../policy/scan/policy_filters_v2.go):
   `matchingFiltersV2`
 - [`policy/executor/filters_v2.go`](../../policy/executor/filters_v2.go):
