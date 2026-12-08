@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-gcp-security
     name: Mondoo Google Cloud (GCP) Security
-    version: 11.0.3
+    version: 11.1.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -54,9 +54,11 @@ policies:
         - Cloud VPN
         - Cloud Workstations
         - Compute Engine instances, disks, firewalls, networks, subnetworks, forwarding rules, images, and snapshots
+        - Customer Engagement Suite
         - Dataflow
         - Dataproc
         - Datastream
+        - Dialogflow CX
         - Essential Contacts
         - Filestore
         - Firestore
@@ -444,6 +446,20 @@ policies:
           - uid: mondoo-gcp-security-gemini-enterprise-widget-no-public-access
           - uid: mondoo-gcp-security-gemini-enterprise-assistant-model-armor
           - uid: mondoo-gcp-security-gemini-enterprise-assistant-model-armor-fail-closed
+          - uid: mondoo-gcp-security-gemini-enterprise-app-not-public
+          - uid: mondoo-gcp-security-gemini-enterprise-data-store-not-public
+          - uid: mondoo-gcp-security-gemini-enterprise-app-sensitive-logging-disabled
+      - title: Dialogflow CX
+        checks:
+          - uid: mondoo-gcp-security-dialogflow-cx-webhook-no-inline-credentials
+          - uid: mondoo-gcp-security-dialogflow-cx-tool-no-inline-credentials
+          - uid: mondoo-gcp-security-dialogflow-cx-agent-redaction
+      - title: Customer Engagement Suite
+        checks:
+          - uid: mondoo-gcp-security-ces-web-widget-public-access-restricted
+          - uid: mondoo-gcp-security-ces-guardrail-fail-closed
+          - uid: mondoo-gcp-security-ces-app-logging-redaction
+          - uid: mondoo-gcp-security-ces-app-no-unredacted-copies
       - title: Cloud Workstations
         checks:
           - uid: mondoo-gcp-security-workstations-cluster-private-cluster
@@ -45286,6 +45302,1013 @@ queries:
           _['model_armor_config'].all(_['failure_mode'] != "FAIL_OPEN")
         )
       )
+  # No Terraform variants: an app's IAM policy is managed by google_discovery_engine_search_engine_iam_policy, _iam_binding and _iam_member, and an allUsers member can come from any of them, so an HCL variant would need cross-resource correlation. Revisit with a variant over all three IAM resources.
+  # No console remediation: the Google Cloud console does not manage app-level IAM grants for Gemini Enterprise apps; Google documents the getIamPolicy and setIamPolicy API methods for them.
+  - uid: mondoo-gcp-security-gemini-enterprise-app-not-public
+    title: Ensure Gemini Enterprise apps are not publicly accessible through IAM
+    impact: 95
+    filters: asset.platform == 'gcp-project'
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-16
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-8-3
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-3
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-5
+      compliance/owasp-llm-top-10-2025: owasp-llm-top-10-2025-llm02
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-1
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    mql: |
+      gcp.project.discoveryEngine.engines.all(public == false)
+    docs:
+      desc: |
+        This check verifies that no Gemini Enterprise or AI Applications app grants access to everyone on the internet or to every Google account through its own IAM policy.
+
+        Each app carries a resource-level IAM policy that decides who may use it, separate from the project's IAM policy. A binding whose members include `allUsers` or `allAuthenticatedUsers` opens the app to anyone, or to anyone signed in to any Google account. The check fails an app whose policy holds either member, and also fails an app whose IAM policy the scan could not read, so that an unread policy is never reported as private.
+
+        **Why this matters**
+
+        A Gemini Enterprise app answers questions from the organization's connected data: documents, email, tickets, and websites indexed into its data stores. A public binding lets anyone call the app's search and assistant endpoints and read the generated answers, which can quote that data directly.
+
+        `allAuthenticatedUsers` is not a meaningful restriction. It includes every personal Gmail account, so the exposure is effectively the same as `allUsers`.
+
+        Grant the app user role to the groups or workforce identity pool principals that need it instead. A companion check covers the same exposure through the app's web widget.
+      audit: |
+        ### Audit via CLI
+
+        1. Read the app's IAM policy and list any public members:
+
+        ```bash
+        curl -s \
+          -H "Authorization: Bearer $(gcloud auth print-access-token)" \
+          "https://discoveryengine.googleapis.com/v1/projects/PROJECT_ID/locations/LOCATION/collections/default_collection/engines/APP_ID:getIamPolicy" \
+          | jq '[.bindings[]? | select(any(.members[]; . == "allUsers" or . == "allAuthenticatedUsers"))]'
+        ```
+
+        For an app in the `us` or `eu` multi-region, use the `us-discoveryengine.googleapis.com` or `eu-discoveryengine.googleapis.com` endpoint.
+
+        A passing app returns `[]`. A failing app returns the bindings that name `allUsers` or `allAuthenticatedUsers`.
+      remediation:
+        - id: cli
+          desc: |
+            To remove the public members from the app's IAM policy:
+
+            1. Read the current policy, drop `allUsers` and `allAuthenticatedUsers` from every binding, and keep the policy `etag`.
+            2. Write the edited policy back.
+
+            ```bash
+            APP_URL="https://discoveryengine.googleapis.com/v1/projects/PROJECT_ID/locations/LOCATION/collections/default_collection/engines/APP_ID"
+            curl -s -H "Authorization: Bearer $(gcloud auth print-access-token)" "${APP_URL}:getIamPolicy" \
+              | jq '{policy: (.bindings |= map(.members -= ["allUsers", "allAuthenticatedUsers"] | select(.members | length > 0)))}' \
+              > app-policy.json
+            curl -s -X POST \
+              -H "Authorization: Bearer $(gcloud auth print-access-token)" \
+              -H "Content-Type: application/json" \
+              "${APP_URL}:setIamPolicy" \
+              -d @app-policy.json
+            ```
+        - id: terraform
+          desc: |
+            To manage the app's IAM policy authoritatively in Terraform, so that no public member can be added outside the configuration:
+
+            ```hcl
+            data "google_iam_policy" "app_users" {
+              binding {
+                role    = "roles/discoveryengine.user"
+                members = ["group:assistant-users@example.com"]
+              }
+            }
+
+            resource "google_discovery_engine_search_engine_iam_policy" "app" {
+              location      = "global"
+              collection_id = "default_collection"
+              engine_id     = "APP_ID"
+              policy_data   = data.google_iam_policy.app_users.policy_data
+            }
+            ```
+    refs:
+      - url: https://docs.cloud.google.com/gemini/enterprise/docs/iam-policy-for-apps
+        title: Configure access controls for apps
+      - url: https://docs.cloud.google.com/gemini/enterprise/docs/access-control
+        title: IAM roles and permissions
+  # No Terraform variants: google provider 7.46.2 has no IAM resource for Discovery Engine data stores or connector collections.
+  # No console remediation: the Google Cloud console does not manage IAM policies on individual data stores or connector collections.
+  - uid: mondoo-gcp-security-gemini-enterprise-data-store-not-public
+    title: Ensure Gemini Enterprise data stores and connectors are not public
+    impact: 90
+    filters: asset.platform == 'gcp-project'
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-16
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-8-3
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-3
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-5
+      compliance/owasp-llm-top-10-2025: owasp-llm-top-10-2025-llm08
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-1
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    mql: |
+      gcp.project.discoveryEngine.dataStores.all(public == false)
+      gcp.project.discoveryEngine.dataConnectors.all(public == false)
+    docs:
+      desc: |
+        This check verifies that the indexed content behind Gemini Enterprise and AI Applications apps cannot be read by everyone on the internet or by every Google account.
+
+        Data stores hold the documents, web pages, and records that apps search and ground answers on. Data stores fed by a connector live in the connector's own collection, which has an IAM policy of its own. The check fails any data store, and any connector collection, whose IAM policy grants a role to `allUsers` or `allAuthenticatedUsers`. It also fails one whose IAM policy the scan could not read, so that an unread policy is never reported as private.
+
+        Connectors are found through the apps they are attached to and through the default collection, so a connector attached to no app is not evaluated.
+
+        **Why this matters**
+
+        A data store is the retrieval index itself. A public binding on it lets anyone query or read the indexed content directly, without going through an app and without any of the app's access controls, Model Armor screening, or widget settings.
+
+        Connector collections hold content synced from third-party systems such as Jira, Confluence, or Salesforce, often including material that the source system restricts to a few people. A public binding on the collection exposes that synced copy to everyone, regardless of the permissions in the source.
+
+        Grant access to data stores through the apps that use them, and to named groups or service accounts only.
+      audit: |
+        ### Audit via CLI
+
+        1. List the public members on a data store's IAM policy:
+
+        ```bash
+        curl -s \
+          -H "Authorization: Bearer $(gcloud auth print-access-token)" \
+          "https://discoveryengine.googleapis.com/v1/projects/PROJECT_ID/locations/LOCATION/collections/COLLECTION_ID/dataStores/DATA_STORE_ID:getIamPolicy" \
+          | jq '[.bindings[]? | select(any(.members[]; . == "allUsers" or . == "allAuthenticatedUsers"))]'
+        ```
+
+        2. For a data store fed by a connector, repeat the request for the connector's collection, `https://discoveryengine.googleapis.com/v1/projects/PROJECT_ID/locations/LOCATION/collections/COLLECTION_ID:getIamPolicy`.
+
+        For resources in the `us` or `eu` multi-region, use the `us-discoveryengine.googleapis.com` or `eu-discoveryengine.googleapis.com` endpoint.
+
+        A passing data store or collection returns `[]`. A failing one returns the bindings that name `allUsers` or `allAuthenticatedUsers`.
+      remediation:
+        - id: cli
+          desc: |
+            To remove the public members from a data store's IAM policy:
+
+            1. Read the current policy, drop `allUsers` and `allAuthenticatedUsers` from every binding, and keep the policy `etag`.
+            2. Write the edited policy back.
+            3. Repeat both steps for a connector collection by setting `RESOURCE_URL` to the collection's resource URL.
+
+            ```bash
+            RESOURCE_URL="https://discoveryengine.googleapis.com/v1/projects/PROJECT_ID/locations/LOCATION/collections/COLLECTION_ID/dataStores/DATA_STORE_ID"
+            curl -s -H "Authorization: Bearer $(gcloud auth print-access-token)" "${RESOURCE_URL}:getIamPolicy" \
+              | jq '{policy: (.bindings |= map(.members -= ["allUsers", "allAuthenticatedUsers"] | select(.members | length > 0)))}' \
+              > data-store-policy.json
+            curl -s -X POST \
+              -H "Authorization: Bearer $(gcloud auth print-access-token)" \
+              -H "Content-Type: application/json" \
+              "${RESOURCE_URL}:setIamPolicy" \
+              -d @data-store-policy.json
+            ```
+        # No Terraform remediation: google provider 7.46.2 has no IAM resource for Discovery Engine data stores or connector collections.
+    refs:
+      - url: https://docs.cloud.google.com/gemini/enterprise/docs/access-control
+        title: IAM roles and permissions
+      - url: https://docs.cloud.google.com/gemini/enterprise/docs/connectors/connect-third-party-data-source
+        title: Connect a third-party data source
+  # No Terraform variants: google_discovery_engine_search_engine in google provider 7.46.2 has no observability configuration.
+  - uid: mondoo-gcp-security-gemini-enterprise-app-sensitive-logging-disabled
+    title: Ensure Gemini Enterprise apps do not log prompts and responses
+    impact: 60
+    filters: asset.platform == 'gcp-project'
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-dsp-17
+      compliance/dora: false
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-11
+      compliance/nis-2: false
+      compliance/nist-csf-1: nist-csf-1-pr-ds-5
+      compliance/nist-csf-2: nist-csf-2-pr-ds-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-si-19
+      compliance/nist-sp-800-171: false
+      compliance/owasp-llm-top-10-2025: owasp-llm-top-10-2025-llm02
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a09
+      compliance/pci-dss-4: pcidss-requirement-3-5-1
+      compliance/soc2-2017: soc2-control-cc6-7-1
+      compliance/vda-isa-5: false
+    mql: |
+      gcp.project.discoveryEngine.engines.all(
+        observabilityEnabled != true || sensitiveLoggingEnabled != true
+      )
+    docs:
+      desc: |
+        This check verifies that Gemini Enterprise apps keep user prompts and model responses out of their observability logs.
+
+        An app's observability settings turn on OpenTelemetry tracing and logging of agent runs. A second setting, which the console calls **Enable logging of prompt inputs and response outputs**, decides whether those logs carry the prompt and response text. With it turned off, Gemini Enterprise sanitizes the sensitive fields. The check fails an app that has observability turned on and prompt and response logging turned on. Prompt and response logging has no effect while observability is off, so such an app passes.
+
+        **Why this matters**
+
+        Prompts and responses are the most sensitive data an assistant handles. Users paste customer records, credentials, and internal documents into prompts, and responses quote content retrieved from connected sources that the reader of a log may have no right to see.
+
+        Logged content lands in Cloud Logging and Cloud Trace, where it is governed by the project's logging permissions rather than by the source systems' access controls. Anyone with log viewing access, a log sink, or a log export can then read conversation content in bulk.
+
+        Turn the setting on only for a time-boxed investigation, and restrict log access while it is on.
+      audit: |
+        ### Audit via Console
+
+        1. In the Google Cloud console, go to **Gemini Enterprise** and select each app.
+        2. Select **Configurations**, then the **Observability** tab.
+        3. Review **Enable logging of prompt inputs and response outputs**.
+
+        A passing app has the setting turned off, or OpenTelemetry instrumentation turned off. A failing app has both turned on.
+
+        ### Audit via CLI
+
+        1. Read the app's observability configuration:
+
+        ```bash
+        curl -s \
+          -H "Authorization: Bearer $(gcloud auth print-access-token)" \
+          "https://discoveryengine.googleapis.com/v1/projects/PROJECT_ID/locations/LOCATION/collections/default_collection/engines/APP_ID" \
+          | jq '.observabilityConfig'
+        ```
+
+        A passing app returns `null`, or does not return both `observabilityEnabled` and `sensitiveLoggingEnabled` as `true`. A failing app returns both as `true`.
+      remediation:
+        - id: console
+          desc: |
+            To stop logging prompts and responses:
+
+            1. In the Google Cloud console, go to **Gemini Enterprise** and select the app.
+            2. Select **Configurations**, then the **Observability** tab.
+            3. Turn off **Enable logging of prompt inputs and response outputs**.
+            4. Save the configuration.
+        - id: cli
+          desc: |
+            To turn off prompt and response logging on the app while keeping tracing:
+
+            ```bash
+            curl -s -X PATCH \
+              -H "Authorization: Bearer $(gcloud auth print-access-token)" \
+              -H "Content-Type: application/json" \
+              "https://discoveryengine.googleapis.com/v1/projects/PROJECT_ID/locations/LOCATION/collections/default_collection/engines/APP_ID?updateMask=observabilityConfig.sensitiveLoggingEnabled" \
+              -d '{"observabilityConfig": {"sensitiveLoggingEnabled": false}}'
+            ```
+        # No Terraform remediation: google_discovery_engine_search_engine in google provider 7.46.2 has no observability configuration.
+    refs:
+      - url: https://docs.cloud.google.com/gemini/enterprise/docs/manage-observability-settings
+        title: Manage observability settings
+  # No Terraform variants: whether a credential is inline depends on which credential fields are set without their Secret Manager counterpart, across basic authentication and OAuth; revisit with a google_dialogflow_cx_webhook variant that asserts oauth_config.client_secret is unset.
+  - uid: mondoo-gcp-security-dialogflow-cx-webhook-no-inline-credentials
+    title: Ensure Dialogflow CX webhooks read their credentials from Secret Manager
+    impact: 80
+    filters: asset.platform == 'gcp-project'
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-15
+      compliance/dora: false
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-5-17
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-1
+      compliance/nist-csf-2: nist-csf-2-pr-aa-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-5
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-12
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-8-6-2
+      compliance/soc2-2017: soc2-control-cc6-1-8
+      compliance/vda-isa-5: vda-isa-5-4-1-3
+    mql: |
+      gcp.project.dialogflowCx.agents.all(
+        webhooks.all(inlineCredential == false)
+      )
+    docs:
+      desc: |
+        This check verifies that Dialogflow CX webhooks keep their passwords and OAuth client secrets in Secret Manager instead of in the webhook configuration.
+
+        A webhook that authenticates to its backend with HTTP basic authentication or OAuth can hold the password or client secret in one of two places: directly in the webhook, or as a reference to a Secret Manager secret version. The check fails a webhook that has basic authentication or an OAuth client configured without the Secret Manager version that would hold the credential. Webhooks that authenticate with a service account or the Dialogflow service agent, or not at all, have no stored credential and pass.
+
+        **Why this matters**
+
+        A credential stored in the webhook is part of the agent. It travels with every agent export, Git integration push, and restored backup, and anyone who can edit the agent can read or reuse it. Rotating it means editing every webhook that holds a copy.
+
+        A Secret Manager reference keeps the value out of the agent entirely. Access to the secret is granted separately through IAM, every read is recorded in Cloud Audit Logs, and rotation is a new secret version rather than an agent change.
+
+        Where the backend accepts Google-signed tokens, service agent authentication avoids a stored credential altogether.
+      audit: |
+        ### Audit via Console
+
+        1. In the Dialogflow CX console, select the project and each agent.
+        2. Select **Manage**, then **Webhooks**, and open each webhook.
+        3. Review the authentication section.
+
+        A passing webhook references a Secret Manager secret version for its password or client secret, or uses no stored credential. A failing webhook has the password or client secret entered directly.
+
+        ### Audit via CLI
+
+        1. List an agent's webhooks with their credential references:
+
+        ```bash
+        curl -s \
+          -H "Authorization: Bearer $(gcloud auth print-access-token)" \
+          "https://dialogflow.googleapis.com/v3/projects/PROJECT_ID/locations/LOCATION/agents/AGENT_ID/webhooks" \
+          | jq '.webhooks[] | (.genericWebService // .serviceDirectory.genericWebService) as $s | {displayName, basicAuth: ($s.username != null or $s.password != null), secretVersionForUsernamePassword: $s.secretVersionForUsernamePassword, oauthClientId: $s.oauthConfig.clientId, secretVersionForClientSecret: $s.oauthConfig.secretVersionForClientSecret}'
+        ```
+
+        For an agent in a regional location, use the `LOCATION-dialogflow.googleapis.com` endpoint.
+
+        A passing webhook returns a secret version wherever basic authentication or an OAuth client ID is set. A failing webhook returns `basicAuth` as `true` with no `secretVersionForUsernamePassword`, or an `oauthClientId` with no `secretVersionForClientSecret`.
+      remediation:
+        - id: console
+          desc: |
+            To move a webhook's credential into Secret Manager:
+
+            1. Create a Secret Manager secret holding the password or client secret, and grant the Dialogflow service agent `roles/secretmanager.secretAccessor` on it.
+            2. In the Dialogflow CX console, open the agent, select **Manage**, then **Webhooks**, and open the webhook.
+            3. In the authentication section, replace the entered password or client secret with the secret version.
+            4. Save the webhook, then rotate the credential in the backend, because the old value was stored in the agent.
+        - id: cli
+          desc: |
+            To store the credential in Secret Manager and point the webhook at it:
+
+            ```bash
+            printf '%s' "CLIENT_SECRET" | gcloud secrets create webhook-client-secret --data-file=-
+            gcloud secrets add-iam-policy-binding webhook-client-secret \
+              --member="serviceAccount:service-PROJECT_NUMBER@gcp-sa-dialogflow.iam.gserviceaccount.com" \
+              --role="roles/secretmanager.secretAccessor"
+            curl -s -X PATCH \
+              -H "Authorization: Bearer $(gcloud auth print-access-token)" \
+              -H "Content-Type: application/json" \
+              "https://dialogflow.googleapis.com/v3/projects/PROJECT_ID/locations/LOCATION/agents/AGENT_ID/webhooks/WEBHOOK_ID?updateMask=genericWebService.oauthConfig" \
+              -d '{"genericWebService": {"oauthConfig": {"clientId": "CLIENT_ID", "tokenEndpoint": "TOKEN_ENDPOINT", "secretVersionForClientSecret": "projects/PROJECT_ID/secrets/webhook-client-secret/versions/latest"}}}'
+            ```
+        - id: terraform
+          desc: |
+            To reference the client secret from Secret Manager in Terraform, set `secret_version_for_client_secret` and leave `client_secret` unset:
+
+            ```hcl
+            resource "google_dialogflow_cx_webhook" "backend" {
+              parent       = google_dialogflow_cx_agent.agent.id
+              display_name = "backend"
+
+              generic_web_service {
+                uri = "https://backend.example.com/dialogflow"
+
+                oauth_config {
+                  client_id                        = "CLIENT_ID"
+                  token_endpoint                   = "https://auth.example.com/oauth2/token"
+                  secret_version_for_client_secret = google_secret_manager_secret_version.webhook_client_secret.id
+                }
+              }
+            }
+            ```
+    refs:
+      - url: https://docs.cloud.google.com/dialogflow/cx/docs/concept/webhook
+        title: Webhooks
+      - url: https://docs.cloud.google.com/dialogflow/cx/docs/reference/rest/v3/projects.locations.agents.webhooks
+        title: "REST Resource: projects.locations.agents.webhooks"
+  # No Terraform variants: whether a credential is inline depends on which of api_key, token and client_secret is set without its Secret Manager counterpart; revisit with a google_dialogflow_cx_tool variant over open_api_spec.authentication.
+  - uid: mondoo-gcp-security-dialogflow-cx-tool-no-inline-credentials
+    title: Ensure Dialogflow CX tools read their credentials from Secret Manager
+    impact: 80
+    filters: asset.platform == 'gcp-project'
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-15
+      compliance/dora: false
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-5-17
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-1
+      compliance/nist-csf-2: nist-csf-2-pr-aa-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-5
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-12
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-8-6-2
+      compliance/soc2-2017: soc2-control-cc6-1-8
+      compliance/vda-isa-5: vda-isa-5-4-1-3
+    mql: |
+      gcp.project.dialogflowCx.agents.all(
+        tools.all(inlineCredential == false)
+      )
+    docs:
+      desc: |
+        This check verifies that the OpenAPI tools a Dialogflow CX agent's playbooks call keep their API keys, bearer tokens, and OAuth client secrets in Secret Manager instead of in the tool definition.
+
+        An OpenAPI tool that authenticates with an API key, a bearer token, or an OAuth client can hold the credential directly in the tool or reference a Secret Manager secret version. The check fails a tool that configures one of these without the Secret Manager version. A bearer token that names a session parameter, such as `$session.params.token`, is supplied at runtime and is not stored, so it passes. Tools that authenticate with a service account or the Dialogflow service agent, data store tools, and function tools pass.
+
+        **Why this matters**
+
+        Tools are how a generative agent acts on other systems: placing orders, reading customer accounts, opening tickets. Their credentials usually carry write access to those systems. A credential stored in the tool travels with every agent export, Git integration push, and restored backup, and anyone who can edit the agent can read or reuse it.
+
+        Keeping the credential in Secret Manager moves its access control to IAM, records every read in Cloud Audit Logs, and makes rotation a new secret version instead of an agent change.
+      audit: |
+        ### Audit via Console
+
+        1. In the Dialogflow CX console, select the project and each agent.
+        2. Select **Manage**, then **Tools**, and open each OpenAPI tool.
+        3. Review the authentication section.
+
+        A passing tool references a Secret Manager secret version, a session parameter, or uses no stored credential. A failing tool has the API key, bearer token, or client secret entered directly.
+
+        ### Audit via CLI
+
+        1. List an agent's tools with their authentication configuration:
+
+        ```bash
+        curl -s \
+          -H "Authorization: Bearer $(gcloud auth print-access-token)" \
+          "https://dialogflow.googleapis.com/v3/projects/PROJECT_ID/locations/LOCATION/agents/AGENT_ID/tools" \
+          | jq '.tools[] | select(.openApiSpec) | {displayName, authentication: .openApiSpec.authentication}'
+        ```
+
+        For an agent in a regional location, use the `LOCATION-dialogflow.googleapis.com` endpoint.
+
+        A passing tool returns a `secretVersionForApiKey`, `secretVersionForToken`, or `secretVersionForClientSecret` in each `apiKeyConfig`, `bearerTokenConfig`, or `oauthConfig` it sets, or a bearer token that starts with `$`. A failing tool sets one of those configurations without its secret version.
+      remediation:
+        - id: console
+          desc: |
+            To move a tool's credential into Secret Manager:
+
+            1. Create a Secret Manager secret holding the API key, token, or client secret, and grant the Dialogflow service agent `roles/secretmanager.secretAccessor` on it.
+            2. In the Dialogflow CX console, open the agent, select **Manage**, then **Tools**, and open the tool.
+            3. In the authentication section, replace the entered credential with the secret version.
+            4. Save the tool, then rotate the credential in the target system, because the old value was stored in the agent.
+        - id: cli
+          desc: |
+            To store an API key in Secret Manager and point the tool at it:
+
+            ```bash
+            printf '%s' "API_KEY" | gcloud secrets create tool-api-key --data-file=-
+            gcloud secrets add-iam-policy-binding tool-api-key \
+              --member="serviceAccount:service-PROJECT_NUMBER@gcp-sa-dialogflow.iam.gserviceaccount.com" \
+              --role="roles/secretmanager.secretAccessor"
+            curl -s -X PATCH \
+              -H "Authorization: Bearer $(gcloud auth print-access-token)" \
+              -H "Content-Type: application/json" \
+              "https://dialogflow.googleapis.com/v3/projects/PROJECT_ID/locations/LOCATION/agents/AGENT_ID/tools/TOOL_ID?updateMask=openApiSpec.authentication" \
+              -d '{"openApiSpec": {"authentication": {"apiKeyConfig": {"keyName": "x-api-key", "requestLocation": "HEADER", "secretVersionForApiKey": "projects/PROJECT_ID/secrets/tool-api-key/versions/latest"}}}}'
+            ```
+        - id: terraform
+          desc: |
+            To reference the API key from Secret Manager in Terraform, set `secret_version_for_api_key` and leave `api_key` unset:
+
+            ```hcl
+            resource "google_dialogflow_cx_tool" "orders" {
+              parent       = google_dialogflow_cx_agent.agent.id
+              display_name = "orders"
+              description  = "Looks up order status"
+
+              open_api_spec {
+                text_schema = file("${path.module}/orders-openapi.yaml")
+
+                authentication {
+                  api_key_config {
+                    key_name                   = "x-api-key"
+                    request_location           = "HEADER"
+                    secret_version_for_api_key = google_secret_manager_secret_version.tool_api_key.id
+                  }
+                }
+              }
+            }
+            ```
+    refs:
+      - url: https://docs.cloud.google.com/dialogflow/cx/docs/concept/playbook/tool
+        title: Playbook tools
+      - url: https://docs.cloud.google.com/dialogflow/cx/docs/reference/rest/v3/projects.locations.agents.tools
+        title: "REST Resource: projects.locations.agents.tools"
+  # No Terraform variants: the check correlates google_dialogflow_cx_agent logging settings with the google_dialogflow_cx_security_settings resource the agent references, which an HCL variant can only resolve when both are in the same module.
+  - uid: mondoo-gcp-security-dialogflow-cx-agent-redaction
+    title: Ensure Dialogflow CX agents that log conversations redact sensitive data
+    impact: 70
+    filters: asset.platform == 'gcp-project'
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-dsp-17
+      compliance/dora: false
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-11
+      compliance/nis-2: false
+      compliance/nist-csf-1: nist-csf-1-pr-ds-5
+      compliance/nist-csf-2: nist-csf-2-pr-ds-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-si-19
+      compliance/nist-sp-800-171: false
+      compliance/owasp-llm-top-10-2025: owasp-llm-top-10-2025-llm02
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a09
+      compliance/pci-dss-4: pcidss-requirement-3-5-1
+      compliance/soc2-2017: soc2-control-cc6-7-1
+      compliance/vda-isa-5: false
+    mql: |
+      gcp.project.dialogflowCx.agents.all(
+        stackdriverLoggingEnabled != true && interactionLoggingEnabled != true ||
+        securitySettings.redactionStrategy == "REDACT_WITH_SERVICE" && securitySettings.redactionScope == "REDACT_DISK_STORAGE"
+      )
+    docs:
+      desc: |
+        This check verifies that every Dialogflow CX agent that logs conversations redacts sensitive data before it is stored.
+
+        Redaction is configured in a security settings profile and applied by selecting the profile in the agent's settings. The profile's redaction strategy must redact with Sensitive Data Protection, which the API reports as `REDACT_WITH_SERVICE`, and its redaction scope must be `REDACT_DISK_STORAGE`, which covers data Dialogflow writes to persistent storage. The check fails an agent that has Cloud Logging or interaction logging turned on and no profile that meets both conditions. An agent with both kinds of logging turned off passes.
+
+        A profile that lives in a different project than the agent cannot be read by the scan, and such an agent fails even when the profile redacts. Keep the profile in the agent's project to get an accurate result.
+
+        **Why this matters**
+
+        Callers give conversational agents exactly the data attackers want: names, addresses, account and card numbers, dates of birth, and answers to security questions. Without redaction, every logged turn stores that data verbatim, in conversation history and in any downstream export, for as long as the logs are kept.
+
+        A store of full conversations is a high-value target and expands the scope of compliance obligations to every system it reaches. Redacting at write time keeps the logs useful for debugging and analytics while removing the values that make them sensitive.
+
+        Configure your own Sensitive Data Protection inspect template that names the info types your callers provide, because the default template may miss domain-specific identifiers. Google documents that Dialogflow does not redact data it has no access to, so review what Cloud Logging records before relying on redaction for it.
+      audit: |
+        ### Audit via Console
+
+        1. In the Dialogflow CX console, select the project and each agent.
+        2. Select **Agent Settings**, then the **Security** tab, and note the selected security settings.
+        3. Select **Manage security settings** and open that profile.
+        4. Review the redaction strategy and redaction scope.
+
+        A passing agent has logging turned off, or uses a profile that redacts with Sensitive Data Protection for data written to disk. A failing agent logs conversations with no profile, or with a profile that does not redact.
+
+        ### Audit via CLI
+
+        1. Read the agent's logging settings and security settings reference:
+
+        ```bash
+        curl -s \
+          -H "Authorization: Bearer $(gcloud auth print-access-token)" \
+          "https://dialogflow.googleapis.com/v3/projects/PROJECT_ID/locations/LOCATION/agents/AGENT_ID" \
+          | jq '{securitySettings, loggingSettings: .advancedSettings.loggingSettings, enableStackdriverLogging}'
+        ```
+
+        2. Read the referenced profile's redaction settings:
+
+        ```bash
+        curl -s \
+          -H "Authorization: Bearer $(gcloud auth print-access-token)" \
+          "https://dialogflow.googleapis.com/v3/projects/PROJECT_ID/locations/LOCATION/securitySettings/SECURITY_SETTINGS_ID" \
+          | jq '{redactionStrategy, redactionScope}'
+        ```
+
+        For a regional location, use the `LOCATION-dialogflow.googleapis.com` endpoint.
+
+        A passing agent has neither logging setting set to `true`, or references a profile that returns `REDACT_WITH_SERVICE` and `REDACT_DISK_STORAGE`. A failing agent logs conversations and has no profile, or one that returns other values.
+      remediation:
+        - id: console
+          desc: |
+            To redact sensitive data from an agent's conversation logs:
+
+            1. In the Dialogflow CX console, open the agent and select **Agent Settings**, then the **Security** tab.
+            2. Select **Manage security settings**, then **Create security settings**.
+            3. Set the redaction strategy to redact with Sensitive Data Protection and the redaction scope to data written to disk, and select your inspect and de-identify templates.
+            4. Back in the agent's **Security** tab, select the new profile and save.
+        - id: cli
+          desc: |
+            To create a redacting security settings profile and apply it to the agent:
+
+            ```bash
+            curl -s -X POST \
+              -H "Authorization: Bearer $(gcloud auth print-access-token)" \
+              -H "Content-Type: application/json" \
+              "https://dialogflow.googleapis.com/v3/projects/PROJECT_ID/locations/LOCATION/securitySettings" \
+              -d '{"displayName": "redact-conversations", "redactionStrategy": "REDACT_WITH_SERVICE", "redactionScope": "REDACT_DISK_STORAGE", "inspectTemplate": "projects/PROJECT_ID/locations/LOCATION/inspectTemplates/INSPECT_TEMPLATE_ID"}'
+            curl -s -X PATCH \
+              -H "Authorization: Bearer $(gcloud auth print-access-token)" \
+              -H "Content-Type: application/json" \
+              "https://dialogflow.googleapis.com/v3/projects/PROJECT_ID/locations/LOCATION/agents/AGENT_ID?updateMask=securitySettings" \
+              -d '{"securitySettings": "projects/PROJECT_ID/locations/LOCATION/securitySettings/SECURITY_SETTINGS_ID"}'
+            ```
+
+            Use the security settings ID from the `name` that the first request returns.
+        - id: terraform
+          desc: |
+            To create a redacting profile and apply it to the agent in Terraform:
+
+            ```hcl
+            resource "google_dialogflow_cx_security_settings" "redact" {
+              display_name       = "redact-conversations"
+              location           = "global"
+              redaction_strategy = "REDACT_WITH_SERVICE"
+              redaction_scope    = "REDACT_DISK_STORAGE"
+              inspect_template   = google_data_loss_prevention_inspect_template.conversations.id
+            }
+
+            resource "google_dialogflow_cx_agent" "agent" {
+              display_name          = "support-agent"
+              location              = "global"
+              default_language_code = "en"
+              time_zone             = "America/New_York"
+              security_settings     = google_dialogflow_cx_security_settings.redact.id
+            }
+            ```
+    refs:
+      - url: https://docs.cloud.google.com/dialogflow/cx/docs/concept/security-settings
+        title: Security settings
+      - url: https://docs.cloud.google.com/dialogflow/cx/docs/concept/logging
+        title: Cloud logging
+  # No Terraform variants: the security settings live in google_ces_deployment channel_profile.web_widget_config.security_settings and could be checked in HCL; deferred to a follow-up together with the other Customer Engagement Suite variants.
+  - uid: mondoo-gcp-security-ces-web-widget-public-access-restricted
+    title: Ensure public CES web widgets check origins and use reCAPTCHA
+    impact: 75
+    filters: asset.platform == 'gcp-project'
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ais-02
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-26
+      compliance/nis-2: false
+      compliance/nist-csf-1: false
+      compliance/nist-csf-2: nist-csf-2-pr-ir-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-7
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-1
+      compliance/owasp-llm-top-10-2025: owasp-llm-top-10-2025-llm10
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-6-1
+      compliance/vda-isa-5: false
+    mql: |
+      gcp.project.ces.apps.all(
+        deployments.all(
+          webWidgetPublicAccess != true ||
+          webWidgetOriginCheck == true && webWidgetAllowedOrigins != empty && webWidgetRecaptcha == true
+        )
+      )
+    docs:
+      desc: |
+        This check verifies that a Customer Engagement Suite web widget open to anonymous visitors can only be embedded on the organization's own sites and verifies that its users are human.
+
+        A web widget deployment carries security settings. With public access turned on, the widget gets session tokens from a Google-hosted token broker without any sign-in, which is how a support chat on a public website is usually built. The origin check limits which websites may load the widget to the origins in its allow list, and an empty allow list permits every origin. reCAPTCHA verification screens out automated clients. Google recommends both for public widgets to prevent spoofing and abuse. The check fails a public widget that does not have the origin check turned on with at least one allowed origin and reCAPTCHA turned on. Widgets that require authentication and deployments on other channels pass.
+
+        **Why this matters**
+
+        Without an origin check, anyone can copy the embed code onto a site they control and present the organization's agent as their own, which is an effective phishing setup: the agent is real, answers with real account context, and can be steered by the surrounding page.
+
+        Without reCAPTCHA, scripts can open sessions at scale. Each session consumes model capacity billed to the project, and automated sessions are the cheapest way to probe the agent for prompt injection, data leakage, and tool misuse.
+
+        Where the widget serves known users, turn public access off and issue tokens from your own authentication system instead.
+      audit: |
+        ### Audit via Console
+
+        1. In the Google Cloud console, open each app in CX Agent Studio.
+        2. Select **Deploy** and open each web widget channel.
+        3. Review whether public access is turned on, and if so, whether the origin check, the allowed origins, and reCAPTCHA are configured.
+
+        A passing widget requires authentication, or has the origin check with allowed origins and reCAPTCHA turned on. A failing widget allows public access without them.
+
+        ### Audit via CLI
+
+        1. List an app's deployments with their widget security settings:
+
+        ```bash
+        curl -s \
+          -H "Authorization: Bearer $(gcloud auth print-access-token)" \
+          "https://ces.googleapis.com/v1/projects/PROJECT_ID/locations/LOCATION/apps/APP_ID/deployments" \
+          | jq '.deployments[] | {displayName, securitySettings: .channelProfile.webWidgetConfig.securitySettings}'
+        ```
+
+        For an app in the `us` or `eu` multi-region, use the `ces.us.rep.googleapis.com` or `ces.eu.rep.googleapis.com` endpoint.
+
+        A passing deployment returns no `securitySettings`, no `enablePublicAccess`, or `enablePublicAccess`, `enableOriginCheck`, and `enableRecaptcha` all `true` with a non-empty `allowedOrigins`. A failing deployment returns `enablePublicAccess: true` without the others.
+      remediation:
+        - id: console
+          desc: |
+            To restrict a public web widget:
+
+            1. In the Google Cloud console, open the app in CX Agent Studio and select **Deploy**.
+            2. Open the web widget channel.
+            3. Turn on the origin check and add each origin that hosts the widget, such as `https://www.example.com`.
+            4. Turn on reCAPTCHA, and set `enableRecaptcha` to `true` in the embed code on each page.
+            5. Save the channel.
+        - id: cli
+          desc: |
+            To turn on the origin check and reCAPTCHA for a public widget deployment:
+
+            ```bash
+            curl -s -X PATCH \
+              -H "Authorization: Bearer $(gcloud auth print-access-token)" \
+              -H "Content-Type: application/json" \
+              "https://ces.googleapis.com/v1/projects/PROJECT_ID/locations/LOCATION/apps/APP_ID/deployments/DEPLOYMENT_ID?updateMask=channelProfile.webWidgetConfig.securitySettings" \
+              -d '{"channelProfile": {"webWidgetConfig": {"securitySettings": {"enablePublicAccess": true, "enableOriginCheck": true, "allowedOrigins": ["https://www.example.com"], "enableRecaptcha": true}}}}'
+            ```
+        - id: terraform
+          desc: |
+            To restrict a public web widget in Terraform:
+
+            ```hcl
+            resource "google_ces_deployment" "web_widget" {
+              location     = "us"
+              app          = google_ces_app.support.app_id
+              app_version  = google_ces_app_version.support.id
+              display_name = "website-chat"
+
+              channel_profile {
+                channel_type = "WEB_UI"
+
+                web_widget_config {
+                  security_settings {
+                    enable_public_access = true
+                    enable_origin_check  = true
+                    allowed_origins      = ["https://www.example.com"]
+                    enable_recaptcha     = true
+                  }
+                }
+              }
+            }
+            ```
+    refs:
+      - url: https://docs.cloud.google.com/gemini-enterprise-cx/cx-agent-studio/deploy/web-widget
+        title: Web widget
+      - url: https://docs.cloud.google.com/customer-engagement-ai/conversational-agents/ps/reference/rest/v1/projects.locations.apps.deployments
+        title: "REST Resource: projects.locations.apps.deployments"
+  # No Terraform variants: fail_open sits in google_ces_guardrail llm_prompt_security and llm_policy and could be checked in HCL; deferred to a follow-up together with the other Customer Engagement Suite variants.
+  - uid: mondoo-gcp-security-ces-guardrail-fail-closed
+    title: Ensure CES guardrails block conversations when their check fails
+    impact: 75
+    filters: asset.platform == 'gcp-project'
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ais-02
+      compliance/dora: false
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-26
+      compliance/nis-2: false
+      compliance/nist-csf-1: nist-csf-1-pr-pt-5
+      compliance/nist-csf-2: nist-csf-2-pr-ir-03
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-si-17
+      compliance/nist-sp-800-171: false
+      compliance/owasp-llm-top-10-2025: owasp-llm-top-10-2025-llm01
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: false
+      compliance/vda-isa-5: false
+    mql: |
+      gcp.project.ces.apps.all(
+        guardrails.where(enabled == true).all(failOpen != true)
+      )
+    docs:
+      desc: |
+        This check verifies that enabled Customer Engagement Suite guardrails that use a model to screen conversations stop the conversation when that model call fails, instead of letting it through unscreened.
+
+        Prompt security guardrails and LLM policy guardrails ask a model whether a user's input or the agent's response violates a policy. Each has a fail open setting. With fail open turned on, an error during the check, such as a timeout or a quota error, bypasses the guardrail. With it turned off, the default, the guardrail triggers. For a prompt security guardrail with a custom policy, the custom policy's setting applies. The check fails an enabled guardrail of either kind that fails open. Other guardrail kinds have no such setting and pass.
+
+        **Why this matters**
+
+        A prompt security guardrail is the agent's defense against prompt injection and jailbreak attempts. In fail open mode, anything that makes the screening call fail disables that defense for the request, and an attacker can cause failures deliberately with long or slow inputs or by exhausting quota.
+
+        The agent keeps answering normally while the guardrail is bypassed, so nothing signals that the control is gone. Failing closed trades availability during a screening outage for the guarantee that no unscreened input reaches the agent. A companion check covers the same setting for Gemini Enterprise assistants.
+      audit: |
+        ### Audit via Console
+
+        1. In the Google Cloud console, open each app in CX Agent Studio.
+        2. Open each enabled guardrail of the prompt security or LLM policy kind.
+        3. Review the fail open setting.
+
+        A passing guardrail has fail open turned off. A failing guardrail has it turned on.
+
+        ### Audit via CLI
+
+        1. List an app's enabled guardrails with their fail open settings:
+
+        ```bash
+        curl -s \
+          -H "Authorization: Bearer $(gcloud auth print-access-token)" \
+          "https://ces.googleapis.com/v1/projects/PROJECT_ID/locations/LOCATION/apps/APP_ID/guardrails" \
+          | jq '.guardrails[] | select(.enabled) | {displayName, promptSecurityFailOpen: .llmPromptSecurity.failOpen, customPolicyFailOpen: .llmPromptSecurity.customPolicy.failOpen, llmPolicyFailOpen: .llmPolicy.failOpen}'
+        ```
+
+        For an app in the `us` or `eu` multi-region, use the `ces.us.rep.googleapis.com` or `ces.eu.rep.googleapis.com` endpoint.
+
+        A passing guardrail returns `null` or `false` for every fail open field. A failing guardrail returns `true` for one of them.
+      remediation:
+        - id: console
+          desc: |
+            To make a guardrail fail closed:
+
+            1. In the Google Cloud console, open the app in CX Agent Studio.
+            2. Open the guardrail.
+            3. Turn off the fail open setting, including the one in a custom policy.
+            4. Save the guardrail.
+        - id: cli
+          desc: |
+            To make an LLM policy guardrail fail closed:
+
+            ```bash
+            curl -s -X PATCH \
+              -H "Authorization: Bearer $(gcloud auth print-access-token)" \
+              -H "Content-Type: application/json" \
+              "https://ces.googleapis.com/v1/projects/PROJECT_ID/locations/LOCATION/apps/APP_ID/guardrails/GUARDRAIL_ID?updateMask=llmPolicy.failOpen" \
+              -d '{"llmPolicy": {"failOpen": false}}'
+            ```
+
+            For a prompt security guardrail, use the field mask `llmPromptSecurity.failOpen`, or `llmPromptSecurity.customPolicy.failOpen` when it uses a custom policy, with the matching body.
+        - id: terraform
+          desc: |
+            To make a prompt security guardrail fail closed in Terraform, set `fail_open = false` or leave it unset:
+
+            ```hcl
+            resource "google_ces_guardrail" "prompt_security" {
+              location     = "us"
+              app          = google_ces_app.support.app_id
+              guardrail_id = "prompt-security"
+              display_name = "Prompt security"
+              enabled      = true
+
+              llm_prompt_security {
+                default_settings {}
+                fail_open = false
+              }
+
+              action {
+                respond_immediately {
+                  responses {
+                    text = "Sorry, I can't help with that request."
+                  }
+                }
+              }
+            }
+            ```
+    refs:
+      - url: https://docs.cloud.google.com/customer-engagement-ai/conversational-agents/ps/reference/rest/v1/projects.locations.apps.guardrails
+        title: "REST Resource: projects.locations.apps.guardrails"
+  # No Terraform variants: enable_redaction sits in google_ces_app logging_settings.redaction_config and could be checked in HCL; deferred to a follow-up together with the other Customer Engagement Suite variants.
+  - uid: mondoo-gcp-security-ces-app-logging-redaction
+    title: Ensure CES apps that store conversations redact sensitive data
+    impact: 70
+    filters: asset.platform == 'gcp-project'
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-dsp-17
+      compliance/dora: false
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-11
+      compliance/nis-2: false
+      compliance/nist-csf-1: nist-csf-1-pr-ds-5
+      compliance/nist-csf-2: nist-csf-2-pr-ds-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-si-19
+      compliance/nist-sp-800-171: false
+      compliance/owasp-llm-top-10-2025: owasp-llm-top-10-2025-llm02
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a09
+      compliance/pci-dss-4: pcidss-requirement-3-5-1
+      compliance/soc2-2017: soc2-control-cc6-7-1
+      compliance/vda-isa-5: false
+    mql: |
+      gcp.project.ces.apps.all(
+        conversationLoggingDisabled == true && cloudLoggingEnabled != true && bigqueryExportEnabled != true && audioRecordingUri == empty ||
+        redactionEnabled == true
+      )
+    docs:
+      desc: |
+        This check verifies that Customer Engagement Suite apps redact sensitive data from every place they store conversations.
+
+        An app's logging settings decide where conversation data goes: conversation history, which is on unless turned off, Cloud Logging, BigQuery export, and audio recordings in Cloud Storage. Redaction, set in the app's agent settings under **Advanced**, **Logging**, uses Sensitive Data Protection to remove sensitive values from all four before they are written. The check fails an app that stores conversations in any of these places with redaction turned off. An app that stores conversations nowhere passes.
+
+        **Why this matters**
+
+        Customer conversations carry names, addresses, account and card numbers, and the answers to security questions. Without redaction, each of those destinations keeps a verbatim copy, governed by the access controls of Cloud Logging, BigQuery, or Cloud Storage rather than by the app, and the BigQuery export streams every turn including tool calls and variables.
+
+        Each copy is a place an insider or a compromised identity can read conversation data in bulk, and each expands the scope of privacy and payment card compliance obligations. Redaction keeps the records useful for quality review and analytics without the values that make them sensitive.
+
+        Configure inspect and de-identify templates that name the info types your callers provide. A companion check covers the optional unredacted copies an app can keep alongside redacted ones.
+      audit: |
+        ### Audit via Console
+
+        1. In the Google Cloud console, open each app in CX Agent Studio.
+        2. Select **Agent settings**, then the **Advanced** tab, and review the **Logging** section.
+
+        A passing app has redaction turned on, or stores conversations nowhere. A failing app logs, exports, or records conversations with redaction turned off.
+
+        ### Audit via CLI
+
+        1. Read the app's logging settings:
+
+        ```bash
+        curl -s \
+          -H "Authorization: Bearer $(gcloud auth print-access-token)" \
+          "https://ces.googleapis.com/v1/projects/PROJECT_ID/locations/LOCATION/apps/APP_ID" \
+          | jq '.loggingSettings'
+        ```
+
+        For an app in the `us` or `eu` multi-region, use the `ces.us.rep.googleapis.com` or `ces.eu.rep.googleapis.com` endpoint.
+
+        A passing app returns `redactionConfig.enableRedaction: true`, or `conversationLoggingSettings.disableConversationLogging: true` with no Cloud Logging, BigQuery export, or audio recording configured. A failing app stores conversations without `enableRedaction: true`.
+      remediation:
+        - id: console
+          desc: |
+            To turn on redaction for an app:
+
+            1. Create Sensitive Data Protection inspect and de-identify templates for the info types your callers provide.
+            2. In the Google Cloud console, open the app in CX Agent Studio.
+            3. Select **Agent settings**, then the **Advanced** tab.
+            4. In the **Logging** section, turn on redaction and select the templates.
+            5. Save the settings.
+        - id: cli
+          desc: |
+            To turn on redaction for an app:
+
+            ```bash
+            curl -s -X PATCH \
+              -H "Authorization: Bearer $(gcloud auth print-access-token)" \
+              -H "Content-Type: application/json" \
+              "https://ces.googleapis.com/v1/projects/PROJECT_ID/locations/LOCATION/apps/APP_ID?updateMask=loggingSettings.redactionConfig" \
+              -d '{"loggingSettings": {"redactionConfig": {"enableRedaction": true, "inspectTemplate": "projects/PROJECT_ID/locations/LOCATION/inspectTemplates/INSPECT_TEMPLATE_ID", "deidentifyTemplate": "projects/PROJECT_ID/locations/LOCATION/deidentifyTemplates/DEIDENTIFY_TEMPLATE_ID"}}}'
+            ```
+        - id: terraform
+          desc: |
+            To turn on redaction for an app in Terraform:
+
+            ```hcl
+            resource "google_ces_app" "support" {
+              location     = "us"
+              app_id       = "support"
+              display_name = "Customer support"
+
+              logging_settings {
+                redaction_config {
+                  enable_redaction    = true
+                  inspect_template    = google_data_loss_prevention_inspect_template.conversations.id
+                  deidentify_template = google_data_loss_prevention_deidentify_template.conversations.id
+                }
+              }
+            }
+            ```
+    refs:
+      - url: https://docs.cloud.google.com/gemini-enterprise-cx/cx-agent-studio/redaction
+        title: Redaction
+      - url: https://docs.cloud.google.com/gemini-enterprise-cx/cx-agent-studio/bigquery-export
+        title: Export conversation logs to BigQuery
+  # No Terraform variants: google_ces_app in google provider 7.46.2 has no unredacted audio recording or unredacted BigQuery export settings.
+  # No console remediation: Google documents the unredacted BigQuery export and unredacted audio recording only as API fields of the app's logging settings.
+  - uid: mondoo-gcp-security-ces-app-no-unredacted-copies
+    title: Ensure CES apps do not keep unredacted copies of conversations
+    impact: 70
+    filters: asset.platform == 'gcp-project'
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-dsp-17
+      compliance/dora: false
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-11
+      compliance/nis-2: false
+      compliance/nist-csf-1: nist-csf-1-pr-ds-5
+      compliance/nist-csf-2: nist-csf-2-pr-ds-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-si-19
+      compliance/nist-sp-800-171: false
+      compliance/owasp-llm-top-10-2025: owasp-llm-top-10-2025-llm02
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a09
+      compliance/pci-dss-4: pcidss-requirement-3-5-1
+      compliance/soc2-2017: soc2-control-cc6-7-1
+      compliance/vda-isa-5: false
+    mql: |
+      gcp.project.ces.apps.all(unredactedBigqueryExportEnabled != true)
+      gcp.project.ces.apps.all(unredactedAudioRecordingUri == empty)
+    docs:
+      desc: |
+        This check verifies that Customer Engagement Suite apps do not write unredacted copies of conversations next to the redacted ones.
+
+        An app can keep two optional raw copies even when redaction is on: an unredacted BigQuery export, which streams every turn to a second dataset, and an unredacted audio recording, which stores the original call audio in a second Cloud Storage location. Both bypass the app's redaction settings by design. The check fails an app that has the unredacted BigQuery export turned on, and an app that has an unredacted audio recording location set.
+
+        **Why this matters**
+
+        Redaction only protects data where it is applied. An unredacted copy holds every name, account number, and spoken card number the redacted copy removed, in a dataset or bucket whose access controls are separate from the app's and are often granted broadly to analytics teams.
+
+        These copies are usually created for auditing or model evaluation and then left running. They become the most sensitive store in the deployment and the one least likely to be reviewed. Where a raw copy is genuinely required, keep it in a dedicated project with restricted access and a short retention period, and record the exception.
+      audit: |
+        ### Audit via CLI
+
+        1. Read the app's unredacted export and recording settings:
+
+        ```bash
+        curl -s \
+          -H "Authorization: Bearer $(gcloud auth print-access-token)" \
+          "https://ces.googleapis.com/v1/projects/PROJECT_ID/locations/LOCATION/apps/APP_ID" \
+          | jq '{unredactedBigqueryExportSettings: .loggingSettings.unredactedBigqueryExportSettings, unredactedAudioRecordingConfig: .loggingSettings.unredactedAudioRecordingConfig}'
+        ```
+
+        For an app in the `us` or `eu` multi-region, use the `ces.us.rep.googleapis.com` or `ces.eu.rep.googleapis.com` endpoint.
+
+        A passing app returns `null` for both, or an export without `enabled: true` and a recording configuration without a bucket. A failing app returns `enabled: true` for the export or a `gcsBucket` for the recording.
+      remediation:
+        - id: cli
+          desc: |
+            To remove the unredacted export and recording from an app:
+
+            ```bash
+            curl -s -X PATCH \
+              -H "Authorization: Bearer $(gcloud auth print-access-token)" \
+              -H "Content-Type: application/json" \
+              "https://ces.googleapis.com/v1/projects/PROJECT_ID/locations/LOCATION/apps/APP_ID?updateMask=loggingSettings.unredactedBigqueryExportSettings,loggingSettings.unredactedAudioRecordingConfig" \
+              -d '{"loggingSettings": {}}'
+            ```
+
+            Then review who can read the dataset and bucket that held the copies, and delete the unredacted data that is no longer needed.
+        # No Terraform remediation: google_ces_app in google provider 7.46.2 has no unredacted audio recording or unredacted BigQuery export settings.
+    refs:
+      - url: https://docs.cloud.google.com/customer-engagement-ai/conversational-agents/ps/reference/rest/v1/projects.locations.apps
+        title: "REST Resource: projects.locations.apps"
   - uid: mondoo-gcp-security-model-armor-floor-setting-enforced
     title: Ensure the organization enforces a Model Armor floor setting
     impact: 75
