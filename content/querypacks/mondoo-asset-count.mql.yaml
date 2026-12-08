@@ -4,7 +4,7 @@
 packs:
   - uid: mondoo-asset-count
     name: Asset Count Query Pack
-    version: 1.4.1
+    version: 1.5.0
     license: BUSL-1.1
     require:
       - provider: core
@@ -56,7 +56,7 @@ packs:
       desc: |
         Counts resources across AWS, Azure, GCP, VMware vSphere, Microsoft 365, GitLab, Kubernetes, and Windows Active Directory, giving you a fast way to size an environment and see where your assets live.
 
-        For SaaS applications it counts the people with an account, such as Microsoft 365 members, Okta users, or GitHub organization members, which is the unit SaaS licensing is sized by.
+        For SaaS applications it counts the licensed employees, such as Microsoft 365 members with a license, active Okta users, or GitLab members holding a seat, which is the unit SaaS licensing is sized by. Guests, external users, bots, service accounts, pending invitations, and suspended or deactivated accounts are left out, and so are unlicensed accounts where the application reports licenses.
 
         Enable this query pack in [Mondoo Platform](https://mondoo.com/platform) to automatically count assets across your connected integrations, or scan a target manually with cnspec. Point cnspec at whichever platform you want to count; AWS is just one example:
 
@@ -817,28 +817,46 @@ queries:
     mql: k8s.pods.length
 
   - uid: mondoo-asset-count-m365-users
-    title: Microsoft 365 member users
+    title: Microsoft 365 licensed users
     docs:
-      desc: Enabled member users in the tenant, without guests.
-    mql: microsoft.users.where(accountEnabled != false && userType != "Guest").length
+      desc: Enabled licensed members, without guests or external users.
+    mql: |-
+      microsoft.users.where(
+        accountEnabled != false && userType != "Guest"
+        && userPrincipalName.contains("#EXT#") == false
+        && assignedLicenses.length > 0
+      ).length
 
   - uid: mondoo-asset-count-okta-users
-    title: Okta users
+    title: Okta active users
     docs:
-      desc: Users in the Okta org, excluding deprovisioned ones.
-    mql: okta.users.where(status != "DEPROVISIONED").length
+      desc: Activated users, without staged, suspended or deprovisioned.
+    mql: |-
+      okta.users.where(
+        status == "ACTIVE" || status == "LOCKED_OUT"
+        || status == "PASSWORD_EXPIRED" || status == "RECOVERY"
+      ).length
 
   - uid: mondoo-asset-count-google-workspace-users
     title: Google Workspace users
     docs:
-      desc: Users that are neither suspended nor archived.
-    mql: googleworkspace.users.where(suspended != true && archived != true).length
+      desc: Users that are not suspended, archived or guests.
+    mql: |-
+      googleworkspace.users.where(
+        suspended != true && archived != true && isGuestUser != true
+      ).length
 
   - uid: mondoo-asset-count-slack-users
-    title: Slack users
+    title: Slack full members
     docs:
-      desc: Workspace members, excluding bots and deleted users.
-    mql: slack.users.where(isBot != true && deleted != true).length
+      desc: Members, without guests, bots, external or invited users.
+    mql: |-
+      slack.users.where(
+        deleted != true && isRestricted != true && isUltraRestricted != true
+        && isStranger != true && isInvitedUser != true
+        && isBot != true && isAppUser != true && isWorkflowBot != true
+        && isConnectorBot != true && id != "USLACKBOT"
+      ).length
 
   - uid: mondoo-asset-count-github-org-members
     title: GitHub organization members
@@ -847,16 +865,22 @@ queries:
     mql: github.organization.members.length
 
   - uid: mondoo-asset-count-gitlab-group-members
-    title: GitLab group members
+    title: GitLab seats
     docs:
-      desc: Members of the GitLab group.
-    mql: gitlab.group.members.length
+      desc: Active members holding a seat, on top-level groups only.
+    mql: |-
+      [gitlab.group].where(fullPath.contains("/") == false).map(
+        members.where(state == "active" && isUsingSeat == true)
+      ).flat.length
 
   - uid: mondoo-asset-count-atlassian-managed-users
     title: Atlassian managed accounts
     docs:
-      desc: Accounts managed by the Atlassian organization.
-    mql: atlassian.admin.organization.managedUsers.length
+      desc: Active managed accounts, without app or customer accounts.
+    mql: |-
+      atlassian.admin.organization.managedUsers.where(
+        status == "active" && type == "atlassian"
+      ).length
 
   - uid: mondoo-asset-count-atlassian-jira-users
     title: Jira users
@@ -867,8 +891,8 @@ queries:
   - uid: mondoo-asset-count-atlassian-confluence-users
     title: Confluence users
     docs:
-      desc: Confluence users, without app accounts.
-    mql: atlassian.confluence.users.where(type != "app").length
+      desc: Confluence users, without app or customer accounts.
+    mql: atlassian.confluence.users.where(type != "app" && type != "customer").length
 
   - uid: mondoo-asset-count-atlassian-scim-users
     title: Atlassian SCIM users
@@ -885,8 +909,8 @@ queries:
   - uid: mondoo-asset-count-bitwarden-members
     title: Bitwarden members
     docs:
-      desc: Members of the Bitwarden organization.
-    mql: bitwarden.members.length
+      desc: Confirmed members of the Bitwarden organization.
+    mql: bitwarden.members.where(status == "confirmed").length
 
   - uid: mondoo-asset-count-claude-members
     title: Claude organization members
@@ -903,8 +927,8 @@ queries:
   - uid: mondoo-asset-count-cloudflare-members
     title: Cloudflare account members
     docs:
-      desc: Members of the Cloudflare account.
-    mql: cloudflare.account.members.length
+      desc: Members of the Cloudflare account who accepted the invite.
+    mql: cloudflare.account.members.where(status == "accepted").length
 
   - uid: mondoo-asset-count-codesphere-members
     title: Codesphere organization members
@@ -921,14 +945,17 @@ queries:
   - uid: mondoo-asset-count-datadog-users
     title: Datadog users
     docs:
-      desc: Users in the Datadog organization, excluding disabled.
-    mql: datadog.users.where(disabled != true).length
+      desc: Users, without disabled, pending or service accounts.
+    mql: |-
+      datadog.users.where(
+        disabled != true && status != "Pending" && serviceAccount != true
+      ).length
 
   - uid: mondoo-asset-count-dropbox-members
     title: Dropbox members
     docs:
-      desc: Members of the Dropbox team.
-    mql: dropbox.members.length
+      desc: Active members of the Dropbox team.
+    mql: dropbox.members.where(status == "active").length
 
   - uid: mondoo-asset-count-grafana-users
     title: Grafana users
@@ -951,20 +978,23 @@ queries:
   - uid: mondoo-asset-count-jumpcloud-users
     title: JumpCloud users
     docs:
-      desc: Users in the JumpCloud org, excluding suspended ones.
-    mql: jumpcloud.users.where(suspended != true).length
+      desc: Users in the JumpCloud org, without suspended or staged.
+    mql: jumpcloud.users.where(suspended != true && state != "STAGED").length
 
   - uid: mondoo-asset-count-keycloak-users
     title: Keycloak users
     docs:
-      desc: Enabled users in the scanned realms.
-    mql: keycloak.realms.map(users).flat.where(enabled != false).length
+      desc: Enabled realm users, without service accounts.
+    mql: |-
+      keycloak.realms.map(users).flat.where(
+        enabled != false && isServiceAccount != true
+      ).length
 
   - uid: mondoo-asset-count-mongodbatlas-users
     title: MongoDB Atlas users
     docs:
-      desc: Users in the Atlas organization.
-    mql: mongodbatlas.orgUsers.length
+      desc: Active members of the Atlas organization.
+    mql: mongodbatlas.orgUsers.where(orgMembershipStatus == "ACTIVE").length
 
   - uid: mondoo-asset-count-n8n-users
     title: n8n users
@@ -975,14 +1005,14 @@ queries:
   - uid: mondoo-asset-count-neon-members
     title: Neon organization members
     docs:
-      desc: Members of the Neon organization.
-    mql: neon.organization.members.length
+      desc: Members of the Neon organization that are not deactivated.
+    mql: neon.organization.members.where(deactivatedAt == empty).length
 
   - uid: mondoo-asset-count-netlify-members
     title: Netlify account members
     docs:
-      desc: Members of the Netlify account.
-    mql: netlify.account.members.length
+      desc: Members of the Netlify account, without pending invites.
+    mql: netlify.account.members.where(pending != true).length
 
   - uid: mondoo-asset-count-notion-users
     title: Notion users
@@ -993,8 +1023,8 @@ queries:
   - uid: mondoo-asset-count-openai-users
     title: OpenAI users
     docs:
-      desc: Users in the OpenAI organization.
-    mql: openai.users.length
+      desc: Users in the OpenAI organization, without service accounts.
+    mql: openai.users.where(isServiceAccount != true).length
 
   - uid: mondoo-asset-count-snowflake-users
     title: Snowflake users
@@ -1008,8 +1038,11 @@ queries:
   - uid: mondoo-asset-count-tailscale-users
     title: Tailscale users
     docs:
-      desc: Users in the tailnet.
-    mql: tailscale.users.length
+      desc: Tailnet members, without shared, suspended or pending users.
+    mql: |-
+      tailscale.users.where(
+        type == "member" && status == "active" || type == "member" && status == "idle"
+      ).length
 
   - uid: mondoo-asset-count-vercel-members
     title: Vercel team members
@@ -1018,7 +1051,7 @@ queries:
     mql: vercel.team.members.length
 
   - uid: mondoo-asset-count-zoom-users
-    title: Zoom users
+    title: Zoom licensed users
     docs:
-      desc: Users in the Zoom account, excluding inactive ones.
-    mql: zoom.users.where(status != "inactive").length
+      desc: Active users holding a Zoom license.
+    mql: zoom.users.where(status == "active" && type == 2).length
