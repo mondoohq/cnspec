@@ -1,0 +1,209 @@
+// Copyright Mondoo, Inc. 2024, 2026
+// SPDX-License-Identifier: BUSL-1.1
+
+package filters
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.mondoo.com/mql/platforms"
+	"sigs.k8s.io/yaml"
+)
+
+// TestFilterPlatformsExist rejects a filter that compares asset.platform, by
+// == or by !=, with a name that no provider sets.
+//
+// Such a comparison is never true, so the filter does not select the assets
+// that its author expected. A family is a frequent cause: the tailscale
+// provider sets "tailscale-org", "tailscale-device" and "tailscale-user", and
+// "tailscale" is only their family, so `asset.platform == "tailscale"` matched
+// no asset. Select a family with `asset.family.contains("linux")`.
+//
+// The names are the generated platform lists of the providers, in the mql
+// version of go.mod. A platform that a provider added after that version
+// fails here until go.mod has a version with it. A bundle for a provider that
+// is not in the mql repository has its platforms in otherProviderPlatforms.
+func TestFilterPlatformsExist(t *testing.T) {
+	lists, err := platforms.All()
+	require.NoError(t, err)
+	known := platforms.Names(lists)
+
+	var files []string
+	for _, g := range contentGlobs {
+		m, err := filepath.Glob(g)
+		require.NoError(t, err)
+		files = append(files, m...)
+	}
+	sort.Strings(files)
+	// A glob that matched nothing would make this test pass while it checks
+	// nothing. There are well over a hundred bundles.
+	require.Greater(t, len(files), 100, "content globs matched too few files; is the path still right?")
+
+	var unknown, unchecked []string
+	for _, f := range files {
+		raw, err := os.ReadFile(f)
+		require.NoError(t, err)
+
+		var doc any
+		require.NoError(t, yaml.Unmarshal(raw, &doc), f)
+
+		name := filepath.Base(f)
+		found := filterPlatforms{known: slices.Concat(known, otherProviderPlatforms[name])}
+		require.NoError(t, found.add(doc, ""), f)
+		for _, line := range found.unknown {
+			unknown = append(unknown, name+": "+line)
+		}
+		for _, line := range found.unchecked {
+			unchecked = append(unchecked, name+": "+line)
+		}
+	}
+
+	// The test cannot judge these filters. It lists them, so that a reader
+	// knows that they are not covered.
+	t.Logf("%d filters read the platform in a form that this test does not check:\n  %s",
+		len(unchecked), strings.Join(unchecked, "\n  "))
+
+	if len(unknown) > 0 {
+		t.Errorf("filters compare asset.platform with a name that no provider sets; "+
+			"use a platform of the provider, or asset.family.contains(...) for a family:\n  %s",
+			strings.Join(unknown, "\n  "))
+	}
+}
+
+// TestFilterPlatformsRejectsUnknownNames runs the rule of
+// TestFilterPlatformsExist on a synthetic bundle, so that the rule fails this
+// suite when it stops to match, also when no shipped filter breaks it.
+func TestFilterPlatformsRejectsUnknownNames(t *testing.T) {
+	const bundle = `
+policies:
+  - uid: example-policy
+    groups:
+      - filters: asset.platform == "tailscale" || asset.platform == "tailscale-org"
+        checks:
+          - uid: example-check
+            filters:
+              - mql: asset.platform == "linux"
+          - uid: example-check-regex
+            filters: asset.platform == /^tailscale/
+          - uid: example-check-known
+            filters: |
+              asset.platform == "tailscale-device"
+              asset.family.contains("tailscale")
+`
+	var doc any
+	require.NoError(t, yaml.Unmarshal([]byte(bundle), &doc))
+
+	found := filterPlatforms{known: []string{"tailscale-org", "tailscale-device"}}
+	require.NoError(t, found.add(doc, ""))
+
+	assert.ElementsMatch(t, []string{
+		`example-policy: no provider sets the platform "tailscale"`,
+		`example-check: no provider sets the platform "linux"`,
+	}, found.unknown)
+	assert.Equal(t, []string{
+		`example-check-regex: asset.platform == /^tailscale/`,
+	}, found.unchecked)
+}
+
+// otherProviderPlatforms are the platforms of providers that are not in the
+// mql repository, for each bundle that is written for such a provider. The
+// platform lists of mql do not have them, so this test accepts each name only
+// in its own bundle.
+var otherProviderPlatforms = map[string][]string{
+	"mondoo-aoscx-security.mql.yaml":       {"aoscx"},
+	"mondoo-bigip-security.mql.yaml":       {"bigip"},
+	"mondoo-checkpoint-security.mql.yaml":  {"checkpoint-smartconsole"},
+	"mondoo-cisco-apic-security.mql.yaml":  {"cisco-apic"},
+	"mondoo-cisco-iosxe-security.mql.yaml": {"cisco-ios-xe"},
+	"mondoo-cisco-iosxr-security.mql.yaml": {"cisco-ios-xr"},
+	"mondoo-cisco-nxos-security.mql.yaml":  {"cisco-nx-os"},
+	"mondoo-fortios-security.mql.yaml":     {"fortios"},
+	"mondoo-junos-security.mql.yaml":       {"junos"},
+	"mondoo-mcp-security.mql.yaml":         {"mcp"},
+	"mondoo-panos-security.mql.yaml":       {"pan-os"},
+	"mondoo-unifi-security.mql.yaml":       {"unifi"},
+}
+
+// filterPlatforms collects the findings of the platform rule in the filters
+// of one bundle.
+type filterPlatforms struct {
+	// known are the platform names that a provider sets.
+	known []string
+	// unknown has one line for each filter and name that is not in known.
+	unknown []string
+	// unchecked has one line for each filter that reads the platform in a
+	// form that the rule cannot judge, for example a regular expression.
+	unchecked []string
+}
+
+// add walks the YAML tree and adds the findings of each filter. A filter is
+// the value of a `filters` key: a string, or a list of strings or of `mql:`
+// items. uid is the uid of the nearest map that has one.
+func (f *filterPlatforms) add(node any, uid string) error {
+	switch n := node.(type) {
+	case map[string]any:
+		if own, ok := n["uid"].(string); ok {
+			uid = own
+		}
+		for key, value := range n {
+			if key == "filters" {
+				if err := f.addFilters(value, uid); err != nil {
+					return err
+				}
+				continue
+			}
+			if err := f.add(value, uid); err != nil {
+				return err
+			}
+		}
+	case []any:
+		for _, value := range n {
+			if err := f.add(value, uid); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (f *filterPlatforms) addFilters(filters any, uid string) error {
+	switch n := filters.(type) {
+	case string:
+		return f.addMQL(n, uid)
+	case map[string]any:
+		if mql, ok := n["mql"].(string); ok {
+			return f.addMQL(mql, uid)
+		}
+	case []any:
+		for _, item := range n {
+			if err := f.addFilters(item, uid); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (f *filterPlatforms) addMQL(mql string, uid string) error {
+	reads, err := platforms.ReadsOf(mql)
+	if err != nil {
+		return fmt.Errorf("%s: %w", uid, err)
+	}
+	for _, name := range reads.Names {
+		if !slices.Contains(f.known, name) {
+			f.unknown = append(f.unknown, fmt.Sprintf("%s: no provider sets the platform %q", uid, name))
+		}
+	}
+	if reads.Unchecked > 0 {
+		f.unchecked = append(f.unchecked, uid+": "+strings.Join(strings.Fields(mql), " "))
+	}
+	return nil
+}

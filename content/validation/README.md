@@ -11,7 +11,7 @@ The policies are the product. A check that compiles but never matches an asset, 
 | **Lint** | Does every check compile against the provider schema? | `cnspec policy lint` | no files here |
 | **[`scans/`](scans)** | When this check meets this input, does it reach the verdict we claim? | Go, provider-backed | `scans/*_test.go` |
 | **[`compliance/`](compliance)** | Are the framework tags internally coherent? | Go, static | `compliance/*_test.go` |
-| **[`filters/`](filters)** | Is every multi-condition filter written so it means what it says? | Go, static | `filters/*_test.go` |
+| **[`filters/`](filters)** | Is every multi-condition filter written so it means what it says, and does a provider set every platform that a filter names? | Go, static | `filters/*_test.go` |
 | **[`icons/`](icons)** | Does every policy and query pack name the icon the console shows for it? | Go, static | `icons/*_test.go` |
 | **[`usage/`](usage)** | Can a usage check pass when its usage source is off? | Go, static | `usage/*_test.go` |
 | **[`remediation/code/`](remediation/code)** | Is the fix we ship well-formed in its own language? | Python + each language's linter | `remediation/code/*.py` |
@@ -42,7 +42,8 @@ content/validation/
 │   └── owasp_mapping_test.go
 │
 ├── filters/                   static Go suite over filters: shape, no providers
-│   └── filters_test.go
+│   ├── filters_test.go
+│   └── platforms_test.go
 │
 ├── icons/                     static Go suite over the mondoo.com/icon tag, no providers
 │   └── icons_test.go
@@ -95,7 +96,7 @@ Run the one that covers what you touched.
 | `make test/content/lint` | `cnspec policy lint` over `content/` and `content/querypacks` | `cnspec` on PATH |
 | `make test/content/scans` | whole-bundle smoke scans | Go |
 | `make test/content/compliance` | compliance-tag mappings | Go |
-| `make test/content/filters` | `filters:` shape | Go |
+| `make test/content/filters` | `filters:` shape and platform names | Go |
 | `make test/content/icons` | every policy and query pack carries `mondoo.com/icon` | Go |
 | `make test/content/usage` | usage checks never pass when their source is off | Go |
 | `make test/content/iac` | all five IaC fixture suites | Go, ~30 min |
@@ -276,6 +277,10 @@ These guard the mapping against silent drift. They do not and cannot tell you wh
 A `filters:` written as a list of `- mql:` items is an OR: the resolver applies the check or query as soon as any one item matches. The list form reads like an AND, "this asset type, and this condition", so the broad item matches on its own and the narrowing one never takes effect. `TestNoMultiItemFilterLists` rejects any list with two or more items; write an AND as one expression joined with `&&`, and a real OR with `||`.
 
 Every multi-item list in `content/` was an AND written as a list when the test was added, twelve of them, all in query packs. Workstation-only inventory ran on container images, and an incident-response pack listed every S3 bucket as public and every IAM user as an administrator.
+
+`TestFilterPlatformsExist` rejects a filter that compares `asset.platform`, by `==` or by `!=`, with a name that no provider sets. Such a comparison is never true. A family is the usual cause: the tailscale provider sets `tailscale-org`, `tailscale-device` and `tailscale-user`, and `tailscale` is only their family, so the filter `asset.platform == "tailscale"` selected no asset. Select a family with `asset.family.contains("linux")`.
+
+The names are the generated platform lists of the providers (`go.mondoo.com/mql/platforms`), at the mql version in `go.mod`. A bundle for a provider that is not in the mql repository names its platforms in `otherProviderPlatforms` in the test file. The test does not check a regular expression or `asset.platform.contains(...)`, and logs each such filter.
 
 Static, like `compliance/`: it reads the bundle files and needs no providers.
 
