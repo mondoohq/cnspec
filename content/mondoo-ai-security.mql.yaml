@@ -3874,6 +3874,9 @@ queries:
   # No gui or script remediation: the Ollama server takes this setting only from its
   # environment, which is declared in a systemd unit, a launchd job, or an image, and the
   # cli entry already is the shell procedure for each.
+  # allowsAnyOrigin reports only a bare `*`. The second statement covers the other
+  # entries gin-contrib/cors matches broadly with AllowWildcard: an unpinned prefix
+  # or suffix around `*`, and regular expression entries.
   - uid: mondoo-ai-security-ollama-does-not-allow-any-origin
     title: Ollama does not accept cross-origin requests from any website
     impact: 70
@@ -3896,12 +3899,20 @@ queries:
       compliance/vda-isa-5: vda-isa-5-4-1-2
     mql: |
       ollama.config.installed == false || ollama.config.allowsAnyOrigin == false
-      ollama.config.installed == false || ollama.config.origins.none(_ == /^(https?:\/\/)?\*$/)
+      ollama.config.installed == false || ollama.config.origins.where(_ == /\*|^\/.+\/[gimuy]?$/).all(_ == /^(app|file|tauri|vscode-webview|vscode-file|chrome-extension|moz-extension|safari-web-extension):\/\/\*$|^[^*]*\*\.[a-z0-9-]+(\.[a-z0-9-]+)+(:\d+)?$|^[a-z][a-z0-9+.-]*:\/\/[a-z0-9-]+(\.[a-z0-9-]+)*:\*$/i)
     docs:
       desc: |
         This check verifies that an Ollama server does not let every website call its API from a browser.
 
-        Browsers block a web page from reading responses from another origin unless that origin's server allows it with Cross-Origin Resource Sharing. Ollama allows pages served from `localhost`, `127.0.0.1`, and `0.0.0.0`, plus a few application schemes, and adds the origins listed in the `OLLAMA_ORIGINS` environment variable. The check fails when that list holds an entry that matches every website: `*`, `http://*`, or `https://*`. Ollama matches entries as wildcards, so `https://*` accepts every HTTPS origin. Named origins such as `https://app.example.com` pass.
+        Browsers block a web page from reading responses from another origin unless that origin's server allows it with Cross-Origin Resource Sharing. Ollama allows pages served from `localhost`, `127.0.0.1`, and `0.0.0.0`, plus a few application schemes, and adds the origins listed in the `OLLAMA_ORIGINS` environment variable. Ollama matches an entry with one `*` as a prefix and suffix around it, so `https://*` accepts every HTTPS origin, `https://*.com` every `.com` site, and `https://example.com*` also `https://example.com.attacker.net`. An entry wrapped in slashes is a regular expression.
+
+        The check passes named origins such as `https://app.example.com`, and a wildcard only when its fixed part pins the sites it can match:
+
+        - a subdomain wildcard over a domain of two or more labels, such as `https://*.example.com`
+        - any port on one named host, such as `http://localhost:*`
+        - `scheme://*` for the application and browser extension schemes `app`, `file`, `tauri`, `vscode-webview`, `vscode-file`, `chrome-extension`, `moz-extension`, and `safari-web-extension`
+
+        Every other entry containing `*`, and every regular expression entry, fails.
 
         On Linux the setting is read from the `ollama.service` systemd unit, its drop-ins, and the environment files they name, from the running server's own environment, or from a container image's configuration. On macOS it is read from the launchd job that starts `ollama serve`, such as the one `brew services` installs. The Ollama desktop app's own settings and variables set with `launchctl setenv` are not read. A host without an Ollama server passes.
 
@@ -3943,7 +3954,7 @@ queries:
            docker image inspect --format '{{json .Config.Env}}' <image>
            ```
 
-        The host passes when `OLLAMA_ORIGINS` is unset or lists only named origins. An entry of `*`, `http://*`, or `https://*` fails.
+        The host passes when `OLLAMA_ORIGINS` is unset or lists only named origins, subdomain wildcards over a named domain such as `https://*.example.com`, any-port wildcards on a named host such as `http://localhost:*`, and `scheme://*` entries for application or browser extension schemes. Any other entry containing `*`, such as `*`, `https://*`, or `https://*.com`, fails, and so does an entry written as a regular expression between slashes.
       remediation:
         - id: cli
           desc: |
