@@ -149,13 +149,9 @@ func providersToInstall(named [][]string, builtIn []string) []string {
 // feature. The assets of a job run at the same time and share it, so a
 // provider is asked for once for the job, and not once for each asset.
 type jobProviders struct {
-	// installRequirements installs every provider that the bundle of the job
-	// requires (Bundle.EnsureRequirements).
-	installRequirements func(autoUpdate bool) error
-	// ensureProvider installs one provider that is not there
-	// (providers.EnsureProvider of mql).
-	ensureProvider func(providers.ProviderLookup, bool, providers.Providers) (*providers.Provider, error)
-	autoUpdate     bool
+	// bundle is the bundle of the job from the server.
+	bundle     *policy.Bundle
+	autoUpdate bool
 
 	mu sync.Mutex
 	// requirementsDone says that the required providers were installed.
@@ -167,17 +163,12 @@ type jobProviders struct {
 // newJobProviders is for the bundle of the job. A job without a bundle from
 // the server has no requirements, so they count as installed.
 func newJobProviders(job *Job, upstream *upstream.UpstreamConfig, autoUpdate bool) *jobProviders {
-	res := &jobProviders{
-		ensureProvider: providers.EnsureProvider,
-		autoUpdate:     autoUpdate,
-		namedDone:      map[string]bool{},
+	return &jobProviders{
+		bundle:           job.Bundle,
+		autoUpdate:       autoUpdate,
+		requirementsDone: !hasRequirementsOfUpstream(job, upstream),
+		namedDone:        map[string]bool{},
 	}
-	if hasRequirementsOfUpstream(job, upstream) {
-		res.installRequirements = job.Bundle.EnsureRequirements
-	} else {
-		res.requirementsDone = true
-	}
-	return res
 }
 
 // ensureRequirements installs the providers that the bundle requires, when
@@ -191,16 +182,16 @@ func (p *jobProviders) ensureRequirements() error {
 	if p.requirementsDone {
 		return nil
 	}
-	if err := p.installRequirements(p.autoUpdate); err != nil {
+	if err := p.bundle.EnsureRequirements(p.autoUpdate); err != nil {
 		return errors.Wrap(err, "failed to ensure policy requirements")
 	}
 	p.requirementsDone = true
 	return nil
 }
 
-// ensureNamed installs the named providers that this binary does not have
-// built in and that no asset of the job asked for before. After an error the
-// next asset tries again.
+// ensureNamed asks mql (providers.EnsureProvider) for each named provider
+// that this binary does not have built in and that no asset of the job asked
+// for before. After an error the next asset tries again.
 //
 // Without auto-update nothing is installed. A provider that is not there is
 // reported, as for a requirement of a bundle.
@@ -212,7 +203,7 @@ func (p *jobProviders) ensureNamed(named [][]string) error {
 		if p.namedDone[name] {
 			continue
 		}
-		if _, err := p.ensureProvider(providers.ProviderLookup{ProviderName: name}, p.autoUpdate, nil); err != nil {
+		if _, err := providers.EnsureProvider(providers.ProviderLookup{ProviderName: name}, p.autoUpdate, nil); err != nil {
 			if p.autoUpdate {
 				return errors.Wrap(err, "failed to install provider '"+name+"'")
 			}
