@@ -4,7 +4,7 @@
 policies:
   - uid: mondoo-ai-security
     name: Mondoo AI Security
-    version: 2.2.1
+    version: 2.3.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -27,6 +27,7 @@ policies:
         - Model Context Protocol (MCP) servers running outside the approved allow-list
         - Local large language model runtimes
         - LLM inference servers exposed beyond localhost
+        - Ollama server configuration: bind address, browser origins, and request logging
 
         **Aggregate allow-lists.** The `no-unapproved-ai-processes`, `no-unapproved-ai-packages`, and `no-unapproved-homebrew-ai-packages` checks remain governed by the existing `mondooAiSecurityApprovedProcesses` / `mondooAiSecurityApprovedPackages` / `mondooAiSecurityApprovedHomebrewPackages` regex properties (default: `(?i)(copilot|claude)`). Likewise, approved MCP servers are governed by `mondooAiSecurityApprovedMcpServers`.
 
@@ -87,6 +88,9 @@ policies:
         checks:
           - uid: mondoo-ai-security-no-local-llm-runtimes
           - uid: mondoo-ai-security-no-local-llm-listening-ports
+          - uid: mondoo-ai-security-ollama-binds-loopback-only
+          - uid: mondoo-ai-security-ollama-does-not-allow-any-origin
+          - uid: mondoo-ai-security-ollama-does-not-log-request-bodies
     scoring_system: highest impact
 
 queries:
@@ -3727,6 +3731,414 @@ queries:
                       [Service]
                       Environment="OLLAMA_HOST=127.0.0.1:11434"
                     mode: "0644"
+                  notify: Restart Ollama
+
+              handlers:
+                - name: Restart Ollama
+                  ansible.builtin.systemd_service:
+                    name: ollama
+                    state: restarted
+                    daemon_reload: true
+            ```
+
+  # No gui or script remediation: the Ollama server takes these settings only from its
+  # environment, which is declared in a systemd unit or a launchd job, and the cli entry
+  # already is the shell procedure for both.
+  - uid: mondoo-ai-security-ollama-binds-loopback-only
+    title: Ollama serves its API on the loopback interface only
+    impact: 70
+    filters: |
+      asset.family.contains("unix") &&
+      asset.kind != "container-image" &&
+      asset.kind != "container"
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-8-20
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-pt-3
+      compliance/nist-csf-2: nist-csf-2-pr-ir-01
+      compliance/nist-sp-800-171: nist-sp-800-171--3-4-6
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cm-7
+      compliance/owasp-llm-top-10-2025: owasp-llm-top-10-2025-llm10
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-1-7
+      compliance/vda-isa-5: vda-isa-5-5-2-7
+    mql: |
+      ollama.config.installed == false || ollama.config.bindAddress == /^(127\.\d+\.\d+\.\d+|::1|localhost)$/
+    docs:
+      desc: |
+        This check verifies that an Ollama server on the host is configured to accept API connections only from the host itself.
+
+        Ollama binds its HTTP API to `127.0.0.1:11434` unless the `OLLAMA_HOST` environment variable names another address. The check reads the address the server is configured with, not the sockets that are open, so it also catches a server that is stopped or that was moved to a port other than 11434. The address must be a loopback address: `127.0.0.1` or another address in `127.0.0.0/8`, `::1`, or `localhost`. Binding every interface with `0.0.0.0`, `::`, or a bare `:11434` fails, and so does binding one specific network address such as `192.168.1.10`, because that address is reachable by every host on its network.
+
+        On Linux the setting is read from the `ollama.service` systemd unit, its drop-ins, and the environment files they name, or from the running server's own environment when one is running. On macOS it is read from the launchd job that starts `ollama serve`, such as the one `brew services` installs. The Ollama desktop app's own settings and variables set with `launchctl setenv` are not read; the check for listening inference ports covers a server the app exposes while it runs. A host without an Ollama server passes.
+
+        **Why this matters**
+
+        The Ollama API has no authentication by default. Anyone who can reach the port can list and run the installed models at the host's expense, pull new models onto its disk, and delete the ones it has. Internet-wide scans for port 11434 find exposed Ollama servers in large numbers, and once an address is reachable it is found.
+
+        The bind address is usually widened for a convenience: reaching the model from a container, a second machine, or a phone. On a laptop that change stays in effect on every network the laptop joins afterward.
+
+        Where the API is needed from elsewhere, keep the loopback bind and publish it through an authenticating reverse proxy, a VPN, or an SSH tunnel.
+      audit: |-
+        To verify that Ollama serves its API on the loopback interface only:
+
+        ### Linux
+
+        1. Print the unit, its drop-ins, and the files that set `OLLAMA_HOST`:
+
+           ```bash
+           systemctl cat ollama
+           systemctl show ollama -p Environment -p EnvironmentFiles
+           ```
+
+        2. Check every `Environment=` line and every file named by `EnvironmentFile=` for `OLLAMA_HOST`.
+
+        ### macOS
+
+        1. Find the launchd job that runs `ollama serve`, then print its `OLLAMA_HOST`, replacing the path with the job you found:
+
+           ```bash
+           grep -l "ollama" /Library/LaunchDaemons/*.plist /Library/LaunchAgents/*.plist ~/Library/LaunchAgents/*.plist
+           plutil -extract EnvironmentVariables.OLLAMA_HOST raw ~/Library/LaunchAgents/homebrew.mxcl.ollama.plist
+           ```
+
+        The host passes when `OLLAMA_HOST` is unset or names `127.0.0.1`, another `127.x.x.x` address, `::1`, or `localhost`. Any other address fails.
+      remediation:
+        - id: cli
+          desc: |
+            To bind Ollama to the loopback interface from the command line:
+
+            **Linux**
+
+            1. Run `systemctl cat ollama` and find the file that sets `OLLAMA_HOST`. Each file in the output starts with a `# /path` line.
+            2. Delete that `Environment=` line, or change its value to `127.0.0.1:11434`. If the variable comes from a file named by `EnvironmentFile=`, edit that file instead, because a value read from an environment file takes precedence over `Environment=`.
+            3. Reload systemd and restart the server so the running process picks up the change.
+
+            The example removes the setting from the drop-in that `systemctl edit ollama` creates:
+
+            ```bash
+            sudo sed -i '/OLLAMA_HOST=/d' /etc/systemd/system/ollama.service.d/override.conf
+            sudo systemctl daemon-reload
+            sudo systemctl restart ollama
+            ```
+
+            **macOS**
+
+            1. Remove the variable from the launchd job that starts the server.
+            2. Unload and load the job again so the server restarts without it.
+
+            For the agent that `brew services` installs:
+
+            ```bash
+            plist="$HOME/Library/LaunchAgents/homebrew.mxcl.ollama.plist"
+            plutil -remove EnvironmentVariables.OLLAMA_HOST "$plist"
+            launchctl bootout "gui/$(id -u)" "$plist"
+            launchctl bootstrap "gui/$(id -u)" "$plist"
+            ```
+
+            For a daemon under `/Library/LaunchDaemons`, run the same `plutil` command with `sudo` against that file, then reload it with `sudo launchctl bootout system <plist>` and `sudo launchctl bootstrap system <plist>`.
+
+            If the Ollama desktop app runs the server, open its settings and turn off **Expose Ollama to the network**, and run `launchctl unsetenv OLLAMA_HOST` before restarting the app.
+        - id: ansible
+          desc: |
+            To bind Ollama to the loopback interface on Linux with Ansible:
+
+            This playbook removes `OLLAMA_HOST` from the drop-in that `systemctl edit ollama` creates and restarts the server. If the variable is set in another drop-in or in an environment file, point `path` at that file.
+
+            ```yaml
+            ---
+            - name: Bind Ollama to the loopback interface
+              hosts: all
+              become: true
+              tasks:
+                - name: Remove OLLAMA_HOST from the Ollama drop-in
+                  ansible.builtin.lineinfile:
+                    path: /etc/systemd/system/ollama.service.d/override.conf
+                    regexp: 'OLLAMA_HOST='
+                    state: absent
+                  notify: Restart Ollama
+
+              handlers:
+                - name: Restart Ollama
+                  ansible.builtin.systemd_service:
+                    name: ollama
+                    state: restarted
+                    daemon_reload: true
+            ```
+
+  # No gui or script remediation: the Ollama server takes this setting only from its
+  # environment, which is declared in a systemd unit, a launchd job, or an image, and the
+  # cli entry already is the shell procedure for each.
+  - uid: mondoo-ai-security-ollama-does-not-allow-any-origin
+    title: Ollama does not accept cross-origin requests from any website
+    impact: 70
+    filters: asset.family.contains("unix")
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-8-3
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-3
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-4
+      compliance/owasp-llm-top-10-2025: owasp-llm-top-10-2025-llm10
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-1-2
+    mql: |
+      ollama.config.installed == false || ollama.config.allowsAnyOrigin == false
+      ollama.config.installed == false || ollama.config.origins.none(_ == /^(https?:\/\/)?\*$/)
+    docs:
+      desc: |
+        This check verifies that an Ollama server does not let every website call its API from a browser.
+
+        Browsers block a web page from reading responses from another origin unless that origin's server allows it with Cross-Origin Resource Sharing. Ollama allows pages served from `localhost`, `127.0.0.1`, and `0.0.0.0`, plus a few application schemes, and adds the origins listed in the `OLLAMA_ORIGINS` environment variable. The check fails when that list holds an entry that matches every website: `*`, `http://*`, or `https://*`. Ollama matches entries as wildcards, so `https://*` accepts every HTTPS origin. Named origins such as `https://app.example.com` pass.
+
+        On Linux the setting is read from the `ollama.service` systemd unit, its drop-ins, and the environment files they name, from the running server's own environment, or from a container image's configuration. On macOS it is read from the launchd job that starts `ollama serve`, such as the one `brew services` installs. The Ollama desktop app's own settings and variables set with `launchctl setenv` are not read. A host without an Ollama server passes.
+
+        **Why this matters**
+
+        The Ollama API has no authentication by default, and a server bound to loopback still answers every request that reaches it from the host, including requests a browser on the host sends on behalf of a web page. With a wildcard origin, any page the user visits can script calls to `http://localhost:11434`: read the list of models, send prompts and read the completions, pull models, and delete them. The user sees nothing.
+
+        The loopback bind keeps other machines out, and the origin list is what keeps websites out. Ollama fixed a DNS rebinding flaw that gave websites this access in version 0.1.29, CVE-2024-28224. A wildcard origin grants the same access without needing the rebinding.
+
+        Browser extensions and web tools that need the local API should be added to `OLLAMA_ORIGINS` by their exact origin, such as `chrome-extension://<extension-id>`.
+      audit: |-
+        To verify that Ollama does not accept cross-origin requests from every website:
+
+        ### Linux
+
+        1. Print the unit, its drop-ins, and the files they load:
+
+           ```bash
+           systemctl cat ollama
+           systemctl show ollama -p Environment -p EnvironmentFiles
+           ```
+
+        2. Check every `Environment=` line and every file named by `EnvironmentFile=` for `OLLAMA_ORIGINS`.
+
+        ### macOS
+
+        1. Find the launchd job that runs `ollama serve`, then print its `OLLAMA_ORIGINS`, replacing the path with the job you found:
+
+           ```bash
+           grep -l "ollama" /Library/LaunchDaemons/*.plist /Library/LaunchAgents/*.plist ~/Library/LaunchAgents/*.plist
+           plutil -extract EnvironmentVariables.OLLAMA_ORIGINS raw ~/Library/LaunchAgents/homebrew.mxcl.ollama.plist
+           ```
+
+        ### Container images
+
+        1. Print the image's environment:
+
+           ```bash
+           docker image inspect --format '{{json .Config.Env}}' <image>
+           ```
+
+        The host passes when `OLLAMA_ORIGINS` is unset or lists only named origins. An entry of `*`, `http://*`, or `https://*` fails.
+      remediation:
+        - id: cli
+          desc: |
+            To limit the origins Ollama accepts from the command line:
+
+            **Linux**
+
+            1. Run `systemctl cat ollama` and find the file that sets `OLLAMA_ORIGINS`. Each file in the output starts with a `# /path` line.
+            2. Delete that `Environment=` line, or replace the wildcard with the exact origins that need the API. If the variable comes from a file named by `EnvironmentFile=`, edit that file instead, because a value read from an environment file takes precedence over `Environment=`.
+            3. Reload systemd and restart the server so the running process picks up the change.
+
+            The example removes the setting from the drop-in that `systemctl edit ollama` creates:
+
+            ```bash
+            sudo sed -i '/OLLAMA_ORIGINS=/d' /etc/systemd/system/ollama.service.d/override.conf
+            sudo systemctl daemon-reload
+            sudo systemctl restart ollama
+            ```
+
+            **macOS**
+
+            1. Remove the variable from the launchd job that starts the server, or set it to the exact origins that need the API.
+            2. Unload and load the job again so the server restarts with the change.
+
+            For the agent that `brew services` installs:
+
+            ```bash
+            plist="$HOME/Library/LaunchAgents/homebrew.mxcl.ollama.plist"
+            plutil -remove EnvironmentVariables.OLLAMA_ORIGINS "$plist"
+            launchctl bootout "gui/$(id -u)" "$plist"
+            launchctl bootstrap "gui/$(id -u)" "$plist"
+            ```
+
+            For a daemon under `/Library/LaunchDaemons`, run the same `plutil` command with `sudo` against that file, then reload it with `sudo launchctl bootout system <plist>` and `sudo launchctl bootstrap system <plist>`. If the Ollama desktop app runs the server, run `launchctl unsetenv OLLAMA_ORIGINS` and restart the app.
+
+            **Container images**
+
+            Remove the `OLLAMA_ORIGINS` line from the `Dockerfile` or set it to named origins, then rebuild the image and redeploy the containers that run it.
+        - id: ansible
+          desc: |
+            To limit the origins Ollama accepts on Linux with Ansible:
+
+            This playbook removes `OLLAMA_ORIGINS` from the drop-in that `systemctl edit ollama` creates and restarts the server. If the variable is set in another drop-in or in an environment file, point `path` at that file.
+
+            ```yaml
+            ---
+            - name: Remove the wildcard origin from Ollama
+              hosts: all
+              become: true
+              tasks:
+                - name: Remove OLLAMA_ORIGINS from the Ollama drop-in
+                  ansible.builtin.lineinfile:
+                    path: /etc/systemd/system/ollama.service.d/override.conf
+                    regexp: 'OLLAMA_ORIGINS='
+                    state: absent
+                  notify: Restart Ollama
+
+              handlers:
+                - name: Restart Ollama
+                  ansible.builtin.systemd_service:
+                    name: ollama
+                    state: restarted
+                    daemon_reload: true
+            ```
+
+  # No gui or script remediation: the Ollama server takes this setting only from its
+  # environment, which is declared in a systemd unit, a launchd job, or an image, and the
+  # cli entry already is the shell procedure for each.
+  - uid: mondoo-ai-security-ollama-does-not-log-request-bodies
+    title: Ollama does not write inference requests to disk
+    impact: 60
+    filters: asset.family.contains("unix")
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-dsp-17
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-12
+      compliance/nis-2: false
+      compliance/nist-csf-1: nist-csf-1-pr-ds-5
+      compliance/nist-csf-2: nist-csf-2-pr-ds-01
+      compliance/nist-sp-800-171: nist-sp-800-171--3-4-6
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cm-7
+      compliance/owasp-llm-top-10-2025: owasp-llm-top-10-2025-llm02
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a09
+      compliance/pci-dss-4: pcidss-requirement-2-2-4
+      compliance/soc2-2017: soc2-control-cc6-1-12
+      compliance/vda-isa-5: false
+    mql: |
+      ollama.config.installed == false || ollama.config.debugLogRequests == false
+    docs:
+      desc: |
+        This check verifies that an Ollama server does not save the content of inference requests to disk.
+
+        The `OLLAMA_DEBUG_LOG_REQUESTS` environment variable is a debugging aid. While it is set, the server writes the full body of every inference request, prompts and attached context included, to a new `ollama-request-logs-*` directory under the system temporary directory, next to a shell script that replays the request. It is off by default. Ollama treats any value it cannot parse as a boolean as on, so the check fails for any value other than a false one such as `0` or `false`.
+
+        On Linux the setting is read from the `ollama.service` systemd unit, its drop-ins, and the environment files they name, from the running server's own environment, or from a container image's configuration. On macOS it is read from the launchd job that starts `ollama serve`, such as the one `brew services` installs. Variables set with `launchctl setenv` are not read. A host without an Ollama server passes.
+
+        **Why this matters**
+
+        Prompts carry whatever users and tools send to the model: source code, documents, customer records, and credentials pasted into a question. Local inference is often chosen so that this material stays off third-party systems. With request logging on, every prompt is also kept in plain files that nothing rotates or deletes, which end up in backups and stay readable by the server's account and by root long after the request.
+
+        The replay scripts make the files more useful to whoever finds them, since each one resends the original request.
+
+        Turn the variable on only while debugging a specific problem, and delete the `ollama-request-logs-*` directories afterward.
+      audit: |-
+        To verify that Ollama does not write inference requests to disk:
+
+        ### Linux
+
+        1. Print the unit, its drop-ins, and the files they load:
+
+           ```bash
+           systemctl cat ollama
+           systemctl show ollama -p Environment -p EnvironmentFiles
+           ```
+
+        2. Check every `Environment=` line and every file named by `EnvironmentFile=` for `OLLAMA_DEBUG_LOG_REQUESTS`.
+
+        ### macOS
+
+        1. Find the launchd job that runs `ollama serve`, then print its `OLLAMA_DEBUG_LOG_REQUESTS`, replacing the path with the job you found:
+
+           ```bash
+           grep -l "ollama" /Library/LaunchDaemons/*.plist /Library/LaunchAgents/*.plist ~/Library/LaunchAgents/*.plist
+           plutil -extract EnvironmentVariables.OLLAMA_DEBUG_LOG_REQUESTS raw ~/Library/LaunchAgents/homebrew.mxcl.ollama.plist
+           ```
+
+        ### Container images
+
+        1. Print the image's environment:
+
+           ```bash
+           docker image inspect --format '{{json .Config.Env}}' <image>
+           ```
+
+        The host passes when `OLLAMA_DEBUG_LOG_REQUESTS` is unset, empty, or a false value such as `0` or `false`. Any other value fails.
+      remediation:
+        - id: cli
+          desc: |
+            To stop Ollama from writing inference requests to disk from the command line:
+
+            **Linux**
+
+            1. Run `systemctl cat ollama` and find the file that sets `OLLAMA_DEBUG_LOG_REQUESTS`. Each file in the output starts with a `# /path` line.
+            2. Delete that `Environment=` line. If the variable comes from a file named by `EnvironmentFile=`, edit that file instead, because a value read from an environment file takes precedence over `Environment=`.
+            3. Reload systemd, restart the server, and delete the request logs it wrote.
+
+            The example removes the setting from the drop-in that `systemctl edit ollama` creates:
+
+            ```bash
+            sudo sed -i '/OLLAMA_DEBUG_LOG_REQUESTS=/d' /etc/systemd/system/ollama.service.d/override.conf
+            sudo systemctl daemon-reload
+            sudo systemctl restart ollama
+            sudo find /tmp /var/tmp -maxdepth 1 -type d -name 'ollama-request-logs-*' -exec rm -rf {} +
+            ```
+
+            **macOS**
+
+            1. Remove the variable from the launchd job that starts the server.
+            2. Unload and load the job again so the server restarts without it.
+            3. Delete the request logs it wrote. The server's log names their directory on the line that announces request logging.
+
+            For the agent that `brew services` installs:
+
+            ```bash
+            plist="$HOME/Library/LaunchAgents/homebrew.mxcl.ollama.plist"
+            plutil -remove EnvironmentVariables.OLLAMA_DEBUG_LOG_REQUESTS "$plist"
+            launchctl bootout "gui/$(id -u)" "$plist"
+            launchctl bootstrap "gui/$(id -u)" "$plist"
+            grep 'request debug logging enabled' "$(brew --prefix)/var/log/ollama.log"
+            ```
+
+            For a daemon under `/Library/LaunchDaemons`, run the same `plutil` command with `sudo` against that file, then reload it with `sudo launchctl bootout system <plist>` and `sudo launchctl bootstrap system <plist>`.
+
+            **Container images**
+
+            Remove the `OLLAMA_DEBUG_LOG_REQUESTS` line from the `Dockerfile`, then rebuild the image and redeploy the containers that run it.
+        - id: ansible
+          desc: |
+            To stop Ollama from writing inference requests to disk on Linux with Ansible:
+
+            This playbook removes `OLLAMA_DEBUG_LOG_REQUESTS` from the drop-in that `systemctl edit ollama` creates and restarts the server. If the variable is set in another drop-in or in an environment file, point `path` at that file.
+
+            ```yaml
+            ---
+            - name: Turn off Ollama request logging
+              hosts: all
+              become: true
+              tasks:
+                - name: Remove OLLAMA_DEBUG_LOG_REQUESTS from the Ollama drop-in
+                  ansible.builtin.lineinfile:
+                    path: /etc/systemd/system/ollama.service.d/override.conf
+                    regexp: 'OLLAMA_DEBUG_LOG_REQUESTS='
+                    state: absent
                   notify: Restart Ollama
 
               handlers:
