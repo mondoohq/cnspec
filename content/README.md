@@ -309,7 +309,7 @@ policies:
     summary: Secure example Linux accounts and shell configuration
     groups:
       - title: Security Configuration
-        filters: asset.platform == "linux"
+        filters: asset.family.contains("linux")
         checks:
           - uid: example-check
             title: Example Security Check
@@ -326,7 +326,7 @@ policies:
 - **`summary`**: A one-line description, 130 characters or fewer, shown in policy listings
 - **`tags`**: `mondoo.com/category` and `mondoo.com/platform` are required; `cnspec policy lint` warns without them. `mondoo.com/icon` names the mark the Mondoo console shows for the policy, and every policy shipped in this directory sets it
 - **`require`**: The providers the policy needs, so cnspec can install them on demand
-- **Platform Filters**: Which assets a check applies to (`asset.platform == "linux"`). This is asset selection, not check logic
+- **Platform Filters**: Which assets a check applies to. `linux` is a family, so the filter for every Linux distribution is `asset.family.contains("linux")`. `asset.platform` is the name of one platform, such as `asset.platform == "ubuntu"`. This is asset selection, not check logic
 - **Security Checks**: MQL queries that validate security configurations and compliance requirements
 - **Impact Scoring**: Risk assessment scoring from 0-100 to prioritize findings
 - **Documentation**: Descriptions, audit steps, remediation guidance, and compliance-framework tags
