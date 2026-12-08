@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-solaris-security
     name: Mondoo Oracle Solaris Security
-    version: 1.0.1
+    version: 1.1.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -28,7 +28,7 @@ policies:
         - RBAC root role, login, and password policy
         - Permissions on sensitive system files
         - Solaris auditing and system logging
-        - IPS package signature and publisher configuration
+        - IPS package signatures, publishers, and Support Repository Update level
         - Firewall, time synchronization, and privilege escalation controls
 
         Learn more about scanning Oracle Solaris in the [cnspec documentation](https://mondoo.com/docs/cnspec).
@@ -43,6 +43,7 @@ policies:
           - uid: mondoo-solaris-security-nxstack-is-enabled-for-all-binaries
           - uid: mondoo-solaris-security-nxheap-is-enabled
           - uid: mondoo-solaris-security-setid-core-dumps-are-disabled
+          - uid: mondoo-solaris-security-core-dumps-are-restricted
       - title: Network Stack
         filters: |
           asset.platform == "solaris"
@@ -100,6 +101,7 @@ policies:
         checks:
           - uid: mondoo-solaris-security-root-is-a-role
           - uid: mondoo-solaris-security-root-login-is-restricted-to-the-console
+          - uid: mondoo-solaris-security-login-requires-a-password
           - uid: mondoo-solaris-security-login-retries-are-limited
           - uid: mondoo-solaris-security-failed-logins-are-logged
           - uid: mondoo-solaris-security-default-umask-is-restrictive
@@ -107,6 +109,9 @@ policies:
           - uid: mondoo-solaris-security-passwords-use-a-strong-hashing-algorithm
           - uid: mondoo-solaris-security-password-minimum-length-is-14-or-more
           - uid: mondoo-solaris-security-password-dictionary-check-is-enabled
+          - uid: mondoo-solaris-security-password-complexity-is-enforced
+          - uid: mondoo-solaris-security-password-reuse-is-limited
+          - uid: mondoo-solaris-security-password-expiration-is-configured
           - uid: mondoo-solaris-security-no-accounts-have-empty-passwords
           - uid: mondoo-solaris-security-root-is-the-only-uid-0-account
           - uid: mondoo-solaris-security-no-duplicate-uids-exist
@@ -128,6 +133,7 @@ policies:
           - uid: mondoo-solaris-security-auditing-is-enabled
           - uid: mondoo-solaris-security-login-and-logout-events-are-audited
           - uid: mondoo-solaris-security-audit-policy-records-command-arguments
+          - uid: mondoo-solaris-security-audit-records-are-stored
           - uid: mondoo-solaris-security-system-logging-is-enabled
           - uid: mondoo-solaris-security-syslog-does-not-accept-remote-messages
       - title: Software Integrity
@@ -136,6 +142,7 @@ policies:
         checks:
           - uid: mondoo-solaris-security-package-signature-verification-is-enabled
           - uid: mondoo-solaris-security-package-publishers-use-https
+          - uid: mondoo-solaris-security-system-is-on-the-latest-sru
       - title: Firewall and Time Synchronization
         filters: |
           asset.platform == "solaris"
@@ -474,8 +481,8 @@ queries:
       compliance/soc2-2017: soc2-control-cc7-1-1
       compliance/vda-isa-5: vda-isa-5-5-2-1
     mql: |
-      command("coreadm").stdout.lines.any(_.trim == "global setid core dumps: disabled")
-      command("coreadm").stdout.lines.any(_.trim == "per-process setid core dumps: disabled")
+      solaris.coreadm.globalSetidEnabled == false
+      solaris.coreadm.processSetidEnabled == false
     docs:
       refs:
         - url: https://docs.oracle.com/cd/E37838_01/html/E61000/tscore-4.html
@@ -554,6 +561,131 @@ queries:
                     'per-process setid core dumps: enabled' in coreadm_config.stdout
                   changed_when: true
             ```
+  - uid: mondoo-solaris-security-core-dumps-are-restricted
+    title: Ensure core dumps are restricted to a protected directory
+    impact: 50
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-04
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-9
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-pr-ip-1
+      compliance/nist-csf-2: nist-csf-2-pr-ps-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cm-6
+      compliance/nist-sp-800-171: nist-sp-800-171--3-4-2
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: pcidss-requirement-2-2-1
+      compliance/soc2-2017: soc2-control-cc7-1-1
+      compliance/vda-isa-5: vda-isa-5-5-2-1
+    mql: |
+      solaris.coreadm.processEnabled == false
+      solaris.coreadm.globalEnabled == false || solaris.coreadm.globalPattern == /^\/var\/(share\/)?cores\//
+    docs:
+      refs:
+        - url: https://docs.oracle.com/cd/E37838_01/html/E61000/tscore-4.html
+          title: Administering Your Core File Specifications - Troubleshooting System Administration Issues in Oracle® Solaris 11.4
+        - url: https://docs.oracle.com/cd/E88353_01/html/E72487/coreadm-8.html
+          title: 'coreadm - man pages section 8: System Administration Commands'
+      desc: |
+        This check verifies that processes cannot write core files into directories their owners choose, and that any core file the system keeps lands in a directory only root can read.
+
+        `coreadm` controls two kinds of core dump. A per-process core dump is written with the process's own pattern, by default a file named `core` in the process's working directory. A global core dump is written with the system-wide pattern. Per-process core dumps must be `disabled`. Global core dumps must be `disabled`, or the global pattern must place the files under `/var/share/cores`, or `/var/cores`, which links to it. Oracle Solaris 11.4 ships per-process core dumps enabled, so a default installation fails this check, and ships global core dumps disabled with a pattern under `/var/cores`.
+
+        **Why this matters**
+
+        A core file is a copy of the process's memory: decrypted data, session tokens, database rows, and passwords the program held when it crashed. Per-process core files land wherever the process was running, often a shared or world-readable application directory, and they stay there after the process is gone. Anyone who can read the directory can read the memory, and anyone who can crash the process on demand can make it write a fresh copy.
+
+        Core files also fill file systems. A service that crashes in a loop writes a new core file each time and can exhaust the space that logs and audit trails need.
+
+        The global pattern keeps core files available for debugging in one place. `/var/share/cores` is owned by root with mode `0700` on a default installation, so only root can read what lands there. Core dumps of setuid and setgid programs are covered by a separate check.
+      audit: |
+        1. Display the core file configuration:
+
+            ```sh
+            coreadm
+            ```
+
+        2. Find the `per-process core dumps`, `global core dumps`, and `global core file pattern` lines.
+        3. The check passes when `per-process core dumps` reads `disabled`, and `global core dumps` reads `disabled` or the global core file pattern starts with `/var/share/cores/` or `/var/cores/`. It fails when `per-process core dumps` reads `enabled`, or when global core dumps are enabled with a pattern anywhere else.
+      remediation:
+        - id: cli
+          desc: |
+            To restrict core dumps using the command line:
+
+            1. As root, or as a user with the Maintenance and Repair rights profile, disable per-process core dumps. `coreadm` stores the change in its SMF service, so it persists across reboots.
+            2. If global core dumps are enabled, confirm `/var/share/cores` is owned by root with mode `0700` and point the global pattern into it.
+            3. Display the configuration to confirm.
+
+            ```bash
+            coreadm -d process
+            chown root:root /var/share/cores
+            chmod 700 /var/share/cores
+            coreadm -g '/var/share/cores/core.%z.%f.%u.%p'
+            coreadm
+            ```
+        - id: sh
+          desc: |
+            To restrict core dumps using a shell script:
+
+            1. Save the script and run it as root.
+            2. It disables per-process core dumps and, when global core dumps are enabled, moves the global pattern into `/var/share/cores` after restricting that directory to root. Running it again changes nothing.
+
+            ```sh
+            #!/bin/sh
+            set -e
+
+            coreadm -d process
+
+            if coreadm | grep 'global core dumps: enabled' > /dev/null; then
+              chown root:root /var/share/cores
+              chmod 700 /var/share/cores
+              coreadm -g '/var/share/cores/core.%z.%f.%u.%p'
+            fi
+
+            coreadm
+            ```
+        - id: ansible
+          desc: |
+            To restrict core dumps using Ansible:
+
+            1. Add the following playbook. No Ansible module manages `coreadm`, so the playbook reads the configuration first and only changes what differs.
+            2. Run the playbook against the Solaris hosts.
+
+            ```yaml
+            ---
+            - name: Restrict core dumps
+              hosts: all
+              become: true
+
+              tasks:
+                - name: Read the core file configuration
+                  ansible.builtin.command: coreadm
+                  register: coreadm_config
+                  changed_when: false
+
+                - name: Disable per-process core dumps
+                  ansible.builtin.command: coreadm -d process
+                  when: "'per-process core dumps: enabled' in coreadm_config.stdout"
+                  changed_when: true
+
+                - name: Restrict the global core file directory to root
+                  ansible.builtin.file:
+                    path: /var/share/cores
+                    state: directory
+                    owner: root
+                    group: root
+                    mode: "0700"
+
+                - name: Write global core files to /var/share/cores
+                  ansible.builtin.command: coreadm -g '/var/share/cores/core.%z.%f.%u.%p'
+                  when:
+                    - "'global core dumps: enabled' in coreadm_config.stdout"
+                    - "'global core file pattern: /var/share/cores/' not in coreadm_config.stdout"
+                    - "'global core file pattern: /var/cores/' not in coreadm_config.stdout"
+                  changed_when: true
+            ```
   - uid: mondoo-solaris-security-ip-forwarding-is-disabled
     title: Ensure IPv4 and IPv6 forwarding are disabled
     impact: 70
@@ -573,8 +705,15 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-6-4
       compliance/vda-isa-5: vda-isa-5-5-2-7
     mql: |
-      command("ipadm show-prop -c -o current -p forwarding ipv4").stdout.trim == "off"
-      command("ipadm show-prop -c -o current -p forwarding ipv6").stdout.trim == "off"
+      solaris.ipadm.property(protocol: "ipv4", name: "forwarding") {
+        current == "off"
+        persistent == "off" || persistent == null && default == "off"
+      }
+      solaris.ipadm.property(protocol: "ipv6", name: "forwarding") {
+        current == "off"
+        persistent == "off" || persistent == null && default == "off"
+      }
+      solaris.ipadm.interfaceProperties.where(name == "forwarding").all(current == "off" && persistent != "on")
     docs:
       refs:
         - url: https://docs.oracle.com/cd/E88353_01/html/E72487/ipadm-8.html
@@ -582,7 +721,7 @@ queries:
       desc: |
         This check verifies that the host does not route packets between networks.
 
-        IP forwarding lets the kernel pass a packet that arrives on one interface, addressed to some other host, out through another interface. Oracle Solaris controls it with the `forwarding` protocol property, set separately for `ipv4` and `ipv6` with `ipadm`. Both must be `off`, which is the Solaris 11.4 default.
+        IP forwarding lets the kernel pass a packet that arrives on one interface, addressed to some other host, out through another interface. Oracle Solaris controls it with the `forwarding` protocol property, set separately for `ipv4` and `ipv6` with `ipadm`. Both must be `off`, which is the Solaris 11.4 default. Forwarding can also be turned on for a single IP interface with `ipadm set-ifprop`, so every interface must report `off` as well.
 
         **Why this matters**
 
@@ -590,14 +729,20 @@ queries:
 
         Do not apply this to a host that routes by design. Gateways, firewalls, VPN endpoints, and global zones that route traffic for exclusive-IP zones or kernel zones through virtual NICs stop passing traffic between networks as soon as forwarding is off.
       audit: |
-        1. Display the current forwarding values:
+        1. Display the current, persistent, and default forwarding values:
 
             ```sh
-            ipadm show-prop -c -o current -p forwarding ipv4
-            ipadm show-prop -c -o current -p forwarding ipv6
+            ipadm show-prop -c -o current,persistent,default -p forwarding ipv4
+            ipadm show-prop -c -o current,persistent,default -p forwarding ipv6
             ```
 
-        2. If both commands print `off`, the check passes. If either prints `on`, the check fails.
+        2. Display forwarding on each IP interface:
+
+            ```sh
+            ipadm show-ifprop -c -o ifname,proto,current,persistent -p forwarding
+            ```
+
+        3. The commands in step 1 print the current, persistent, and default value separated by colons, such as `off::off`. The check passes when every current value is `off` and every persistent value is `off`, or is empty with a default of `off`. An empty persistent value means the default applies at the next boot. Any other combination fails, including a current `off` whose persistent value differs, because a reboot restores the persistent value. The second command must show `off` as the current value of every interface and no persistent `on`.
       remediation:
         - id: cli
           desc: |
@@ -680,9 +825,18 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-6-4
       compliance/vda-isa-5: vda-isa-5-5-2-7
     mql: |
-      command("ipadm show-prop -c -o current -p _forward_src_routed ipv4").stdout.trim == "0"
-      command("ipadm show-prop -c -o current -p _forward_src_routed ipv6").stdout.trim == "0"
-      command("ipadm show-prop -c -o current -p _rev_src_routes tcp").stdout.trim == "0"
+      solaris.ipadm.property(protocol: "ipv4", name: "_forward_src_routed") {
+        current == "0"
+        persistent == "0" || persistent == null && default == "0"
+      }
+      solaris.ipadm.property(protocol: "ipv6", name: "_forward_src_routed") {
+        current == "0"
+        persistent == "0" || persistent == null && default == "0"
+      }
+      solaris.ipadm.property(protocol: "tcp", name: "_rev_src_routes") {
+        current == "0"
+        persistent == "0" || persistent == null && default == "0"
+      }
     docs:
       refs:
         - url: https://docs.oracle.com/cd/E37838_01/html/E60993/netdefaults-1.html
@@ -700,15 +854,15 @@ queries:
 
         Oracle notes that `_rev_src_routes` may be set to `1` briefly for network diagnostics. Return it to `0` once the diagnosis is complete.
       audit: |
-        1. Display the current values of the three properties:
+        1. Display the current, persistent, and default values of the three properties:
 
             ```sh
-            ipadm show-prop -c -o current -p _forward_src_routed ipv4
-            ipadm show-prop -c -o current -p _forward_src_routed ipv6
-            ipadm show-prop -c -o current -p _rev_src_routes tcp
+            ipadm show-prop -c -o current,persistent,default -p _forward_src_routed ipv4
+            ipadm show-prop -c -o current,persistent,default -p _forward_src_routed ipv6
+            ipadm show-prop -c -o current,persistent,default -p _rev_src_routes tcp
             ```
 
-        2. If all three commands print `0`, the check passes. If any prints `1`, the check fails.
+        2. Each command prints the current, persistent, and default value separated by colons, such as `0::0`. The check passes when every current value is `0` and every persistent value is `0`, or is empty with a default of `0`. An empty persistent value means the default applies at the next boot. Any other combination fails, including a current `0` whose persistent value differs, because a reboot restores the persistent value.
       remediation:
         - id: cli
           desc: |
@@ -800,8 +954,14 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-6-4
       compliance/vda-isa-5: vda-isa-5-5-2-7
     mql: |
-      command("ipadm show-prop -c -o current -p _ignore_redirect ipv4").stdout.trim == "1"
-      command("ipadm show-prop -c -o current -p _ignore_redirect ipv6").stdout.trim == "1"
+      solaris.ipadm.property(protocol: "ipv4", name: "_ignore_redirect") {
+        current == "1"
+        persistent == "1" || persistent == null && default == "1"
+      }
+      solaris.ipadm.property(protocol: "ipv6", name: "_ignore_redirect") {
+        current == "1"
+        persistent == "1" || persistent == null && default == "1"
+      }
     docs:
       refs:
         - url: https://docs.oracle.com/cd/E37838_01/html/E60993/icmp-1.html
@@ -819,14 +979,14 @@ queries:
 
         On a well-designed network each segment has one gateway or a redundant gateway address, so ignoring redirects costs nothing. A segment that relies on redirects to steer hosts between several routers should configure the correct static routes before applying this.
       audit: |
-        1. Display the current values:
+        1. Display the current, persistent, and default values:
 
             ```sh
-            ipadm show-prop -c -o current -p _ignore_redirect ipv4
-            ipadm show-prop -c -o current -p _ignore_redirect ipv6
+            ipadm show-prop -c -o current,persistent,default -p _ignore_redirect ipv4
+            ipadm show-prop -c -o current,persistent,default -p _ignore_redirect ipv6
             ```
 
-        2. If both commands print `1`, the check passes. If either prints `0`, the check fails.
+        2. Each command prints the current, persistent, and default value separated by colons, such as `1:1:0`. The check passes when every current value is `1` and every persistent value is `1`, or is empty with a default of `1`. An empty persistent value means the default applies at the next boot. Any other combination fails, including a current `1` whose persistent value differs, because a reboot restores the persistent value.
       remediation:
         - id: cli
           desc: |
@@ -906,8 +1066,14 @@ queries:
       compliance/soc2-2017: soc2-control-cc7-1-1
       compliance/vda-isa-5: vda-isa-5-5-2-7
     mql: |
-      command("ipadm show-prop -c -o current -p _send_redirects ipv4").stdout.trim == "off"
-      command("ipadm show-prop -c -o current -p _send_redirects ipv6").stdout.trim == "off"
+      solaris.ipadm.property(protocol: "ipv4", name: "send-redirects") {
+        current == "off"
+        persistent == "off" || persistent == null && default == "off"
+      }
+      solaris.ipadm.property(protocol: "ipv6", name: "send-redirects") {
+        current == "off"
+        persistent == "off" || persistent == null && default == "off"
+      }
     docs:
       refs:
         - url: https://docs.oracle.com/cd/E37838_01/html/E60993/icmp-1.html
@@ -925,14 +1091,14 @@ queries:
 
         Sending redirects only happens when the host forwards packets. A deliberate router that shares a segment with several gateways may legitimately need them, and it should be excluded from this check.
       audit: |
-        1. Display the current values:
+        1. Display the current, persistent, and default values:
 
             ```sh
-            ipadm show-prop -c -o current -p _send_redirects ipv4
-            ipadm show-prop -c -o current -p _send_redirects ipv6
+            ipadm show-prop -c -o current,persistent,default -p _send_redirects ipv4
+            ipadm show-prop -c -o current,persistent,default -p _send_redirects ipv6
             ```
 
-        2. If both commands print `off`, the check passes. If either prints `on`, the check fails.
+        2. Each command prints the current, persistent, and default value separated by colons, such as `off:off:on`. The check passes when every current value is `off` and every persistent value is `off`, or is empty with a default of `off`. An empty persistent value means the default applies at the next boot. Any other combination fails, including a current `off` whose persistent value differs, because a reboot restores the persistent value.
       remediation:
         - id: cli
           desc: |
@@ -1012,9 +1178,18 @@ queries:
       compliance/soc2-2017: soc2-control-cc7-1-1
       compliance/vda-isa-5: vda-isa-5-5-2-7
     mql: |
-      command("ipadm show-prop -c -o current -p _respond_to_echo_broadcast ip").stdout.trim == "0"
-      command("ipadm show-prop -c -o current -p _respond_to_echo_multicast ipv4").stdout.trim == "0"
-      command("ipadm show-prop -c -o current -p _respond_to_echo_multicast ipv6").stdout.trim == "0"
+      solaris.ipadm.property(protocol: "ip", name: "_respond_to_echo_broadcast") {
+        current == "0"
+        persistent == "0" || persistent == null && default == "0"
+      }
+      solaris.ipadm.property(protocol: "ipv4", name: "_respond_to_echo_multicast") {
+        current == "0"
+        persistent == "0" || persistent == null && default == "0"
+      }
+      solaris.ipadm.property(protocol: "ipv6", name: "_respond_to_echo_multicast") {
+        current == "0"
+        persistent == "0" || persistent == null && default == "0"
+      }
     docs:
       refs:
         - url: https://docs.oracle.com/cd/E37838_01/html/E60993/netdisable-echo-1.html
@@ -1032,15 +1207,15 @@ queries:
 
         Few tools rely on broadcast or multicast ping. Monitoring that discovers hosts this way should switch to unicast probes before this is applied.
       audit: |
-        1. Display the current values:
+        1. Display the current, persistent, and default values:
 
             ```sh
-            ipadm show-prop -c -o current -p _respond_to_echo_broadcast ip
-            ipadm show-prop -c -o current -p _respond_to_echo_multicast ipv4
-            ipadm show-prop -c -o current -p _respond_to_echo_multicast ipv6
+            ipadm show-prop -c -o current,persistent,default -p _respond_to_echo_broadcast ip
+            ipadm show-prop -c -o current,persistent,default -p _respond_to_echo_multicast ipv4
+            ipadm show-prop -c -o current,persistent,default -p _respond_to_echo_multicast ipv6
             ```
 
-        2. If all three commands print `0`, the check passes. If any prints `1`, the check fails.
+        2. Each command prints the current, persistent, and default value separated by colons, such as `0:0:1`. The check passes when every current value is `0` and every persistent value is `0`, or is empty with a default of `0`. An empty persistent value means the default applies at the next boot. Any other combination fails, including a current `0` whose persistent value differs, because a reboot restores the persistent value.
       remediation:
         - id: cli
           desc: |
@@ -1132,8 +1307,14 @@ queries:
       compliance/soc2-2017: soc2-control-cc7-1-1
       compliance/vda-isa-5: vda-isa-5-5-2-7
     mql: |
-      command("ipadm show-prop -c -o current -p _respond_to_timestamp_broadcast ip").stdout.trim == "0"
-      command("ipadm show-prop -c -o current -p _respond_to_address_mask_broadcast ip").stdout.trim == "0"
+      solaris.ipadm.property(protocol: "ip", name: "_respond_to_timestamp_broadcast") {
+        current == "0"
+        persistent == "0" || persistent == null && default == "0"
+      }
+      solaris.ipadm.property(protocol: "ip", name: "_respond_to_address_mask_broadcast") {
+        current == "0"
+        persistent == "0" || persistent == null && default == "0"
+      }
     docs:
       refs:
         - url: https://docs.oracle.com/cd/E37838_01/html/E60993/netdefaults-1.html
@@ -1151,14 +1332,14 @@ queries:
 
         Nothing in a modern network depends on broadcast timestamp or address mask queries. A value of `1` means someone changed the shipped default, and it should be set back.
       audit: |
-        1. Display the current values:
+        1. Display the current, persistent, and default values:
 
             ```sh
-            ipadm show-prop -c -o current -p _respond_to_timestamp_broadcast ip
-            ipadm show-prop -c -o current -p _respond_to_address_mask_broadcast ip
+            ipadm show-prop -c -o current,persistent,default -p _respond_to_timestamp_broadcast ip
+            ipadm show-prop -c -o current,persistent,default -p _respond_to_address_mask_broadcast ip
             ```
 
-        2. If both commands print `0`, the check passes. If either prints `1`, the check fails.
+        2. Each command prints the current, persistent, and default value separated by colons, such as `0::0`. The check passes when every current value is `0` and every persistent value is `0`, or is empty with a default of `0`. An empty persistent value means the default applies at the next boot. Any other combination fails, including a current `0` whose persistent value differs, because a reboot restores the persistent value.
       remediation:
         - id: cli
           desc: |
@@ -1237,7 +1418,10 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-6-4
       compliance/vda-isa-5: vda-isa-5-5-2-7
     mql: |
-      command("ipadm show-prop -c -o current -p _forward_directed_broadcasts ip").stdout.trim == "0"
+      solaris.ipadm.property(protocol: "ip", name: "_forward_directed_broadcasts") {
+        current == "0"
+        persistent == "0" || persistent == null && default == "0"
+      }
     docs:
       refs:
         - url: https://docs.oracle.com/cd/E37838_01/html/E60993/netbroadcast-packet-1.html
@@ -1255,13 +1439,13 @@ queries:
 
         The property only matters when the host forwards packets, but it should stay `0` on routers as well. Oracle notes that disabling it also stops broadcast pings across the router.
       audit: |
-        1. Display the current value:
+        1. Display the current, persistent, and default values:
 
             ```sh
-            ipadm show-prop -c -o current -p _forward_directed_broadcasts ip
+            ipadm show-prop -c -o current,persistent,default -p _forward_directed_broadcasts ip
             ```
 
-        2. If the command prints `0`, the check passes. If it prints `1`, the check fails.
+        2. Each command prints the current, persistent, and default value separated by colons, such as `0::0`. The check passes when every current value is `0` and every persistent value is `0`, or is empty with a default of `0`. An empty persistent value means the default applies at the next boot. Any other combination fails, including a current `0` whose persistent value differs, because a reboot restores the persistent value.
       remediation:
         - id: cli
           desc: |
@@ -1330,7 +1514,10 @@ queries:
       compliance/soc2-2017: soc2-control-cc7-1-1
       compliance/vda-isa-5: vda-isa-5-5-2-7
     mql: |
-      command("ipadm show-prop -c -o current -p _strong_iss tcp").stdout.trim == "2"
+      solaris.ipadm.property(protocol: "tcp", name: "_strong_iss") {
+        current == "2"
+        persistent == "2" || persistent == null && default == "2"
+      }
     docs:
       refs:
         - url: https://docs.oracle.com/cd/E37838_01/html/E60993/netdefaults-1.html
@@ -1348,10 +1535,10 @@ queries:
 
         There is no operational reason to run with a weaker setting. A value other than `2` means the property or `/etc/default/inetinit` was changed, and both should be set back.
       audit: |
-        1. Display the running value:
+        1. Display the running, persistent, and default value:
 
             ```sh
-            ipadm show-prop -c -o current -p _strong_iss tcp
+            ipadm show-prop -c -o current,persistent,default -p _strong_iss tcp
             ```
 
         2. Display the value applied at boot:
@@ -1360,7 +1547,7 @@ queries:
             grep '^TCP_STRONG_ISS=' /etc/default/inetinit
             ```
 
-        3. If the first command prints `2`, the check passes. Any other value fails. If the second command shows a value other than `2`, the running value reverts to it at the next boot.
+        3. The first command prints the three values separated by colons, such as `2::2`. The check passes when the current value is `2` and the persistent value is `2`, or is empty with a default of `2`. Any other combination fails. If the second command shows a value other than `2`, the running value reverts to it at the next boot.
       remediation:
         - id: cli
           desc: |
@@ -1448,8 +1635,14 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-6-4
       compliance/vda-isa-5: vda-isa-5-5-2-7
     mql: |
-      command("ipadm show-prop -c -o current -p hostmodel ipv4").stdout.trim == "strong"
-      command("ipadm show-prop -c -o current -p hostmodel ipv6").stdout.trim == "strong"
+      solaris.ipadm.property(protocol: "ipv4", name: "hostmodel") {
+        current == "strong"
+        persistent == "strong" || persistent == null && default == "strong"
+      }
+      solaris.ipadm.property(protocol: "ipv6", name: "hostmodel") {
+        current == "strong"
+        persistent == "strong" || persistent == null && default == "strong"
+      }
     docs:
       refs:
         - url: https://docs.oracle.com/cd/E37838_01/html/E60993/netstrict-multihome-1.html
@@ -1467,14 +1660,14 @@ queries:
 
         The strong model breaks asymmetric routing. On a multihomed host whose replies leave through a different interface than the requests arrived on, for example a host with a single default route through one interface that also serves addresses on another, or a host behind load balancers that route return traffic differently, connections fail once `strong` is set. Do not apply it to such hosts until routing is symmetric. `src-priority` is a weaker option for hosts that cannot meet that requirement, but it does not satisfy this check.
       audit: |
-        1. Display the current host model:
+        1. Display the current, persistent, and default host model:
 
             ```sh
-            ipadm show-prop -c -o current -p hostmodel ipv4
-            ipadm show-prop -c -o current -p hostmodel ipv6
+            ipadm show-prop -c -o current,persistent,default -p hostmodel ipv4
+            ipadm show-prop -c -o current,persistent,default -p hostmodel ipv6
             ```
 
-        2. If both commands print `strong`, the check passes. If either prints `weak` or `src-priority`, the check fails.
+        2. Each command prints the current, persistent, and default value separated by colons, such as `strong:strong:weak`. The check passes when every current value is `strong` and every persistent value is `strong`, or is empty with a default of `strong`. An empty persistent value means the default applies at the next boot. Any other combination fails, including a current `strong` whose persistent value differs, because a reboot restores the persistent value.
       remediation:
         - id: cli
           desc: |
@@ -6577,7 +6770,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-3
       compliance/vda-isa-5: vda-isa-5-4-1-3
     mql: |
-      parse.ini("/etc/default/login", "=").sections[""]["CONSOLE"] == "/dev/console"
+      solaris.security.defaultLogin.console == "/dev/console"
     docs:
       refs:
         - url: https://docs.oracle.com/cd/E88353_01/html/E37839/login-1.html
@@ -6678,6 +6871,126 @@ queries:
                     line: CONSOLE=/dev/console
                     insertafter: '^# Comment this line out to allow remote login by root'
             ```
+  - uid: mondoo-solaris-security-login-requires-a-password
+    title: Ensure login requires a password
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-14
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-d-person-or-entity-authentication
+      compliance/iso-27001-2022: iso-27001-2022-a-8-5
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-7
+      compliance/nist-csf-2: nist-csf-2-pr-aa-03
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-2
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-1
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-8-3-1
+      compliance/soc2-2017: soc2-control-cc6-1-8
+      compliance/vda-isa-5: vda-isa-5-4-1-2
+    mql: |
+      solaris.security.defaultLogin.passreq == true
+    docs:
+      refs:
+        - url: https://docs.oracle.com/cd/E88353_01/html/E37839/login-1.html
+          title: "login - man pages section 1: User Commands"
+        - url: https://docs.oracle.com/cd/E88353_01/html/E72487/account-policy-8s.html
+          title: "account-policy - man pages section 8: System Administration Commands"
+      desc: |
+        This check verifies that `login` refuses accounts that have no password.
+
+        The `PASSREQ` setting in `/etc/default/login` decides whether an account with an empty password field can log in. With `PASSREQ=YES`, `login` makes such a user set a password before the session starts. With `PASSREQ=NO`, or with the line missing, the user is let in without one. The line must read `PASSREQ=YES`, which is how Oracle Solaris 11.4 ships the file.
+
+        **Why this matters**
+
+        An account with an empty password is open to anyone who can reach a login prompt. Such accounts appear when an administrator creates a user and forgets to set a password, or clears one to reset it. `PASSREQ=YES` turns that mistake into a forced password change instead of an open door.
+
+        The setting applies to logins handled by `login`, such as the console and terminal services. SSH has its own `PermitEmptyPasswords` directive, which a separate check covers, and the check for accounts with empty passwords finds the accounts themselves.
+      audit: |
+        1. Show the active `PASSREQ` line:
+
+           ```bash
+           grep '^PASSREQ=' /etc/default/login
+           ```
+
+        The check passes when the command prints `PASSREQ=YES`, in any letter case. It fails when the value is `NO` and when the line is missing or commented out.
+      remediation:
+        - id: cli
+          desc: |
+            To require a password at login using the command line:
+
+            1. Back up `/etc/default/login`.
+            2. Set `PASSREQ=YES`, replacing any existing active `PASSREQ` line or adding one if none exists. A text editor works as well as the commands below.
+            3. Confirm the line. `login` reads the file at each login, so no restart is needed.
+
+            **If the account-policy service generates the file.** Oracle Solaris 11.4 can write `/etc/default/login` from the `svc:/system/account-policy:default` service. That is off by default, which `svcprop -p config/etc_default_login/disabled svc:/system/account-policy:default` confirms by printing `true`. If it prints `false`, a direct edit is overwritten, so set the matching property with `svccfg -s svc:/system/account-policy:default setprop` and run `svcadm refresh svc:/system/account-policy:default` instead.
+
+            ```bash
+            cp -p /etc/default/login /etc/default/login.bak
+            grep -v '^PASSREQ=' /etc/default/login.bak > /etc/default/login.new
+            echo 'PASSREQ=YES' >> /etc/default/login.new
+            cat /etc/default/login.new > /etc/default/login
+            rm /etc/default/login.new
+            grep '^PASSREQ=' /etc/default/login
+            ```
+        - id: sh
+          desc: |
+            To require a password at login using a shell script:
+
+            1. Run the script as root.
+            2. It stops without changing anything when the account-policy service generates the file. Otherwise it replaces the active `PASSREQ` line, or appends one, and keeps the file's owner and mode.
+
+            ```sh
+            #!/bin/sh
+            set -e
+
+            FILE=/etc/default/login
+            KEY=PASSREQ
+            VALUE=YES
+
+            STENCIL=$(svcprop -p config/etc_default_login/disabled svc:/system/account-policy:default 2>/dev/null || true)
+            if [ "$STENCIL" = "false" ]; then
+              echo "svc:/system/account-policy:default generates $FILE. Set the policy with svccfg instead." >&2
+              exit 1
+            fi
+
+            if grep "^$KEY=$VALUE\$" "$FILE" > /dev/null; then
+              echo "$KEY=$VALUE is already set in $FILE."
+              exit 0
+            fi
+
+            TMP=$(mktemp)
+            awk -v k="$KEY" -v v="$VALUE" '
+              index($0, k "=") == 1 { if (!done) print k "=" v; done = 1; next }
+              { print }
+              END { if (!done) print k "=" v }
+            ' "$FILE" > "$TMP"
+            cat "$TMP" > "$FILE"
+            rm -f "$TMP"
+
+            echo "Set $KEY=$VALUE in $FILE."
+            ```
+        - id: ansible
+          desc: |
+            To require a password at login using Ansible:
+
+            1. Run the playbook against the Solaris hosts.
+            2. The task replaces an active `PASSREQ` line, or inserts one after the commented default, and leaves the file's owner and mode unchanged.
+
+            ```yaml
+            ---
+            - name: Require a password at login
+              hosts: all
+              become: true
+              tasks:
+                - name: Set PASSREQ in /etc/default/login
+                  ansible.builtin.lineinfile:
+                    path: /etc/default/login
+                    regexp: '^PASSREQ='
+                    line: PASSREQ=YES
+                    insertafter: '^#PASSREQ='
+            ```
   - uid: mondoo-solaris-security-login-retries-are-limited
     title: Ensure login retries are limited to 3 or fewer
     impact: 60
@@ -6697,8 +7010,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-8
       compliance/vda-isa-5: vda-isa-5-4-1-2
     mql: |
-      parse.ini("/etc/default/login", "=").sections[""]["RETRIES"] != empty
-      parse.ini("/etc/default/login", "=").sections[""]["RETRIES"] <= 3
+      solaris.security.defaultLogin.retries != null && solaris.security.defaultLogin.retries <= 3
     docs:
       refs:
         - url: https://docs.oracle.com/cd/E88353_01/html/E37839/login-1.html
@@ -6818,7 +7130,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc7-2-1
       compliance/vda-isa-5: vda-isa-5-5-2-4
     mql: |
-      parse.ini("/etc/default/login", "=").sections[""]["SYSLOG_FAILED_LOGINS"] == "0"
+      solaris.security.defaultLogin.syslogFailedLogins == 0
     docs:
       refs:
         - url: https://docs.oracle.com/cd/E88353_01/html/E37839/login-1.html
@@ -6938,7 +7250,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-3
       compliance/vda-isa-5: vda-isa-5-4-2-1
     mql: |
-      parse.ini("/etc/default/login", "=").sections[""]["UMASK"] == /^0*[0-7]?[2367]7$/
+      solaris.security.defaultLogin.umask == /^0*[0-7]?[2367]7$/
     docs:
       refs:
         - url: https://docs.oracle.com/cd/E88353_01/html/E37839/login-1.html
@@ -7058,7 +7370,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-8
       compliance/vda-isa-5: vda-isa-5-4-1-2
     mql: |
-      parse.ini("/etc/security/policy.conf", "=").sections[""]["LOCK_AFTER_RETRIES"] == /^yes$/i
+      solaris.security.policyConf.lockAfterRetries == true
     docs:
       refs:
         - url: https://docs.oracle.com/cd/E88353_01/html/E37852/policy.conf-5.html
@@ -7190,10 +7502,9 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-8
       compliance/vda-isa-5: vda-isa-5-4-1-3
     mql: |
-      parse.ini("/etc/security/policy.conf", "=").sections[""]["CRYPT_DEFAULT"].in(["2a", "5", "6"])
-      parse.ini("/etc/security/policy.conf", "=").sections[""]["CRYPT_ALGORITHMS_ALLOW"]
-        .split(",")
-        .all(_.in(["2a", "5", "6"]))
+      solaris.security.policyConf.cryptDefault.in(["2a", "5", "6"])
+      solaris.security.policyConf.cryptAlgorithmsAllow != empty
+      solaris.security.policyConf.cryptAlgorithmsAllow.all(_.in(["2a", "5", "6"]))
     docs:
       refs:
         - url: https://docs.oracle.com/cd/E88353_01/html/E37852/policy.conf-5.html
@@ -7337,8 +7648,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-8
       compliance/vda-isa-5: vda-isa-5-4-1-3
     mql: |
-      parse.ini("/etc/default/passwd", "=").sections[""]["PASSLENGTH"] != empty
-      parse.ini("/etc/default/passwd", "=").sections[""]["PASSLENGTH"] >= 14
+      solaris.security.defaultPasswd.passlength != null && solaris.security.defaultPasswd.passlength >= 14
     docs:
       refs:
         - url: https://docs.oracle.com/cd/E88353_01/html/E37839/passwd-1.html
@@ -7458,7 +7768,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-8
       compliance/vda-isa-5: vda-isa-5-4-1-3
     mql: |
-      parse.ini("/etc/default/passwd", "=").sections[""]["DICTIONLIST"] != empty
+      solaris.security.defaultPasswd.dictionlist != empty
     docs:
       refs:
         - url: https://docs.oracle.com/cd/E88353_01/html/E37839/passwd-1.html
@@ -7571,6 +7881,401 @@ queries:
                 - name: Build the password dictionary database
                   ansible.builtin.command: mkpwdict
                   changed_when: true
+            ```
+  - uid: mondoo-solaris-security-password-complexity-is-enforced
+    title: Ensure password complexity rules are enforced
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-02
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-308-a-5-ii-d-security-awareness-training-and-tools-password-management
+      compliance/iso-27001-2022: iso-27001-2022-a-5-17
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-1
+      compliance/nist-csf-2: nist-csf-2-pr-aa-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-5
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-7
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-8-3-6
+      compliance/soc2-2017: soc2-control-cc6-1-8
+      compliance/vda-isa-5: vda-isa-5-4-1-3
+    mql: |
+      solaris.security.defaultPasswd {
+        minupper != null && minupper >= 1
+        minlower != null && minlower >= 1
+        mindigit != null && mindigit >= 1
+        minspecial != null && minspecial >= 1
+        mindiff == null || mindiff >= 3
+        namecheck != false
+      }
+    docs:
+      refs:
+        - url: https://docs.oracle.com/cd/E88353_01/html/E37839/passwd-1.html
+          title: "passwd - man pages section 1: User Commands"
+        - url: https://docs.oracle.com/cd/E88353_01/html/E37853/pam-authtok-check-7.html
+          title: "pam_authtok_check - man pages section 7: Standards, Environments, Macros, Character Sets, and Miscellany"
+      desc: |
+        This check verifies that a new password must contain uppercase and lowercase letters, a digit, and a special character, must differ from the old password, and must not contain the login name.
+
+        `passwd` and the `pam_authtok_check` module apply the complexity settings in `/etc/default/passwd` when a password is set:
+
+        - `MINUPPER`, `MINLOWER`, `MINDIGIT`, and `MINSPECIAL` must each be present and set to 1 or more. When a setting is missing or `0`, that character class is not checked.
+        - `MINDIFF`, the number of characters that must differ from the old password, must be 3 or more. When it is missing, `passwd` uses 3.
+        - `NAMECHECK` must not be `NO`. When it is missing, `passwd` rejects passwords that contain the login name.
+
+        Oracle Solaris 11.4 ships all of these lines commented out, so only the built-in minimums of two letters and one non-letter apply, and a default installation fails this check.
+
+        **Why this matters**
+
+        Without class requirements, `password1` and `aaaaaaa1` satisfy the policy. Requiring all four classes widens the set of characters an attacker has to try at each position, which raises the cost of an offline attack on a copy of `/etc/shadow`, and stops the shortest and most common choices outright.
+
+        `MINDIFF` stops a user from cycling `Summer2025!` to `Summer2026!` at every forced change, and `NAMECHECK` stops passwords built from the account name, which are among the first guesses in any attack.
+
+        The rules apply when a password is set, so existing passwords remain valid until they change. Accounts with the `solaris.passwd.nocheck` authorization bypass them. Length matters more than composition, so pair this check with the minimum length check.
+      audit: |
+        1. Show the active complexity lines:
+
+           ```bash
+           /usr/xpg4/bin/grep -E '^(MINUPPER|MINLOWER|MINDIGIT|MINSPECIAL|MINDIFF|NAMECHECK)=' /etc/default/passwd
+           ```
+
+        The check passes when `MINUPPER`, `MINLOWER`, `MINDIGIT`, and `MINSPECIAL` are each set to 1 or more, `MINDIFF` is missing or set to 3 or more, and `NAMECHECK` is missing or not `NO`. It fails when any of the four class settings is missing, commented out, or `0`.
+      remediation:
+        - id: cli
+          desc: |
+            To require complex passwords using the command line:
+
+            1. Back up `/etc/default/passwd`.
+            2. Set `MINUPPER=1`, `MINLOWER=1`, `MINDIGIT=1`, `MINSPECIAL=1`, `MINDIFF=3`, and `NAMECHECK=YES`, replacing any existing active lines for these keys. A text editor works as well as the commands below.
+            3. Confirm the lines. `passwd` reads the file at each password change, so no restart is needed.
+
+            **If the account-policy service generates the file.** Oracle Solaris 11.4 can write `/etc/default/passwd` from the `svc:/system/account-policy:default` service. That is off by default, which `svcprop -p config/etc_default_passwd/disabled svc:/system/account-policy:default` confirms by printing `true`. If it prints `false`, a direct edit is overwritten, so set the `password/complexity/min_upper`, `min_lower`, `min_digit`, `min_special`, `min_diff`, and `namecheck` properties with `svccfg -s svc:/system/account-policy:default setprop` and run `svcadm refresh svc:/system/account-policy:default` instead.
+
+            ```bash
+            cp -p /etc/default/passwd /etc/default/passwd.bak
+            /usr/xpg4/bin/grep -v -E '^(MINUPPER|MINLOWER|MINDIGIT|MINSPECIAL|MINDIFF|NAMECHECK)=' /etc/default/passwd.bak > /etc/default/passwd.new
+            printf '%s\n' MINUPPER=1 MINLOWER=1 MINDIGIT=1 MINSPECIAL=1 MINDIFF=3 NAMECHECK=YES >> /etc/default/passwd.new
+            cat /etc/default/passwd.new > /etc/default/passwd
+            rm /etc/default/passwd.new
+            /usr/xpg4/bin/grep -E '^(MINUPPER|MINLOWER|MINDIGIT|MINSPECIAL|MINDIFF|NAMECHECK)=' /etc/default/passwd
+            ```
+        - id: sh
+          desc: |
+            To require complex passwords using a shell script:
+
+            1. Run the script as root.
+            2. It stops without changing anything when the account-policy service generates the file. Otherwise it replaces each active line, or appends it, and keeps the file's owner and mode. Running it again changes nothing.
+
+            ```sh
+            #!/bin/sh
+            set -e
+
+            FILE=/etc/default/passwd
+
+            STENCIL=$(svcprop -p config/etc_default_passwd/disabled svc:/system/account-policy:default 2>/dev/null || true)
+            if [ "$STENCIL" = "false" ]; then
+              echo "svc:/system/account-policy:default generates $FILE. Set the password/complexity properties with svccfg instead." >&2
+              exit 1
+            fi
+
+            for SETTING in MINUPPER=1 MINLOWER=1 MINDIGIT=1 MINSPECIAL=1 MINDIFF=3 NAMECHECK=YES; do
+              KEY=${SETTING%%=*}
+              VALUE=${SETTING#*=}
+              TMP=$(mktemp)
+              awk -v k="$KEY" -v v="$VALUE" '
+                index($0, k "=") == 1 { if (!done) print k "=" v; done = 1; next }
+                { print }
+                END { if (!done) print k "=" v }
+              ' "$FILE" > "$TMP"
+              cat "$TMP" > "$FILE"
+              rm -f "$TMP"
+            done
+
+            /usr/xpg4/bin/grep -E '^(MINUPPER|MINLOWER|MINDIGIT|MINSPECIAL|MINDIFF|NAMECHECK)=' "$FILE"
+            ```
+        - id: ansible
+          desc: |
+            To require complex passwords using Ansible:
+
+            1. Run the playbook against the Solaris hosts.
+            2. Each task replaces an active line, or inserts one after the shipped commented default, and leaves the file's owner and mode unchanged.
+
+            ```yaml
+            ---
+            - name: Require complex passwords
+              hosts: all
+              become: true
+              tasks:
+                - name: Set password complexity in /etc/default/passwd
+                  ansible.builtin.lineinfile:
+                    path: /etc/default/passwd
+                    regexp: "^{{ item.key }}="
+                    line: "{{ item.key }}={{ item.value }}"
+                    insertafter: "^#{{ item.key }}="
+                  loop:
+                    - { key: MINUPPER, value: "1" }
+                    - { key: MINLOWER, value: "1" }
+                    - { key: MINDIGIT, value: "1" }
+                    - { key: MINSPECIAL, value: "1" }
+                    - { key: MINDIFF, value: "3" }
+                    - { key: NAMECHECK, value: "YES" }
+            ```
+  - uid: mondoo-solaris-security-password-reuse-is-limited
+    title: Ensure new passwords cannot reuse any of the last 10 passwords
+    impact: 50
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-02
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-308-a-5-ii-d-security-awareness-training-and-tools-password-management
+      compliance/iso-27001-2022: iso-27001-2022-a-5-17
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-1
+      compliance/nist-csf-2: nist-csf-2-pr-aa-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-5
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-7
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-8-3-7
+      compliance/soc2-2017: soc2-control-cc6-1-8
+      compliance/vda-isa-5: vda-isa-5-4-1-3
+    mql: |
+      solaris.security.defaultPasswd.history != null && solaris.security.defaultPasswd.history >= 10
+    docs:
+      refs:
+        - url: https://docs.oracle.com/cd/E88353_01/html/E37839/passwd-1.html
+          title: "passwd - man pages section 1: User Commands"
+        - url: https://docs.oracle.com/cd/E88353_01/html/E37853/pam-authtok-check-7.html
+          title: "pam_authtok_check - man pages section 7: Standards, Environments, Macros, Character Sets, and Miscellany"
+      desc: |
+        This check verifies that a user cannot set a password they have used recently.
+
+        `HISTORY` in `/etc/default/passwd` is the number of earlier passwords `passwd` keeps for each user and refuses at the next change. It accepts values up to 26 and applies to accounts in the local `/etc/passwd` and `/etc/shadow` files. The line must be present and set to 10 or more. Oracle Solaris 11.4 ships it commented out, which keeps no history, so a default installation fails this check.
+
+        **Why this matters**
+
+        Password expiration only helps when the new password is new. Without history, a user forced to change a password changes it and then changes it straight back, and a password that leaked last quarter is valid again. History also makes a password exposed in a breach of another system less likely to still work here, because users cannot settle on one password and keep it forever.
+
+        Setting `HISTORY` to 0 or commenting it out discards the stored history of every user at the next password change, so lowering it later loses the record that enforcement depends on. Pair history with a minimum password age, which the password expiration check covers, or users can cycle through ten changes in a minute to get back to the old password.
+      audit: |
+        1. Show the active `HISTORY` line:
+
+           ```bash
+           grep '^HISTORY=' /etc/default/passwd
+           ```
+
+        The check passes when the command prints `HISTORY=` followed by 10 or more. It fails when the value is lower and when the line is missing or commented out.
+      remediation:
+        - id: cli
+          desc: |
+            To keep a password history of 10 using the command line:
+
+            1. Back up `/etc/default/passwd`.
+            2. Set `HISTORY=10`, replacing any existing active `HISTORY` line or adding one if none exists. A text editor works as well as the commands below.
+            3. Confirm the line. `passwd` reads the file at each password change, so no restart is needed. History builds up from the next change of each password.
+
+            **If the account-policy service generates the file.** Oracle Solaris 11.4 can write `/etc/default/passwd` from the `svc:/system/account-policy:default` service. That is off by default, which `svcprop -p config/etc_default_passwd/disabled svc:/system/account-policy:default` confirms by printing `true`. If it prints `false`, a direct edit is overwritten, so set the matching property with `svccfg -s svc:/system/account-policy:default setprop` and run `svcadm refresh svc:/system/account-policy:default` instead.
+
+            ```bash
+            cp -p /etc/default/passwd /etc/default/passwd.bak
+            grep -v '^HISTORY=' /etc/default/passwd.bak > /etc/default/passwd.new
+            echo 'HISTORY=10' >> /etc/default/passwd.new
+            cat /etc/default/passwd.new > /etc/default/passwd
+            rm /etc/default/passwd.new
+            grep '^HISTORY=' /etc/default/passwd
+            ```
+        - id: sh
+          desc: |
+            To keep a password history of 10 using a shell script:
+
+            1. Run the script as root.
+            2. It stops without changing anything when the account-policy service generates the file. Otherwise it replaces the active `HISTORY` line, or appends one, and keeps the file's owner and mode.
+
+            ```sh
+            #!/bin/sh
+            set -e
+
+            FILE=/etc/default/passwd
+            KEY=HISTORY
+            VALUE=10
+
+            STENCIL=$(svcprop -p config/etc_default_passwd/disabled svc:/system/account-policy:default 2>/dev/null || true)
+            if [ "$STENCIL" = "false" ]; then
+              echo "svc:/system/account-policy:default generates $FILE. Set the policy with svccfg instead." >&2
+              exit 1
+            fi
+
+            if grep "^$KEY=$VALUE\$" "$FILE" > /dev/null; then
+              echo "$KEY=$VALUE is already set in $FILE."
+              exit 0
+            fi
+
+            TMP=$(mktemp)
+            awk -v k="$KEY" -v v="$VALUE" '
+              index($0, k "=") == 1 { if (!done) print k "=" v; done = 1; next }
+              { print }
+              END { if (!done) print k "=" v }
+            ' "$FILE" > "$TMP"
+            cat "$TMP" > "$FILE"
+            rm -f "$TMP"
+
+            echo "Set $KEY=$VALUE in $FILE."
+            ```
+        - id: ansible
+          desc: |
+            To keep a password history of 10 using Ansible:
+
+            1. Run the playbook against the Solaris hosts.
+            2. The task replaces an active `HISTORY` line, or inserts one after the shipped commented default, and leaves the file's owner and mode unchanged.
+
+            ```yaml
+            ---
+            - name: Keep a password history of 10
+              hosts: all
+              become: true
+              tasks:
+                - name: Set HISTORY in /etc/default/passwd
+                  ansible.builtin.lineinfile:
+                    path: /etc/default/passwd
+                    regexp: '^HISTORY='
+                    line: HISTORY=10
+                    insertafter: '^#HISTORY='
+            ```
+  - uid: mondoo-solaris-security-password-expiration-is-configured
+    title: Ensure password expiration and minimum age are configured
+    impact: 50
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-02
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-308-a-5-ii-d-security-awareness-training-and-tools-password-management
+      compliance/iso-27001-2022: iso-27001-2022-a-5-17
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-1
+      compliance/nist-csf-2: nist-csf-2-pr-aa-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-5
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-7
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-8-3-9
+      compliance/soc2-2017: soc2-control-cc6-1-8
+      compliance/vda-isa-5: vda-isa-5-4-1-3
+    mql: |
+      solaris.security.defaultPasswd {
+        maxweeks != null && maxweeks >= 1 && maxweeks <= 13 || maxdays != null && maxdays >= 1 && maxdays <= 91
+        minweeks != null && minweeks >= 1 || mindays != null && mindays >= 1
+      }
+    docs:
+      refs:
+        - url: https://docs.oracle.com/cd/E88353_01/html/E37839/passwd-1.html
+          title: "passwd - man pages section 1: User Commands"
+        - url: https://docs.oracle.com/cd/E88353_01/html/E37852/shadow-5.html
+          title: "shadow - man pages section 5: File Formats"
+      desc: |
+        This check verifies that passwords set on the host expire after at most 91 days and that a new password must be kept for at least a day before it can be changed again.
+
+        `/etc/default/passwd` holds the default aging that `passwd` writes into `/etc/shadow` when a password is set. The maximum age can be given in weeks with `MAXWEEKS` or in days with `MAXDAYS`, and the minimum age with `MINWEEKS` or `MINDAYS`. Setting both the week and the day form of the same value is an error, so use one. The check requires a maximum age of 1 to 13 weeks or 1 to 91 days, and a minimum age of at least 1 week or 1 day. Oracle Solaris 11.4 ships every aging line commented out, so passwords never expire and a default installation fails this check.
+
+        **Why this matters**
+
+        A password that never expires stays valid for as long as anyone holds it: a former employee, a contractor whose engagement ended, or an attacker who copied it from a script or a phishing page. A maximum age bounds that window. PCI DSS requires a change at least every 90 days when a password is the only authentication factor.
+
+        The minimum age keeps password history meaningful. Without it, a user forced to change a password changes it repeatedly in one sitting until the history is exhausted and the old password is accepted again.
+
+        The defaults apply to an account when its password is next set, so existing entries in `/etc/shadow` keep their aging until then. Set aging on existing accounts with `passwd -x` and `passwd -n`. The minimum age stops a user from changing a compromised password themselves before it runs out, so administrators must be ready to reset passwords on request.
+      audit: |
+        1. Show the active aging lines:
+
+           ```bash
+           /usr/xpg4/bin/grep -E '^(MAXWEEKS|MAXDAYS|MINWEEKS|MINDAYS)=' /etc/default/passwd
+           ```
+
+        The check passes when `MAXWEEKS` is between 1 and 13 or `MAXDAYS` is between 1 and 91, and `MINWEEKS` or `MINDAYS` is 1 or more. It fails when no maximum or no minimum is set, when the lines are commented out or empty, and when the maximum is higher. The check reads the defaults only. `passwd -sa` lists the aging each existing account has in `/etc/shadow`.
+      remediation:
+        - id: cli
+          desc: |
+            To set password aging using the command line:
+
+            1. Back up `/etc/default/passwd`.
+            2. Set `MAXWEEKS=13` and `MINWEEKS=1`, and remove any active `MAXDAYS` and `MINDAYS` lines, since the week and day forms must not both be set. A text editor works as well as the commands below.
+            3. Confirm the lines. `passwd` reads the file at each password change.
+            4. Apply aging to existing accounts with `passwd -x 91 -n 7 <user>`, which sets the same limits in days.
+
+            **If the account-policy service generates the file.** Oracle Solaris 11.4 can write `/etc/default/passwd` from the `svc:/system/account-policy:default` service. That is off by default, which `svcprop -p config/etc_default_passwd/disabled svc:/system/account-policy:default` confirms by printing `true`. If it prints `false`, a direct edit is overwritten, so set the matching aging properties with `svccfg -s svc:/system/account-policy:default setprop` and run `svcadm refresh svc:/system/account-policy:default` instead.
+
+            ```bash
+            cp -p /etc/default/passwd /etc/default/passwd.bak
+            /usr/xpg4/bin/grep -v -E '^(MAXWEEKS|MINWEEKS|MAXDAYS|MINDAYS)=' /etc/default/passwd.bak > /etc/default/passwd.new
+            printf '%s\n' MAXWEEKS=13 MINWEEKS=1 >> /etc/default/passwd.new
+            cat /etc/default/passwd.new > /etc/default/passwd
+            rm /etc/default/passwd.new
+            /usr/xpg4/bin/grep -E '^(MAXWEEKS|MINWEEKS|MAXDAYS|MINDAYS)=' /etc/default/passwd
+            ```
+        - id: sh
+          desc: |
+            To set password aging using a shell script:
+
+            1. Run the script as root.
+            2. It stops without changing anything when the account-policy service generates the file. Otherwise it removes any active `MAXDAYS` and `MINDAYS` lines, sets `MAXWEEKS=13` and `MINWEEKS=1`, and keeps the file's owner and mode. Running it again changes nothing.
+
+            ```sh
+            #!/bin/sh
+            set -e
+
+            FILE=/etc/default/passwd
+
+            STENCIL=$(svcprop -p config/etc_default_passwd/disabled svc:/system/account-policy:default 2>/dev/null || true)
+            if [ "$STENCIL" = "false" ]; then
+              echo "svc:/system/account-policy:default generates $FILE. Set the aging properties with svccfg instead." >&2
+              exit 1
+            fi
+
+            TMP=$(mktemp)
+            awk '
+              index($0, "MAXDAYS=") == 1 || index($0, "MINDAYS=") == 1 { next }
+              index($0, "MAXWEEKS=") == 1 { if (!max) print "MAXWEEKS=13"; max = 1; next }
+              index($0, "MINWEEKS=") == 1 { if (!min) print "MINWEEKS=1"; min = 1; next }
+              { print }
+              END {
+                if (!max) print "MAXWEEKS=13"
+                if (!min) print "MINWEEKS=1"
+              }
+            ' "$FILE" > "$TMP"
+            cat "$TMP" > "$FILE"
+            rm -f "$TMP"
+
+            /usr/xpg4/bin/grep -E '^(MAXWEEKS|MINWEEKS|MAXDAYS|MINDAYS)=' "$FILE"
+            ```
+        - id: ansible
+          desc: |
+            To set password aging using Ansible:
+
+            1. Run the playbook against the Solaris hosts.
+            2. The first task removes active `MAXDAYS` and `MINDAYS` lines, and the second sets the week values, inserting each after its shipped commented default. Both leave the file's owner and mode unchanged.
+
+            ```yaml
+            ---
+            - name: Set password aging defaults
+              hosts: all
+              become: true
+              tasks:
+                - name: Remove day-based aging lines
+                  ansible.builtin.lineinfile:
+                    path: /etc/default/passwd
+                    regexp: "^{{ item }}="
+                    state: absent
+                  loop:
+                    - MAXDAYS
+                    - MINDAYS
+
+                - name: Set week-based aging lines
+                  ansible.builtin.lineinfile:
+                    path: /etc/default/passwd
+                    regexp: "^{{ item.key }}="
+                    line: "{{ item.key }}={{ item.value }}"
+                    insertafter: "^#{{ item.key }}="
+                  loop:
+                    - { key: MAXWEEKS, value: "13" }
+                    - { key: MINWEEKS, value: "1" }
             ```
   - uid: mondoo-solaris-security-no-accounts-have-empty-passwords
     title: Ensure no accounts have empty passwords
@@ -8638,7 +9343,7 @@ queries:
     filters: command("id -u").stdout.trim == 0
     mql: |
       service("svc:/system/auditd:default").running
-      command("auditconfig -getcond").stdout.trim == "audit condition = auditing"
+      solaris.audit.condition == "auditing"
     docs:
       refs:
         - url: https://docs.oracle.com/cd/E37838_01/html/E61027/index.html
@@ -8918,7 +9623,8 @@ queries:
       compliance/vda-isa-5: vda-isa-5-5-2-4
     filters: command("id -u").stdout.trim == 0
     mql: |
-      command("auditconfig -getpolicy").stdout.lines.where(_ == /^active /).any(_ == /[= ,]argv(,|$)/)
+      solaris.audit.activePolicies.contains("argv")
+      solaris.audit.configuredPolicies.contains("argv")
     docs:
       refs:
         - url: https://docs.oracle.com/cd/E37838_01/html/E61027/index.html
@@ -8928,7 +9634,7 @@ queries:
       desc: |
         This check verifies that audit records for program execution include the full command line.
 
-        The kernel audit policy controls which optional tokens are added to records. With the `argv` policy, every `exec` record carries the arguments the program was started with, not only the path of the binary. The policy is set with `auditconfig -setpolicy` and the check requires `argv` in the active policy list. Oracle Solaris 11.4 ships with `argv` already active.
+        The kernel audit policy controls which optional tokens are added to records. With the `argv` policy, every `exec` record carries the arguments the program was started with, not only the path of the binary. The policy is set with `auditconfig -setpolicy`, and the check requires `argv` in both the active policy list, which the kernel applies now, and the configured list, which the audit service applies when it next starts. Oracle Solaris 11.4 ships with `argv` in both.
 
         **Why this matters**
 
@@ -8940,13 +9646,13 @@ queries:
       audit: |
         Run this command as root or as a user with the Audit Review rights profile:
 
-        1. Show the active audit policy:
+        1. Show the configured and active audit policies:
 
            ```bash
-           auditconfig -getpolicy | grep '^active'
+           auditconfig -getpolicy
            ```
 
-        The check passes when the list after `active audit policies =` contains `argv`, as in `argv,cnt,group,seq,zonename`. It fails when `argv` is absent.
+        The check passes when the lists after both `configured audit policies =` and `active audit policies =` contain `argv`, as in `argv,cnt,group,seq,zonename`. It fails when `argv` is absent from either.
       remediation:
         - id: cli
           desc: |
@@ -8966,13 +9672,13 @@ queries:
             To record command arguments using a shell script:
 
             1. Save the script and run it as root.
-            2. It adds `argv` only when the active policy does not already contain it.
+            2. It adds `argv` only when the configured or the active policy does not already contain it.
 
             ```sh
             #!/bin/sh
             set -e
 
-            if ! auditconfig -getpolicy | grep '^active' | /usr/xpg4/bin/grep -E '[= ,]argv(,|$)' > /dev/null; then
+            if [ "$(auditconfig -getpolicy | /usr/xpg4/bin/grep -c -E '[= ,]argv(,|$)')" -lt 2 ]; then
               auditconfig -setpolicy +argv
             fi
 
@@ -8983,7 +9689,7 @@ queries:
             To record command arguments using Ansible:
 
             1. Save the playbook and run it against your Solaris hosts.
-            2. The policy is changed only when `argv` is missing from the active line.
+            2. The policy is changed only when `argv` is missing from the configured or the active line.
 
             ```yaml
             ---
@@ -8998,7 +9704,123 @@ queries:
 
                 - name: Add the argv audit policy
                   ansible.builtin.command: auditconfig -setpolicy +argv
-                  when: audit_policy.stdout is not search('^active audit policies = (.*,)?argv(,|$)', multiline=True)
+                  when: >-
+                    audit_policy.stdout is not search('^active audit policies = (.*,)?argv(,|$)', multiline=True) or
+                    audit_policy.stdout is not search('^configured audit policies = (.*,)?argv(,|$)', multiline=True)
+                  changed_when: true
+            ```
+  - uid: mondoo-solaris-security-audit-records-are-stored
+    title: Ensure an audit plugin stores audit records
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-log-08
+      compliance/dora: dora-art-10
+      compliance/hipaa: hipaa-security-ss164-312-b-audit-controls
+      compliance/iso-27001-2022: iso-27001-2022-a-8-15
+      compliance/nis-2: nis-2-21-2-b
+      compliance/nist-csf-1: nist-csf-1-pr-pt-1
+      compliance/nist-csf-2: nist-csf-2-pr-ps-04
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-au-12
+      compliance/nist-sp-800-171: nist-sp-800-171--3-3-1
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a09
+      compliance/pci-dss-4: pcidss-requirement-10-2-1
+      compliance/soc2-2017: soc2-control-cc7-2-1
+      compliance/vda-isa-5: vda-isa-5-5-2-4
+    filters: command("id -u").stdout.trim == 0
+    mql: |
+      solaris.audit.plugins.any(active == true && name.in(["audit_binfile", "audit_remote"]))
+    docs:
+      refs:
+        - url: https://docs.oracle.com/cd/E37838_01/html/E61027/index.html
+          title: Managing Auditing in Oracle Solaris 11.4
+        - url: https://docs.oracle.com/cd/E88353_01/html/E72487/auditconfig-8.html
+          title: "auditconfig - man pages section 8: System Administration Commands"
+        - url: https://docs.oracle.com/cd/E88353_01/html/E37853/audit-binfile-7.html
+          title: "audit_binfile - man pages section 7: Standards, Environments, Macros, Character Sets, and Miscellany"
+      desc: |
+        This check verifies that the audit daemon hands audit records to a plugin that keeps them as a complete trail.
+
+        The audit daemon does not store records itself. It passes each record to its active plugins:
+
+        - `audit_binfile` writes binary audit trails, by default under `/var/audit`, which `auditreduce` and `praudit` read.
+        - `audit_remote` sends the full binary records to an audit server over an authenticated, encrypted connection.
+        - `audit_syslog` sends a text summary of selected records to syslog.
+        - `audit_sstore` keeps a short-lived store used by the system's own reporting.
+
+        At least one of `audit_binfile` and `audit_remote` must be active. Oracle Solaris 11.4 ships `audit_binfile` active, so a default installation passes.
+
+        **Why this matters**
+
+        Auditing can be on, with the kernel generating records for every login and command, while none of them is kept. That happens when an administrator deactivates `audit_binfile` to save disk space or replaces it with `audit_syslog`. The syslog plugin drops most of each record, including the arguments and the full subject, and syslog messages are easy to lose or forge. An investigator then finds that the audit service was running and the trail is empty.
+
+        `audit_remote` keeps the trail off the host, where an intruder who gains root there cannot delete it. Use it alongside `audit_binfile` where the audit server is reachable.
+      audit: |
+        Run this command as root or as a user with the Audit Review rights profile:
+
+        1. List the audit plugins:
+
+           ```bash
+           auditconfig -getplugin
+           ```
+
+        The check passes when the output shows `Plugin: audit_binfile (active)` or `Plugin: audit_remote (active)`. It fails when both are listed as `(inactive)`.
+      remediation:
+        - id: cli
+          desc: |
+            To store audit records in a binary trail using the CLI:
+
+            1. Activate the `audit_binfile` plugin.
+            2. Refresh the audit service so that the daemon loads the plugin.
+            3. Confirm the plugin is active.
+
+            ```bash
+            auditconfig -setplugin audit_binfile active
+            audit -s
+            auditconfig -getplugin audit_binfile
+            ```
+
+            To send records to an audit server, activate `audit_remote` with the server in its `p_hosts` attribute instead, as described in the `audit_remote` man page.
+        - id: sh
+          desc: |
+            To store audit records in a binary trail using a shell script:
+
+            1. Save the script and run it as root.
+            2. It activates `audit_binfile` only when it is inactive, then refreshes the audit service.
+
+            ```sh
+            #!/bin/sh
+            set -e
+
+            if auditconfig -getplugin audit_binfile | grep 'audit_binfile (inactive)' > /dev/null; then
+              auditconfig -setplugin audit_binfile active
+              audit -s
+            fi
+
+            auditconfig -getplugin audit_binfile
+            ```
+        - id: ansible
+          desc: |
+            To store audit records in a binary trail using Ansible:
+
+            1. Add the following playbook. No Ansible module manages audit plugins, so the playbook reads the plugin state first and only activates it when it is inactive.
+            2. Run the playbook against the Solaris hosts.
+
+            ```yaml
+            ---
+            - name: Store audit records in a binary trail
+              hosts: all
+              become: true
+
+              tasks:
+                - name: Read the audit_binfile plugin state
+                  ansible.builtin.command: auditconfig -getplugin audit_binfile
+                  register: binfile_plugin
+                  changed_when: false
+
+                - name: Activate audit_binfile and refresh the audit service
+                  ansible.builtin.shell: auditconfig -setplugin audit_binfile active && audit -s
+                  when: "'audit_binfile (inactive)' in binfile_plugin.stdout"
                   changed_when: true
             ```
   - uid: mondoo-solaris-security-system-logging-is-enabled
@@ -9529,6 +10351,116 @@ queries:
                     {{ fields[0] }}
                   loop: "{{ pkg_publishers.stdout_lines | select('search', '\thttp://') | list }}"
                   changed_when: true
+            ```
+  - uid: mondoo-solaris-security-system-is-on-the-latest-sru
+    title: Ensure the system runs the latest available Support Repository Update
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-tvm-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-8
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-pr-ip-12
+      compliance/nist-csf-2: nist-csf-2-pr-ps-02
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-si-2
+      compliance/nist-sp-800-171: nist-sp-800-171--3-14-1
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a03
+      compliance/pci-dss-4: pcidss-requirement-6-3-3
+      compliance/soc2-2017: soc2-control-cc7-1-1
+      compliance/vda-isa-5: vda-isa-5-5-2-5
+    mql: |
+      package("entire").installed
+      package("entire").outdated == false
+    docs:
+      refs:
+        - url: https://docs.oracle.com/cd/E37838_01/html/E60979/index.html
+          title: Updating Systems and Adding Software in Oracle Solaris 11.4
+        - url: https://docs.oracle.com/cd/E88353_01/html/E37839/pkg-1.html
+          title: "pkg - man pages section 1: User Commands"
+      desc: |
+        This check verifies that no newer Support Repository Update is available for the system than the one it runs.
+
+        Oracle ships Solaris 11.4 fixes, security fixes included, as Support Repository Updates, or SRUs, roughly monthly. The `entire` package is the incorporation that pins every system package to one SRU, so its version identifies the SRU installed, and a newer `entire` in the publisher's catalog means a newer SRU is available. The `entire` package must be installed and no newer version may be available. The check compares against the catalogs `pkg` has cached on the host and does not refresh them.
+
+        **Why this matters**
+
+        Each SRU fixes vulnerabilities in the kernel, OpenSSL, OpenSSH, and the rest of the system, many of them published with a CVE at the same time. A host that stays on an old SRU keeps every one of those vulnerabilities, and attackers work from the same advisories that announce the fixes.
+
+        The result is only as current as the configured publisher. The catalog refreshes when `pkg` installs or updates software and when `pkg refresh` runs, so a host that has not contacted its publisher since a new SRU was released still passes. A host that uses the public release repository instead of a support repository sees no SRUs at all. Run `pkg refresh` from a scheduled job, or let the update process do it, to keep the comparison meaningful.
+      audit: |
+        1. Refresh the package catalogs:
+
+           ```bash
+           pkg refresh
+           ```
+
+        2. List whether a newer `entire` is available:
+
+           ```bash
+           pkg list -u entire
+           ```
+
+        The check passes when the second command reports that no packages have newer versions available. It fails when it lists `entire`, which means a newer SRU is available, and when `entire` is not installed. The check itself reads the catalogs as they are cached and skips the first step.
+      remediation:
+        - id: cli
+          desc: |
+            To update the system to the latest SRU using the command line:
+
+            1. As root, or as a user with the Software Installation rights profile, update all packages. `pkg update` installs the SRU into a new boot environment and leaves the running one untouched.
+            2. Reboot into the new boot environment in a maintenance window.
+            3. Confirm the new version of `entire`.
+
+            **Before updating.** Read the SRU's release notes, and confirm that the publisher is a support repository with valid credentials, which `pkg publisher` shows. A failed update leaves the old boot environment in place, and `beadm activate` returns to it.
+
+            ```bash
+            pkg update --accept
+            reboot
+            pkg list entire
+            ```
+        - id: sh
+          desc: |
+            To update the system to the latest SRU using a shell script:
+
+            1. Save the script and run it as root.
+            2. It treats `pkg update` exit status 4, which means nothing to update, as success. Reboot afterwards to activate the new boot environment.
+
+            ```sh
+            #!/bin/sh
+
+            pkg update --accept
+            status=$?
+            if [ "$status" -eq 4 ]; then
+              echo "The system already runs the latest SRU."
+              exit 0
+            fi
+            if [ "$status" -ne 0 ]; then
+              echo "pkg update failed with exit status $status." >&2
+              exit "$status"
+            fi
+
+            echo "Update installed in a new boot environment. Reboot to activate it."
+            ```
+        - id: ansible
+          desc: |
+            To update the system to the latest SRU using Ansible:
+
+            1. Add the following playbook. It runs `pkg update` and treats exit status 4, nothing to update, as unchanged.
+            2. Run the playbook against the Solaris hosts, then reboot them into the new boot environment in a maintenance window.
+
+            ```yaml
+            ---
+            - name: Update Solaris to the latest SRU
+              hosts: all
+              become: true
+
+              tasks:
+                - name: Update all packages
+                  ansible.builtin.command: pkg update --accept
+                  register: pkg_update
+                  changed_when: pkg_update.rc == 0
+                  failed_when: pkg_update.rc not in [0, 4]
             ```
   - uid: mondoo-solaris-security-firewall-is-enabled
     title: Ensure a firewall is enabled
