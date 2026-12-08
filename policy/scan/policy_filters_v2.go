@@ -19,7 +19,8 @@ import (
 // uses it in place of GetPolicyFilters and UpdateFilters when the feature is
 // on. It gets the asset filters of the asset together with the dependencies
 // between them, runs them against the backend and returns the matching ones.
-// It skips a dependent filter when no filter it depends on matched.
+// It skips a dependent filter when no filter it depends on matched. Before a
+// level of filters runs, it installs the providers that those filters read.
 func (s *localAssetScanner) matchingFiltersV2(hub policy.PolicyHub, timeout time.Duration) ([]*policy.Mquery, error) {
 	var rawFilters *policy.GetPolicyFiltersV2Resp
 	err := s.retryUpstream("GetPolicyFiltersV2", func() error {
@@ -35,8 +36,28 @@ func (s *localAssetScanner) matchingFiltersV2(hub policy.PolicyHub, timeout time
 	logger.TraceJSON(rawFilters)
 	scandump.YAML(s.job.Ctx, "policyFilters", rawFilters)
 
-	matching, errs := executor.ExecuteFilterQueriesWithDependencies(s.job.Ctx, s.Runtime, rawFilters, timeout)
+	run := filterLevelRun{scanner: s, response: rawFilters.GetFilters(), timeout: timeout}
+	matching, errs := executor.ExecuteFilterQueriesByLevel(rawFilters, run.execute)
 	return matching, multipleErrors(errs)
+}
+
+// filterLevelRun runs the filters of one level for an asset: the group
+// filters, or the filters of checks and queries under a matched group filter.
+// It installs the providers of the level first. So the provider that only
+// the filter of a check reads is not installed when the group of that check
+// does not apply to the asset.
+type filterLevelRun struct {
+	scanner *localAssetScanner
+	// response has every filter that the service sent for the asset.
+	response []*policy.Mquery
+	timeout  time.Duration
+}
+
+func (r filterLevelRun) execute(level []*policy.Mquery) ([]*policy.Mquery, []error) {
+	if err := r.scanner.installProvidersOfFilterLevel(level, r.response); err != nil {
+		return nil, []error{err}
+	}
+	return r.scanner.FilterQueries(level, r.timeout)
 }
 
 // multipleErrors returns the given errors as one error, with the same text as

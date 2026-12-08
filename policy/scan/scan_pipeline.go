@@ -156,6 +156,9 @@ type scanDispatcher struct {
 	spaceMrn        string
 	scannedAssets   *atomic.Int64
 	resourceTracker *scanstats.ResourceTracker
+	// requirements installs the providers that the bundle of the job
+	// requires, once for the job (policy_providers.go).
+	requirements *jobRequirements
 }
 
 func newScanDispatcher(
@@ -185,6 +188,7 @@ func newScanDispatcher(
 		spaceMrn:        spaceMrn,
 		scannedAssets:   scannedAssets,
 		resourceTracker: resourceTracker,
+		requirements:    newJobRequirements(job, up, scanner.autoUpdate),
 	}
 }
 
@@ -293,6 +297,7 @@ func (d *scanDispatcher) scanSingleAsset(ctx context.Context, tracked *discovery
 		Reporter:         d.reporter,
 		ProgressReporter: p,
 		runtime:          runtime,
+		requirements:     d.requirements,
 	})
 
 	// Surface any recovered provider panics/crashes without treating the

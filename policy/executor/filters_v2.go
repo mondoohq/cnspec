@@ -48,7 +48,16 @@ import (
 // a filter that is skipped here can decide if the resolver looks at a policy.
 func ExecuteFilterQueriesWithDependencies(ctx context.Context, runtime llx.Runtime, filters *policy.GetPolicyFiltersV2Resp, timeout time.Duration) ([]*policy.Mquery, []error) {
 	run := filterRun{ctx: ctx, runtime: runtime, timeout: timeout}
-	return runLevelByLevel(newFilterHierarchy(filters), run.execute)
+	return ExecuteFilterQueriesByLevel(filters, run.execute)
+}
+
+// ExecuteFilterQueriesByLevel is ExecuteFilterQueriesWithDependencies with the
+// function that runs the filters of one level. It calls the function for the
+// first level, and then for each next level that has a filter to run. A
+// caller uses it to do work before a level runs: a scan installs the
+// providers that the filters of the level read.
+func ExecuteFilterQueriesByLevel(filters *policy.GetPolicyFiltersV2Resp, execute ExecuteFilters) ([]*policy.Mquery, []error) {
+	return runLevelByLevel(newFilterHierarchy(filters), execute)
 }
 
 // filterRun executes a list of filters on one asset.
@@ -62,13 +71,13 @@ func (r filterRun) execute(filters []*policy.Mquery) ([]*policy.Mquery, []error)
 	return ExecuteFilterQueries(r.ctx, r.runtime, filters, r.timeout)
 }
 
-// executeFilters executes the given filters and returns the ones that match.
-type executeFilters func(filters []*policy.Mquery) ([]*policy.Mquery, []error)
+// ExecuteFilters executes the given filters and returns the ones that match.
+type ExecuteFilters func(filters []*policy.Mquery) ([]*policy.Mquery, []error)
 
 // runLevelByLevel executes the first level, and then each next level, until
 // no filter is left that can run. It returns the matched filters of every
 // level.
-func runLevelByLevel(hierarchy filterHierarchy, execute executeFilters) ([]*policy.Mquery, []error) {
+func runLevelByLevel(hierarchy filterHierarchy, execute ExecuteFilters) ([]*policy.Mquery, []error) {
 	var matched []*policy.Mquery
 	var errs []error
 	// The code IDs of the filters that ran. A filter runs once.

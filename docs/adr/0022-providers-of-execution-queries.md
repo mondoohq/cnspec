@@ -1,0 +1,168 @@
+# 0022. A scan installs the providers that its filters and execution queries read
+
+- **Status:** Proposed
+- **Date:** 2026-12-08
+- **Deciders:** @preslavgerchev
+- **Consulted / Informed:** cnspec policy owners; owners of the provider runtime in mql
+
+## Context
+
+A policy and a query pack name the providers they need (`require`). A scan that reports
+to Mondoo Platform installs every provider that the bundle of its space requires, before
+it looks at an asset (`Bundle.EnsureRequirements`).
+
+The bundle of a space holds every policy that is enabled there. A scan of one Linux
+host installs the providers for every cloud and SaaS platform the space has a policy
+for, and none of those policies apply to the host.
+
+A `require` list is also not what an asset runs:
+
+- It is for a policy and is written by hand. A check can read a provider that its
+  policy does not list.
+- A policy with a group for each platform reads the provider of each platform. Each
+  group runs only on assets of its platform. An accurate list makes every asset of the
+  policy install every one of those providers.
+
+A scan needs a provider at two times:
+
+1. **To compile and run the asset filters.** The scan compiles the filters itself, and
+   a filter compiles only with the resources of the provider it reads.
+2. **To run the checks.** The service compiles them, and the scan runs that code.
+
+For both, the MQL is compiled somewhere that can say which providers it reads. A
+compiled query, filter and property has the field `providers`, and so has each
+execution query of a resolved policy. mql makes the record when it compiles.
+
+## Decision
+
+With the mql feature `PolicyFiltersV2`, a scan installs the providers that the service
+names, for each asset, and not the ones that the bundle requires.
+
+1. **No install before the scan.** `distributeJob` does not call `EnsureRequirements`
+   (`installsRequirementsBeforeScan`). The call is now after the scan parameters,
+   because the feature comes with them.
+2. **Before a level of filters runs,** the scan installs the providers that the
+   filters of that level name (`installProvidersOfFilterLevel`,
+   `policy/scan/policy_providers.go`). The filters run in two levels (ADR 0021): the
+   group filters first, and the filter of a check or query only when a filter of its
+   group matched. So the provider that only the filter of a check reads is installed
+   only when that filter has to run. The scan runs each level through
+   `executor.ExecuteFilterQueriesByLevel`.
+3. **After the resolve of an asset,** the scan installs the providers that the
+   execution queries of its resolved policy name (`installProvidersOfExecutionQueries`).
+4. **Built-in providers are left out.** The lists leave no provider out, so `core` is in
+   them. The scan asks mql which providers are built in
+   (`providers.GetBuiltinProviderNames`) and does not name them itself.
+5. **Fallback: a service that names no providers.** When no filter of the response
+   names a provider (the whole response, not one level), or no execution query of the
+   resolved policy does, the scan
+   installs every provider that the bundle requires, as before, at that place. It does
+   that once for a scan job (`jobRequirements`), behind a lock, because the assets of a
+   job run at the same time. The two places decide for themselves: a service can name
+   the providers of the filters, which it compiles for the request, and still send a
+   resolved policy that it stored before it named any.
+6. **The list is known when one item names a provider.** One response comes from one
+   version of a service, so its items all have their providers or none has.
+
+Without the feature a scan is as before: it installs every required provider before it
+starts, and installs nothing for an asset. Without auto-update a scan installs nothing,
+with or without the feature, and warns for a missing provider.
+
+The feature is off by default. A service switches it on for a scope, with the scan
+parameters. It is the feature for "a scan works with what the asset needs, and not with
+what its policies list": the asset filters by level use the same one.
+
+`require` stays for a scan without a platform (the scan compiles the bundle itself and
+needs the providers before that), for the linter, for the fallback, and as
+documentation.
+
+What this decision does not do yet:
+
+- **Schema-only installs for the filters.** A filter needs only the resource schema of
+  its provider to compile. The scan installs the provider in full.
+- **A group filter that reads another provider.** Every group filter runs, so the
+  provider of each one is installed. A group filter that reads only the asset
+  (`asset.platform`, `asset.family`) needs no install.
+
+## Security implications
+
+This decision does not widen what a scan can reach.
+
+- The providers come from the same registry, with the same verification, as the ones
+  that `require` names.
+- A service names the providers. A service that could name a provider could already
+  make a scan install it, with a policy that requires it.
+- No list fails open: the scan installs what `require` names, as before.
+
+## Performance implications
+
+- Fewer providers to download for a scan of a space with policies for many platforms:
+  the providers of the group filters, of the filters under a matched group, and of
+  the queries of the asset, not every provider that a policy lists.
+- Measured without the filter levels (the feature switched on locally, a macOS host,
+  a space with policies for many platforms): 14 providers against 17, because every
+  filter of the space ran. The execution queries of that asset named 2 providers. No
+  scan has measured the install by level yet: it needs a service that implements
+  `GetPolicyFiltersV2`.
+- Two more steps for each asset, each behind one lock for the process: a walk over the
+  filters or the execution queries, and a look at the list of installed providers.
+- A provider is downloaded when the first asset that needs it reaches that step, in the
+  middle of the scan, and not before the scan.
+
+## Consequences
+
+**Positive**
+- A scan installs the providers that its filters and its queries read.
+- A check that reads a provider which no `require` list names can run.
+- A policy can leave a provider out of `require` when only a group for another platform
+  reads it, and the assets of that platform still get it.
+
+**Negative**
+- A provider that cannot be installed fails the scan of the asset at that step. Before,
+  it failed the scan before it started.
+- An item whose MQL the service could not compile names no provider, as an item that
+  reads no resource. Next to items that name providers, its provider is not installed.
+  For a filter the result is the same as before: it does not compile on the client
+  either, and counts as not matched.
+- For a resource that two providers define, the service names one of them, and the
+  asset can run the resource on the other one. The scan then installs a provider that
+  it does not start.
+
+**Follow-up**
+- Schema-only installs for the providers of the filters.
+
+## Alternatives considered
+
+- **Read the two records of the compiled code on the client.** An execution query has
+  its code bundle, and the bundle has `provider_schemas` and `min_provider_versions`.
+  That needs no field. Rejected: the client would depend on the inside of the compiled
+  code, and mql describes one of the two records as provenance, not as a requirement.
+  It also does not work for a filter, which a service sends without its code.
+- **No feature, on for every scan.** Rejected: no scan against a service has run with
+  this yet. The feature lets a service try it for one scope.
+- **A feature for the filters and another for the execution queries.** Rejected: the
+  install before the scan can only go when both are in place, so one switch decides
+  both.
+- **Keep the install before the scan and only add the installs for an asset.** Rejected:
+  it installs more and never less.
+- **Fail a scan when the service names no providers.** Rejected: a service that does
+  not name them yet, or a resolved policy that it stored before, is the normal case
+  during a rollout.
+
+## References
+
+- [`policy/scan/policy_providers.go`](../../policy/scan/policy_providers.go):
+  `installsRequirementsBeforeScan`, `installProvidersOfFilterLevel`,
+  `installProvidersOfExecutionQueries`, `providersToInstall`, `jobRequirements`
+- [`policy/scan/policy_filters_v2.go`](../../policy/scan/policy_filters_v2.go):
+  `matchingFiltersV2`, `filterLevelRun`
+- [`policy/executor/filters_v2.go`](../../policy/executor/filters_v2.go):
+  `ExecuteFilterQueriesByLevel`
+- [`policy/scan/local_scanner.go`](../../policy/scan/local_scanner.go): `distributeJob`,
+  `runPolicy`
+- [`policy/bundle_require.go`](../../policy/bundle_require.go): `EnsureRequirements`,
+  `EnsureProviders`
+- [`policy/resolver.go`](../../policy/resolver.go): `mquery2executionQuery`, which sets
+  `ExecutionQuery.providers`
+- [`policy/explorer_mquery.go`](../../policy/explorer_mquery.go): the compile sets
+  `Mquery.providers`

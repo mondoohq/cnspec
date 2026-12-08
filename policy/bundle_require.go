@@ -4,6 +4,8 @@
 package policy
 
 import (
+	"sync"
+
 	"github.com/rs/zerolog/log"
 	"go.mondoo.com/mql/providers"
 	"go.mondoo.com/mql/utils/multierr"
@@ -65,5 +67,40 @@ func (p *Bundle) EnsureRequirements(autoUpdate bool) error {
 		}
 	}
 
+	return nil
+}
+
+// installProviders guards EnsureProviders: several assets of one scan run at
+// the same time and can need the same provider. It is one lock for the
+// process, because the providers folder is one for the process.
+var installProviders sync.Mutex
+
+// EnsureProviders makes sure that each of the named providers is installed,
+// as EnsureRequirements does for the providers that a bundle requires.
+//
+// Without auto-update it installs nothing, and warns for each provider that
+// is missing.
+func EnsureProviders(names []string, autoUpdate bool) error {
+	if len(names) == 0 {
+		return nil
+	}
+
+	installProviders.Lock()
+	defer installProviders.Unlock()
+
+	existing, err := providers.ListActive()
+	if err != nil {
+		return err
+	}
+
+	for _, name := range names {
+		if _, err := providers.EnsureProvider(providers.ProviderLookup{ProviderName: name}, autoUpdate, existing); err != nil {
+			if !autoUpdate {
+				log.Warn().Str("provider", name).Msg("provider is not installed, a query of the asset reads it")
+				continue
+			}
+			return multierr.Wrap(err, "failed to install provider '"+name+"'")
+		}
+	}
 	return nil
 }
