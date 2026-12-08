@@ -61,6 +61,7 @@ const (
 	PolicyRequiredTagsMissingRuleID  = "policy-required-tags-missing"
 	PolicyMissingRequireRuleID       = "policy-missing-require"
 	PolicyMissingStrictRuleID        = "policy-missing-strict"
+	PolicyCyclicDependencyRuleID     = "policy-cyclic-dependency"
 
 	QueryPackMissingRequireRuleID = "querypack-missing-require"
 )
@@ -123,6 +124,13 @@ func GetPolicyLintRules() []LintRule {
 			Description: "Ensures that queries assigned in policy groups exist globally or are valid embedded queries.",
 			Severity:    LevelError,
 			Run:         runRulePolicyAssignedQueriesExist,
+		},
+		{
+			ID:          PolicyCyclicDependencyRuleID,
+			Name:        "Policy Cyclic Dependency",
+			Description: "Ensures that a policy does not depend on itself through the policies of its groups.",
+			Severity:    LevelError,
+			Run:         runRulePolicyCyclicDependency,
 		},
 		{
 			ID:          PolicyMissingRequireRuleID,
