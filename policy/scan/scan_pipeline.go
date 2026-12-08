@@ -109,7 +109,11 @@ func (sb *syncBatcher) Flush(ctx context.Context) error {
 	}
 
 	if len(readyToSync) > 0 {
-		if err := syncBatchWithUpstream(ctx, readyToSync, sb.services, sb.spaceMrn, sb.recording, sb.trigger); err != nil {
+		var hints *vulnResultHints
+		if sb.dispatcher != nil {
+			hints = &sb.dispatcher.vulnHints
+		}
+		if err := syncBatchWithUpstream(ctx, readyToSync, sb.services, sb.spaceMrn, sb.recording, sb.trigger, hints); err != nil {
 			for _, tracked := range batch {
 				assetName := ""
 				if tracked.Asset != nil {
@@ -159,6 +163,9 @@ type scanDispatcher struct {
 	// providers installs providers for the job, each one once
 	// (policy_providers.go).
 	providers *jobProviders
+	// vulnHints is what SynchronizeAssets said about each asset's
+	// vulnerability result; RunAssetJob gets it on the AssetJob.
+	vulnHints vulnResultHints
 }
 
 func newScanDispatcher(
@@ -262,7 +269,7 @@ func (d *scanDispatcher) scanSingleAsset(ctx context.Context, tracked *discovery
 		if len(asset.PlatformIds) > 0 {
 			d.multiprogress.AddTask(asset.PlatformIds[0], asset)
 		}
-		if syncErr := syncBatchWithUpstream(ctx, []*discovery.TrackedAsset{tracked}, d.services, d.spaceMrn, d.scanner.recording, d.scanner.activityTrigger); syncErr != nil {
+		if syncErr := syncBatchWithUpstream(ctx, []*discovery.TrackedAsset{tracked}, d.services, d.spaceMrn, d.scanner.recording, d.scanner.activityTrigger, &d.vulnHints); syncErr != nil {
 			d.reporter.AddScanError(asset, syncErr)
 			if len(asset.PlatformIds) > 0 {
 				d.multiprogress.Errored(asset.PlatformIds[0])
@@ -298,6 +305,7 @@ func (d *scanDispatcher) scanSingleAsset(ctx context.Context, tracked *discovery
 		ProgressReporter: p,
 		runtime:          runtime,
 		providers:        d.providers,
+		vulnResult:       d.vulnHints.take(asset.Mrn),
 	})
 
 	// Surface any recovered provider panics/crashes without treating the

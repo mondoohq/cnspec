@@ -87,7 +87,7 @@ func TestSyncBatchReportsTheSyncedAssets(t *testing.T) {
 	}
 
 	err := syncBatchWithUpstream(context.Background(), batch, services, "//spaces/s", nil,
-		policy.AssetActivityTrigger_ASSET_ACTIVITY_TRIGGER_AD_HOC)
+		policy.AssetActivityTrigger_ASSET_ACTIVITY_TRIGGER_AD_HOC, nil)
 	require.NoError(t, err)
 
 	req := r.next(t)

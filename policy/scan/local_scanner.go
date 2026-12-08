@@ -1041,6 +1041,7 @@ func syncBatchWithUpstream(
 	spaceMrn string,
 	rec llx.Recording,
 	trigger policy.AssetActivityTrigger,
+	vulnHints *vulnResultHints,
 ) error {
 	if services != nil {
 		log.Info().Int("batch-size", len(batch)).Msg("synchronizing assets with upstream")
@@ -1076,6 +1077,7 @@ func syncBatchWithUpstream(
 			if resp.Details[i].AssetMrn != "" {
 				assetMrns = append(assetMrns, resp.Details[i].AssetMrn)
 			}
+			vulnHints.record(resp.Details[i].AssetMrn, resp.Details[i].VulnResult)
 		}
 		// Concurrent with the scan it announces, and never in its way.
 		go reportAssetActivityStarted(ctx, services, spaceMrn, assetMrns, trigger)
@@ -1212,6 +1214,16 @@ func (s *LocalScanner) RunAssetJob(job *AssetJob) {
 	if !isAggregateReporter || s.vulnResultsTimeout <= 0 {
 		return
 	}
+	// The platform said at SynchronizeAssets that this platform never has a
+	// vulnerability report: there is nothing to ask for.
+	if job.vulnResult == policy.VulnResultState_VULN_RESULT_STATE_UNSUPPORTED {
+		vulnReporter.AddVulnResult(job.Asset, &policy.VulnAssessment{
+			State:   policy.VulnResultState_VULN_RESULT_STATE_UNSUPPORTED,
+			Message: "vulnerabilities are not analyzed for this platform",
+		}, nil)
+		return
+	}
+
 	upstream := s.upstreamServices(job.Ctx, job.UpstreamConfig)
 	if upstream == nil {
 		return
