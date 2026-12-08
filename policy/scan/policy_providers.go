@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/cockroachdb/errors"
 	"github.com/rs/zerolog/log"
@@ -54,29 +55,38 @@ func hasRequirementsOfUpstream(job *Job, upstream *upstream.UpstreamConfig) bool
 // provider before it looks at an asset. With the PolicyFiltersV2 feature each
 // asset installs what the service names for it.
 func installsRequirementsBeforeScan(ctx context.Context, job *Job, upstream *upstream.UpstreamConfig) bool {
-	return hasRequirementsOfUpstream(job, upstream) && !installsNamedProviders(ctx)
+	return hasRequirementsOfUpstream(job, upstream) && !mql.GetFeatures(ctx).IsActive(mql.PolicyFiltersV2)
 }
 
-// installsNamedProviders reports if a scan installs the providers that the
-// service names for the filters and the execution queries of an asset.
-func installsNamedProviders(ctx context.Context) bool {
-	return mql.GetFeatures(ctx).IsActive(mql.PolicyFiltersV2)
+// filterLevelRun runs the filters of one level for an asset: the group
+// filters, or the filters under a matched filter. It installs the providers
+// of the level first. So the provider that only the filter of a check reads
+// is not installed when the group of that check does not apply to the asset.
+type filterLevelRun struct {
+	scanner *localAssetScanner
+	timeout time.Duration
+	// namesProviders says if the service names the providers of its filters.
+	// It is for the whole response and not for one level: a level can have
+	// only filters that read no resource.
+	namesProviders bool
 }
 
-// installProvidersOfFilterLevel installs the providers that the filters of one
-// level read, before they run: a filter compiles only with the resources of
-// the provider it reads. A scan runs its filters by level only with the
-// PolicyFiltersV2 feature.
-//
-// response has every filter that the service sent for the asset. They decide
-// if the service names providers, and not the filters of the level: a level
-// can have only filters that read no resource.
-func (s *localAssetScanner) installProvidersOfFilterLevel(level []*policy.Mquery, response []*policy.Mquery) error {
-	const failed = "failed to install the providers of the asset filters"
-	if !namesProviders(providersOfFilters(response)) {
-		return errors.Wrap(s.installRequirements(), failed)
+func (r filterLevelRun) execute(level []*policy.Mquery) ([]*policy.Mquery, []error) {
+	if err := r.installProviders(level); err != nil {
+		return nil, []error{err}
 	}
-	return errors.Wrap(s.installNamedProviders(providersOfFilters(level)), failed)
+	return r.scanner.FilterQueries(level, r.timeout)
+}
+
+// installProviders installs the providers that the filters of the level
+// read, before they run: a filter compiles only with the resources of the
+// provider it reads.
+func (r filterLevelRun) installProviders(level []*policy.Mquery) error {
+	const failed = "failed to install the providers of the asset filters"
+	if !r.namesProviders {
+		return errors.Wrap(r.scanner.installRequirements(), failed)
+	}
+	return errors.Wrap(r.scanner.installNamedProviders(providersOfFilters(level)), failed)
 }
 
 // installProvidersOfExecutionQueries installs the providers that the asset
@@ -84,26 +94,16 @@ func (s *localAssetScanner) installProvidersOfFilterLevel(level []*policy.Mquery
 // asset, after the filters and the variants. It does nothing without the
 // PolicyFiltersV2 feature.
 func (s *localAssetScanner) installProvidersOfExecutionQueries(resolved *policy.ResolvedPolicy) error {
-	if !installsNamedProviders(s.job.Ctx) {
+	if !mql.GetFeatures(s.job.Ctx).IsActive(mql.PolicyFiltersV2) {
 		return nil
 	}
-	if err := s.installProviders(providersOfExecutionQueries(resolved)); err != nil {
-		return errors.Wrap(err, "failed to install the providers of the execution queries of the asset")
-	}
-	return nil
-}
 
-// installProviders installs the providers that a service named for one place
-// of the scan of an asset: named has the providers of each filter or of each
-// execution query. When the service named none, it installs every provider
-// that the bundle of the job requires.
-//
-// Without auto-update it installs nothing.
-func (s *localAssetScanner) installProviders(named [][]string) error {
+	const failed = "failed to install the providers of the execution queries of the asset"
+	named := providersOfExecutionQueries(resolved)
 	if !namesProviders(named) {
-		return s.installRequirements()
+		return errors.Wrap(s.installRequirements(), failed)
 	}
-	return s.installNamedProviders(named)
+	return errors.Wrap(s.installNamedProviders(named), failed)
 }
 
 // installRequirements installs every provider that the bundle of the job
@@ -115,18 +115,12 @@ func (s *localAssetScanner) installRequirements() error {
 }
 
 // installNamedProviders installs the named providers that this binary does
-// not have built in.
+// not have built in. Without auto-update it installs nothing.
 func (s *localAssetScanner) installNamedProviders(named [][]string) error {
-	names, _ := providersToInstall(named, providers.GetBuiltinProviderNames())
+	names := providersToInstall(named, providers.GetBuiltinProviderNames())
 	log.Debug().Str("asset", s.job.Asset.GetMrn()).Strs("providers", names).
 		Msg("providers that the service names for the asset")
 	return policy.EnsureProviders(names, s.autoUpdate)
-}
-
-// namesProviders reports if one of the items names a provider.
-func namesProviders(named [][]string) bool {
-	_, known := providersToInstall(named, nil)
-	return known
 }
 
 // providersOfFilters returns the providers that each asset filter names.
@@ -149,32 +143,35 @@ func providersOfExecutionQueries(resolved *policy.ResolvedPolicy) [][]string {
 	return res
 }
 
-// providersToInstall returns the providers to install, sorted and once each:
-// the named ones without the ones that this binary has built in. Those are
-// there without an installation, and mql says which ones they are.
-//
-// It reports false when no item names a provider: the service did not name
-// the providers. One response comes from one version of a service, so its
-// items all have their providers or none has. That is why one named provider
-// is enough to trust the list.
+// namesProviders reports if the service names providers: one of the items
+// has a provider. One response comes from one version of a service, so its
+// items all have their providers or none has.
 //
 // What this cannot tell: an item whose MQL the service could not compile has
 // no providers, as an item that reads no resource. Next to items that name
-// providers, the provider of such an item is not installed. For a filter the
-// result is the same as before: a filter that does not compile on the service
-// does not compile on the client either, and it counts as not matched.
-func providersToInstall(named [][]string, builtIn []string) ([]string, bool) {
+// providers, the provider of such an item is not installed.
+func namesProviders(named [][]string) bool {
+	for _, names := range named {
+		if len(names) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// providersToInstall returns the named providers without the ones that this
+// binary has built in, sorted and once each. The built-in ones are there
+// without an installation, and mql says which ones they are.
+func providersToInstall(named [][]string, builtIn []string) []string {
 	install := map[string]struct{}{}
-	known := false
 	for _, names := range named {
 		for _, name := range names {
-			known = true
 			if !slices.Contains(builtIn, name) {
 				install[name] = struct{}{}
 			}
 		}
 	}
-	return slices.Sorted(maps.Keys(install)), known
+	return slices.Sorted(maps.Keys(install))
 }
 
 // jobRequirements installs every provider that the bundle of a scan job

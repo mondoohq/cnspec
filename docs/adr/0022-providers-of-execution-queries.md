@@ -42,7 +42,7 @@ names, for each asset, and not the ones that the bundle requires.
    (`installsRequirementsBeforeScan`). The call is now after the scan parameters,
    because the feature comes with them.
 2. **Before a level of filters runs,** the scan installs the providers that the
-   filters of that level name (`installProvidersOfFilterLevel`,
+   filters of that level name (`filterLevelRun`,
    `policy/scan/policy_providers.go`). The filters run level by level, to any depth
    (ADR 0021): the group filters first, and a filter under another one, such as the
    filter of a check or query, only when a filter above it matched. So the provider that only the filter of a check reads is installed
@@ -152,10 +152,11 @@ This decision does not widen what a scan can reach.
 ## References
 
 - [`policy/scan/policy_providers.go`](../../policy/scan/policy_providers.go):
-  `installsRequirementsBeforeScan`, `installProvidersOfFilterLevel`,
-  `installProvidersOfExecutionQueries`, `providersToInstall`, `jobRequirements`
+  `installsRequirementsBeforeScan`, `filterLevelRun`,
+  `installProvidersOfExecutionQueries`, `namesProviders`, `providersToInstall`,
+  `jobRequirements`
 - [`policy/scan/policy_filters_v2.go`](../../policy/scan/policy_filters_v2.go):
-  `matchingFiltersV2`, `filterLevelRun`
+  `matchingFiltersV2`
 - [`policy/executor/filters_v2.go`](../../policy/executor/filters_v2.go):
   `ExecuteFilterQueriesByLevel`
 - [`policy/scan/local_scanner.go`](../../policy/scan/local_scanner.go): `distributeJob`,

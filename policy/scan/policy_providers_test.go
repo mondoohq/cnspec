@@ -31,7 +31,7 @@ func TestProvidersToInstall(t *testing.T) {
 	builtIn := []string{"core"}
 
 	t.Run("the named providers, sorted and once each, without the built-in ones", func(t *testing.T) {
-		names, known := providersToInstall([][]string{
+		names := providersToInstall([][]string{
 			{"os"},
 			{"core", "os"},
 			{"network"},
@@ -40,28 +40,33 @@ func TestProvidersToInstall(t *testing.T) {
 		}, builtIn)
 
 		assert.Equal(t, []string{"aws", "network", "os"}, names)
-		assert.True(t, known)
 	})
 
-	t.Run("known with nothing to install when every named provider is built in", func(t *testing.T) {
-		names, known := providersToInstall([][]string{{"core"}, nil}, builtIn)
-
-		assert.Empty(t, names)
-		assert.True(t, known)
+	t.Run("nothing to install when every named provider is built in", func(t *testing.T) {
+		assert.Empty(t, providersToInstall([][]string{{"core"}, nil}, builtIn))
 	})
 
-	t.Run("not known when no item names a provider", func(t *testing.T) {
-		names, known := providersToInstall([][]string{nil, {}}, builtIn)
+	t.Run("nothing to install without named providers", func(t *testing.T) {
+		assert.Empty(t, providersToInstall([][]string{nil, {}}, builtIn))
+		assert.Empty(t, providersToInstall(nil, builtIn))
+	})
+}
 
-		assert.Empty(t, names)
-		assert.False(t, known)
+func TestNamesProviders(t *testing.T) {
+	t.Run("one item with a provider is enough", func(t *testing.T) {
+		assert.True(t, namesProviders([][]string{nil, {"os"}, {}}))
 	})
 
-	t.Run("not known without items", func(t *testing.T) {
-		names, known := providersToInstall(nil, builtIn)
+	t.Run("a built-in provider counts: the service named it", func(t *testing.T) {
+		assert.True(t, namesProviders([][]string{{"core"}}))
+	})
 
-		assert.Empty(t, names)
-		assert.False(t, known)
+	t.Run("no item names a provider", func(t *testing.T) {
+		assert.False(t, namesProviders([][]string{nil, {}}))
+	})
+
+	t.Run("no items", func(t *testing.T) {
+		assert.False(t, namesProviders(nil))
 	})
 }
 
@@ -126,7 +131,7 @@ func TestInstallProvidersOfFiltersAndExecutionQueries(t *testing.T) {
 			requirements: &jobRequirements{install: requirements.install},
 		}}
 
-		assert.NoError(t, scanner.installProvidersOfFilterLevel(filtersWithProviders, filtersWithProviders))
+		assert.NoError(t, filterLevelRun{scanner: scanner, namesProviders: true}.installProviders(filtersWithProviders))
 		assert.NoError(t, scanner.installProvidersOfExecutionQueries(resolvedWithProviders))
 		assert.Empty(t, requirements.calls)
 	})
@@ -140,9 +145,8 @@ func TestInstallProvidersOfFiltersAndExecutionQueries(t *testing.T) {
 			Asset:        asset,
 			requirements: &jobRequirements{install: requirements.install, autoUpdate: true},
 		}}
-		response := []*policy.Mquery{filtersWithoutProviders[0], filtersWithProviders[0]}
 
-		assert.NoError(t, scanner.installProvidersOfFilterLevel(filtersWithoutProviders, response))
+		assert.NoError(t, filterLevelRun{scanner: scanner, namesProviders: true}.installProviders(filtersWithoutProviders))
 		assert.Empty(t, requirements.calls)
 	})
 
@@ -154,7 +158,7 @@ func TestInstallProvidersOfFiltersAndExecutionQueries(t *testing.T) {
 			requirements: &jobRequirements{install: requirements.install, autoUpdate: true},
 		}}
 
-		assert.NoError(t, scanner.installProvidersOfFilterLevel(filtersWithoutProviders, filtersWithoutProviders))
+		assert.NoError(t, filterLevelRun{scanner: scanner}.installProviders(filtersWithoutProviders))
 		assert.NoError(t, scanner.installProvidersOfExecutionQueries(resolvedWithoutProviders))
 		assert.Equal(t, []bool{true}, requirements.calls)
 	})
@@ -169,7 +173,7 @@ func TestInstallProvidersOfFiltersAndExecutionQueries(t *testing.T) {
 			requirements: &jobRequirements{install: requirements.install},
 		}}
 
-		assert.NoError(t, scanner.installProvidersOfFilterLevel(filtersWithProviders, filtersWithProviders))
+		assert.NoError(t, filterLevelRun{scanner: scanner, namesProviders: true}.installProviders(filtersWithProviders))
 		assert.Empty(t, requirements.calls)
 		assert.NoError(t, scanner.installProvidersOfExecutionQueries(resolvedWithoutProviders))
 		assert.Equal(t, []bool{false}, requirements.calls)
@@ -183,7 +187,7 @@ func TestInstallProvidersOfFiltersAndExecutionQueries(t *testing.T) {
 			requirements: &jobRequirements{install: requirements.install},
 		}}
 
-		assert.ErrorContains(t, scanner.installProvidersOfFilterLevel(filtersWithoutProviders, filtersWithoutProviders), "failed to install the providers of the asset filters")
+		assert.ErrorContains(t, filterLevelRun{scanner: scanner}.installProviders(filtersWithoutProviders), "failed to install the providers of the asset filters")
 		assert.ErrorContains(t, scanner.installProvidersOfExecutionQueries(resolvedWithoutProviders), "failed to install the providers of the execution queries of the asset")
 	})
 }
