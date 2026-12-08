@@ -13,6 +13,7 @@ import (
 
 	"github.com/cockroachdb/errors"
 	"github.com/rs/zerolog/log"
+	"go.mondoo.com/mql"
 	"go.mondoo.com/mql/llx"
 	"go.mondoo.com/mql/mqlc"
 )
@@ -43,6 +44,7 @@ func buildResolvedPolicy(ctx context.Context, bundleMrn string, bundle *Bundle, 
 		bundleMrn:            bundleMrn,
 		bundleMap:            bundleMap,
 		assetFilters:         assetFilterMap,
+		policyFiltersV2:      mql.GetFeatures(ctx).IsActive(mql.PolicyFiltersV2),
 		nodes:                map[string]rpBuilderNode{},
 		reportsToEdges:       map[string][]string{},
 		reportsFromEdges:     map[string][]edgeImpact{},
@@ -242,6 +244,9 @@ type resolvedPolicyBuilder struct {
 	// assetFilters is the asset filters that are used to select the policies and queries that are
 	// run
 	assetFilters map[string]struct{}
+	// policyFiltersV2 chooses the V2 filter rules: addPolicy looks at every
+	// policy and keeps the ones in which something applies (filter_rules.go)
+	policyFiltersV2 bool
 	// policyScoringSystems is a map of the scoring systems for each policy
 	policyScoringSystems map[string]ScoringSystem
 	// actionOverrides is a map of the actions that are overridden by the policies
@@ -901,9 +906,10 @@ func (b *resolvedPolicyBuilder) addPolicy(policy *Policy) bool {
 		return false
 	}
 
-	if !b.anyFilterMatches(policy.ComputedFilters) {
+	if !b.policyFiltersV2 && !b.anyFilterMatches(policy.ComputedFilters) {
 		return false
 	}
+	propsBefore := b.propsBeforePolicy()
 
 	b.propsCache.Add(policy.Props...)
 
@@ -1016,6 +1022,9 @@ func (b *resolvedPolicyBuilder) addPolicy(policy *Policy) bool {
 		}
 	}
 
+	if b.policyFiltersV2 {
+		return b.keepIfSomethingApplies(policy, propsBefore)
+	}
 	return hasMatchingGroup || hasMatchingRiskFactor
 }
 

@@ -1,0 +1,186 @@
+// Copyright Mondoo, Inc. 2024, 2026
+// SPDX-License-Identifier: BUSL-1.1
+
+package policy
+
+import (
+	"maps"
+	"slices"
+
+	"github.com/rs/zerolog/log"
+)
+
+// An asset filter can depend on other asset filters: the filter of a check or
+// query only matters when a filter of its group matches, because the resolver
+// looks at a group's checks and queries only after the group itself matched.
+//
+// So the filters are a hierarchy of two levels. A root is a group filter, or a
+// filter with no group filter in front of it. A child is the filter of a check
+// or query in a group with filters, and it depends on roots only: a filter
+// that is a root anywhere is never a child.
+//
+// GetPolicyFiltersV2 reports these dependencies next to the filters. A client
+// evaluates a dependent filter only when one of the filters it depends on
+// matched (see executor.ExecuteFilterQueriesWithDependencies). Its matched
+// filters are resolved with the V2 filter rules (see filter_rules.go): a
+// filter that was skipped must not decide if the resolver looks at a policy.
+//
+// The list of dependencies is best effort. A filter that is evaluated without
+// need costs time and changes nothing: the resolver ignores it. A filter that
+// is listed as dependent by mistake hides a policy from the asset. So whenever
+// a dependency cannot be determined reliably here, the filter is
+// unconditional.
+
+// AssetFilterDependencies returns the dependencies between the given asset
+// filters of a policy in this bundle: each filter that is only used as the
+// filter of checks and queries inside groups with filters, with the code IDs
+// of those group filters. It looks at every policy in the bundle, so the
+// bundle must hold the policy and all policies it depends on.
+//
+// A filter without an entry is unconditional. When a variant of a query
+// cannot be looked up, the uses of its filters are not all known, so no
+// dependencies are returned at all.
+func (b *Bundle) AssetFilterDependencies(filters []*Mquery) []*FilterDependency {
+	deps := &filterDependencies{queries: b.ToMap().Queries, dependsOn: map[string][]string{}}
+	for _, p := range b.Policies {
+		if err := deps.addPolicy(p); err != nil {
+			log.Debug().Err(err).Str("policy", p.Mrn).
+				Msg("cannot determine the dependencies between asset filters, every filter is unconditional")
+			return nil
+		}
+	}
+	return deps.among(filters)
+}
+
+// filterDependencies collects how the asset filters of a bundle are used.
+type filterDependencies struct {
+	// queries are the queries of the bundle by MRN.
+	queries map[string]*Mquery
+	// dependsOn has, for the code ID of each asset filter, the code IDs of the
+	// group filters it depends on. An empty list means that the filter is
+	// unconditional: it is used without a group filter in front of it.
+	dependsOn map[string][]string
+}
+
+// addPolicy adds the asset filters of the groups and risk factors of a
+// policy. For the groups it reads them as gatherLocalAssetFilters does.
+func (d *filterDependencies) addPolicy(policy *Policy) error {
+	for _, group := range policy.Groups {
+		if err := d.addGroup(group); err != nil {
+			return err
+		}
+	}
+	for _, rf := range policy.RiskFactors {
+		d.addRiskFactor(rf)
+	}
+	return nil
+}
+
+// addGroup adds the filters of a group as unconditional, and the filters of
+// its checks and queries as dependent on them.
+func (d *filterDependencies) addGroup(group *PolicyGroup) error {
+	d.addUnconditional(group.Filters)
+
+	queryFilters := &Filters{Items: map[string]*Mquery{}}
+	for _, query := range slices.Concat(group.Checks, group.Queries) {
+		if err := queryFilters.AddQueryFilters(d.withBundleQuery(query), d.queries); err != nil {
+			return err
+		}
+	}
+	d.addDependent(queryFilters, group.Filters)
+	return nil
+}
+
+// withBundleQuery returns the check or query of a group, merged with the
+// query of the bundle it refers to: a group can override parts of that query.
+// Without a query in the bundle, the group defines the query itself.
+func (d *filterDependencies) withBundleQuery(query *Mquery) *Mquery {
+	base := d.queries[query.Mrn]
+	if base == nil {
+		return query
+	}
+	return query.Merge(base)
+}
+
+// addRiskFactor adds every filter of a risk factor as unconditional.
+func (d *filterDependencies) addRiskFactor(rf *RiskFactor) {
+	d.addUnconditional(rf.Filters)
+	for _, query := range slices.Concat(rf.Checks, rf.Queries) {
+		d.addUnconditional(query.Filters)
+	}
+}
+
+// addUnconditional records the given filters (or nil) as unconditional, also
+// when they were recorded as dependent before.
+func (d *filterDependencies) addUnconditional(filters *Filters) {
+	for _, f := range filters.GetItems() {
+		d.dependsOn[f.CodeId] = []string{}
+	}
+}
+
+// isUnconditional reports if the filter was recorded as unconditional.
+func (d *filterDependencies) isUnconditional(codeID string) bool {
+	dependsOn, recorded := d.dependsOn[codeID]
+	return recorded && len(dependsOn) == 0
+}
+
+// addDependent records that the given filters depend on the group filters. A
+// filter that is unconditional somewhere else stays unconditional. In a group
+// without filters, the filters are unconditional.
+func (d *filterDependencies) addDependent(filters *Filters, groupFilters *Filters) {
+	if len(groupFilters.GetItems()) == 0 {
+		d.addUnconditional(filters)
+		return
+	}
+	for _, f := range filters.Items {
+		if d.isUnconditional(f.CodeId) {
+			continue
+		}
+		for _, g := range groupFilters.Items {
+			d.addDependency(f.CodeId, g.CodeId)
+		}
+	}
+}
+
+func (d *filterDependencies) addDependency(codeID string, dependsOn string) {
+	if !slices.Contains(d.dependsOn[codeID], dependsOn) {
+		d.dependsOn[codeID] = append(d.dependsOn[codeID], dependsOn)
+	}
+}
+
+// among returns the dependencies between the given filters, sorted by code
+// ID. An unconditional filter has no entry. A filter that depends on a filter
+// outside of the given ones has no entry either: a client could never match
+// that dependency. This is also the case for a group filter without a code
+// ID.
+func (d *filterDependencies) among(filters []*Mquery) []*FilterDependency {
+	given := codeIDs(filters)
+
+	res := []*FilterDependency{}
+	for _, codeID := range slices.Sorted(maps.Keys(given)) {
+		dependsOn := d.dependsOn[codeID]
+		if len(dependsOn) == 0 || !hasAll(given, dependsOn) {
+			continue
+		}
+		res = append(res, &FilterDependency{CodeId: codeID, DependsOn: slices.Sorted(slices.Values(dependsOn))})
+	}
+	return res
+}
+
+// codeIDs returns the code IDs of the given filters as a set.
+func codeIDs(filters []*Mquery) map[string]bool {
+	res := make(map[string]bool, len(filters))
+	for _, f := range filters {
+		res[f.CodeId] = true
+	}
+	return res
+}
+
+func hasAll(codeIDs map[string]bool, wanted []string) bool {
+	for _, w := range wanted {
+		if !codeIDs[w] {
+			return false
+		}
+	}
+	return true
+}
