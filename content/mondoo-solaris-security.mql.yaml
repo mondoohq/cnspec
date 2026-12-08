@@ -829,10 +829,8 @@ queries:
         current == "0"
         persistent == "0" || persistent == null && default == "0"
       }
-      solaris.ipadm.property(protocol: "ipv6", name: "_forward_src_routed") {
-        current == "0"
-        persistent == "0" || persistent == null && default == "0"
-      }
+      command("ipadm show-prop -c -o current -p _forward_src_routed ipv6").stderr.contains("Unknown property") || solaris.ipadm.property(protocol: "ipv6", name: "_forward_src_routed").current == "0"
+      command("ipadm show-prop -c -o current -p _forward_src_routed ipv6").stderr.contains("Unknown property") || solaris.ipadm.property(protocol: "ipv6", name: "_forward_src_routed").persistent == "0" || solaris.ipadm.property(protocol: "ipv6", name: "_forward_src_routed").persistent == null && solaris.ipadm.property(protocol: "ipv6", name: "_forward_src_routed").default == "0"
       solaris.ipadm.property(protocol: "tcp", name: "_rev_src_routes") {
         current == "0"
         persistent == "0" || persistent == null && default == "0"
@@ -846,7 +844,7 @@ queries:
       desc: |
         This check verifies that the host ignores the route a packet's sender asks for, both when forwarding packets and when replying to TCP connections.
 
-        A source-routed packet carries a list of hops chosen by its sender rather than by the network's routing tables. Oracle Solaris controls the handling with three private `ipadm` protocol properties, which Oracle documents for hardening: `_forward_src_routed` for `ipv4` and `ipv6` decides whether such packets are forwarded, and `_rev_src_routes` for `tcp` decides whether TCP sends its replies back along the reversed source route of an incoming connection. All three must be `0`, which is the Solaris 11.4 default.
+        A source-routed packet carries a list of hops chosen by its sender rather than by the network's routing tables. Oracle Solaris controls the handling with three private `ipadm` protocol properties, which Oracle documents for hardening: `_forward_src_routed` for `ipv4` and `ipv6` decides whether such packets are forwarded, and `_rev_src_routes` for `tcp` decides whether TCP sends its replies back along the reversed source route of an incoming connection. All three must be `0`, which is the Solaris 11.4 default. Later Solaris 11.4 SRUs, SRU 97 among them, no longer have `_forward_src_routed` for `ipv6`, and `ipadm` reports it as an unknown property. The check then tests the other two.
 
         **Why this matters**
 
@@ -868,7 +866,7 @@ queries:
           desc: |
             To disable source routing using the command line:
 
-            1. As root, or as a user with the Network Management rights profile, set the three properties to `0`. Without `-t` the change is persistent.
+            1. As root, or as a user with the Network Management rights profile, set the three properties to `0`. Without `-t` the change is persistent. Skip the two `ipv6` lines when `ipadm` reports `_forward_src_routed` as an unknown property for `ipv6`.
             2. Verify the current values.
 
             ```bash
@@ -883,26 +881,26 @@ queries:
           desc: |
             To disable source routing using a shell script:
 
-            1. Save the script and run it as root. Setting a property to the value it already has changes nothing, so the script is safe to rerun.
+            1. Save the script and run it as root. Setting a property to the value it already has changes nothing, so the script is safe to rerun. It skips `_forward_src_routed` for `ipv6` on releases that no longer have it.
 
             ```sh
             #!/bin/sh
             set -e
 
-            for proto in ipv4 ipv6; do
-              ipadm set-prop -p _forward_src_routed=0 "$proto"
-            done
+            ipadm set-prop -p _forward_src_routed=0 ipv4
+            if ipadm show-prop -c -o current -p _forward_src_routed ipv6 > /dev/null 2>&1; then
+              ipadm set-prop -p _forward_src_routed=0 ipv6
+            fi
             ipadm set-prop -p _rev_src_routes=0 tcp
 
             ipadm show-prop -p _forward_src_routed ipv4
-            ipadm show-prop -p _forward_src_routed ipv6
             ipadm show-prop -p _rev_src_routes tcp
             ```
         - id: ansible
           desc: |
             To disable source routing using Ansible:
 
-            1. Add the following playbook. The `community.network.ipadm_prop` module is deprecated and unmaintained, so the playbook calls `ipadm` directly and only sets a value when the current or persistent value differs.
+            1. Add the following playbook. The `community.network.ipadm_prop` module is deprecated and unmaintained, so the playbook calls `ipadm` directly and only sets a value when the current or persistent value differs. A property that `ipadm` cannot read, such as `_forward_src_routed` for `ipv6` on later SRUs, is skipped.
             2. Run the playbook against the Solaris hosts.
 
             ```yaml
@@ -926,13 +924,16 @@ queries:
                   loop: "{{ source_routing_props }}"
                   register: source_routing_values
                   changed_when: false
+                  failed_when: false
 
                 - name: Set each property to 0
                   ansible.builtin.command: "ipadm set-prop -p {{ item.item.property }}=0 {{ item.item.protocol }}"
                   loop: "{{ source_routing_values.results }}"
                   loop_control:
                     label: "{{ item.item.property }} {{ item.item.protocol }}"
-                  when: item.stdout | trim != '0:0'
+                  when:
+                    - item.rc == 0
+                    - item.stdout | trim != '0:0'
                   changed_when: true
             ```
   - uid: mondoo-solaris-security-icmp-redirects-are-ignored
