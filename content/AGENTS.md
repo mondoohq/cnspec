@@ -12,7 +12,7 @@ policies:
     summary: Secure the example service configuration and access controls
     groups:
       - title: Security Checks
-        filters: asset.platform == "linux"
+        filters: asset.family.contains("linux")
         checks:
           - uid: example-check
             title: Example Check
