@@ -149,6 +149,36 @@ func TestFindingsUploadRequestScannedComponents(t *testing.T) {
 	assert.Empty(t, findingsUploadRequest(delta, nil, "src", "//space").ScannedComponents)
 }
 
+// The reporter is carried verbatim on full pulls, deltas and empty pulls, and
+// an unset reporter leaves the request as it was before the field existed.
+// Values are synthetic.
+func TestFindingsUploadRequestCarriesReporter(t *testing.T) {
+	docs := []*fex.FindingDocument{{}}
+
+	set := findingsUploadRequest(Opts{Reporter: "tool:dspm"}, docs, "src", "//space")
+	assert.Equal(t, "tool:dspm", set.GetReporter())
+	assert.NotNil(t, set.ImportStartedAt, "a full pull still carries the close cursor")
+	data, err := protojson.Marshal(set)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), `"reporter":"tool:dspm"`)
+
+	unset := findingsUploadRequest(Opts{}, docs, "src", "//space")
+	assert.Empty(t, unset.GetReporter())
+	data, err = protojson.Marshal(unset)
+	require.NoError(t, err)
+	assert.NotContains(t, string(data), `"reporter"`, "no reporter key when none is set")
+
+	delta := findingsUploadRequest(Opts{Reporter: "tool:code", Delta: true}, docs, "src", "//space")
+	assert.Equal(t, "tool:code", delta.GetReporter(), "the reporter is not tied to the import start time")
+	assert.Nil(t, delta.ImportStartedAt, "a delta closes nothing")
+
+	repo := []*fex.Component{{Id: "github.com/acme/app"}}
+	empty := findingsUploadRequest(Opts{Reporter: "tool:code", ScannedComponents: repo}, nil, "src", "//space")
+	assert.Equal(t, "tool:code", empty.GetReporter())
+	require.Len(t, empty.ScannedComponents, 1)
+	assert.Equal(t, "github.com/acme/app", empty.ScannedComponents[0].GetId())
+}
+
 // kindResolver records the kind requested and accepts any kind, so the generic
 // upload path (doUpload with an arbitrary kind) can be exercised.
 type kindResolver struct {
