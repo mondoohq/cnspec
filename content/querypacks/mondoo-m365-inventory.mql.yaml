@@ -4,7 +4,7 @@
 packs:
   - uid: mondoo-m365-inventory
     name: Microsoft 365 Inventory Pack
-    version: 1.0.1
+    version: 1.1.0
     license: BUSL-1.1
     require:
       - provider: ms365
@@ -165,6 +165,23 @@ packs:
               desc: Users without MFA enabled, with their names.
             mql: |
               microsoft.users.where(mfaEnabled == false) { id givenName surname userPrincipalName }
+          - uid: mondoo-asset-inventory-m365-users-sign-in
+            title: Users with department and last sign-in
+            docs:
+              desc: |
+                Per user, department and the last sign-in timestamps.
+
+                Sign-in times need AuditLog.Read.All and Entra ID P1. Without P1 they are empty.
+            mql: |
+              microsoft.users {
+                id
+                userPrincipalName
+                displayName
+                accountEnabled
+                userType
+                job
+                signInActivity
+              }
 
       - title: Policies
         filters: asset.platform == "microsoft365" || asset.runtime == "ms-graph"
@@ -209,6 +226,38 @@ packs:
               desc: Lists the directory roles available in Microsoft Entra ID.
             mql: |
               microsoft.roles
+          - uid: mondoo-asset-inventory-m365-privileged-role-assignments
+            title: Privileged role assignments
+            docs:
+              desc: |
+                Active privileged role assignments, direct or through a group.
+
+                Needs Entra ID P2 or Governance. Holders that are groups join to the role-assignable group members query on principalId.
+            mql: |
+              microsoft.identityAndAccess.roleAssignmentScheduleInstances.where(roleDefinition.isPrivileged == true) {
+                id
+                principalId
+                principalType
+                roleDefinition {
+                  id
+                  displayName
+                }
+                assignmentType
+                memberType
+                startDateTime
+                endDateTime
+                directoryScopeId
+              }
+          - uid: mondoo-asset-inventory-m365-role-assignable-group-members
+            title: Role-assignable groups and their member users
+            docs:
+              desc: Role-assignable groups with the ids of every member user.
+            mql: |
+              microsoft.groups.where(isAssignableToRole == true) {
+                id
+                displayName
+                transitiveMemberUsers { id }
+              }
 
       - title: Security
         filters: asset.platform == "microsoft365" || asset.runtime == "ms-graph"
@@ -227,6 +276,27 @@ packs:
               desc: Users flagged risky by Entra ID Identity Protection.
             mql: |
               microsoft.security.riskyUsers
+
+      - title: Audit Logs
+        filters: asset.platform == "microsoft365" || asset.runtime == "ms-graph"
+        queries:
+          - uid: mondoo-asset-inventory-m365-directory-audits
+            title: Directory audit events, last 7 days
+            docs:
+              desc: |
+                Directory changes in the last 7 days, with who and what.
+
+                Needs AuditLog.Read.All. The tenant keeps 7 days without Entra ID P1 and 30 days with it.
+            mql: |
+              microsoft.auditLogs.directoryAudits(since: time.now - 7 * time.day) {
+                id
+                activityDateTime
+                activityDisplayName
+                category
+                result
+                initiatedBy
+                targetResources
+              }
 
       - title: Service Principals
         filters: asset.platform == "microsoft365" || asset.runtime == "ms-graph"
