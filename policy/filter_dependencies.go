@@ -14,10 +14,16 @@ import (
 // query only matters when a filter of its group matches, because the resolver
 // looks at a group's checks and queries only after the group itself matched.
 //
-// So the filters are a hierarchy of two levels. A root is a group filter, or a
-// filter with no group filter in front of it. A child is the filter of a check
-// or query in a group with filters, and it depends on roots only: a filter
-// that is a root anywhere is never a child.
+// So the filters are a hierarchy. The dependencies that this file reports
+// have two levels. A root is a group filter, or a filter with no group filter
+// in front of it. A child is the filter of a check or query in a group with
+// filters, and it depends on roots only: a filter that is a root anywhere is
+// never a child.
+//
+// A client does not rely on the two levels. It runs the filters level by
+// level to any depth (executor.ExecuteFilterQueriesWithDependencies), so a
+// service can report deeper dependencies, for example for the group filters
+// of a policy that is nested in a group with filters.
 //
 // GetPolicyFiltersV2 reports these dependencies next to the filters. A client
 // evaluates a dependent filter only when one of the filters it depends on

@@ -16,15 +16,20 @@ import (
 // ExecuteFilterQueriesWithDependencies runs the asset filters of a
 // GetPolicyFiltersV2 response and returns the ones that match.
 //
-// The filters are a hierarchy of two levels, and they run level by level.
+// The filters are a hierarchy, and they run level by level.
 //
-// Level 1, the roots: the group filters, and every other filter that has no
-// group filter in front of it. Every root runs.
+// The first level: the filters that depend on no other filter. These are the
+// group filters, and every other filter that has no group filter in front of
+// it. Every one of them runs.
 //
-// Level 2, the children: the filters of the checks and queries of a group
-// with filters (see policy.Bundle.AssetFilterDependencies). A child runs only
-// when a root above it matched. A child whose roots did not match does not
-// run at all.
+// Each next level: the filters that did not run yet and that depend on a
+// filter that matched (see policy.Bundle.AssetFilterDependencies). One
+// matched filter is enough. It ends when no filter is left that can run.
+//
+// A filter runs once at most. A filter whose dependencies did not match does
+// not run at all, and neither does a filter that depends only on it. The
+// number of levels is not fixed: a filter can depend on a filter that depends
+// on another one.
 //
 // The resolver matches a group only by a filter the client sends back as
 // matched. A group filter that did not match, for any reason (it is false, it
@@ -37,7 +42,7 @@ import (
 // a filter that is skipped here can decide if the resolver looks at a policy.
 func ExecuteFilterQueriesWithDependencies(ctx context.Context, runtime llx.Runtime, filters *policy.GetPolicyFiltersV2Resp, timeout time.Duration) ([]*policy.Mquery, []error) {
 	run := filterRun{ctx: ctx, runtime: runtime, timeout: timeout}
-	return runRootsThenChildren(newFilterHierarchy(filters), run.execute)
+	return runLevelByLevel(newFilterHierarchy(filters), run.execute)
 }
 
 // filterRun executes a list of filters on one asset.
@@ -54,74 +59,80 @@ func (r filterRun) execute(filters []*policy.Mquery) ([]*policy.Mquery, []error)
 // executeFilters executes the given filters and returns the ones that match.
 type executeFilters func(filters []*policy.Mquery) ([]*policy.Mquery, []error)
 
-// runRootsThenChildren executes the roots, and then the children that are
-// under a matched root. It returns the matched filters of both levels.
-func runRootsThenChildren(hierarchy filterHierarchy, execute executeFilters) ([]*policy.Mquery, []error) {
-	matchedRoots, errs := execute(hierarchy.roots)
-
-	children := hierarchy.childrenOf(matchedRoots)
-	log.Debug().
-		Int("roots", len(hierarchy.roots)).
-		Int("children", len(hierarchy.children)).
-		Int("childrenOfMatchedRoots", len(children)).
-		Msg("filter queries by level")
-	if len(children) == 0 {
-		return matchedRoots, errs
-	}
-
-	matchedChildren, childErrs := execute(children)
-	return append(matchedRoots, matchedChildren...), append(errs, childErrs...)
-}
-
-// filterHierarchy has the asset filters of a GetPolicyFiltersV2 response by
+// runLevelByLevel executes the first level, and then each next level, until
+// no filter is left that can run. It returns the matched filters of every
 // level.
-type filterHierarchy struct {
-	// roots are the filters without a dependency. They run first.
-	roots []*policy.Mquery
-	// children are the filters with a dependency. They run after the roots.
-	children []*policy.Mquery
-	// rootsOf has, for each child by code ID, the code IDs of the roots it is
-	// under. One matched root is enough for the child to run.
-	rootsOf map[string][]string
+func runLevelByLevel(hierarchy filterHierarchy, execute executeFilters) ([]*policy.Mquery, []error) {
+	var matched []*policy.Mquery
+	var errs []error
+	// The code IDs of the filters that ran. A filter runs once.
+	ran := map[string]bool{}
+
+	level := hierarchy.firstLevel()
+	for len(level) > 0 {
+		levelMatched, levelErrs := execute(level)
+		log.Debug().Int("filters", len(level)).Int("matched", len(levelMatched)).Msg("filter queries of one level")
+
+		matched = append(matched, levelMatched...)
+		errs = append(errs, levelErrs...)
+		markAsRan(ran, level)
+		level = hierarchy.nextLevel(matched, ran)
+	}
+	return matched, errs
 }
 
-// newFilterHierarchy puts each filter of the response on its level.
-//
-//	no dependency  -> root:  runs first
-//	has dependency -> child: runs after, when one of its roots matched
-func newFilterHierarchy(filters *policy.GetPolicyFiltersV2Resp) filterHierarchy {
-	res := filterHierarchy{rootsOf: map[string][]string{}}
-
-	// 1. Remember the roots of each child: child code ID -> root code IDs.
-	for _, d := range filters.GetDependencies() {
-		res.rootsOf[d.CodeId] = d.DependsOn
+func markAsRan(ran map[string]bool, filters []*policy.Mquery) {
+	for _, m := range filters {
+		ran[m.CodeId] = true
 	}
+}
 
-	// 2. Sort the filters into the two levels.
-	for _, m := range filters.GetFilters() {
-		// Nothing above this filter: it is a root.
-		// An entry with an empty list also counts as "nothing above".
-		if len(res.rootsOf[m.CodeId]) == 0 {
-			res.roots = append(res.roots, m)
-		} else {
-			res.children = append(res.children, m)
+// filterHierarchy has the asset filters of a GetPolicyFiltersV2 response and
+// what each of them depends on.
+type filterHierarchy struct {
+	// filters are the filters of the response, in its order.
+	filters []*policy.Mquery
+	// dependsOn has, for a filter by its code ID, the code IDs of the filters
+	// it depends on. One matched filter of them is enough for it to run. A
+	// filter without an entry, or with an empty one, depends on nothing.
+	dependsOn map[string][]string
+}
+
+func newFilterHierarchy(filters *policy.GetPolicyFiltersV2Resp) filterHierarchy {
+	res := filterHierarchy{filters: filters.GetFilters(), dependsOn: map[string][]string{}}
+	for _, d := range filters.GetDependencies() {
+		res.dependsOn[d.CodeId] = d.DependsOn
+	}
+	return res
+}
+
+// firstLevel returns the filters that depend on no other filter.
+func (h filterHierarchy) firstLevel() []*policy.Mquery {
+	var res []*policy.Mquery
+	for _, m := range h.filters {
+		if len(h.dependsOn[m.CodeId]) == 0 {
+			res = append(res, m)
 		}
 	}
 	return res
 }
 
-// childrenOf returns the children that are under one of the matched roots.
-// There are two levels only: a child that names another child as its root
-// never runs, because that child is not among the matched roots.
-func (h filterHierarchy) childrenOf(matchedRoots []*policy.Mquery) []*policy.Mquery {
-	matchedCodeIDs := make([]string, len(matchedRoots))
-	for i, m := range matchedRoots {
+// nextLevel returns the filters that can run now:
+//
+//	it did not run yet, and
+//	a filter it depends on matched.
+//
+// Two filters that depend on each other never run: neither of them is in the
+// first level, so neither can match.
+func (h filterHierarchy) nextLevel(matched []*policy.Mquery, ran map[string]bool) []*policy.Mquery {
+	matchedCodeIDs := make([]string, len(matched))
+	for i, m := range matched {
 		matchedCodeIDs[i] = m.CodeId
 	}
 
 	var res []*policy.Mquery
-	for _, m := range h.children {
-		if stringx.ContainsAnyOf(matchedCodeIDs, h.rootsOf[m.CodeId]...) {
+	for _, m := range h.filters {
+		if !ran[m.CodeId] && stringx.ContainsAnyOf(matchedCodeIDs, h.dependsOn[m.CodeId]...) {
 			res = append(res, m)
 		}
 	}

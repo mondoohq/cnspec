@@ -125,9 +125,21 @@ depends on matched. Its matched filters are resolved with the *V2 filter rules*,
    `GetPolicyFilters` can be retired when no supported client calls it.
 4. **Who computes the dependencies.** `Bundle.AssetFilterDependencies` takes the computed
    filters of a policy and walks every policy in the bundle. The filter of a check or
-   query (and of its variants) depends on the filters of its group.
-5. **Who uses them.** `executor.ExecuteFilterQueriesWithDependencies` runs the
-   unconditional filters first, then each dependent filter that has a matched dependency.
+   query (and of its variants) depends on the filters of its group. So the dependencies
+   that it reports have two levels: a group filter is always unconditional.
+5. **Who uses them: a client runs the filters level by level, to any depth.**
+   `executor.ExecuteFilterQueriesWithDependencies` runs the unconditional filters first.
+   Then it runs, again and again, the filters that did not run yet and that depend on a
+   filter that matched, until no filter is left that can run (`runLevelByLevel`). A
+   filter runs once at most. Two filters that depend on each other never run.
+
+   The client does not rely on the two levels of item 4. The policy model has more: the
+   resolver looks at the policies of a group only after the group matched, so the group
+   filters of a nested policy depend on the filters of the group above, and a variant
+   has filters under its check. A service can report those dependencies later, with no
+   change to the message and no new client. That is why the depth is open from the
+   first client: a client with a fixed two levels would never run a filter of a third
+   level, and the asset would lose checks.
    `ExecuteFilterQueries` is not changed.
    `runPolicy` has the feature check. With the feature, it gets and evaluates the filters
    with `matchingFiltersV2`, which is in a file of its own. Without
@@ -231,8 +243,9 @@ calls from 275 to 0. The execution job of the resolved policy was identical.
 `AssetFilterDependencies` walks every group of every policy in the bundle each time
 the list is built. It was not timed on a large bundle.
 
-The second evaluation step adds one more execution of the filter graph when at least one
-dependent filter applies. With the feature off, a scan makes the same calls as before.
+Each level after the first adds one more execution of the filter graph, when at least
+one filter of that level can run. With the dependencies of item 4 that is one more
+execution at most. With the feature off, a scan makes the same calls as before.
 
 With the V2 rules `addPolicy` looks at every policy of the bundle, where the V1 rules
 stop at a policy whose computed filters did not match. For such a policy it checks each

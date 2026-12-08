@@ -57,34 +57,26 @@ func (r *recordedRun) execute(filters []*policy.Mquery) ([]*policy.Mquery, []err
 	return matched, errs
 }
 
-func TestNewFilterHierarchy(t *testing.T) {
-	t.Run("a filter with a dependency is a child, every other filter is a root", func(t *testing.T) {
+func TestFilterHierarchy_FirstLevel(t *testing.T) {
+	t.Run("a filter without a dependency is in the first level", func(t *testing.T) {
 		h := newFilterHierarchy(unixAndWindowsFilters)
 
-		assert.Equal(t, []*policy.Mquery{isUnix, isWindows, checkWithNoGroupRoot}, h.roots)
-		assert.Equal(t, []*policy.Mquery{checkInUnixGroup, checkInWindowsGroup, checkInBothGroups}, h.children)
-		assert.Equal(t, map[string][]string{
-			"check-in-unix-group":    {"is-unix"},
-			"check-in-windows-group": {"is-windows"},
-			"check-in-both-groups":   {"is-unix", "is-windows"},
-		}, h.rootsOf)
+		assert.Equal(t, []*policy.Mquery{isUnix, isWindows, checkWithNoGroupRoot}, h.firstLevel())
 	})
 
-	t.Run("without dependencies every filter is a root", func(t *testing.T) {
+	t.Run("without dependencies every filter is in the first level", func(t *testing.T) {
 		h := newFilterHierarchy(&policy.GetPolicyFiltersV2Resp{Filters: []*policy.Mquery{isUnix, checkInUnixGroup}})
 
-		assert.Equal(t, []*policy.Mquery{isUnix, checkInUnixGroup}, h.roots)
-		assert.Empty(t, h.children)
+		assert.Equal(t, []*policy.Mquery{isUnix, checkInUnixGroup}, h.firstLevel())
 	})
 
-	t.Run("a dependency without roots leaves the filter a root", func(t *testing.T) {
+	t.Run("a dependency that names no filter leaves the filter in the first level", func(t *testing.T) {
 		h := newFilterHierarchy(&policy.GetPolicyFiltersV2Resp{
 			Filters:      []*policy.Mquery{checkInUnixGroup},
 			Dependencies: []*policy.FilterDependency{{CodeId: "check-in-unix-group"}},
 		})
 
-		assert.Equal(t, []*policy.Mquery{checkInUnixGroup}, h.roots)
-		assert.Empty(t, h.children)
+		assert.Equal(t, []*policy.Mquery{checkInUnixGroup}, h.firstLevel())
 	})
 
 	t.Run("a dependency for a filter that is not in the response adds no filter", func(t *testing.T) {
@@ -93,94 +85,209 @@ func TestNewFilterHierarchy(t *testing.T) {
 			Dependencies: []*policy.FilterDependency{{CodeId: "not-in-the-response", DependsOn: []string{"is-unix"}}},
 		})
 
-		assert.Equal(t, []*policy.Mquery{isUnix}, h.roots)
-		assert.Empty(t, h.children)
+		assert.Equal(t, []*policy.Mquery{isUnix}, h.firstLevel())
+		assert.Empty(t, h.nextLevel([]*policy.Mquery{isUnix}, map[string]bool{"is-unix": true}))
 	})
 }
 
-func TestRunRootsThenChildren(t *testing.T) {
-	hierarchy := newFilterHierarchy(unixAndWindowsFilters)
-	roots := []*policy.Mquery{isUnix, isWindows, checkWithNoGroupRoot}
+func TestFilterHierarchy_NextLevel(t *testing.T) {
+	h := newFilterHierarchy(unixAndWindowsFilters)
+	firstLevelRan := map[string]bool{"is-unix": true, "is-windows": true, "check-in-group-without-filters": true}
 
-	t.Run("the roots run first, then only the children of the matched roots", func(t *testing.T) {
-		// checkInWindowsGroup would match, but its root does not.
+	t.Run("the filters that depend on a matched filter", func(t *testing.T) {
+		next := h.nextLevel([]*policy.Mquery{isUnix}, firstLevelRan)
+
+		assert.Equal(t, []*policy.Mquery{checkInUnixGroup, checkInBothGroups}, next)
+	})
+
+	t.Run("no filter when nothing matched", func(t *testing.T) {
+		assert.Empty(t, h.nextLevel(nil, firstLevelRan))
+	})
+
+	t.Run("a filter that ran is not in a level again", func(t *testing.T) {
+		ran := map[string]bool{"is-unix": true, "is-windows": true, "check-in-group-without-filters": true, "check-in-unix-group": true}
+
+		next := h.nextLevel([]*policy.Mquery{isUnix}, ran)
+
+		assert.Equal(t, []*policy.Mquery{checkInBothGroups}, next)
+	})
+}
+
+func TestRunLevelByLevel(t *testing.T) {
+	hierarchy := newFilterHierarchy(unixAndWindowsFilters)
+	firstLevel := []*policy.Mquery{isUnix, isWindows, checkWithNoGroupRoot}
+
+	t.Run("the first level runs first, then only the filters under a matched filter", func(t *testing.T) {
+		// checkInWindowsGroup would match, but the filter above it does not.
 		run := &recordedRun{matches: map[*policy.Mquery]bool{
 			isUnix: true, checkInUnixGroup: true, checkInBothGroups: true, checkInWindowsGroup: true,
 		}}
 
-		matched, errs := runRootsThenChildren(hierarchy, run.execute)
+		matched, errs := runLevelByLevel(hierarchy, run.execute)
 
 		assert.Empty(t, errs)
 		assert.Equal(t, [][]*policy.Mquery{
-			roots,
+			firstLevel,
 			{checkInUnixGroup, checkInBothGroups},
 		}, run.steps)
 		assert.Equal(t, []*policy.Mquery{isUnix, checkInUnixGroup, checkInBothGroups}, matched)
 	})
 
-	t.Run("no child runs when no root above it matched", func(t *testing.T) {
+	t.Run("no dependent filter runs when no filter above it matched", func(t *testing.T) {
 		run := &recordedRun{matches: map[*policy.Mquery]bool{
 			checkWithNoGroupRoot: true, checkInUnixGroup: true, checkInWindowsGroup: true, checkInBothGroups: true,
 		}}
 
-		matched, errs := runRootsThenChildren(hierarchy, run.execute)
+		matched, errs := runLevelByLevel(hierarchy, run.execute)
 
 		assert.Empty(t, errs)
-		assert.Equal(t, [][]*policy.Mquery{roots}, run.steps)
+		assert.Equal(t, [][]*policy.Mquery{firstLevel}, run.steps)
 		assert.Equal(t, []*policy.Mquery{checkWithNoGroupRoot}, matched)
 	})
 
-	t.Run("every child runs when every root matched, and it still has to match itself", func(t *testing.T) {
+	t.Run("every dependent filter runs when every filter above matched, and it still has to match itself", func(t *testing.T) {
 		run := &recordedRun{matches: map[*policy.Mquery]bool{isUnix: true, isWindows: true}}
 
-		matched, errs := runRootsThenChildren(hierarchy, run.execute)
+		matched, errs := runLevelByLevel(hierarchy, run.execute)
 
 		assert.Empty(t, errs)
 		assert.Equal(t, [][]*policy.Mquery{
-			roots,
+			firstLevel,
 			{checkInUnixGroup, checkInWindowsGroup, checkInBothGroups},
 		}, run.steps)
 		assert.Equal(t, []*policy.Mquery{isUnix, isWindows}, matched)
 	})
 
-	t.Run("the errors of both levels are returned", func(t *testing.T) {
-		rootErr, childErr := errors.New("root timed out"), errors.New("child timed out")
+	t.Run("the errors of every level are returned", func(t *testing.T) {
+		firstErr, secondErr := errors.New("first level timed out"), errors.New("second level timed out")
 		run := &recordedRun{
 			matches: map[*policy.Mquery]bool{isUnix: true},
-			errs:    map[*policy.Mquery]error{isWindows: rootErr, checkInUnixGroup: childErr},
+			errs:    map[*policy.Mquery]error{isWindows: firstErr, checkInUnixGroup: secondErr},
 		}
 
-		_, errs := runRootsThenChildren(hierarchy, run.execute)
+		_, errs := runLevelByLevel(hierarchy, run.execute)
 
-		assert.Equal(t, []error{rootErr, childErr}, errs)
+		assert.Equal(t, []error{firstErr, secondErr}, errs)
 	})
 
-	t.Run("there are two levels only: a child of a child never runs", func(t *testing.T) {
-		group := &policy.Mquery{CodeId: "group"}
-		check := &policy.Mquery{CodeId: "check"}
-		underTheCheck := &policy.Mquery{CodeId: "under-the-check"}
-		nested := newFilterHierarchy(&policy.GetPolicyFiltersV2Resp{
-			Filters: []*policy.Mquery{group, check, underTheCheck},
-			Dependencies: []*policy.FilterDependency{
-				{CodeId: "check", DependsOn: []string{"group"}},
-				{CodeId: "under-the-check", DependsOn: []string{"check"}},
-			},
-		})
-		run := &recordedRun{matches: map[*policy.Mquery]bool{group: true, check: true, underTheCheck: true}}
-
-		matched, _ := runRootsThenChildren(nested, run.execute)
-
-		assert.Equal(t, [][]*policy.Mquery{{group}, {check}}, run.steps)
-		assert.Equal(t, []*policy.Mquery{group, check}, matched)
-	})
-
-	t.Run("without children there is one step", func(t *testing.T) {
+	t.Run("without dependencies there is one step", func(t *testing.T) {
 		flat := newFilterHierarchy(&policy.GetPolicyFiltersV2Resp{Filters: []*policy.Mquery{isUnix, isWindows}})
 		run := &recordedRun{matches: map[*policy.Mquery]bool{isUnix: true}}
 
-		matched, _ := runRootsThenChildren(flat, run.execute)
+		matched, _ := runLevelByLevel(flat, run.execute)
 
 		assert.Equal(t, [][]*policy.Mquery{{isUnix, isWindows}}, run.steps)
 		assert.Equal(t, []*policy.Mquery{isUnix}, matched)
+	})
+}
+
+// A group, a nested policy in it with its own group, a check in that group,
+// and a variant of that check: four filters, each one under the one before.
+var (
+	group    = &policy.Mquery{CodeId: "group"}
+	subGroup = &policy.Mquery{CodeId: "sub-group"}
+	check    = &policy.Mquery{CodeId: "check"}
+	variant  = &policy.Mquery{CodeId: "variant"}
+	fourDeep = &policy.GetPolicyFiltersV2Resp{
+		Filters: []*policy.Mquery{variant, check, subGroup, group},
+		Dependencies: []*policy.FilterDependency{
+			{CodeId: "sub-group", DependsOn: []string{"group"}},
+			{CodeId: "check", DependsOn: []string{"sub-group"}},
+			{CodeId: "variant", DependsOn: []string{"check"}},
+		},
+	}
+)
+
+func TestRunLevelByLevel_MoreThanTwoLevels(t *testing.T) {
+	t.Run("each level runs after the level above it matched", func(t *testing.T) {
+		run := &recordedRun{matches: map[*policy.Mquery]bool{group: true, subGroup: true, check: true, variant: true}}
+
+		matched, errs := runLevelByLevel(newFilterHierarchy(fourDeep), run.execute)
+
+		assert.Empty(t, errs)
+		assert.Equal(t, [][]*policy.Mquery{{group}, {subGroup}, {check}, {variant}}, run.steps)
+		assert.Equal(t, []*policy.Mquery{group, subGroup, check, variant}, matched)
+	})
+
+	t.Run("a level that does not match stops everything below it", func(t *testing.T) {
+		// check and variant would match, but subGroup does not.
+		run := &recordedRun{matches: map[*policy.Mquery]bool{group: true, check: true, variant: true}}
+
+		matched, errs := runLevelByLevel(newFilterHierarchy(fourDeep), run.execute)
+
+		assert.Empty(t, errs)
+		assert.Equal(t, [][]*policy.Mquery{{group}, {subGroup}}, run.steps)
+		assert.Equal(t, []*policy.Mquery{group}, matched)
+	})
+
+	t.Run("a filter under filters of two levels runs once, as soon as one of them matched", func(t *testing.T) {
+		// underBoth depends on group (level 1) and on check (level 2). group
+		// matches, so it runs in level 2 and not again after check matched.
+		underBoth := &policy.Mquery{CodeId: "under-both"}
+		h := newFilterHierarchy(&policy.GetPolicyFiltersV2Resp{
+			Filters: []*policy.Mquery{group, check, underBoth},
+			Dependencies: []*policy.FilterDependency{
+				{CodeId: "check", DependsOn: []string{"group"}},
+				{CodeId: "under-both", DependsOn: []string{"group", "check"}},
+			},
+		})
+		run := &recordedRun{matches: map[*policy.Mquery]bool{group: true, check: true, underBoth: true}}
+
+		matched, _ := runLevelByLevel(h, run.execute)
+
+		assert.Equal(t, [][]*policy.Mquery{{group}, {check, underBoth}}, run.steps)
+		assert.Equal(t, []*policy.Mquery{group, check, underBoth}, matched)
+	})
+
+	t.Run("a filter under filters of two levels runs later when only the lower one matched", func(t *testing.T) {
+		// underEither depends on other (level 1, does not match) and on check
+		// (level 2, matches). It runs in level 3.
+		other := &policy.Mquery{CodeId: "other"}
+		underEither := &policy.Mquery{CodeId: "under-either"}
+		h := newFilterHierarchy(&policy.GetPolicyFiltersV2Resp{
+			Filters: []*policy.Mquery{group, other, check, underEither},
+			Dependencies: []*policy.FilterDependency{
+				{CodeId: "check", DependsOn: []string{"group"}},
+				{CodeId: "under-either", DependsOn: []string{"other", "check"}},
+			},
+		})
+		run := &recordedRun{matches: map[*policy.Mquery]bool{group: true, check: true, underEither: true}}
+
+		matched, _ := runLevelByLevel(h, run.execute)
+
+		assert.Equal(t, [][]*policy.Mquery{{group, other}, {check}, {underEither}}, run.steps)
+		assert.Equal(t, []*policy.Mquery{group, check, underEither}, matched)
+	})
+
+	t.Run("two filters that depend on each other never run", func(t *testing.T) {
+		first := &policy.Mquery{CodeId: "first"}
+		second := &policy.Mquery{CodeId: "second"}
+		h := newFilterHierarchy(&policy.GetPolicyFiltersV2Resp{
+			Filters: []*policy.Mquery{group, first, second},
+			Dependencies: []*policy.FilterDependency{
+				{CodeId: "first", DependsOn: []string{"second"}},
+				{CodeId: "second", DependsOn: []string{"first"}},
+			},
+		})
+		run := &recordedRun{matches: map[*policy.Mquery]bool{group: true, first: true, second: true}}
+
+		matched, _ := runLevelByLevel(h, run.execute)
+
+		assert.Equal(t, [][]*policy.Mquery{{group}}, run.steps)
+		assert.Equal(t, []*policy.Mquery{group}, matched)
+	})
+
+	t.Run("a filter that depends on itself and on a matched filter runs once", func(t *testing.T) {
+		loop := &policy.Mquery{CodeId: "loop"}
+		h := newFilterHierarchy(&policy.GetPolicyFiltersV2Resp{
+			Filters:      []*policy.Mquery{group, loop},
+			Dependencies: []*policy.FilterDependency{{CodeId: "loop", DependsOn: []string{"loop", "group"}}},
+		})
+		run := &recordedRun{matches: map[*policy.Mquery]bool{group: true, loop: true}}
+
+		matched, _ := runLevelByLevel(h, run.execute)
+
+		assert.Equal(t, [][]*policy.Mquery{{group}, {loop}}, run.steps)
+		assert.Equal(t, []*policy.Mquery{group, loop}, matched)
 	})
 }

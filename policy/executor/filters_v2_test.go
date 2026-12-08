@@ -95,6 +95,32 @@ func TestExecuteFilterQueriesWithDependencies(t *testing.T) {
 		))
 	})
 
+	// A group, a group of a nested policy in it, and a check in that group:
+	// three filters, each one under the one before. The asset is Linux.
+	t.Run("three levels run on an asset that matches each of them", func(t *testing.T) {
+		assert.Equal(t, []string{"has-platform", "is-linux", "is-unix"}, matchedCodeIDs(t,
+			map[string]string{
+				"is-unix":      "asset.family.contains('unix')",
+				"is-linux":     "asset.family.contains('linux')",
+				"has-platform": "asset.platform != ''",
+			},
+			map[string][]string{"is-linux": {"is-unix"}, "has-platform": {"is-linux"}},
+		))
+	})
+
+	// The filter of the third level is true, but the second level does not
+	// match, so it does not run.
+	t.Run("the third level does not run when the second level does not match", func(t *testing.T) {
+		assert.Equal(t, []string{"is-unix"}, matchedCodeIDs(t,
+			map[string]string{
+				"is-unix":      "asset.family.contains('unix')",
+				"is-windows":   "asset.family.contains('windows')",
+				"has-platform": "asset.platform != ''",
+			},
+			map[string][]string{"is-windows": {"is-unix"}, "has-platform": {"is-windows"}},
+		))
+	})
+
 	// A group filter that did not match, for any reason, cannot make its
 	// group match in the resolver. So its dependent filters do not run.
 	t.Run("a dependent filter does not run when a filter it depends on does not compile", func(t *testing.T) {

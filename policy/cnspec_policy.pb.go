@@ -8680,8 +8680,10 @@ type FilterDependency struct {
 	// The code ID of the dependent filter.
 	CodeId string `protobuf:"bytes,1,opt,name=code_id,json=codeId,proto3" json:"code_id,omitempty"`
 	// The code IDs of the filters it depends on. One match is enough. Each of
-	// them is an unconditional filter of the same response: a client does not
-	// follow a dependency on a dependent filter.
+	// them is a filter of the same response, and it can be a dependent filter
+	// itself. A client runs the filters level by level: first the ones without
+	// a dependency, and then, again and again, the ones that depend on a filter
+	// that matched. The number of levels is not fixed.
 	DependsOn     []string `protobuf:"bytes,2,rep,name=depends_on,json=dependsOn,proto3" json:"depends_on,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
