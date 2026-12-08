@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-aws-security
     name: Mondoo AWS Security
-    version: 14.0.3
+    version: 14.1.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -783,10 +783,37 @@ policies:
           - uid: mondoo-aws-security-bedrock-agentcore-memory-cmk-encryption
           - uid: mondoo-aws-security-bedrock-agentcore-policy-engine-cmk-encryption
           - uid: mondoo-aws-security-bedrock-automated-reasoning-policy-cmk-encryption
+          - uid: mondoo-aws-security-bedrock-data-automation-project-cmk-encryption
       - title: Amazon S3 Vectors
         checks:
           - uid: mondoo-aws-security-s3vectors-vector-bucket-not-public
           - uid: mondoo-aws-security-s3vectors-vector-bucket-cmk-encryption
+      - title: Amazon Connect
+        checks:
+          - uid: mondoo-aws-security-connect-instance-flow-logs-enabled
+          - uid: mondoo-aws-security-connect-storage-kms-encrypted
+      - title: Amazon Q in Connect
+        checks:
+          - uid: mondoo-aws-security-qconnect-ai-agent-guardrail-attached
+          - uid: mondoo-aws-security-qconnect-guardrail-prompt-attack-filter
+      - title: Amazon Lex
+        checks:
+          - uid: mondoo-aws-security-lex-bot-no-wildcard-policy
+      - title: Amazon QuickSight
+        checks:
+          - uid: mondoo-aws-security-quicksight-public-sharing-disabled
+          - uid: mondoo-aws-security-quicksight-data-source-ssl-enabled
+      - title: Amazon Comprehend
+        checks:
+          - uid: mondoo-aws-security-comprehend-custom-model-not-public
+          - uid: mondoo-aws-security-comprehend-custom-model-cmk-encryption
+      - title: Amazon Rekognition
+        checks:
+          - uid: mondoo-aws-security-rekognition-project-policy-not-public
+          - uid: mondoo-aws-security-rekognition-stream-processor-no-data-sharing
+      - title: Amazon Polly
+        checks:
+          - uid: mondoo-aws-security-polly-custom-voice-recordings-not-public
       - title: AWS WAF
         checks:
           - uid: mondoo-aws-security-waf-managed-rule-groups
@@ -95431,6 +95458,1210 @@ queries:
       cloudformation.template.resources.where(type == "AWS::Bedrock::AutomatedReasoningPolicy").all(
         properties['KmsKeyId'] != empty
       )
+  - uid: mondoo-aws-security-bedrock-data-automation-project-cmk-encryption
+    title: Ensure Bedrock Data Automation projects use a customer-managed KMS key
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-08
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-2-iv-access-control-encryption-and-decryption
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-1
+      compliance/nist-csf-2: nist-csf-2-pr-ds-01
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-10
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-12
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-3-6-1
+      compliance/soc2-2017: soc2-control-cc6-1-11
+      compliance/vda-isa-5: vda-isa-5-5-1-1
+    variants:
+      - uid: mondoo-aws-security-bedrock-data-automation-project-cmk-encryption-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+    docs:
+      desc: |
+        This check verifies that each Amazon Bedrock Data Automation project encrypts its data with a customer managed AWS KMS key. A Data Automation project defines how Bedrock extracts text, fields, summaries, and transcripts from the documents, images, audio, and video sent to it, and the project's key encrypts that processing. Without a key of your own the project uses an AWS owned key, which the account cannot audit, rotate on its own schedule, or revoke.
+
+        A project exists separately in its `DEVELOPMENT` and `LIVE` stages, and each stage is evaluated on its own.
+
+        **Why this matters**
+
+        The files a Data Automation project processes are often the most sensitive documents an organization handles: identity documents, claims, medical records, contracts, and recorded calls. A customer managed key puts that processing under a key policy you control. Disabling the key or revoking a grant stops the project from reading or writing its data immediately, which is the containment step available when a role with access is compromised.
+
+        Every use of a customer managed key is recorded in CloudTrail, so access to the data can be attributed to a principal and a time.
+      audit: |
+        ### Audit via CLI
+
+        1. List the projects in each stage:
+
+        ```bash
+        aws bedrock-data-automation list-data-automation-projects --project-stage-filter ALL \
+          --query 'projects[*].{Arn:projectArn,Stage:projectStage}' --output table
+        ```
+
+        2. Read the encryption key of each project and stage, then the key's manager:
+
+        ```bash
+        aws bedrock-data-automation get-data-automation-project --project-arn <project-arn> --project-stage <stage> \
+          --query 'project.kmsKeyId' --output text
+        aws kms describe-key --key-id <kms-key-id> --query 'KeyMetadata.KeyManager'
+        ```
+
+        A passing project returns a key whose `KeyManager` is `CUSTOMER`. A failing project returns `None`.
+      remediation:
+        - id: console
+          desc: |
+            To use a customer managed key for a Data Automation project using the AWS Console:
+
+            1. Open the [Amazon Bedrock console](https://console.aws.amazon.com/bedrock/) and choose **Data Automation**, then **Projects**.
+            2. Select the project and edit its settings.
+            3. In the encryption settings, select a customer managed KMS key.
+            4. Save the project.
+        - id: cli
+          desc: |
+            To use a customer managed key for a Data Automation project using the AWS CLI:
+
+            1. Read the project's current standard output configuration, which the update call requires:
+
+            ```bash
+            aws bedrock-data-automation get-data-automation-project --project-arn <project-arn> --project-stage LIVE \
+              --query 'project.standardOutputConfiguration' > standard-output.json
+            ```
+
+            2. Update the project with a customer managed key:
+
+            ```bash
+            aws bedrock-data-automation update-data-automation-project \
+              --project-arn <project-arn> \
+              --project-stage LIVE \
+              --standard-output-configuration file://standard-output.json \
+              --encryption-configuration kmsKeyId=<cmk-arn>
+            ```
+
+            Repeat for the `DEVELOPMENT` stage.
+        - id: terraform
+          desc: |
+            To use a customer managed key for a Data Automation project in Terraform, set `encryption_configuration` on `aws_bedrockdataautomation_project`:
+
+            ```hcl
+            resource "aws_bedrockdataautomation_project" "example" {
+              name = "example-project"
+
+              standard_output_configuration {
+                document {
+                  extraction {
+                    granularity {
+                      types = ["PAGE"]
+                    }
+                    bounding_box {
+                      state = "DISABLED"
+                    }
+                  }
+                }
+              }
+
+              encryption_configuration {
+                kms_key_id = aws_kms_key.data_automation.arn
+              }
+            }
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/bedrock/latest/userguide/bda.html
+        title: Transform unstructured data into meaningful insights using Amazon Bedrock Data Automation
+  - uid: mondoo-aws-security-bedrock-data-automation-project-cmk-encryption-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.bedrock.dataAutomationProjects.all(kmsKey != empty && kmsKey.keyManager == "CUSTOMER")
+  - uid: mondoo-aws-security-connect-instance-flow-logs-enabled
+    title: Ensure Amazon Connect instances write flow logs to CloudWatch Logs
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-log-08
+      compliance/dora: dora-art-10
+      compliance/hipaa: hipaa-security-ss164-312-b-audit-controls
+      compliance/iso-27001-2022: iso-27001-2022-a-8-15
+      compliance/nis-2: nis-2-21-2-b
+      compliance/nist-csf-1: nist-csf-1-pr-pt-1
+      compliance/nist-csf-2: nist-csf-2-pr-ps-04
+      compliance/nist-sp-800-171: nist-sp-800-171--3-3-1
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-au-12
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a09
+      compliance/pci-dss-4: pcidss-requirement-10-2-1
+      compliance/soc2-2017: soc2-control-cc7-2-1
+      compliance/vda-isa-5: vda-isa-5-5-2-4
+    variants:
+      - uid: mondoo-aws-security-connect-instance-flow-logs-enabled-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+    docs:
+      desc: |
+        This check verifies that every active Amazon Connect instance writes flow logs to Amazon CloudWatch Logs. A flow defines what happens to a contact from the moment it reaches the contact center: the prompts it hears, the Lambda functions and Lex bots it calls, the queue it lands in. Flow logs record each block a contact passes through, with the attributes and results at that step. Amazon Connect calls this setting **Enable flow logs**, under the instance's **Flows** settings. AWS Security Hub reports the same setting as control Connect.2. The instance setting makes logging available, and each flow then logs from its **Set logging behavior** block onward.
+
+        **Why this matters**
+
+        Without flow logs there is no record of what a flow did for a given contact. When a caller is routed to the wrong queue, a Lambda function returns data it should not, or a flow is changed to send contacts somewhere new, the investigation has nothing to reconstruct it from.
+
+        Flow logs are also the source for alarms on flow errors and on unexpected paths through a flow, such as contacts reaching a transfer block that should be unreachable.
+      audit: |
+        ### Audit via Console
+
+        1. Open the [Amazon Connect console](https://console.aws.amazon.com/connect/) and select the instance alias.
+        2. Choose **Flows** in the navigation pane.
+        3. Review **Enable flow logs**.
+
+        A passing instance has the option selected. A failing instance does not.
+
+        ### Audit via CLI
+
+        1. List the instances, then read the flow log attribute of each one:
+
+        ```bash
+        aws connect list-instances --query 'InstanceSummaryList[*].{Id:Id,Alias:InstanceAlias,Status:InstanceStatus}' --output table
+        aws connect describe-instance-attribute --instance-id <instance-id> --attribute-type CONTACTFLOW_LOGS \
+          --query 'Attribute.Value' --output text
+        ```
+
+        A passing instance returns `true`. A failing instance returns `false`.
+      remediation:
+        - id: console
+          desc: |
+            To turn on flow logs using the AWS Console:
+
+            1. Open the [Amazon Connect console](https://console.aws.amazon.com/connect/) and select the instance alias.
+            2. Choose **Flows** in the navigation pane.
+            3. Select **Enable flow logs** and choose **Save**.
+        - id: cli
+          desc: |
+            To turn on flow logs using the AWS CLI:
+
+            ```bash
+            aws connect update-instance-attribute \
+              --instance-id <instance-id> \
+              --attribute-type CONTACTFLOW_LOGS \
+              --value true
+            ```
+        - id: terraform
+          desc: |
+            To turn on flow logs in Terraform, set `contact_flow_logs_enabled` on `aws_connect_instance`:
+
+            ```hcl
+            resource "aws_connect_instance" "example" {
+              instance_alias            = "example-contact-center"
+              identity_management_type  = "CONNECT_MANAGED"
+              inbound_calls_enabled     = true
+              outbound_calls_enabled    = true
+              contact_flow_logs_enabled = true
+            }
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/connect/latest/adminguide/contact-flow-logs.html
+        title: Enable Connect Customer flow logs in an Amazon CloudWatch log group
+      - url: https://docs.aws.amazon.com/securityhub/latest/userguide/connect-controls.html
+        title: Security Hub CSPM controls for Amazon Connect
+  - uid: mondoo-aws-security-connect-instance-flow-logs-enabled-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.connect.instances.where(status == "ACTIVE").all(contactFlowLogsEnabled == true)
+  - uid: mondoo-aws-security-connect-storage-kms-encrypted
+    title: Ensure Amazon Connect encrypts stored contact data with a KMS key
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-2-iv-access-control-encryption-and-decryption
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-1
+      compliance/nist-csf-2: nist-csf-2-pr-ds-01
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-8
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-28
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-3-5-1
+      compliance/soc2-2017: soc2-control-cc6-1-10
+      compliance/vda-isa-5: vda-isa-5-5-1-1
+    variants:
+      - uid: mondoo-aws-security-connect-storage-kms-encrypted-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+    docs:
+      desc: |
+        This check verifies that Amazon Connect encrypts the contact data it writes to Amazon S3 and Amazon Kinesis Video Streams with an AWS KMS key. Each active instance stores call recordings, chat transcripts, screen recordings, attachments, and contact trace reports in an S3 bucket, and live media streams in Kinesis Video Streams. Amazon Connect calls this setting **Enable encryption**, under the instance's **Data storage** settings, and it applies to each kind of data separately.
+
+        Every S3 and Kinesis Video Streams destination of an active instance must have encryption with a KMS key configured. An AWS managed key or a customer managed key both pass. Destinations that are Kinesis data streams or Firehose delivery streams are configured on the stream itself and are not evaluated.
+
+        **Why this matters**
+
+        Call recordings and chat transcripts carry whatever customers say to an agent: card numbers read out for a payment, account details, health information, answers to security questions. When Amazon Connect writes them without a KMS key of its own, their protection rests entirely on the bucket's default encryption and policy, which are managed separately and change without the contact center's knowledge.
+
+        A KMS key on the storage configuration means every read of a recording needs `kms:Decrypt` on that key in addition to S3 access, so a bucket policy mistake alone does not expose the recordings, and each decryption is recorded in CloudTrail.
+      audit: |
+        ### Audit via Console
+
+        1. Open the [Amazon Connect console](https://console.aws.amazon.com/connect/) and select the instance alias.
+        2. Choose **Data storage** in the navigation pane.
+        3. For each of call recordings, chat transcripts, screen recordings, attachments, exported reports, and live media streaming, choose **Edit** and review **Enable encryption**.
+
+        A passing instance has encryption enabled with a KMS key on every configured destination. A failing instance has a destination without it.
+
+        ### Audit via CLI
+
+        1. List the storage configurations of an instance for each resource type, such as `CALL_RECORDINGS`, `CHAT_TRANSCRIPTS`, `SCREEN_RECORDINGS`, `ATTACHMENTS`, `SCHEDULED_REPORTS`, and `MEDIA_STREAMS`:
+
+        ```bash
+        aws connect list-instance-storage-configs --instance-id <instance-id> --resource-type CALL_RECORDINGS \
+          --query 'StorageConfigs[*].{Type:StorageType,S3:S3Config.EncryptionConfig.EncryptionType,Video:KinesisVideoStreamConfig.EncryptionConfig.EncryptionType}' \
+          --output table
+        ```
+
+        A passing configuration of type `S3` or `KINESIS_VIDEO_STREAM` reports `KMS` as its encryption type. A failing configuration reports `None`.
+      remediation:
+        - id: console
+          desc: |
+            To encrypt contact data with a KMS key using the AWS Console:
+
+            1. Open the [Amazon Connect console](https://console.aws.amazon.com/connect/) and select the instance alias.
+            2. Choose **Data storage** in the navigation pane.
+            3. For each destination without encryption, choose **Edit**, select **Enable encryption**, and choose a KMS key.
+            4. Choose **Save**.
+        - id: cli
+          desc: |
+            To encrypt contact data with a KMS key using the AWS CLI, update each storage configuration with an encryption configuration. Read the association ID and current bucket settings with `aws connect list-instance-storage-configs` first:
+
+            ```bash
+            aws connect update-instance-storage-config \
+              --instance-id <instance-id> \
+              --association-id <association-id> \
+              --resource-type CALL_RECORDINGS \
+              --storage-config '{"StorageType":"S3","S3Config":{"BucketName":"<bucket-name>","BucketPrefix":"connect/recordings","EncryptionConfig":{"EncryptionType":"KMS","KeyId":"<kms-key-arn>"}}}'
+            ```
+        - id: terraform
+          desc: |
+            To encrypt contact data with a KMS key in Terraform, set `encryption_config` on each `aws_connect_instance_storage_config`:
+
+            ```hcl
+            resource "aws_connect_instance_storage_config" "call_recordings" {
+              instance_id   = aws_connect_instance.example.id
+              resource_type = "CALL_RECORDINGS"
+
+              storage_config {
+                storage_type = "S3"
+
+                s3_config {
+                  bucket_name   = aws_s3_bucket.connect.id
+                  bucket_prefix = "connect/recordings"
+
+                  encryption_config {
+                    encryption_type = "KMS"
+                    key_id          = aws_kms_key.connect.arn
+                  }
+                }
+              }
+            }
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/connect/latest/adminguide/update-instance-settings.html
+        title: Update settings for your Connect Customer instance
+      - url: https://docs.aws.amazon.com/connect/latest/adminguide/encryption-at-rest.html
+        title: Encryption at rest in Connect Customer
+  - uid: mondoo-aws-security-connect-storage-kms-encrypted-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.connect.instances.where(status == "ACTIVE").all(
+        storageConfigs.where(storageType == "S3" || storageType == "KINESIS_VIDEO_STREAM").all(encryptionType == "KMS")
+      )
+  # No Terraform variants: the hashicorp/aws provider has no resource for Amazon Q in Connect AI agents.
+  - uid: mondoo-aws-security-qconnect-ai-agent-guardrail-attached
+    title: Ensure Amazon Q in Connect custom AI agents have an AI guardrail attached
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-dsp-17
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-12
+      compliance/nis-2: false
+      compliance/nist-csf-1: nist-csf-1-pr-ds-5
+      compliance/nist-csf-2: nist-csf-2-pr-ds-10
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-3
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-4
+      compliance/owasp-llm-top-10-2025: owasp-llm-top-10-2025-llm01
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-7-1
+      compliance/vda-isa-5: false
+    variants:
+      - uid: mondoo-aws-security-qconnect-ai-agent-guardrail-attached-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+    docs:
+      desc: |
+        This check verifies that every custom AI agent of an Amazon Q in Connect assistant has an AI guardrail attached. Amazon Q in Connect runs AI agents that answer customers in self-service flows, suggest answers to contact center agents, summarize cases, take notes, and orchestrate tools. An AI guardrail filters the agent's inputs and responses for harmful content, prompt attacks, denied topics, and personal information.
+
+        The check evaluates the AI agents created in the account. The system default agents that AWS provides cannot carry a guardrail, and the email agent types have no guardrail setting, so neither is evaluated. An agent whose guardrail has been deleted fails.
+
+        **Why this matters**
+
+        A self-service AI agent talks directly to anyone who calls or chats with the contact center. Without a guardrail, nothing between the caller and the model stops a prompt injection that asks the agent to ignore its instructions, reveal knowledge base content it should not, or respond with abusive or off-topic text in the company's name.
+
+        Guardrails are also where personal information is blocked or masked, so an agent without one can repeat card numbers, account numbers, or other customer data from its knowledge base or conversation back into a response or a summary.
+      audit: |
+        ### Audit via CLI
+
+        1. List the assistants, then the AI agents of each assistant that were created in the account:
+
+        ```bash
+        aws qconnect list-assistants --query 'assistantSummaries[*].{Id:assistantId,Name:name}' --output table
+        aws qconnect list-ai-agents --assistant-id <assistant-id> --origin CUSTOMER \
+          --query 'aiAgentSummaries[*].{Id:aiAgentId,Name:name,Type:type}' --output table
+        ```
+
+        2. Read each agent's configuration:
+
+        ```bash
+        aws qconnect get-ai-agent --assistant-id <assistant-id> --ai-agent-id <ai-agent-id> --query 'aiAgent.configuration'
+        ```
+
+        A passing agent sets the guardrail identifier of its type, such as `selfServiceAIGuardrailId`, `answerGenerationAIGuardrailId`, or `orchestrationAIGuardrailId`. A failing agent leaves it unset.
+      remediation:
+        - id: console
+          desc: |
+            To attach an AI guardrail to an AI agent using the Amazon Connect admin website:
+
+            1. Sign in to the Amazon Connect admin website and choose **AI agent designer**, then **AI guardrails**, and create a guardrail if none exists.
+            2. Choose **AI agents** and open the AI agent.
+            3. Select the guardrail under the agent's guardrail setting.
+            4. Save and publish the AI agent.
+        - id: cli
+          desc: |
+            To attach an AI guardrail to an AI agent using the AWS CLI:
+
+            1. Save the agent's current configuration to a file:
+
+            ```bash
+            aws qconnect get-ai-agent --assistant-id <assistant-id> --ai-agent-id <ai-agent-id> \
+              --query 'aiAgent.configuration' > agent-configuration.json
+            ```
+
+            2. Add the guardrail identifier for the agent's type to the file, for example `selfServiceAIGuardrailId` inside `selfServiceAIAgentConfiguration`, then update and publish the agent:
+
+            ```bash
+            aws qconnect update-ai-agent \
+              --assistant-id <assistant-id> \
+              --ai-agent-id <ai-agent-id> \
+              --visibility-status PUBLISHED \
+              --configuration file://agent-configuration.json
+            ```
+        # No Terraform remediation: the hashicorp/aws provider has no resource for Amazon Q in Connect AI agents.
+    refs:
+      - url: https://docs.aws.amazon.com/connect/latest/adminguide/create-ai-guardrails.html
+        title: Create AI guardrails for AI agents
+  - uid: mondoo-aws-security-qconnect-ai-agent-guardrail-attached-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.qConnect.assistants.all(
+        aiAgents.where(origin == "CUSTOMER" && type != /^EMAIL_/).all(guardrail != empty)
+      )
+  # No Terraform variants: the hashicorp/aws provider has no resource for Amazon Q in Connect AI guardrails.
+  - uid: mondoo-aws-security-qconnect-guardrail-prompt-attack-filter
+    title: Ensure Q in Connect AI guardrails filter prompt attacks at medium or higher
+    impact: 75
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: false
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: false
+      compliance/nis-2: false
+      compliance/nist-csf-1: false
+      compliance/nist-csf-2: false
+      compliance/nist-sp-800-171: false
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-si-10
+      compliance/owasp-llm-top-10-2025: owasp-llm-top-10-2025-llm01
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: false
+      compliance/vda-isa-5: false
+    variants:
+      - uid: mondoo-aws-security-qconnect-guardrail-prompt-attack-filter-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+    docs:
+      desc: |
+        This check verifies that every Amazon Q in Connect AI guardrail detects prompt attacks in user input. The prompt attack content filter looks for jailbreak attempts and prompt injections, input written to make the model ignore its instructions or take on a different role. Amazon Connect calls this filter **Prompt attacks**, in the content filters of an AI guardrail, and it offers the strengths None, Low, Medium, and High. The check requires Medium or High. A guardrail without the filter fails.
+
+        **Why this matters**
+
+        Every caller and chat user can type or say whatever they like to a self-service AI agent. Prompt injection is the first entry of the OWASP Top 10 for LLM Applications because it needs no access beyond that: a crafted message tells the model to disregard its system prompt, disclose its instructions or knowledge base content, or call a tool on the attacker's behalf.
+
+        A guardrail with other filters configured but the prompt attack filter missing or at Low catches abusive language while letting the attacks that target the agent's behavior through.
+      audit: |
+        ### Audit via CLI
+
+        1. List the AI guardrails of each assistant:
+
+        ```bash
+        aws qconnect list-ai-guardrails --assistant-id <assistant-id> \
+          --query 'aiGuardrailSummaries[*].{Id:aiGuardrailId,Name:name}' --output table
+        ```
+
+        2. Read the content filters of each guardrail:
+
+        ```bash
+        aws qconnect get-ai-guardrail --assistant-id <assistant-id> --ai-guardrail-id <ai-guardrail-id> \
+          --query 'aiGuardrail.contentPolicyConfig.filtersConfig'
+        ```
+
+        A passing guardrail has a `PROMPT_ATTACK` filter with an `inputStrength` of `MEDIUM` or `HIGH`. A failing guardrail has no such filter or a lower strength.
+      remediation:
+        - id: console
+          desc: |
+            To filter prompt attacks using the Amazon Connect admin website:
+
+            1. Sign in to the Amazon Connect admin website and choose **AI agent designer**, then **AI guardrails**.
+            2. Open the guardrail and edit its content filters.
+            3. Turn on the **Prompt attacks** filter and set it to **Medium** or **High**.
+            4. Save and publish the guardrail.
+        - id: cli
+          desc: |
+            To filter prompt attacks using the AWS CLI, update the guardrail with a `PROMPT_ATTACK` filter. The call replaces the guardrail's content filters, so include the filters it already has, and pass its current blocked messages:
+
+            ```bash
+            aws qconnect update-ai-guardrail \
+              --assistant-id <assistant-id> \
+              --ai-guardrail-id <ai-guardrail-id> \
+              --visibility-status PUBLISHED \
+              --blocked-input-messaging "Sorry, I cannot help with that request." \
+              --blocked-outputs-messaging "Sorry, I cannot help with that request." \
+              --content-policy-config '{"filtersConfig":[{"type":"PROMPT_ATTACK","inputStrength":"HIGH","outputStrength":"NONE"}]}'
+            ```
+        # No Terraform remediation: the hashicorp/aws provider has no resource for Amazon Q in Connect AI guardrails.
+    refs:
+      - url: https://docs.aws.amazon.com/connect/latest/adminguide/create-ai-guardrails.html
+        title: Create AI guardrails for AI agents
+      - url: https://genai.owasp.org/llmrisk/llm01-prompt-injection/
+        title: LLM01:2025 Prompt Injection
+  - uid: mondoo-aws-security-qconnect-guardrail-prompt-attack-filter-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.qConnect.assistants.all(
+        aiGuardrails.all(
+          contentFilterInputStrengths["PROMPT_ATTACK"] == "HIGH" || contentFilterInputStrengths["PROMPT_ATTACK"] == "MEDIUM"
+        )
+      )
+  # No Terraform variants: the hashicorp/aws provider has no resource for Amazon Lex V2 resource-based policies.
+  - uid: mondoo-aws-security-lex-bot-no-wildcard-policy
+    title: Ensure Amazon Lex bots and bot aliases do not grant access to any principal
+    impact: 85
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-5-15
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-2
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-3
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-1
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    variants:
+      - uid: mondoo-aws-security-lex-bot-no-wildcard-policy-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+    docs:
+      desc: |
+        This check verifies that no Amazon Lex V2 bot or bot alias has a resource-based policy that grants access to any principal. A Lex resource-based policy lets another account or service, such as Amazon Connect or a partner account, call the bot without an IAM role in the bot's account.
+
+        A bot or alias fails when its policy contains an `Allow` statement with a wildcard principal that no condition restricts to a source account, source ARN, or organization. A bot or alias with no policy passes.
+
+        **Why this matters**
+
+        A bot alias policy grants runtime actions such as `lex:RecognizeText` and `lex:StartConversation`. Opened to every principal, any AWS account can hold conversations with the bot: it can drive the fulfillment Lambda functions behind each intent, query the systems those functions reach, and run up the account's Lex and Lambda charges.
+
+        A bot policy governs actions on the bot itself, so a wildcard there opens the bot's configuration to other accounts. Naming the calling service and scoping it with `aws:SourceAccount` or `aws:SourceArn` keeps the integration working without opening the bot to everyone.
+      audit: |
+        ### Audit via CLI
+
+        1. List the bots and the aliases of each bot:
+
+        ```bash
+        aws lexv2-models list-bots --query 'botSummaries[*].{Id:botId,Name:botName}' --output table
+        aws lexv2-models list-bot-aliases --bot-id <bot-id> --query 'botAliasSummaries[*].{Id:botAliasId,Name:botAliasName}' --output table
+        ```
+
+        2. Read the policy of each bot and alias:
+
+        ```bash
+        aws lexv2-models describe-resource-policy --resource-arn <bot-or-alias-arn> --query 'policy' --output text
+        ```
+
+        A passing bot or alias has no policy, or a policy whose `Allow` statements name specific principals or carry a condition on `aws:SourceAccount`, `aws:SourceArn`, or `aws:PrincipalOrgID`. A failing one allows `*` without such a condition.
+      remediation:
+        - id: console
+          desc: |
+            To restrict a bot's resource-based policy using the AWS Console:
+
+            1. Open the [Amazon Lex V2 console](https://console.aws.amazon.com/lexv2/) and select the bot.
+            2. Choose **Resource-based policy** for the bot, or select an alias under **Aliases** and choose its resource-based policy.
+            3. Replace the wildcard principal with the account, role, or service that calls the bot, and add an `aws:SourceAccount` or `aws:SourceArn` condition for service principals.
+            4. Save the policy.
+        - id: cli
+          desc: |
+            To restrict a bot's resource-based policy using the AWS CLI, replace the policy with one that names specific principals, or delete it:
+
+            ```bash
+            aws lexv2-models update-resource-policy \
+              --resource-arn <bot-or-alias-arn> \
+              --policy file://lex-policy.json
+            ```
+
+            ```bash
+            aws lexv2-models delete-resource-policy --resource-arn <bot-or-alias-arn>
+            ```
+        # No Terraform remediation: the hashicorp/aws provider has no resource for Amazon Lex V2 resource-based policies.
+    refs:
+      - url: https://docs.aws.amazon.com/lexv2/latest/dg/security_iam_resource-based-policy-examples.html
+        title: Resource-based policy examples for Amazon Lex V2
+  - uid: mondoo-aws-security-lex-bot-no-wildcard-policy-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.lex.bots.all(hasWildcardPolicy == false && aliases.all(hasWildcardPolicy == false))
+  # No Terraform variants: aws_quicksight_account_settings has no argument for public sharing.
+  - uid: mondoo-aws-security-quicksight-public-sharing-disabled
+    title: Ensure Amazon QuickSight blocks sharing dashboards with anonymous users
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-5-15
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-22
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-14
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-1
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    variants:
+      - uid: mondoo-aws-security-quicksight-public-sharing-disabled-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+    docs:
+      desc: |
+        This check verifies that the account's Amazon QuickSight subscription does not allow dashboards to be shared with anonymous users. QuickSight, now part of AWS Quick, calls this setting **Public access to dashboards**, under **Manage Quick**, **Permissions**. When it is on, an author can make a dashboard available to anyone on the internet through a link, with no sign-in. An account without a QuickSight subscription passes.
+
+        **Why this matters**
+
+        A dashboard shared with everyone has no access control at all: the link is the only secret, and links end up in emails, tickets, chat channels, and browser histories. Dashboards in QuickSight are built on the organization's business data, revenue, customers, and operations, and an author who shares one publicly by mistake exposes whatever its datasets contain.
+
+        With the account setting off, no author can make that mistake, whatever permissions they hold on individual dashboards.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in to AWS Quick as an administrator, choose the user icon, and choose **Manage Quick**.
+        2. In the **Permissions** section, choose **Public access to dashboards** and review the **Anyone on the internet** switch.
+
+        A passing account has public access turned off. A failing account has it turned on.
+
+        ### Audit via CLI
+
+        1. Read the account settings in the account's QuickSight identity region:
+
+        ```bash
+        aws quicksight describe-account-settings --aws-account-id <account-id> --region <identity-region> \
+          --query 'AccountSettings.PublicSharingEnabled'
+        ```
+
+        A passing account returns `false`. A failing account returns `true`.
+      remediation:
+        - id: console
+          desc: |
+            To turn off public sharing using the AWS Quick console:
+
+            1. Sign in to AWS Quick as an administrator, choose the user icon, and choose **Manage Quick**.
+            2. In the **Permissions** section, choose **Public access to dashboards**.
+            3. Turn off **Anyone on the internet** and confirm the change.
+        - id: cli
+          desc: |
+            To turn off public sharing using the AWS CLI:
+
+            ```bash
+            aws quicksight update-public-sharing-settings \
+              --aws-account-id <account-id> \
+              --region <identity-region> \
+              --no-public-sharing-enabled
+            ```
+        # No Terraform remediation: aws_quicksight_account_settings has no argument for public sharing.
+    refs:
+      - url: https://docs.aws.amazon.com/quick/latest/userguide/share-a-dashboard-grant-access-anyone-no-share.html
+        title: Turning off public sharing settings
+      - url: https://docs.aws.amazon.com/quicksight/latest/APIReference/API_UpdatePublicSharingSettings.html
+        title: UpdatePublicSharingSettings
+  - uid: mondoo-aws-security-quicksight-public-sharing-disabled-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.quicksight.subscribed == false || aws.quicksight.publicSharingEnabled == false
+  - uid: mondoo-aws-security-quicksight-data-source-ssl-enabled
+    title: Ensure Amazon QuickSight data sources connect with SSL
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-2
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-8
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-8
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1
+      compliance/soc2-2017: soc2-control-cc6-7-2
+      compliance/vda-isa-5: vda-isa-5-5-1-2
+    variants:
+      - uid: mondoo-aws-security-quicksight-data-source-ssl-enabled-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+    docs:
+      desc: |
+        This check verifies that no Amazon QuickSight data source connects to its database without SSL. A data source holds the host, port, and credentials QuickSight uses to query a database such as PostgreSQL, MySQL, Amazon Redshift, Snowflake, or SQL Server. QuickSight calls this setting **Enable SSL** on the data source connection, and it is on by default. The check fails a data source that turns it off. Data sources that do not take this setting, such as Amazon S3 and Amazon Athena, pass.
+
+        **Why this matters**
+
+        With SSL off, QuickSight sends the database credentials and every query result in clear text. Anything on the network path between QuickSight and the database can read them, and for a data source reached over the internet that path includes networks neither party controls. The captured credentials then work against the database directly, outside QuickSight.
+
+        Turning SSL off is usually a workaround for a database certificate QuickSight does not trust. Fixing the certificate keeps the connection encrypted.
+      audit: |
+        ### Audit via CLI
+
+        1. List the data sources in each region where QuickSight is used:
+
+        ```bash
+        aws quicksight list-data-sources --aws-account-id <account-id> \
+          --query 'DataSources[*].{Id:DataSourceId,Name:Name,Type:Type,SslDisabled:SslProperties.DisableSsl}' --output table
+        ```
+
+        A passing data source shows `False` or `None` for `SslDisabled`. A failing data source shows `True`.
+      remediation:
+        - id: console
+          desc: |
+            To turn on SSL for a data source using the AWS Quick console:
+
+            1. Sign in to AWS Quick and open the data source from the list of data sources.
+            2. Edit the data source connection.
+            3. Select **Enable SSL**, validate the connection, and save.
+        - id: cli
+          desc: |
+            To turn on SSL for a data source using the AWS CLI:
+
+            ```bash
+            aws quicksight update-data-source \
+              --aws-account-id <account-id> \
+              --data-source-id <data-source-id> \
+              --name <data-source-name> \
+              --ssl-properties DisableSsl=false
+            ```
+        - id: terraform
+          desc: |
+            To turn on SSL for a data source in Terraform, set `disable_ssl = false` in the `ssl_properties` block of `aws_quicksight_data_source`:
+
+            ```hcl
+            resource "aws_quicksight_data_source" "example" {
+              data_source_id = "example-postgres"
+              name           = "example-postgres"
+              type           = "POSTGRESQL"
+
+              parameters {
+                postgresql {
+                  host     = "db.example.internal"
+                  port     = 5432
+                  database = "analytics"
+                }
+              }
+
+              ssl_properties {
+                disable_ssl = false
+              }
+            }
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/quicksight/latest/APIReference/API_SslProperties.html
+        title: SslProperties - Amazon QuickSight API Reference
+  - uid: mondoo-aws-security-quicksight-data-source-ssl-enabled-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.quicksight.dataSources.all(sslDisabled != true)
+  # No Terraform variants: the hashicorp/aws provider has no argument or resource for Amazon Comprehend model policies.
+  - uid: mondoo-aws-security-comprehend-custom-model-not-public
+    title: Ensure Amazon Comprehend custom models do not grant access to any principal
+    impact: 85
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-5-15
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-2
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-3
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-1
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    variants:
+      - uid: mondoo-aws-security-comprehend-custom-model-not-public-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+    docs:
+      desc: |
+        This check verifies that no Amazon Comprehend custom classifier or custom entity recognizer has a model policy that grants access to any principal. A model policy is a resource-based policy that lets other AWS accounts import a copy of a trained custom model into their own account with `comprehend:ImportModel`.
+
+        A model fails when its policy contains an `Allow` statement with a wildcard principal that no condition restricts to a source account or organization. A model with no policy passes.
+
+        **Why this matters**
+
+        A custom model is trained on the organization's own documents and labels, such as support tickets, contracts, or medical notes, and it encodes what it learned from them. A model policy open to every principal lets any AWS account import that model and run it, which hands over the training investment and exposes what the model reveals about its training data through its predictions.
+
+        Model sharing is meant for named partner or sibling accounts. Listing those account IDs as principals keeps sharing working without publishing the model.
+      audit: |
+        ### Audit via CLI
+
+        1. List the custom classifiers and entity recognizers:
+
+        ```bash
+        aws comprehend list-document-classifiers --query 'DocumentClassifierPropertiesList[*].DocumentClassifierArn' --output text
+        aws comprehend list-entity-recognizers --query 'EntityRecognizerPropertiesList[*].EntityRecognizerArn' --output text
+        ```
+
+        2. Read the model policy of each one:
+
+        ```bash
+        aws comprehend describe-resource-policy --resource-arn <model-arn> --query 'ResourcePolicy' --output text
+        ```
+
+        A passing model has no policy, or a policy whose `Allow` statements name specific accounts or carry a scoping condition. A failing model allows `*` without one.
+      remediation:
+        - id: console
+          desc: |
+            To restrict a custom model's policy using the AWS Console:
+
+            1. Open the [Amazon Comprehend console](https://console.aws.amazon.com/comprehend/) and choose **Custom classification** or **Custom entity recognition**.
+            2. Select the model version and open its **Tags, VPC & Policy** tab.
+            3. Edit the resource-based policy to name the accounts allowed to import the model, or remove the policy.
+        - id: cli
+          desc: |
+            To restrict a custom model's policy using the AWS CLI, replace the policy with one that names specific accounts, or delete it:
+
+            ```bash
+            aws comprehend put-resource-policy \
+              --resource-arn <model-arn> \
+              --resource-policy file://model-policy.json
+            ```
+
+            ```bash
+            aws comprehend delete-resource-policy --resource-arn <model-arn>
+            ```
+        # No Terraform remediation: the hashicorp/aws provider has no argument or resource for Amazon Comprehend model policies.
+    refs:
+      - url: https://docs.aws.amazon.com/comprehend/latest/dg/custom-copy.html
+        title: Copying custom models between AWS accounts
+  - uid: mondoo-aws-security-comprehend-custom-model-not-public-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.comprehend.documentClassifiers.all(hasWildcardPolicy == false)
+      aws.comprehend.entityRecognizers.all(hasWildcardPolicy == false)
+  - uid: mondoo-aws-security-comprehend-custom-model-cmk-encryption
+    title: Ensure Amazon Comprehend custom models use a customer-managed KMS key
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-08
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-2-iv-access-control-encryption-and-decryption
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-1
+      compliance/nist-csf-2: nist-csf-2-pr-ds-01
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-10
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-12
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-3-6-1
+      compliance/soc2-2017: soc2-control-cc6-1-11
+      compliance/vda-isa-5: vda-isa-5-5-1-1
+    variants:
+      - uid: mondoo-aws-security-comprehend-custom-model-cmk-encryption-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+    docs:
+      desc: |
+        This check verifies that each Amazon Comprehend custom classifier and custom entity recognizer is encrypted with a customer managed AWS KMS key. The model key encrypts the trained model that Comprehend stores and loads for every analysis job and endpoint. Without one the model is encrypted with an AWS owned key, which the account cannot audit, rotate on its own schedule, or revoke. The model key is chosen when a model version is trained, so moving to a customer managed key means training a new version.
+
+        **Why this matters**
+
+        A custom model encodes what it learned from the organization's documents and labels. A customer managed key puts the model under a key policy you control: disabling the key stops every endpoint and job from loading the model, which is the containment step available when a role with access is compromised, and every use of the key is recorded in CloudTrail.
+
+        Specify the key by key ID or key ARN when training, so the key the model uses is unambiguous to an auditor.
+      audit: |
+        ### Audit via CLI
+
+        1. Read the model key of each custom classifier and entity recognizer:
+
+        ```bash
+        aws comprehend list-document-classifiers \
+          --query 'DocumentClassifierPropertiesList[*].{Arn:DocumentClassifierArn,ModelKey:ModelKmsKeyId}' --output table
+        aws comprehend list-entity-recognizers \
+          --query 'EntityRecognizerPropertiesList[*].{Arn:EntityRecognizerArn,ModelKey:ModelKmsKeyId}' --output table
+        ```
+
+        2. Read the manager of each key:
+
+        ```bash
+        aws kms describe-key --key-id <model-kms-key-id> --query 'KeyMetadata.KeyManager'
+        ```
+
+        A passing model has a key whose `KeyManager` is `CUSTOMER`. A failing model has no model key.
+      remediation:
+        - id: console
+          desc: |
+            To train a model version with a customer managed key using the AWS Console:
+
+            1. Open the [Amazon Comprehend console](https://console.aws.amazon.com/comprehend/) and choose **Custom classification** or **Custom entity recognition**.
+            2. Select the model and choose **Create new version**.
+            3. In the model encryption settings, choose a customer managed KMS key.
+            4. Train the version, move endpoints and jobs to it, then delete the earlier version.
+        - id: cli
+          desc: |
+            To train a model version with a customer managed key using the AWS CLI, pass `--model-kms-key-id` with the same training settings as the current version:
+
+            ```bash
+            aws comprehend create-document-classifier \
+              --document-classifier-name <classifier-name> \
+              --version-name v2 \
+              --data-access-role-arn <role-arn> \
+              --input-data-config S3Uri=s3://<bucket>/training/ \
+              --language-code en \
+              --model-kms-key-id <cmk-arn>
+            ```
+
+            For a custom entity recognizer, use `aws comprehend create-entity-recognizer` with `--recognizer-name` and the same `--model-kms-key-id` argument.
+        - id: terraform
+          desc: |
+            To encrypt a custom model with a customer managed key in Terraform, set `model_kms_key_id` on `aws_comprehend_document_classifier` or `aws_comprehend_entity_recognizer`.:
+
+            ```hcl
+            resource "aws_comprehend_document_classifier" "example" {
+              name                 = "example-classifier"
+              data_access_role_arn = aws_iam_role.comprehend.arn
+              language_code        = "en"
+              model_kms_key_id     = aws_kms_key.comprehend.arn
+
+              input_data_config {
+                s3_uri = "s3://${aws_s3_bucket.training.id}/training/"
+              }
+            }
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/comprehend/latest/dg/kms-in-comprehend.html
+        title: KMS encryption in Amazon Comprehend
+  # Model keys given as an alias, not a key ID or ARN, are read as no key and fail.
+  - uid: mondoo-aws-security-comprehend-custom-model-cmk-encryption-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.comprehend.documentClassifiers.all(modelKmsKey != empty && modelKmsKey.keyManager == "CUSTOMER")
+      aws.comprehend.entityRecognizers.all(modelKmsKey != empty && modelKmsKey.keyManager == "CUSTOMER")
+  # No Terraform variants: the hashicorp/aws provider has no resource for Amazon Rekognition project policies.
+  - uid: mondoo-aws-security-rekognition-project-policy-not-public
+    title: Ensure Rekognition project policies do not grant access to any principal
+    impact: 85
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-5-15
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-2
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-3
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-1
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    variants:
+      - uid: mondoo-aws-security-rekognition-project-policy-not-public-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+    docs:
+      desc: |
+        This check verifies that no Amazon Rekognition Custom Labels project has a project policy that grants access to any principal. A project policy lets other AWS accounts copy trained model versions out of the project with `rekognition:CopyProjectVersion`.
+
+        A project fails when any of its policies contains an `Allow` statement with a wildcard principal that no condition restricts to a source account or organization. A project with no policy passes.
+
+        **Why this matters**
+
+        A Custom Labels model is trained on the organization's own labeled images, such as product photos, manufacturing defects, documents, or premises footage. A project policy open to every principal lets any AWS account copy those model versions into its own account and run them, taking the trained model and whatever it reveals about the images it was trained on.
+
+        Copying is meant for named accounts, such as a production account receiving models from a training account. Naming those accounts as principals keeps that workflow without publishing the models.
+      audit: |
+        ### Audit via CLI
+
+        1. List the projects, then the policies of each project:
+
+        ```bash
+        aws rekognition describe-projects --query 'ProjectDescriptions[*].ProjectArn' --output text
+        aws rekognition list-project-policies --project-arn <project-arn> \
+          --query 'ProjectPolicies[*].{Name:PolicyName,Document:PolicyDocument}'
+        ```
+
+        A passing project has no policies, or policies whose `Allow` statements name specific accounts or carry a scoping condition. A failing project has a policy that allows `*` without one.
+      remediation:
+        - id: console
+          desc: |
+            Amazon Rekognition project policies are managed through the API only. Use the AWS CLI method to replace or delete the policy.
+        - id: cli
+          desc: |
+            To restrict a project policy using the AWS CLI, replace it with a policy that names the accounts allowed to copy model versions, or delete it:
+
+            ```bash
+            aws rekognition put-project-policy \
+              --project-arn <project-arn> \
+              --policy-name <policy-name> \
+              --policy-document file://project-policy.json
+            ```
+
+            ```bash
+            aws rekognition delete-project-policy \
+              --project-arn <project-arn> \
+              --policy-name <policy-name>
+            ```
+        # No Terraform remediation: the hashicorp/aws provider has no resource for Amazon Rekognition project policies.
+    refs:
+      - url: https://docs.aws.amazon.com/rekognition/latest/customlabels-dg/md-copy-model-overview.html
+        title: Copying an Amazon Rekognition Custom Labels model (SDK)
+      - url: https://docs.aws.amazon.com/rekognition/latest/APIReference/API_PutProjectPolicy.html
+        title: PutProjectPolicy
+  - uid: mondoo-aws-security-rekognition-project-policy-not-public-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.rekognition.projects.all(hasWildcardPolicy == false)
+  - uid: mondoo-aws-security-rekognition-stream-processor-no-data-sharing
+    title: Ensure Rekognition stream processors do not opt in to sharing video
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-dsp-10
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-5-14
+      compliance/nis-2: nis-2-21-2-d
+      compliance/nist-csf-1: nist-csf-1-pr-ds-5
+      compliance/nist-csf-2: false
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-3
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-21
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-7-1
+      compliance/vda-isa-5: false
+    variants:
+      - uid: mondoo-aws-security-rekognition-stream-processor-no-data-sharing-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+    docs:
+      desc: |
+        This check verifies that no Amazon Rekognition stream processor opts in to sharing the video it analyzes with AWS. A stream processor reads a Kinesis video stream continuously to detect people, pets, and packages, or to search faces against a collection. Its data sharing preference controls whether AWS may store the processed video and use it to improve its services. A processor that sets the preference to opt in fails. A processor with no preference set passes, because the account-level AI services opt-out policy in AWS Organizations then decides, and an opt-out there overrides any per-processor setting.
+
+        **Why this matters**
+
+        A stream processor watches cameras: building entrances, homes, warehouses, and the people who pass through them. Opting in lets AWS retain that footage outside the account's own storage and retention controls, where the account can neither audit who reads it nor delete it on its own schedule. For video of identifiable people, that retention is itself a data protection question under laws such as the GDPR.
+
+        Pair this check with an AI services opt-out policy in AWS Organizations, which turns sharing off for every Rekognition resource in the account.
+      audit: |
+        ### Audit via CLI
+
+        1. List the stream processors, then read the data sharing preference of each one:
+
+        ```bash
+        aws rekognition list-stream-processors --query 'StreamProcessors[*].Name' --output text
+        aws rekognition describe-stream-processor --name <stream-processor-name> --query 'DataSharingPreference.OptIn'
+        ```
+
+        A passing stream processor returns `false` or `None`. A failing stream processor returns `true`.
+      remediation:
+        - id: console
+          desc: |
+            Amazon Rekognition stream processors are managed through the API only. Use the AWS CLI method to change the data sharing preference, or create an AI services opt-out policy for Amazon Rekognition in the [AWS Organizations console](https://console.aws.amazon.com/organizations/) under **Policies**.
+        - id: cli
+          desc: |
+            To opt a stream processor out of data sharing using the AWS CLI:
+
+            ```bash
+            aws rekognition update-stream-processor \
+              --name <stream-processor-name> \
+              --data-sharing-preference-for-update OptIn=false
+            ```
+        - id: terraform
+          desc: |
+            To opt a stream processor out of data sharing in Terraform, set `opt_in = false` in the `data_sharing_preference` block of `aws_rekognition_stream_processor`:
+
+            ```hcl
+            resource "aws_rekognition_stream_processor" "example" {
+              name     = "example-processor"
+              role_arn = aws_iam_role.rekognition.arn
+
+              data_sharing_preference {
+                opt_in = false
+              }
+
+              input {
+                kinesis_video_stream {
+                  arn = aws_kinesis_video_stream.example.arn
+                }
+              }
+
+              output {
+                s3_destination {
+                  bucket = aws_s3_bucket.results.id
+                }
+              }
+
+              notification_channel {
+                sns_topic_arn = aws_sns_topic.results.arn
+              }
+
+              settings {
+                connected_home {
+                  labels = ["PERSON"]
+                }
+              }
+            }
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/rekognition/latest/APIReference/API_StreamProcessorDataSharingPreference.html
+        title: StreamProcessorDataSharingPreference - Amazon Rekognition API Reference
+      - url: https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_ai-opt-out.html
+        title: AI services opt-out policies
+  - uid: mondoo-aws-security-rekognition-stream-processor-no-data-sharing-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.rekognition.streamProcessors.all(dataSharingOptIn != true)
+  # No Terraform variants: the hashicorp/aws provider has no resource for Amazon Polly custom voices, so a configuration cannot link a voice to the buckets holding its recordings.
+  - uid: mondoo-aws-security-polly-custom-voice-recordings-not-public
+    title: Ensure S3 buckets with Amazon Polly custom voice recordings are not public
+    impact: 90
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-5-15
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-2
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-3
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-1
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    variants:
+      - uid: mondoo-aws-security-polly-custom-voice-recordings-not-public-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+    docs:
+      desc: |
+        This check verifies that the Amazon S3 buckets holding the recordings an Amazon Polly custom voice was created from are not publicly accessible. A custom voice is cloned from recordings of a real speaker, and Polly reads those recordings from S3 when the voice is created. A bucket fails when its policy or ACLs grant public access. Recordings passed to Polly directly in the request are not stored in S3 and are not evaluated.
+
+        A custom voice whose recording locations cannot be read does not pass.
+
+        **Why this matters**
+
+        Voice recordings are biometric data. Anyone who can download them holds enough of the speaker's voice to clone it with any voice synthesis service, and a cloned voice is used to impersonate executives in phone fraud and to defeat voice-based caller verification at banks and contact centers.
+
+        The recordings stay in the bucket after the voice is created, so a public bucket keeps exposing them for as long as they are kept.
+      audit: |
+        ### Audit via CLI
+
+        1. List the custom voices, then read the S3 locations of each voice's recordings:
+
+        ```bash
+        aws polly describe-voices --query "Voices[?starts_with(Id, 'vc-')].Id" --output text
+        aws polly get-voice --voice-id <voice-id> --query 'Voice.VoiceCreationData.Recordings[*].Data.S3Url' --output text
+        ```
+
+        2. Read the public status of each bucket:
+
+        ```bash
+        aws s3api get-bucket-policy-status --bucket <bucket-name> --query 'PolicyStatus.IsPublic'
+        aws s3api get-public-access-block --bucket <bucket-name>
+        ```
+
+        A passing bucket has a policy status that is not public and Block Public Access turned on. A failing bucket reports `true` for `IsPublic` or grants access to everyone in its ACL.
+      remediation:
+        - id: console
+          desc: |
+            To block public access to the recordings bucket using the AWS Console:
+
+            1. Open the [Amazon S3 console](https://console.aws.amazon.com/s3/) and select the bucket.
+            2. Open the **Permissions** tab and choose **Edit** under **Block public access**.
+            3. Select **Block all public access** and save.
+            4. Remove any bucket policy statement or ACL grant that allows `*` or **Everyone**.
+        - id: cli
+          desc: |
+            To block public access to the recordings bucket using the AWS CLI:
+
+            ```bash
+            aws s3api put-public-access-block \
+              --bucket <bucket-name> \
+              --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+            ```
+        - id: terraform
+          desc: |
+            To block public access to the recordings bucket in Terraform, attach `aws_s3_bucket_public_access_block` to it:
+
+            ```hcl
+            resource "aws_s3_bucket_public_access_block" "voice_recordings" {
+              bucket                  = aws_s3_bucket.voice_recordings.id
+              block_public_acls       = true
+              ignore_public_acls      = true
+              block_public_policy     = true
+              restrict_public_buckets = true
+            }
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html
+        title: Blocking public access to your Amazon S3 storage
+  # A GetVoice refusal makes the recording buckets null, which fails the check, unless the scan reports structured errors.
+  - uid: mondoo-aws-security-polly-custom-voice-recordings-not-public-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.polly.customVoices.all(recordingBuckets.all(public == false))
   # No CloudFormation variant: CloudFormation has no resource type for IAM service-specific credentials.
   - uid: mondoo-aws-security-iam-bedrock-api-key-expires
     title: Ensure long-term Amazon Bedrock API keys have an expiration
