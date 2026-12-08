@@ -131,7 +131,15 @@ depends on matched. Its matched filters are resolved with the *V2 filter rules*,
    `executor.ExecuteFilterQueriesWithDependencies` runs the unconditional filters first.
    Then it runs, again and again, the filters that did not run yet and that depend on a
    filter that matched, until no filter is left that can run (`runLevelByLevel`). A
-   filter runs once at most. Two filters that depend on each other never run.
+   filter runs once at most.
+
+   Dependencies must not form a cycle. The ones of item 4 cannot: a group filter is
+   always unconditional, so no filter depends on a dependent filter (a test has the
+   shape that would give a cycle: two groups that use each other's filter). For a
+   response of another service that has a cycle, the client removes the dependencies
+   of each filter in it, so that the filter runs in the first level (`breakCycles`),
+   and logs a warning. That is the safe direction of item 7: a filter that runs
+   without need changes nothing, and a filter that never runs hides its checks.
 
    The client does not rely on the two levels of item 4. The policy model has more: the
    resolver looks at the policies of a group only after the group matched, so the group

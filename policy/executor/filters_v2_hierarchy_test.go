@@ -258,10 +258,17 @@ func TestRunLevelByLevel_MoreThanTwoLevels(t *testing.T) {
 		assert.Equal(t, [][]*policy.Mquery{{group, other}, {check}, {underEither}}, run.steps)
 		assert.Equal(t, []*policy.Mquery{group, check, underEither}, matched)
 	})
+}
 
-	t.Run("two filters that depend on each other never run", func(t *testing.T) {
-		first := &policy.Mquery{CodeId: "first"}
-		second := &policy.Mquery{CodeId: "second"}
+// Dependencies must not form a cycle. A response that has one must not hide
+// filters: each filter of the cycle runs in the first level, as a filter
+// without a dependency.
+func TestRunLevelByLevel_Cycles(t *testing.T) {
+	first := &policy.Mquery{CodeId: "first"}
+	second := &policy.Mquery{CodeId: "second"}
+	third := &policy.Mquery{CodeId: "third"}
+
+	t.Run("two filters that depend on each other run in the first level", func(t *testing.T) {
 		h := newFilterHierarchy(&policy.GetPolicyFiltersV2Resp{
 			Filters: []*policy.Mquery{group, first, second},
 			Dependencies: []*policy.FilterDependency{
@@ -269,25 +276,69 @@ func TestRunLevelByLevel_MoreThanTwoLevels(t *testing.T) {
 				{CodeId: "second", DependsOn: []string{"first"}},
 			},
 		})
-		run := &recordedRun{matches: map[*policy.Mquery]bool{group: true, first: true, second: true}}
+		run := &recordedRun{matches: map[*policy.Mquery]bool{first: true}}
 
 		matched, _ := runLevelByLevel(h, run.execute)
 
-		assert.Equal(t, [][]*policy.Mquery{{group}}, run.steps)
-		assert.Equal(t, []*policy.Mquery{group}, matched)
+		assert.Equal(t, [][]*policy.Mquery{{group, first, second}}, run.steps)
+		assert.Equal(t, []*policy.Mquery{first}, matched)
 	})
 
-	t.Run("a filter that depends on itself and on a matched filter runs once", func(t *testing.T) {
-		loop := &policy.Mquery{CodeId: "loop"}
+	t.Run("three filters in a ring run in the first level", func(t *testing.T) {
 		h := newFilterHierarchy(&policy.GetPolicyFiltersV2Resp{
-			Filters:      []*policy.Mquery{group, loop},
-			Dependencies: []*policy.FilterDependency{{CodeId: "loop", DependsOn: []string{"loop", "group"}}},
+			Filters: []*policy.Mquery{first, second, third},
+			Dependencies: []*policy.FilterDependency{
+				{CodeId: "first", DependsOn: []string{"third"}},
+				{CodeId: "second", DependsOn: []string{"first"}},
+				{CodeId: "third", DependsOn: []string{"second"}},
+			},
 		})
-		run := &recordedRun{matches: map[*policy.Mquery]bool{group: true, loop: true}}
+		run := &recordedRun{}
+
+		runLevelByLevel(h, run.execute)
+
+		assert.Equal(t, [][]*policy.Mquery{{first, second, third}}, run.steps)
+	})
+
+	t.Run("a filter that depends on itself runs in the first level", func(t *testing.T) {
+		h := newFilterHierarchy(&policy.GetPolicyFiltersV2Resp{
+			Filters:      []*policy.Mquery{group, first},
+			Dependencies: []*policy.FilterDependency{{CodeId: "first", DependsOn: []string{"first", "group"}}},
+		})
+		run := &recordedRun{}
+
+		runLevelByLevel(h, run.execute)
+
+		assert.Equal(t, [][]*policy.Mquery{{group, first}}, run.steps)
+	})
+
+	// third is under the cycle of first and second, and not in it. It keeps
+	// its dependency and runs after first matched.
+	t.Run("a filter under a cycle keeps its dependency", func(t *testing.T) {
+		h := newFilterHierarchy(&policy.GetPolicyFiltersV2Resp{
+			Filters: []*policy.Mquery{first, second, third},
+			Dependencies: []*policy.FilterDependency{
+				{CodeId: "first", DependsOn: []string{"second"}},
+				{CodeId: "second", DependsOn: []string{"first"}},
+				{CodeId: "third", DependsOn: []string{"first"}},
+			},
+		})
+		run := &recordedRun{matches: map[*policy.Mquery]bool{first: true, third: true}}
 
 		matched, _ := runLevelByLevel(h, run.execute)
 
-		assert.Equal(t, [][]*policy.Mquery{{group}, {loop}}, run.steps)
-		assert.Equal(t, []*policy.Mquery{group, loop}, matched)
+		assert.Equal(t, [][]*policy.Mquery{{first, second}, {third}}, run.steps)
+		assert.Equal(t, []*policy.Mquery{first, third}, matched)
+	})
+
+	// A chain is not a cycle: nothing changes for it.
+	t.Run("a chain of four filters has no cycle", func(t *testing.T) {
+		h := newFilterHierarchy(fourDeep)
+
+		assert.Equal(t, map[string][]string{
+			"sub-group": {"group"},
+			"check":     {"sub-group"},
+			"variant":   {"check"},
+		}, h.dependsOn)
 	})
 }

@@ -5,6 +5,7 @@ package executor
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/rs/zerolog/log"
@@ -30,6 +31,11 @@ import (
 // not run at all, and neither does a filter that depends only on it. The
 // number of levels is not fixed: a filter can depend on a filter that depends
 // on another one.
+//
+// Dependencies must not form a cycle, and the ones that cnspec computes
+// cannot. For a response that has one, each filter of the cycle runs in the
+// first level: a filter that runs without need changes nothing, and a filter
+// that never runs hides its checks from the asset.
 //
 // The resolver matches a group only by a filter the client sends back as
 // matched. A group filter that did not match, for any reason (it is false, it
@@ -103,7 +109,43 @@ func newFilterHierarchy(filters *policy.GetPolicyFiltersV2Resp) filterHierarchy 
 	for _, d := range filters.GetDependencies() {
 		res.dependsOn[d.CodeId] = d.DependsOn
 	}
+	res.breakCycles()
 	return res
+}
+
+// breakCycles removes the dependencies of each filter that is in a cycle, so
+// that it runs in the first level. It finds all of them before it removes
+// any, because the filters of one cycle show the cycle only together.
+func (h filterHierarchy) breakCycles() {
+	var inCycle []string
+	for codeID := range h.dependsOn {
+		if h.dependsOnItself(codeID) {
+			inCycle = append(inCycle, codeID)
+		}
+	}
+	for _, codeID := range inCycle {
+		log.Warn().Str("codeId", codeID).Msg("an asset filter depends on itself, it runs without its dependencies")
+		delete(h.dependsOn, codeID)
+	}
+}
+
+// dependsOnItself reports if the dependencies of the filter lead back to it,
+// directly or through other filters.
+func (h filterHierarchy) dependsOnItself(codeID string) bool {
+	seen := map[string]bool{}
+	todo := slices.Clone(h.dependsOn[codeID])
+	for len(todo) > 0 {
+		cur := todo[0]
+		todo = todo[1:]
+		if cur == codeID {
+			return true
+		}
+		if !seen[cur] {
+			seen[cur] = true
+			todo = append(todo, h.dependsOn[cur]...)
+		}
+	}
+	return false
 }
 
 // firstLevel returns the filters that depend on no other filter.
@@ -121,9 +163,6 @@ func (h filterHierarchy) firstLevel() []*policy.Mquery {
 //
 //	it did not run yet, and
 //	a filter it depends on matched.
-//
-// Two filters that depend on each other never run: neither of them is in the
-// first level, so neither can match.
 func (h filterHierarchy) nextLevel(matched []*policy.Mquery, ran map[string]bool) []*policy.Mquery {
 	matchedCodeIDs := make([]string, len(matched))
 	for i, m := range matched {

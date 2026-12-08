@@ -135,6 +135,24 @@ func TestAssetFilterDependencies(t *testing.T) {
 		}
 	})
 
+	// Each group filter is the check filter of the other group. A dependency
+	// in both directions would be a cycle. A group filter is always a root,
+	// so there is no dependency at all.
+	t.Run("two groups that use each other's filter give no cycle", func(t *testing.T) {
+		unixGroup := &PolicyGroup{Filters: testFilter("is-unix"), Checks: []*Mquery{{Mrn: "c1", Filters: testFilter("is-debian")}}}
+		debianGroup := &PolicyGroup{Filters: testFilter("is-debian"), Checks: []*Mquery{{Mrn: "c2", Filters: testFilter("is-unix")}}}
+
+		for name, groups := range map[string][]*PolicyGroup{
+			"the unix group first":   {unixGroup, debianGroup},
+			"the debian group first": {debianGroup, unixGroup},
+		} {
+			p := &Policy{Mrn: "p", ComputedFilters: testFilter("is-unix", "is-debian"), Groups: groups}
+			deps := filterDependenciesOf(t, &Bundle{Policies: []*Policy{p}}, p.ComputedFilters)
+
+			assert.Empty(t, deps, name)
+		}
+	})
+
 	t.Run("the dependencies of a child policy are kept", func(t *testing.T) {
 		child := &Policy{
 			Mrn: "child",
