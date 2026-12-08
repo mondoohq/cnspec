@@ -102,8 +102,9 @@ depends on matched. Its matched filters are resolved with the *V2 filter rules*,
 
    message GetPolicyFiltersV2Req  { string mrn = 1; }
    message GetPolicyFiltersV2Resp {
-     repeated Mquery filters = 1;                 // the same filters as GetPolicyFilters
-     repeated FilterDependency dependencies = 2;
+     reserved 1;
+     repeated Mquery filters = 2;                 // the same filters as GetPolicyFilters
+     repeated FilterDependency dependencies = 3;
    }
    message FilterDependency {
      string code_id = 1;              // the dependent filter
@@ -112,6 +113,14 @@ depends on matched. Its matched filters are resolved with the *V2 filter rules*,
    ```
 
    A filter with no entry in `dependencies` is unconditional.
+
+   `filters` has the field number of `Mqueries.items`, the response of `GetPolicyFilters`.
+   So the bytes of a `GetPolicyFiltersV2Resp` are also a valid `Mqueries`: a reader of
+   `Mqueries` gets the filters and does not see the dependencies. A service can keep one
+   stored response for a policy and answer both calls with it. Until 2026-12-08 the
+   numbers were 1 and 2, and a reader of `Mqueries` then read the dependencies as
+   filters. No release had the message when the numbers changed.
+   `TestGetPolicyFiltersV2Resp_IsAlsoAnMqueries` guards it.
 2. **Behind a server-controlled feature.** A scan calls `GetPolicyFiltersV2` only when the
    mql feature `PolicyFiltersV2` is active for it. The feature is off by default. A
    service sends it for a scope with the scan parameters, so it can be switched on for one
