@@ -153,6 +153,26 @@ func TestExecuteFilterQueriesWithDependencies(t *testing.T) {
 		))
 	})
 
+	// A service that has no dependencies for a policy answers with the
+	// filters only. The scan then has what a scan without the feature has:
+	// the matched filters of ExecuteFilterQueries.
+	t.Run("without dependencies the result is the result of ExecuteFilterQueries", func(t *testing.T) {
+		isUnix := &policy.Mquery{CodeId: "is-unix", Mql: "asset.family.contains('unix')"}
+		isWindows := &policy.Mquery{CodeId: "is-windows", Mql: "asset.family.contains('windows')"}
+		hasPlatform := &policy.Mquery{CodeId: "has-platform", Mql: "asset.platform != ''"}
+		neverTrue := &policy.Mquery{CodeId: "never-true", Mql: "1 == 2"}
+		filters := []*policy.Mquery{isUnix, isWindows, hasPlatform, neverTrue}
+
+		withoutFeature, errs := ExecuteFilterQueries(context.Background(), testutils.LinuxMock(), filters, 5*time.Second)
+		require.Empty(t, errs)
+		assert.ElementsMatch(t, []*policy.Mquery{isUnix, hasPlatform}, withoutFeature)
+
+		withFeature, errs := ExecuteFilterQueriesWithDependencies(context.Background(), testutils.LinuxMock(),
+			&policy.GetPolicyFiltersV2Resp{Filters: filters}, 5*time.Second)
+		require.Empty(t, errs)
+		assert.ElementsMatch(t, []*policy.Mquery{isUnix, hasPlatform}, withFeature)
+	})
+
 	t.Run("the matched filters are the ones the server sent, unchanged", func(t *testing.T) {
 		// The client sends them back for the resolution.
 		sent := &policy.Mquery{CodeId: "query", Mql: "2 == 2", Checksum: "sent-checksum"}
