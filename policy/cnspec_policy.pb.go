@@ -8614,16 +8614,22 @@ func (x *GetPolicyFiltersV2Req) GetMrn() string {
 	return ""
 }
 
+// GetPolicyFiltersV2Resp is the response of GetPolicyFilters (Mqueries) with
+// the dependencies added: the filters have the field number of Mqueries.items.
+// So the bytes of this message are also a valid Mqueries, and a reader of
+// Mqueries gets the filters and does not see the dependencies. A service can
+// keep one stored response and answer both calls with it. Do not change the
+// number of filters, and do not use field 1.
 type GetPolicyFiltersV2Resp struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Every asset filter of the policy, the same as GetPolicyFilters returns.
-	Filters []*Mquery `protobuf:"bytes,1,rep,name=filters,proto3" json:"filters,omitempty"`
+	Filters []*Mquery `protobuf:"bytes,2,rep,name=filters,proto3" json:"filters,omitempty"`
 	// The filters that only matter when another filter matched. A filter that is
 	// not listed here is unconditional. The list is best effort: a filter that
 	// is missing here is evaluated, which gives the same resolved policy. A
 	// service that sends dependencies must resolve the asset with the V2
 	// filter rules (the mql feature PolicyFiltersV2).
-	Dependencies  []*FilterDependency `protobuf:"bytes,2,rep,name=dependencies,proto3" json:"dependencies,omitempty"`
+	Dependencies  []*FilterDependency `protobuf:"bytes,3,rep,name=dependencies,proto3" json:"dependencies,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -12695,10 +12701,10 @@ const file_cnspec_policy_proto_rawDesc = "" +
 	"\bMqueries\x12.\n" +
 	"\x05items\x18\x02 \x03(\v2\x18.cnspec.policy.v1.MqueryR\x05items\")\n" +
 	"\x15GetPolicyFiltersV2Req\x12\x10\n" +
-	"\x03mrn\x18\x01 \x01(\tR\x03mrn\"\x94\x01\n" +
+	"\x03mrn\x18\x01 \x01(\tR\x03mrn\"\x9a\x01\n" +
 	"\x16GetPolicyFiltersV2Resp\x122\n" +
-	"\afilters\x18\x01 \x03(\v2\x18.cnspec.policy.v1.MqueryR\afilters\x12F\n" +
-	"\fdependencies\x18\x02 \x03(\v2\".cnspec.policy.v1.FilterDependencyR\fdependencies\"J\n" +
+	"\afilters\x18\x02 \x03(\v2\x18.cnspec.policy.v1.MqueryR\afilters\x12F\n" +
+	"\fdependencies\x18\x03 \x03(\v2\".cnspec.policy.v1.FilterDependencyR\fdependenciesJ\x04\b\x01\x10\x02\"J\n" +
 	"\x10FilterDependency\x12\x17\n" +
 	"\acode_id\x18\x01 \x01(\tR\x06codeId\x12\x1d\n" +
 	"\n" +
