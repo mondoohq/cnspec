@@ -59,9 +59,13 @@ provider that a bundle requires. All of the scan side is in one file,
    execution queries of its resolved policy name (`installProvidersOfExecutionQueries`).
 4. **Each provider once for a scan job.** The assets of a job run at the same time
    and share one record of what was asked for (`jobProviders`). The first asset that
-   needs a provider installs it. The assets after it do not ask again: no lock, no
-   look at the installed providers. Before, a scan asked once for the job, before it
-   started; an install for each asset would be a step back.
+   needs a provider installs it. The assets after it only look at the record, behind
+   the lock of the job, and do not ask mql again. Before, a scan asked once for the
+   job, before it started; an install for each asset would be a step back.
+
+   The job installs through an interface (`providerInstaller`). Its one
+   implementation calls `Bundle.EnsureRequirements` and `providers.EnsureProvider` of
+   mql.
 5. **Built-in providers are left out.** The lists leave no provider out, so `core` is in
    them. The scan asks mql which providers are built in
    (`providers.GetBuiltinProviderNames`) and does not name them itself.
@@ -74,7 +78,20 @@ provider that a bundle requires. All of the scan side is in one file,
    the providers of the filters, which it compiles for the request, and still send a
    resolved policy that it stored before it named any.
 7. **The list is known when one item names a provider.** One response comes from one
-   version of a service, so its items all have their providers or none has.
+   version of a service. An item that reads no resource has no provider, and neither
+   has an item that the service could not compile.
+8. **A named provider that cannot be installed does not stop the scan.** There is no
+   registry on the network, auto-update is off, or there is no build for the platform.
+   The scan warns once for the job and goes on with the providers it has. A filter of
+   that provider then does not compile and does not match, and a query of it fails, as
+   in a scan without the feature when the provider is not there.
+
+   This matters most for `cnspec serve`. A scheduled scan of an agent has no bundle
+   from the server, so today it installs no provider up front, and a host without a
+   way to the registry is scanned with what it has. An install error that stopped the
+   asset would take every check from such a host. The fallback of point 6 is
+   different: it is the install of a scan without the feature, and it keeps the
+   error of that install.
 
 Without the feature a scan is as before: it installs every required provider before it
 starts, and installs nothing for an asset. Without auto-update a scan installs nothing,
@@ -131,8 +148,11 @@ This decision does not widen what a scan can reach.
   reads it, and the assets of that platform still get it.
 
 **Negative**
-- A provider that cannot be installed fails the scan of the asset at that step. Before,
-  it failed the scan before it started.
+- A scan with the feature installs providers where a scan without it installs none: a
+  scheduled scan of an agent has no bundle from the server, and installs nothing
+  before it starts. With the feature it installs what its filters and its queries
+  name. That is the purpose for a check that reads a provider which no `require`
+  names, and it is a new download for a host that had none.
 - An item whose MQL the service could not compile names no provider, as an item that
   reads no resource. Next to items that name providers, its provider is not installed.
   For a filter the result is the same as before: it does not compile on the client

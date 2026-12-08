@@ -39,7 +39,7 @@ func (s *localAssetScanner) matchingFiltersV2(hub policy.PolicyHub, timeout time
 	run := filterLevelRun{
 		scanner:        s,
 		timeout:        timeout,
-		namesProviders: namesProviders(providersOfFilters(rawFilters.GetFilters())),
+		namesProviders: len(providersOfFilters(rawFilters.GetFilters())) > 0,
 	}
 	matching, errs := executor.ExecuteFilterQueriesByLevel(rawFilters, run.execute)
 	return matching, multipleErrors(errs)

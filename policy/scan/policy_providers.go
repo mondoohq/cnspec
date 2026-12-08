@@ -76,11 +76,11 @@ func (r filterLevelRun) execute(level []*policy.Mquery) ([]*policy.Mquery, []err
 // read, before they run: a filter compiles only with the resources of the
 // provider it reads.
 func (r filterLevelRun) installProviders(level []*policy.Mquery) error {
-	const failed = "failed to install the providers of the asset filters"
 	if !r.namesProviders {
-		return errors.Wrap(r.scanner.job.providers.ensureRequirements(), failed)
+		return errors.Wrap(r.scanner.job.providers.ensureRequirements(), "failed to install the providers of the asset filters")
 	}
-	return errors.Wrap(r.scanner.job.providers.ensureNamed(providersOfFilters(level)), failed)
+	r.scanner.job.providers.ensureNamed(providersOfFilters(level))
+	return nil
 }
 
 // installProvidersOfExecutionQueries installs the providers that the asset
@@ -91,66 +91,84 @@ func (s *localAssetScanner) installProvidersOfExecutionQueries(resolved *policy.
 		return nil
 	}
 
-	const failed = "failed to install the providers of the execution queries of the asset"
-	named := providersOfExecutionQueries(resolved)
-	if !namesProviders(named) {
-		return errors.Wrap(s.job.providers.ensureRequirements(), failed)
+	names := providersOfExecutionQueries(resolved)
+	if len(names) == 0 {
+		return errors.Wrap(s.job.providers.ensureRequirements(), "failed to install the providers of the execution queries of the asset")
 	}
-	return errors.Wrap(s.job.providers.ensureNamed(named), failed)
+	s.job.providers.ensureNamed(names)
+	return nil
 }
 
-// providersOfFilters returns the providers that each asset filter names.
-func providersOfFilters(filters []*policy.Mquery) [][]string {
-	res := make([][]string, 0, len(filters))
+// providersOfFilters returns the providers that the asset filters name. It
+// is empty when the service names no providers.
+//
+// One response comes from one version of a service, so one named provider is
+// enough to know that the service names them. A filter that the service
+// could not compile has none, next to filters that have them: its provider
+// is not installed, and it does not compile on the client either.
+func providersOfFilters(filters []*policy.Mquery) []string {
+	var res []string
 	for _, filter := range filters {
-		res = append(res, filter.GetProviders())
+		res = append(res, filter.GetProviders()...)
 	}
 	return res
 }
 
-// providersOfExecutionQueries returns the providers that each execution query
-// of a resolved policy names.
-func providersOfExecutionQueries(resolved *policy.ResolvedPolicy) [][]string {
-	queries := resolved.GetExecutionJob().GetQueries()
-	res := make([][]string, 0, len(queries))
-	for _, query := range queries {
-		res = append(res, query.GetProviders())
+// providersOfExecutionQueries returns the providers that the execution
+// queries of a resolved policy name. It is empty when the service names no
+// providers.
+func providersOfExecutionQueries(resolved *policy.ResolvedPolicy) []string {
+	var res []string
+	for _, query := range resolved.GetExecutionJob().GetQueries() {
+		res = append(res, query.GetProviders()...)
 	}
 	return res
-}
-
-// namesProviders reports if the service names providers: one of the items
-// has a provider. One response comes from one version of a service, so its
-// items all have their providers or none has.
-func namesProviders(named [][]string) bool {
-	for _, names := range named {
-		if len(names) > 0 {
-			return true
-		}
-	}
-	return false
 }
 
 // providersToInstall returns the named providers without the ones that this
 // binary has built in, sorted and once each.
-func providersToInstall(named [][]string, builtIn []string) []string {
+func providersToInstall(names []string, builtIn []string) []string {
 	install := map[string]struct{}{}
-	for _, names := range named {
-		for _, name := range names {
-			if !slices.Contains(builtIn, name) {
-				install[name] = struct{}{}
-			}
+	for _, name := range names {
+		if !slices.Contains(builtIn, name) {
+			install[name] = struct{}{}
 		}
 	}
 	return slices.Sorted(maps.Keys(install))
+}
+
+// providerInstaller is how a scan job installs providers.
+type providerInstaller interface {
+	// installRequirements installs every provider that the bundle of the job
+	// requires.
+	installRequirements(autoUpdate bool) error
+	// installProvider installs the provider with the given name when it is
+	// not there.
+	installProvider(name string, autoUpdate bool) error
+}
+
+// mqlProviderInstaller installs with the functions that a scan without the
+// feature uses: Bundle.EnsureRequirements, and providers.EnsureProvider of
+// mql, which EnsureRequirements calls for each required provider.
+type mqlProviderInstaller struct {
+	// bundle is the bundle of the job from the server.
+	bundle *policy.Bundle
+}
+
+func (i mqlProviderInstaller) installRequirements(autoUpdate bool) error {
+	return i.bundle.EnsureRequirements(autoUpdate)
+}
+
+func (i mqlProviderInstaller) installProvider(name string, autoUpdate bool) error {
+	_, err := providers.EnsureProvider(providers.ProviderLookup{ProviderName: name}, autoUpdate, nil)
+	return err
 }
 
 // jobProviders installs providers for a scan job with the PolicyFiltersV2
 // feature. The assets of a job run at the same time and share it, so a
 // provider is asked for once for the job, and not once for each asset.
 type jobProviders struct {
-	// bundle is the bundle of the job from the server.
-	bundle     *policy.Bundle
+	installer  providerInstaller
 	autoUpdate bool
 
 	mu sync.Mutex
@@ -164,7 +182,7 @@ type jobProviders struct {
 // the server has no requirements, so they count as installed.
 func newJobProviders(job *Job, upstream *upstream.UpstreamConfig, autoUpdate bool) *jobProviders {
 	return &jobProviders{
-		bundle:           job.Bundle,
+		installer:        mqlProviderInstaller{bundle: job.Bundle},
 		autoUpdate:       autoUpdate,
 		requirementsDone: !hasRequirementsOfUpstream(job, upstream),
 		namedDone:        map[string]bool{},
@@ -182,34 +200,33 @@ func (p *jobProviders) ensureRequirements() error {
 	if p.requirementsDone {
 		return nil
 	}
-	if err := p.bundle.EnsureRequirements(p.autoUpdate); err != nil {
+	if err := p.installer.installRequirements(p.autoUpdate); err != nil {
 		return errors.Wrap(err, "failed to ensure policy requirements")
 	}
 	p.requirementsDone = true
 	return nil
 }
 
-// ensureNamed asks mql (providers.EnsureProvider) for each named provider
-// that this binary does not have built in and that no asset of the job asked
-// for before. After an error the next asset tries again.
+// ensureNamed installs each named provider that this binary does not have
+// built in and that no asset of the job asked for before.
 //
-// Without auto-update nothing is installed. A provider that is not there is
-// reported, as for a requirement of a bundle.
-func (p *jobProviders) ensureNamed(named [][]string) error {
+// A provider that cannot be installed does not stop the scan: there is no
+// registry on the network, auto-update is off, or there is no build for the
+// platform. The scan reports it once for the job and goes on with the
+// providers it has. A filter of that provider then does not compile and does
+// not match, and a query of it fails, as in a scan without the feature when
+// the provider is not there.
+func (p *jobProviders) ensureNamed(names []string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	for _, name := range providersToInstall(named, providers.GetBuiltinProviderNames()) {
+	for _, name := range providersToInstall(names, providers.GetBuiltinProviderNames()) {
 		if p.namedDone[name] {
 			continue
 		}
-		if _, err := providers.EnsureProvider(providers.ProviderLookup{ProviderName: name}, p.autoUpdate, nil); err != nil {
-			if p.autoUpdate {
-				return errors.Wrap(err, "failed to install provider '"+name+"'")
-			}
-			log.Warn().Str("provider", name).Msg("provider is not installed, the asset reads it")
-		}
 		p.namedDone[name] = true
+		if err := p.installer.installProvider(name, p.autoUpdate); err != nil {
+			log.Warn().Err(err).Str("provider", name).Msg("provider is not installed, the asset reads it")
+		}
 	}
-	return nil
 }
