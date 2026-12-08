@@ -218,6 +218,22 @@ func TestJobProviders_Requirements(t *testing.T) {
 		assert.True(t, job.requirementsDone)
 		assert.NoError(t, job.ensureRequirements())
 	})
+
+	// This is the job as a scan builds it: the install of the requirements
+	// is Bundle.EnsureRequirements of the bundle from the server. Without
+	// auto-update that call installs nothing and reports a missing provider.
+	t.Run("a job with a bundle from the server installs with EnsureRequirements of that bundle", func(t *testing.T) {
+		withRequirements := &Job{Bundle: &policy.Bundle{Policies: []*policy.Policy{{
+			Name:    "Requires a provider",
+			Require: []*policy.Requirement{{Provider: "this-provider-does-not-exist"}},
+		}}}}
+		withCredentials := &upstream.UpstreamConfig{Creds: &upstream.ServiceAccountCredentials{}}
+		job := newJobProviders(withRequirements, withCredentials, false)
+
+		assert.False(t, job.requirementsDone)
+		assert.NoError(t, job.ensureRequirements())
+		assert.True(t, job.requirementsDone)
+	})
 }
 
 // core is built in, so the job never asks mql for it.
