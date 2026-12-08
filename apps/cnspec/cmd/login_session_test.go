@@ -35,6 +35,20 @@ func TestCredentialsNote(t *testing.T) {
 		assert.Equal(t, "using service account credentials", credentialsNote(nil))
 	})
 
+	t.Run("a service account names its ID and its space", func(t *testing.T) {
+		opts := &config.Config{}
+		opts.ServiceAccountMrn = "//agents.api.mondoo.app/spaces/my-space/serviceaccounts/test-space-sa"
+		opts.ScopeMrn = "//captain.api.mondoo.app/spaces/my-space"
+		assert.Equal(t, "using service account test-space-sa from space my-space", credentialsNote(opts))
+	})
+
+	t.Run("a service account names its organization", func(t *testing.T) {
+		opts := &config.Config{}
+		opts.ServiceAccountMrn = "//agents.api.mondoo.app/organizations/my-org/serviceaccounts/test-org-sa"
+		opts.ScopeMrn = "//captain.api.mondoo.app/organizations/my-org"
+		assert.Equal(t, "using service account test-org-sa from organization my-org", credentialsNote(opts))
+	})
+
 	t.Run("a login names its user and its end", func(t *testing.T) {
 		got := credentialsNote(loginConfig("user@example.com", until.Format(time.RFC3339)))
 		assert.Equal(t, "using the login of user@example.com, valid until "+until.Local().Format(sessionTimeLayout), got)

@@ -405,7 +405,7 @@ func withServerFeatures(ctx context.Context, featureNames []string) context.Cont
 	if len(featureNames) == 0 {
 		return ctx
 	}
-	log.Info().Strs("features", featureNames).Msg("server activated features")
+	log.Debug().Strs("features", featureNames).Msg("server activated features")
 	for _, name := range featureNames {
 		f, ok := mql.FeaturesValue[name]
 		if !ok {
@@ -544,7 +544,7 @@ func (s *LocalScanner) distributeJob(job *Job, ctx context.Context, upstream *up
 		}
 	}
 
-	log.Info().Msgf("discover related assets for %d asset(s)", len(job.Inventory.Spec.Assets))
+	log.Debug().Int("inventory_assets", len(job.Inventory.Spec.Assets)).Msg("connecting to inventory assets and discovering the assets they contain")
 	explorer, err := discovery.NewAssetExplorer(ctx, discovery.AssetExplorerConfig{
 		Inventory: job.Inventory,
 		Upstream:  upstream,
@@ -604,7 +604,7 @@ func (s *LocalScanner) distributeJob(job *Job, ctx context.Context, upstream *up
 	parallelism := resolveScanParallelism(int(job.Parallelism), rootAssets, serverMax)
 
 	maxConn := getMaxConnections()
-	log.Info().
+	log.Debug().
 		Int("max_connections", maxConn).
 		Int("parallelism", parallelism).
 		Bool("parallelism_explicit", job.Parallelism > 0).
@@ -1043,7 +1043,7 @@ func syncBatchWithUpstream(
 	trigger policy.AssetActivityTrigger,
 ) error {
 	if services != nil {
-		log.Info().Int("batch-size", len(batch)).Msg("synchronizing assets with upstream")
+		log.Debug().Int("batch-size", len(batch)).Msg("synchronizing assets with Mondoo Platform")
 		assetsToSync := make([]*inventory.Asset, 0, len(batch))
 		for _, tracked := range batch {
 			assetsToSync = append(assetsToSync, tracked.Asset)

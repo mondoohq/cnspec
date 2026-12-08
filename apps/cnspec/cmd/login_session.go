@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"go.mondoo.com/mql/cli/config"
+	"go.mondoo.com/mql/mrn"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -19,8 +20,11 @@ const sessionTimeLayout = "2006-01-02 15:04 MST"
 // credentialsNote names the credentials a command talks to Mondoo Platform
 // with. A login made by `cnspec login` is a user, not a service account.
 func credentialsNote(opts *config.Config) string {
-	if opts == nil || !opts.IsOAuthSession() {
+	if opts == nil {
 		return "using service account credentials"
+	}
+	if !opts.IsOAuthSession() {
+		return serviceAccountNote(opts)
 	}
 	who := "your login"
 	if email := opts.Authentication.UserEmail; email != "" {
@@ -30,6 +34,25 @@ func credentialsNote(opts *config.Config) string {
 		return fmt.Sprintf("using %s, valid until %s", who, until.Local().Format(sessionTimeLayout))
 	}
 	return "using " + who
+}
+
+// serviceAccountNote names the service account by its ID and the space or
+// organization it belongs to, as Mondoo Platform shows them.
+func serviceAccountNote(opts *config.Config) string {
+	note := "using service account"
+	if id, err := mrn.GetResource(opts.ServiceAccountMrn, "serviceaccounts"); err == nil && id != "" {
+		note += " " + id
+	} else {
+		note += " credentials"
+	}
+	scope := opts.GetScopeMrn()
+	if id, err := mrn.GetResource(scope, "spaces"); err == nil && id != "" {
+		return note + " from space " + id
+	}
+	if id, err := mrn.GetResource(scope, "organizations"); err == nil && id != "" {
+		return note + " from organization " + id
+	}
+	return note
 }
 
 // loginSession is what a command remembers about the login it runs with, to
