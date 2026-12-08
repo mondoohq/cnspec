@@ -3461,6 +3461,7 @@ func (m *SynchronizeAssetsRespAssetDetail) CloneVT() *SynchronizeAssetsRespAsset
 	r.AssetMrn = m.AssetMrn
 	r.Url = m.Url
 	r.ProjectId = m.ProjectId
+	r.VulnResult = m.VulnResult
 	if rhs := m.Annotations; rhs != nil {
 		tmpContainer := make(map[string]string, len(rhs))
 		for k, v := range rhs {
@@ -13367,6 +13368,11 @@ func (m *SynchronizeAssetsRespAssetDetail) MarshalToSizedBufferVT(dAtA []byte) (
 		i -= len(m.unknownFields)
 		copy(dAtA[i:], m.unknownFields)
 	}
+	if m.VulnResult != 0 {
+		i = protohelpers.EncodeVarint(dAtA, i, uint64(m.VulnResult))
+		i--
+		dAtA[i] = 0x38
+	}
 	if len(m.RejectedAnnotations) > 0 {
 		for iNdEx := len(m.RejectedAnnotations) - 1; iNdEx >= 0; iNdEx-- {
 			size, err := m.RejectedAnnotations[iNdEx].MarshalToSizedBufferVT(dAtA[:i])
@@ -18329,6 +18335,9 @@ func (m *SynchronizeAssetsRespAssetDetail) SizeVT() (n int) {
 			l = e.SizeVT()
 			n += 1 + l + protohelpers.SizeOfVarint(uint64(l))
 		}
+	}
+	if m.VulnResult != 0 {
+		n += 1 + protohelpers.SizeOfVarint(uint64(m.VulnResult))
 	}
 	n += len(m.unknownFields)
 	return n
@@ -46009,6 +46018,25 @@ func (m *SynchronizeAssetsRespAssetDetail) UnmarshalVT(dAtA []byte) error {
 				return err
 			}
 			iNdEx = postIndex
+		case 7:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field VulnResult", wireType)
+			}
+			m.VulnResult = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return protohelpers.ErrIntOverflow
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.VulnResult |= VulnResultState(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
 		default:
 			iNdEx = preIndex
 			skippy, err := protohelpers.Skip(dAtA[iNdEx:])

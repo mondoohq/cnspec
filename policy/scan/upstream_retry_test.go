@@ -175,7 +175,7 @@ func TestSyncBatchRetriesThroughTheScanRetry(t *testing.T) {
 	r, _ := testUpstreamRetry(defaultUpstreamWait)
 	ctx := withUpstreamRetry(context.Background(), r)
 	f := &flakySync{activityRecorder: newActivityRecorder(), fails: 3, err: errUnavailable}
-	require.NoError(t, syncBatchWithUpstream(ctx, batch, &policy.Services{PolicyResolver: f}, "//spaces/s", nil, trigger))
+	require.NoError(t, syncBatchWithUpstream(ctx, batch, &policy.Services{PolicyResolver: f}, "//spaces/s", nil, trigger, nil))
 	assert.Equal(t, 4, f.calls)
 	f.next(t)
 
@@ -183,13 +183,13 @@ func TestSyncBatchRetriesThroughTheScanRetry(t *testing.T) {
 	ctx = withUpstreamRetry(context.Background(), r)
 	denied := status.Error(codes.PermissionDenied, "request permission denied")
 	f = &flakySync{activityRecorder: newActivityRecorder(), fails: 3, err: denied}
-	require.Error(t, syncBatchWithUpstream(ctx, batch, &policy.Services{PolicyResolver: f}, "//spaces/s", nil, trigger))
+	require.Error(t, syncBatchWithUpstream(ctx, batch, &policy.Services{PolicyResolver: f}, "//spaces/s", nil, trigger, nil))
 	assert.Equal(t, 1, f.calls)
 
 	if testing.Short() {
 		return // the legacy loop waits 2s and 4s
 	}
 	f = &flakySync{activityRecorder: newActivityRecorder(), fails: 5, err: denied}
-	require.Error(t, syncBatchWithUpstream(context.Background(), batch, &policy.Services{PolicyResolver: f}, "//spaces/s", nil, trigger))
+	require.Error(t, syncBatchWithUpstream(context.Background(), batch, &policy.Services{PolicyResolver: f}, "//spaces/s", nil, trigger, nil))
 	assert.Equal(t, 3, f.calls, "retry off: three attempts, as before")
 }
