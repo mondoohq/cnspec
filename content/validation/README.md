@@ -165,6 +165,8 @@ make test/content/lint                                     # everything
 
 Deprecated-symbol reporting splits by site: `query-deprecated-symbol` covers `mql:` only, and `filter-deprecated-symbol` fires separately for every `filters:` block at its own line.
 
+Both rules are warnings, but the Lint Policies workflow fails when one of them fires in a file that is not in `.github/deprecated-symbols-baseline.txt`. That list holds the files that used a deprecated resource or field before the check. A new policy or query pack must not use one, because a resource that content uses can never be removed. Replace the deprecated resource, and do not add a file to the list.
+
 `query-standalone-where` and `filter-standalone-where` name the check whose `where`, `all`, `any`, `none`, `one` or `contains` on a resource list uses a condition that never reads the list element, such as `terraform.resources("a").all(terraform.resources("b") != empty)`. The condition has the same value for every element, so the check passes or fails without looking at any of them.
 
 `require-missing-provider` and `require-unused-provider` compare the `require:` list of a policy or query pack with the providers that its MQL reads. The MQL of a policy is its checks, data queries and variants, the filters at every level, the properties and the risk factors. A scan installs the providers of the `require:` list, so the list must be accurate:
