@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.mondoo.com/mql/cli/execruntime"
 	"go.mondoo.com/mql/providers-sdk/v1/inventory"
 )
 
@@ -171,4 +172,36 @@ func TestOutputFromConfigFile(t *testing.T) {
 
 	viper.Set("output", []any{"compact", "sarif,file=r.sarif"})
 	assert.Equal(t, []string{"compact", "sarif,file=r.sarif"}, outputValues(cmd))
+}
+
+func TestCicdRunCategory(t *testing.T) {
+	const (
+		cicd = inventory.AssetCategory_CATEGORY_CICD
+		inv  = inventory.AssetCategory_CATEGORY_INVENTORY
+	)
+	gitlab := &execruntime.RuntimeEnv{Id: execruntime.GITLAB}
+
+	// Synthetic: the GitLab CI variables a branch, merge request and default
+	// branch pipeline set, per the GitLab documentation; no pipeline was run.
+	tests := []struct {
+		name     string
+		explicit string
+		env      *execruntime.RuntimeEnv
+		branch   string
+		want     inventory.AssetCategory
+	}{
+		{"default branch", "inventory", gitlab, "main", inv},
+		{"feature branch", "inventory", gitlab, "feature", cicd},
+		{"merge request pipeline", "inventory", gitlab, "", cicd},
+		{"default branch, category forced", "cicd", gitlab, "main", cicd},
+		{"kubernetes operator", "inventory", &execruntime.RuntimeEnv{Id: execruntime.K8S_OPERATOR}, "main", cicd},
+		{"no environment, category forced", "cicd", nil, "", cicd},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("CI_DEFAULT_BRANCH", "main")
+			t.Setenv("CI_COMMIT_BRANCH", tc.branch)
+			assert.Equal(t, tc.want, cicdRunCategory(tc.explicit, tc.env))
+		})
+	}
 }
