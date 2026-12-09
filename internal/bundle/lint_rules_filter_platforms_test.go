@@ -45,6 +45,15 @@ func TestFilterSelectsAnAsset(t *testing.T) {
 		{"known platform and a field that is not in the catalog", `asset.platform == "ubuntu" && asset.version == "24.04"`, true},
 		{"only a field that is not in the catalog", `asset.version == "24.04"`, true},
 		{"another resource", `mondoo.version != ""`, true},
+		{"unknown platform and a resource", `asset.platform == "tailscale" && file("/etc/passwd").exists`, false},
+		{"known platform and a resource", `asset.platform == "ubuntu" && file("/etc/passwd").exists`, true},
+		// The left side of && has no result, and MQL then gives no result for
+		// the whole expression.
+		{"resource first, then an unknown platform", `file("/etc/passwd").exists && asset.platform == "tailscale"`, true},
+		{"unknown platform or a resource", `asset.platform == "tailscale" || file("/etc/passwd").exists`, true},
+		{"two statements: unknown platform, then a resource", "asset.platform == \"tailscale\"\nfile(\"/etc/passwd\").exists", false},
+		{"two statements: a resource, then an unknown platform", "file(\"/etc/passwd\").exists\nasset.platform == \"tailscale\"", false},
+		{"two statements: known platform, then a resource", "asset.platform == \"ubuntu\"\nfile(\"/etc/passwd\").exists", true},
 		{"does not compile", `asset.platform ==`, true},
 	}
 

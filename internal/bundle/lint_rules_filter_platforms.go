@@ -226,7 +226,8 @@ const (
 )
 
 // filterResult runs the compiled filter on one catalog asset. A filter is
-// true when each of its statements is true.
+// true when each of its statements is true. One statement that is false makes
+// the filter false, also when another statement has no result.
 func filterResult(code *llx.CodeBundle, conf mqlc.CompilerConfig, asset catalogAsset) int {
 	runtime := &catalogRuntime{schema: conf.Schema, asset: asset}
 	results, err := exec.ExecuteCode(runtime, code, nil, conf.Features)
@@ -237,10 +238,11 @@ func filterResult(code *llx.CodeBundle, conf mqlc.CompilerConfig, asset catalogA
 	result := filterIsTrue
 	for _, value := range llx.ReturnValuesV2(code, catalogResults(results).get) {
 		if value == nil || value.Data == nil || value.Data.Error != nil {
-			return filterHasNoResult
+			result = filterHasNoResult
+			continue
 		}
 		if truthy, _ := value.Data.IsTruthy(); !truthy {
-			result = filterIsFalse
+			return filterIsFalse
 		}
 	}
 	return result
