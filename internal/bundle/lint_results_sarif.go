@@ -106,6 +106,16 @@ func sarifLinterRules() []Rule {
 		Name:        "Policy or query pack requires a provider it does not read",
 		Description: "The `require` list of a policy or query pack has a provider whose resources its MQL does not read",
 	})
+	rules = append(rules, Rule{
+		ID:          FilterUnknownPlatformRuleID,
+		Name:        "Filter names a platform that no provider sets",
+		Description: "A filter compares asset.platform with a name that no provider sets, so the comparison is never true",
+	})
+	rules = append(rules, Rule{
+		ID:          FilterUnknownFamilyRuleID,
+		Name:        "Filter names a family that no provider sets",
+		Description: "A filter looks in asset.family for a family that no provider sets, so the condition is never true",
+	})
 	rules = append(rules, propertyPromptRules...)
 	rules = append(rules, lintIgnoreRules...)
 

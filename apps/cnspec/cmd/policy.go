@@ -55,6 +55,7 @@ func init() {
 	policyLintCmd.Flags().String("output-file", "", "Set the output file")
 	policyLintCmd.Flags().StringSlice("strict-rule", nil, "Treat warnings from these rule IDs as errors (repeatable). Use 'all' to promote every warning to an error.")
 	policyLintCmd.Flags().Bool("require-strict-declaration", false, "Warn about policies that don't declare `strict`. Off by default while content is migrated; becomes the default in v14.")
+	policyLintCmd.Flags().StringSlice("platform-list", nil, "Add the platforms of a provider that is not part of mql to the ones the filter rules know (repeatable). The value is the path of the generated file `resources/<provider>.platforms.json` of that provider.")
 	policyCmd.AddCommand(policyLintCmd)
 
 	// fmt
@@ -677,9 +678,15 @@ func runPolicyLint(cmd *cobra.Command, args []string) {
 
 	runtime := providers.DefaultRuntime()
 	requireStrict, _ := cmd.Flags().GetBool("require-strict-declaration")
+	platformListFiles, _ := cmd.Flags().GetStringSlice("platform-list")
+	platformLists, err := bundle.ReadPlatformLists(platformListFiles)
+	if err != nil {
+		log.Fatal().Err(err).Msg("could not read the platform lists")
+	}
 	result, err := bundle.Lint(runtime.Schema(), bundle.LintOptions{
 		SkipProviderDownload:     autoUpdate,
 		RequireStrictDeclaration: requireStrict,
+		PlatformLists:            platformLists,
 	}, files...)
 	if err != nil {
 		log.Fatal().Err(err).Msg("could not lint bundle files")

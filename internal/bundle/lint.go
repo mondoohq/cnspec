@@ -12,6 +12,7 @@ import (
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/mql"
 	"go.mondoo.com/mql/mqlc"
+	"go.mondoo.com/mql/providers-sdk/v1/plugin"
 	"go.mondoo.com/mql/providers-sdk/v1/resources"
 	k8sYaml "sigs.k8s.io/yaml"
 )
@@ -36,6 +37,10 @@ type LintOptions struct {
 	// migrated - it fires on every policy written before the field existed - and
 	// becomes the default in v14.
 	RequireStrictDeclaration bool
+	// PlatformLists are the platform lists of providers that are not in the
+	// mql repository. The rules filter-unknown-platform and
+	// filter-unknown-family add them to the lists of the mql providers.
+	PlatformLists []plugin.PlatformList
 }
 
 // Lint loads a file and lints its content
@@ -168,6 +173,7 @@ func LintPolicyBundle(schema resources.ResourcesSchema, filename string, data []
 	}
 
 	aggregatedEntries = append(aggregatedEntries, lintParsedBundle(schema, filename, policyBundle, opts)...)
+	aggregatedEntries = append(aggregatedEntries, lintFilterPlatforms(filename, policyBundle, opts.PlatformLists)...)
 
 	return applyLintIgnores(filename, data, aggregatedEntries)
 }
