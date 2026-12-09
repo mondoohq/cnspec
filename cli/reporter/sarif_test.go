@@ -657,64 +657,60 @@ func TestSarifMatchesDetailedJunitContent(t *testing.T) {
 		require.NotNil(t, resolved)
 		platformKeys := reportdoc.PlatformRemediationKeys(asset.Platform)
 
+		checks := reportdoc.AssetChecks(queries, resolved)
 		for id, score := range policyReport.Scores {
-			if _, ok := resolved.CollectorJob.ReportingQueries[id]; !ok {
-				continue
-			}
-			query, ok := queries[id]
-			if !ok {
-				continue
-			}
-			// the JUnit body is only rendered for failed and errored checks
-			failed := score != nil && (score.Type == policy.ScoreType_Error ||
-				(score.Type == policy.ScoreType_Result && score.Value != 100))
-			if !failed {
-				continue
-			}
-			if detailedCheckBody(resolved, policyReport, query, score, platformKeys) == "" {
-				continue
-			}
-			checked++
-
-			ruleID := reportdoc.QueryRuleID(query)
-			rule := findRule(run, ruleID)
-			require.NotNil(t, rule, "no SARIF rule for %s", ruleID)
-			results := resultsForRule(run, ruleID)
-			require.NotEmpty(t, results, "no SARIF result for %s", ruleID)
-
-			var messages strings.Builder
-			for _, result := range results {
-				if result.Message.Text != nil {
-					messages.WriteString(*result.Message.Text)
+			for _, query := range checks[id] {
+				// the JUnit body is only rendered for failed and errored checks
+				failed := score != nil && (score.Type == policy.ScoreType_Error ||
+					(score.Type == policy.ScoreType_Result && score.Value != 100))
+				if !failed {
+					continue
 				}
-			}
+				if detailedCheckBody(resolved, policyReport, query, score, platformKeys) == "" {
+					continue
+				}
+				checked++
 
-			help := ruleHelpText(rule)
-			if desc := strings.TrimSpace(reportdoc.QueryDescription(query)); desc != "" {
-				require.NotNil(t, rule.FullDescription)
-				assert.Equal(t, desc, *rule.FullDescription.Text, "description missing for %s", ruleID)
-				assert.Contains(t, help, desc, "description missing from help of %s", ruleID)
-			}
-			// help sections are indented by two spaces, exactly like the JUnit body
-			if mql := strings.TrimSpace(reportdoc.QueryMql(query)); mql != "" {
-				assert.Contains(t, help, indented(mql), "query missing from help of %s", ruleID)
-				assert.Equal(t, mql, rule.Properties["mql"])
-			}
-			if rem := reportdoc.QueryRemediation(query, platformKeys); rem != "" {
-				assert.Contains(t, help, indented(rem), "remediation missing from help of %s", ruleID)
-				assert.Equal(t, rem, rule.Properties["remediation"])
-			}
-			if refs := reportdoc.QueryReferences(query); refs != "" {
-				assert.Contains(t, help, indented(refs), "references missing from help of %s", ruleID)
-			}
-			if msg := score.MessageLine(); msg != "" {
-				assert.Contains(t, messages.String(), msg, "score message missing from results of %s", ruleID)
-			}
-			// checks that fail on several source locations get one result per
-			// location and carry the offending snippet there instead of repeating
-			// the whole assessment on each of them
-			if assessment := checkAssessmentText(resolved, policyReport, query); assessment != "" && len(results) == 1 {
-				assert.Contains(t, messages.String(), assessment, "assessment missing from results of %s", ruleID)
+				ruleID := reportdoc.QueryRuleID(query)
+				rule := findRule(run, ruleID)
+				require.NotNil(t, rule, "no SARIF rule for %s", ruleID)
+				results := resultsForRule(run, ruleID)
+				require.NotEmpty(t, results, "no SARIF result for %s", ruleID)
+
+				var messages strings.Builder
+				for _, result := range results {
+					if result.Message.Text != nil {
+						messages.WriteString(*result.Message.Text)
+					}
+				}
+
+				help := ruleHelpText(rule)
+				if desc := strings.TrimSpace(reportdoc.QueryDescription(query)); desc != "" {
+					require.NotNil(t, rule.FullDescription)
+					assert.Equal(t, desc, *rule.FullDescription.Text, "description missing for %s", ruleID)
+					assert.Contains(t, help, desc, "description missing from help of %s", ruleID)
+				}
+				// help sections are indented by two spaces, exactly like the JUnit body
+				if mql := strings.TrimSpace(reportdoc.QueryMql(query)); mql != "" {
+					assert.Contains(t, help, indented(mql), "query missing from help of %s", ruleID)
+					assert.Equal(t, mql, rule.Properties["mql"])
+				}
+				if rem := reportdoc.QueryRemediation(query, platformKeys); rem != "" {
+					assert.Contains(t, help, indented(rem), "remediation missing from help of %s", ruleID)
+					assert.Equal(t, rem, rule.Properties["remediation"])
+				}
+				if refs := reportdoc.QueryReferences(query); refs != "" {
+					assert.Contains(t, help, indented(refs), "references missing from help of %s", ruleID)
+				}
+				if msg := score.MessageLine(); msg != "" {
+					assert.Contains(t, messages.String(), msg, "score message missing from results of %s", ruleID)
+				}
+				// checks that fail on several source locations get one result per
+				// location and carry the offending snippet there instead of repeating
+				// the whole assessment on each of them
+				if assessment := checkAssessmentText(resolved, policyReport, query); assessment != "" && len(results) == 1 {
+					assert.Contains(t, messages.String(), assessment, "assessment missing from results of %s", ruleID)
+				}
 			}
 		}
 	}

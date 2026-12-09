@@ -98,7 +98,7 @@ func ConvertToCSV(data *policy.ReportCollection, out iox.OutputHelper) error {
 		}
 	}
 
-	var queries map[string]*policy.Mquery
+	var queries map[string][]*policy.Mquery
 	var parentOf map[string]*policy.Mquery
 	if data.Bundle != nil {
 		queries = reportdoc.QueryMap(data.Bundle.ToMap())
@@ -117,40 +117,37 @@ func ConvertToCSV(data *policy.ReportCollection, out iox.OutputHelper) error {
 			continue
 		}
 
+		// AssetChecks holds only the code ids in ReportingQueries, which is
+		// what separates a check from the aggregate scores that share the same
+		// map -- the asset's own score, and one per policy. Without this filter
+		// the CSV would carry rows that look like checks and have no query
+		// behind them. One code id can stand for several checks, and each of
+		// them is a row.
+		checks := reportdoc.AssetChecks(queries, resolved)
 		for _, id := range sortedKeys(report.Scores) {
-			// ReportingQueries is what separates a check from the aggregate
-			// scores that share the same map -- the asset's own score, and one
-			// per policy. Without this filter the CSV would carry rows that
-			// look like checks and have no query behind them.
-			if _, ok := resolved.GetCollectorJob().GetReportingQueries()[id]; !ok {
-				continue
-			}
-			query, ok := queries[id]
-			if !ok {
-				continue
-			}
-
 			score := report.Scores[id]
-			row := scanCSVRow{
-				Asset:           asset.GetName(),
-				AssetMrn:        assetMrn,
-				Platform:        asset.GetPlatform().GetName(),
-				PlatformVersion: asset.GetPlatform().GetVersion(),
-				Check:           checkIdentifier(query, parentOf, id),
-				Title:           query.GetTitle(),
-				Status:          gatherScoreValue(score).GetStatus(),
-				Impact:          impactValue(query),
-				Message:         score.MessageLine(),
-			}
-			if score != nil && score.Type == policy.ScoreType_Result {
-				// Only a scored result has a meaningful number. Writing 0 for a
-				// skipped or errored check would sort it alongside a real
-				// failure.
-				row.Score = strconv.FormatUint(uint64(score.Value), 10)
-			}
+			for _, query := range checks[id] {
+				row := scanCSVRow{
+					Asset:           asset.GetName(),
+					AssetMrn:        assetMrn,
+					Platform:        asset.GetPlatform().GetName(),
+					PlatformVersion: asset.GetPlatform().GetVersion(),
+					Check:           checkIdentifier(query, parentOf, id),
+					Title:           query.GetTitle(),
+					Status:          gatherScoreValue(score).GetStatus(),
+					Impact:          impactValue(query),
+					Message:         score.MessageLine(),
+				}
+				if score != nil && score.Type == policy.ScoreType_Result {
+					// Only a scored result has a meaningful number. Writing 0 for a
+					// skipped or errored check would sort it alongside a real
+					// failure.
+					row.Score = strconv.FormatUint(uint64(score.Value), 10)
+				}
 
-			if err := w.Write(escapeCSVRow(row.toSlice())); err != nil {
-				return err
+				if err := w.Write(escapeCSVRow(row.toSlice())); err != nil {
+					return err
+				}
 			}
 		}
 	}

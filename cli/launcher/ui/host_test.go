@@ -194,7 +194,7 @@ func TestResultsToolNoSecrets(t *testing.T) {
 	var outs []string
 	for _, args := range []string{
 		`{"action":"summary"}`, `{"action":"list","status":"all","limit":100}`,
-		`{"action":"get","check":"ssh"}`, `{"action":"show","status":"failed","reason":"r"}`,
+		`{"action":"get","check":"protocol"}`, `{"action":"show","status":"failed","reason":"r"}`,
 	} {
 		out, err := results(t, m, args)
 		require.NoError(t, err, args)
