@@ -6,6 +6,7 @@ package bundle
 import (
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 
 	"go.mondoo.com/cnspec/policy"
@@ -32,15 +33,30 @@ const (
 // provider that is installed. MQL that reads a provider which is neither
 // required nor installed does not compile, and bundle-compile-error reports
 // it.
-func lintRequiredProviders(filename string, parsed *Bundle, compiled *policy.Bundle) []*Entry {
+//
+// namedInFilters are the providers that a filter of the bundle names a
+// platform or a family of. Such a provider is not unused, also when no MQL
+// reads its resources: filter-matches-no-platform needs it in `require`.
+func lintRequiredProviders(filename string, parsed *Bundle, compiled *policy.Bundle, namedInFilters []string) []*Entry {
 	owners := requireOwners(parsed)
 	var entries []*Entry
 	for _, mismatch := range compiled.RequireMismatches() {
 		owner := owners[path.Base(mismatch.PolicyMrn)]
 		entries = append(entries, owner.missingEntry(filename, mismatch.Missing)...)
-		entries = append(entries, owner.unusedEntry(filename, mismatch.Unused)...)
+		entries = append(entries, owner.unusedEntry(filename, notIn(mismatch.Unused, namedInFilters))...)
 	}
 	return entries
+}
+
+// notIn returns the values that are not in the other list.
+func notIn(values []string, other []string) []string {
+	var res []string
+	for _, value := range values {
+		if !slices.Contains(other, value) {
+			res = append(res, value)
+		}
+	}
+	return res
 }
 
 // requireOwner is a policy or a query pack of the parsed bundle, with its

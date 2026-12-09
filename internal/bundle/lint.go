@@ -162,9 +162,10 @@ func LintPolicyBundle(schema resources.ResourcesSchema, filename string, data []
 		aggregatedEntries = append(aggregatedEntries, lintDeprecatedSymbols(schema, compilerConfig, filename, policyBundle)...)
 		aggregatedEntries = append(aggregatedEntries, lintStandaloneWhere(compilerConfig, filename, policyBundle)...)
 		aggregatedEntries = append(aggregatedEntries, lintPropertyPrompts(compilerConfig, filename, policyBundle)...)
-		aggregatedEntries = append(aggregatedEntries, lintFilterPlatforms(compilerConfig, filename, policyBundle, requiredProviderPlatforms(policyBundleForCompilation))...)
+		platformCatalogs := requiredProviderPlatforms(policyBundleForCompilation)
+		aggregatedEntries = append(aggregatedEntries, lintFilterPlatforms(compilerConfig, filename, policyBundle, platformCatalogs)...)
 		if compileErr == nil {
-			aggregatedEntries = append(aggregatedEntries, lintRequiredProviders(filename, policyBundle, policyBundleForCompilation)...)
+			aggregatedEntries = append(aggregatedEntries, lintRequiredProviders(filename, policyBundle, policyBundleForCompilation, providersNamedInFilters(compilerConfig, policyBundle, platformCatalogs))...)
 		}
 	}
 

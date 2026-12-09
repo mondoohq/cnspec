@@ -12,10 +12,15 @@ import (
 	"go.mondoo.com/mql/providers-sdk/v1/plugin"
 )
 
-var testCatalog = []*plugin.PlatformInfo{
-	{Name: "ubuntu", Family: []string{"debian", "linux", "unix", "os"}, Kind: []string{"baremetal", "container"}},
-	{Name: "tailscale-org", Family: []string{"tailscale"}, Kind: []string{"api"}, Runtime: []string{"tailscale"}},
-	{Name: "tailscale-device", Family: []string{"tailscale"}, Kind: []string{"api"}, Runtime: []string{"tailscale"}},
+// testCatalog has the catalogs of two providers, by provider name.
+var testCatalog = map[string][]*plugin.PlatformInfo{
+	"os": {
+		{Name: "ubuntu", Family: []string{"debian", "linux", "unix", "os"}, Kind: []string{"baremetal", "container"}},
+	},
+	"tailscale": {
+		{Name: "tailscale-org", Family: []string{"tailscale"}, Kind: []string{"api"}, Runtime: []string{"tailscale"}},
+		{Name: "tailscale-device", Family: []string{"tailscale"}, Kind: []string{"api"}, Runtime: []string{"tailscale"}},
+	},
 }
 
 func TestCatalogFieldValues(t *testing.T) {
@@ -59,6 +64,32 @@ func TestFilterProblem(t *testing.T) {
 			assert.Equal(t, tc.want, testFilterPlatformLint().problemOf(tc.mql))
 		})
 	}
+}
+
+// A provider is named in the filters when a filter needs one of its platforms
+// or families.
+func TestProvidersNamedInFilters(t *testing.T) {
+	b := &Bundle{
+		Queries: []*Mquery{
+			{
+				Uid:     "asset-inventory-ubuntu",
+				Mql:     `asset { name platform }`,
+				Filters: &Filters{Items: map[string]*Mquery{"0": {Mql: `asset.platform == "ubuntu"`}}},
+			},
+			{
+				Uid:     "no-platform",
+				Filters: &Filters{Items: map[string]*Mquery{"0": {Mql: `asset.kind == "api"`}}},
+			},
+		},
+	}
+
+	assert.Equal(t, []string{"os"}, providersNamedInFilters(newConf(schema), b, testCatalog))
+}
+
+func TestNotIn(t *testing.T) {
+	assert.Equal(t, []string{"aws", "network"}, notIn([]string{"aws", "os", "network"}, []string{"os"}))
+	assert.Nil(t, notIn([]string{"os"}, []string{"os"}))
+	assert.Equal(t, []string{"aws"}, notIn([]string{"aws"}, nil))
 }
 
 func TestLintFilterPlatforms_NamesTheOwnerAndTheLine(t *testing.T) {

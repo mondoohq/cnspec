@@ -33,13 +33,13 @@ const FilterMatchesNoPlatformRuleID = "filter-matches-no-platform"
 // The catalog is the list of platforms that a provider declares. The compiler
 // checks a string and a regular expression that the filter compares the field
 // with, and the argument of asset.family.contains.
-func lintFilterPlatforms(conf mqlc.CompilerConfig, filename string, b *Bundle, catalog []*plugin.PlatformInfo) []*Entry {
-	if len(catalog) == 0 {
+func lintFilterPlatforms(conf mqlc.CompilerConfig, filename string, b *Bundle, catalogs map[string][]*plugin.PlatformInfo) []*Entry {
+	if len(catalogs) == 0 {
 		return nil
 	}
 
 	limited := conf
-	limited.FieldValues = catalogFieldValues(catalog)
+	limited.FieldValues = catalogFieldValues(catalogs)
 	lint := &filterPlatformLint{
 		conf:     conf,
 		limited:  limited,
@@ -50,13 +50,32 @@ func lintFilterPlatforms(conf mqlc.CompilerConfig, filename string, b *Bundle, c
 	return lint.entries
 }
 
-// catalogFieldValues returns the values that the catalog allows for
-// asset.platform and asset.family.
-func catalogFieldValues(catalog []*plugin.PlatformInfo) map[string]mqlc.FieldValues {
+// providersNamedInFilters returns the required providers that a filter of the
+// bundle names a platform or a family of: without the catalog of such a
+// provider, the filter has a comparison that can never pass. Such a provider
+// is the provider of the assets that the bundle is for, also when no MQL of
+// the bundle reads its resources.
+func providersNamedInFilters(conf mqlc.CompilerConfig, b *Bundle, catalogs map[string][]*plugin.PlatformInfo) []string {
+	var named []string
+	for _, provider := range slices.Sorted(maps.Keys(catalogs)) {
+		others := maps.Clone(catalogs)
+		delete(others, provider)
+		if len(lintFilterPlatforms(conf, "", b, others)) != 0 {
+			named = append(named, provider)
+		}
+	}
+	return named
+}
+
+// catalogFieldValues returns the values that the catalogs allow for
+// asset.platform and asset.family. The order of the values has no meaning.
+func catalogFieldValues(catalogs map[string][]*plugin.PlatformInfo) map[string]mqlc.FieldValues {
 	var names, families []string
-	for _, entry := range catalog {
-		names = append(names, entry.Name)
-		families = append(families, entry.Family...)
+	for _, provider := range slices.Sorted(maps.Keys(catalogs)) {
+		for _, entry := range catalogs[provider] {
+			names = append(names, entry.Name)
+			families = append(families, entry.Family...)
+		}
 	}
 	return map[string]mqlc.FieldValues{
 		"asset.platform": {Strings: names},
@@ -64,12 +83,13 @@ func catalogFieldValues(catalog []*plugin.PlatformInfo) map[string]mqlc.FieldVal
 	}
 }
 
-// requiredProviderPlatforms returns the platform catalogs of the providers
-// that the policies and query packs of the bundle require. It reads them from
-// the installed providers. It returns nothing when the bundle requires no
-// provider, or when one of them is not installed or declares no platforms:
-// the rule cannot judge a filter without the full catalog.
-func requiredProviderPlatforms(b *policy.Bundle) []*plugin.PlatformInfo {
+// requiredProviderPlatforms returns the platform catalog of each provider that
+// the policies and query packs of the bundle require, by the name of the
+// provider. It reads them from the installed providers. It returns nothing
+// when the bundle requires no provider, or when one of them is not installed
+// or declares no platforms: the rule cannot judge a filter without the full
+// catalog.
+func requiredProviderPlatforms(b *policy.Bundle) map[string][]*plugin.PlatformInfo {
 	installed, err := providers.ListActive()
 	if err != nil {
 		return nil
@@ -83,7 +103,7 @@ func requiredProviderPlatforms(b *policy.Bundle) []*plugin.PlatformInfo {
 		requires = append(requires, pack.Require...)
 	}
 
-	var catalog []*plugin.PlatformInfo
+	catalogs := map[string][]*plugin.PlatformInfo{}
 	for _, require := range requires {
 		if require.Provider == "" {
 			continue
@@ -92,9 +112,9 @@ func requiredProviderPlatforms(b *policy.Bundle) []*plugin.PlatformInfo {
 		if provider == nil || len(provider.Platforms) == 0 {
 			return nil
 		}
-		catalog = append(catalog, provider.Platforms...)
+		catalogs[require.Provider] = provider.Platforms
 	}
-	return catalog
+	return catalogs
 }
 
 // filterPlatformLint collects the findings of the rule in one bundle.
