@@ -74,6 +74,19 @@ jobs:
       - name: Check new content for deprecated resources
         run: |
           baseline=.github/deprecated-symbols-baseline.txt
+          # Print what this step compares, so that the log shows the files.
+          echo "The lint run covered $(jq '.runs[0].artifacts | length' results.sarif) content files."
+          echo "::group::Files in the baseline: $(grep -vc '^#' "$baseline")"
+          sed '/^#/d' "$baseline"
+          echo "::endgroup::"
+          echo "::group::Files with a finding of a deprecated resource or field"
+          jq -r --rawfile baseline "$baseline" '
+            ($baseline | split("\n")) as $listed
+            | [.runs[0].results[] | select(.ruleId == "query-deprecated-symbol" or .ruleId == "filter-deprecated-symbol")]
+            | group_by(.locations[0].physicalLocation.artifactLocation.uri)[]
+            | .[0].locations[0].physicalLocation.artifactLocation.uri as $file
+            | "\($file): \(length) finding(s), \(if $listed | index($file) then "baseline" else "NOT IN BASELINE" end)"' results.sarif
+          echo "::endgroup::"
           findings=$(jq -r --rawfile baseline "$baseline" '
             ($baseline | split("\n")) as $listed
             | .runs[0].results[]
