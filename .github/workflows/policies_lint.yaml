@@ -8,6 +8,7 @@ on:
       - "content/**"
       - "go.mod"
       - ".github/workflows/policies_lint.yaml"
+      - ".github/deprecated-symbols-baseline.txt"
   push:
     branches:
       - main
@@ -15,6 +16,7 @@ on:
       - "content/**"
       - "go.mod"
       - ".github/workflows/policies_lint.yaml"
+      - ".github/deprecated-symbols-baseline.txt"
   workflow_dispatch:
 
 permissions:
@@ -64,5 +66,37 @@ jobs:
           error_count=$(jq '[.runs[0].results[] | select(.level == "error")] | length' results.sarif)
           if [ "$error_count" -gt 0 ]; then
             echo "Found $error_count error(s). Check the Security tab or review the SARIF output above."
+            exit 1
+          fi
+      # New content must not use a deprecated resource or field, because a
+      # resource that content uses can never be removed. The baseline lists the
+      # files that used one before this check. Each other file fails here.
+      - name: Check new content for deprecated resources
+        run: |
+          baseline=.github/deprecated-symbols-baseline.txt
+          # Print what this step compares, so that the log shows the files.
+          echo "The lint run covered $(jq '.runs[0].artifacts | length' results.sarif) content files."
+          echo "::group::Files in the baseline: $(grep -vc '^#' "$baseline")"
+          sed '/^#/d' "$baseline"
+          echo "::endgroup::"
+          echo "::group::Files with a finding of a deprecated resource or field"
+          jq -r --rawfile baseline "$baseline" '
+            ($baseline | split("\n")) as $listed
+            | [.runs[0].results[] | select(.ruleId == "query-deprecated-symbol" or .ruleId == "filter-deprecated-symbol")]
+            | group_by(.locations[0].physicalLocation.artifactLocation.uri)[]
+            | .[0].locations[0].physicalLocation.artifactLocation.uri as $file
+            | "\($file): \(length) finding(s), \(if $listed | index($file) then "baseline" else "NOT IN BASELINE" end)"' results.sarif
+          echo "::endgroup::"
+          findings=$(jq -r --rawfile baseline "$baseline" '
+            ($baseline | split("\n")) as $listed
+            | .runs[0].results[]
+            | select(.ruleId == "query-deprecated-symbol" or .ruleId == "filter-deprecated-symbol")
+            | .locations[0].physicalLocation as $at
+            | select($listed | index($at.artifactLocation.uri) | not)
+            | "\($at.artifactLocation.uri):\($at.region.startLine): \(.message.text)"' results.sarif)
+          if [ -n "$findings" ]; then
+            echo "$findings"
+            echo "These files are not in ${baseline}. Replace the deprecated resource or field."
+            echo "Do not add a file to the list. The list is not for new content."
             exit 1
           fi
