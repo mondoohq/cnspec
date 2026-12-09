@@ -180,7 +180,7 @@ A check that a policy only overrides belongs to the policy that defines it. The 
 
 - The rule compiles each filter again, with the platform names and the families of the required providers as the only values of `asset.platform` and `asset.family`. The compiler then fails a comparison with another value: `"tailscale" is not a value of asset.platform`.
 - The values come from the installed providers that the policies and query packs of the bundle `require`. Each provider declares the platforms that it can set. A platform is known to the rule only after the provider that sets it is released and installed.
-- The compiler checks each raw string and each raw regular expression that the filter uses with the field: in an operator with the field on the left, in `in` and `notIn`, and in `asset.family.contains(...)`, `containsOnly`, `containsAll` and `containsNone`. It does not check a value from a variable or a property, `asset.platform.contains(...)`, or the fields `asset.kind` and `asset.runtime`.
+- The compiler checks each raw string and each raw regular expression that the filter uses with the field: in an operator with the field on the left, in `contains`, `in` and `notIn`, and in `asset.family.contains(...)`, `containsOnly`, `containsAll` and `containsNone`. For `asset.platform.contains("x")` the string must be a whole platform name. It does not check a value from a variable or a property, or the fields `asset.kind` and `asset.runtime`.
 - Each item of a `filters:` list is a filter of its own.
 - The rule does not run when the bundle requires no provider, or when a required provider is not installed or declares no platforms.
 
