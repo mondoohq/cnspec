@@ -651,6 +651,60 @@ policies:
 	})
 }
 
+// A policy assigned with action IGNORE (preview) is excepted as a whole: the
+// checks only it includes are excepted too, even though the IGNORE_SCORE edge
+// sits on the policy and not on them. A check that an active policy also
+// includes still counts.
+func TestResolveV2_PolicyActionIgnore_ExceptsItsChecks(t *testing.T) {
+	ctx := context.Background()
+	b := parseBundle(t, `
+owner_mrn: //test.sth
+policies:
+- owner_mrn: //test.sth
+  mrn: //test.sth
+  groups:
+  - policies:
+    - uid: policy-active
+    - uid: policy-ignored
+      action: 4
+- uid: policy-active
+  owner_mrn: //test.sth
+  groups:
+  - type: chapter
+    filters: "true"
+    checks:
+    - uid: check-shared
+      mql: asset.name == "definitely not the asset name"
+- uid: policy-ignored
+  owner_mrn: //test.sth
+  groups:
+  - type: chapter
+    filters: "true"
+    checks:
+    - uid: check-shared
+      mql: asset.name == "definitely not the asset name"
+    - uid: check-ignored-only
+      mql: asset.arch == "definitely not the asset arch"
+`)
+
+	srv := initResolver(t, []*testAsset{
+		{asset: "asset1", policies: []string{policyMrn("policy-active"), policyMrn("policy-ignored")}},
+	}, []*policy.Bundle{b})
+
+	rp, err := srv.Resolve(ctx, &policy.ResolveReq{
+		PolicyMrn:    "//test.sth",
+		AssetFilters: []*policy.Mquery{{Mql: "true"}},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, rp)
+
+	excepted := rp.ExceptedQrIds()
+	require.Contains(t, excepted, policyMrn("policy-ignored"))
+	require.Contains(t, excepted, queryMrn("check-ignored-only"))
+	require.NotContains(t, excepted, queryMrn("check-shared"))
+	require.NotContains(t, excepted, policyMrn("policy-active"))
+}
+
 func TestResolveV2_PolicyActionScoringSystem(t *testing.T) {
 	ctx := context.Background()
 	b := parseBundle(t, `
