@@ -7,73 +7,105 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 
+	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/mql/mqlc"
-	"go.mondoo.com/mql/mqlc/parser"
+	"go.mondoo.com/mql/providers"
 	"go.mondoo.com/mql/providers-sdk/v1/plugin"
 )
 
-// FilterMatchesNoPlatformRuleID is for a filter that selects none of the
-// platforms that the providers of the bundle can set on an asset.
+// FilterMatchesNoPlatformRuleID is for a filter that compares the platform or
+// the family of the asset with a value that no required provider sets.
 const FilterMatchesNoPlatformRuleID = "filter-matches-no-platform"
 
-// lintFilterPlatforms runs each filter of the bundle on one asset for each
-// platform in the catalog. It reports each condition of a filter that is true
-// for none of them, and a filter that selects none of them.
+// lintFilterPlatforms compiles each filter of the bundle again, with the
+// platform names and the families of the catalog as the only values of
+// asset.platform and asset.family. It reports a filter that does not compile
+// then: the filter compares the platform or the family with a value that no
+// required provider sets, so that comparison can never pass.
 //
-// A condition is a part of a filter between `&&` and `||`, such as
-// `asset.platform == "tailscale"`. A condition that no platform satisfies can
-// never pass, also when the filter can still be true through another side of
-// an `||`. A family that is used as a platform is a frequent cause: the
-// tailscale provider sets "tailscale-org", "tailscale-device" and
-// "tailscale-user", and "tailscale" is only their family.
+// A family that is used as a platform is a frequent cause: the tailscale
+// provider sets "tailscale-org", "tailscale-device" and "tailscale-user", and
+// "tailscale" is only their family, so `asset.platform == "tailscale"` is
+// never true.
 //
-// The catalog is the list of platforms that a provider declares: the name,
-// family, kind and runtime that it can set on an asset. The rule judges only
-// MQL that reads nothing but these four fields of the asset. It finds that
-// out with a schema that has only them: MQL that reads something else, such
-// as asset.version or a resource of a provider, does not compile with that
-// schema, and the rule leaves it alone. The compile of the bundle with the
-// schema of the providers guards that part.
+// The catalog is the list of platforms that a provider declares. The compiler
+// checks a string and a regular expression that the filter compares the field
+// with, and the argument of asset.family.contains.
 func lintFilterPlatforms(conf mqlc.CompilerConfig, filename string, b *Bundle, catalog []*plugin.PlatformInfo) []*Entry {
-	schema := catalogSchema(conf.Schema)
-	if len(catalog) == 0 || schema == nil {
+	if len(catalog) == 0 {
 		return nil
 	}
 
-	conf.Schema = schema
+	limited := conf
+	limited.FieldValues = catalogFieldValues(catalog)
 	lint := &filterPlatformLint{
 		conf:     conf,
+		limited:  limited,
 		filename: filename,
-		assets:   catalogAssets(catalog),
-		verdicts: map[string]filterVerdict{},
+		problems: map[string]string{},
 	}
 	lint.addBundle(b)
 	return lint.entries
 }
 
-// filterPlatformLint collects the findings of the rule in one bundle.
-type filterPlatformLint struct {
-	// conf has the schema of the catalog asset.
-	conf     mqlc.CompilerConfig
-	filename string
-	assets   []catalogAsset
-	// verdicts has the verdict of each filter that was judged. A bundle
-	// repeats the same filter on many checks.
-	verdicts map[string]filterVerdict
-	entries  []*Entry
+// catalogFieldValues returns the values that the catalog allows for
+// asset.platform and asset.family.
+func catalogFieldValues(catalog []*plugin.PlatformInfo) map[string][]string {
+	var names, families []string
+	for _, entry := range catalog {
+		names = append(names, entry.Name)
+		families = append(families, entry.Family...)
+	}
+	return map[string][]string{"asset.platform": names, "asset.family": families}
 }
 
-// filterVerdict is what the rule found for one filter.
-type filterVerdict struct {
-	// neverTrue are the conditions of the filter that are true for none of
-	// the catalog assets, as MQL.
-	neverTrue []string
-	// selectsNone is true when each condition can be true, and the filter as
-	// a whole is still true for none of the catalog assets.
-	selectsNone bool
+// requiredProviderPlatforms returns the platform catalogs of the providers
+// that the policies and query packs of the bundle require. It reads them from
+// the installed providers. It returns nothing when the bundle requires no
+// provider, or when one of them is not installed or declares no platforms:
+// the rule cannot judge a filter without the full catalog.
+func requiredProviderPlatforms(b *policy.Bundle) []*plugin.PlatformInfo {
+	installed, err := providers.ListActive()
+	if err != nil {
+		return nil
+	}
+
+	var requires []*policy.Requirement
+	for _, p := range b.Policies {
+		requires = append(requires, p.Require...)
+	}
+	for _, pack := range b.Packs {
+		requires = append(requires, pack.Require...)
+	}
+
+	var catalog []*plugin.PlatformInfo
+	for _, require := range requires {
+		if require.Provider == "" {
+			continue
+		}
+		provider := installed.Lookup(providers.ProviderLookup{ID: require.Id, ProviderName: require.Provider})
+		if provider == nil || len(provider.Platforms) == 0 {
+			return nil
+		}
+		catalog = append(catalog, provider.Platforms...)
+	}
+	return catalog
+}
+
+// filterPlatformLint collects the findings of the rule in one bundle.
+type filterPlatformLint struct {
+	// conf is the compiler config of the bundle.
+	conf mqlc.CompilerConfig
+	// limited is conf with the values of the catalog for asset.platform and
+	// asset.family.
+	limited  mqlc.CompilerConfig
+	filename string
+	// problems has the problem of each filter that was compiled, or "". A
+	// bundle repeats the same filter on many checks.
+	problems map[string]string
+	entries  []*Entry
 }
 
 func (l *filterPlatformLint) addBundle(b *Bundle) {
@@ -112,204 +144,53 @@ func (l *filterPlatformLint) addQuery(q *Mquery) {
 	l.addFilters(fmt.Sprintf("query '%s'", queryDisplayID(q)), q.Filters)
 }
 
-// addFilters adds the findings of each filter of the block. It reads the
-// items in the order of their keys, so that the findings have a stable order.
+// addFilters adds one finding for each filter of the block that has a
+// problem. It reads the items in the order of their keys, so that the
+// findings have a stable order.
 func (l *filterPlatformLint) addFilters(subject string, filters *Filters) {
 	if filters == nil {
 		return
 	}
 
-	loc := []Location{{File: l.filename, Line: filters.FileContext.Line, Column: filters.FileContext.Column}}
 	for _, key := range slices.Sorted(maps.Keys(filters.Items)) {
 		filter := filters.Items[key]
 		if filter == nil || filter.Mql == "" {
 			continue
 		}
-		verdict := l.verdict(filter.Mql)
-		sample := strings.Join(strings.Fields(filter.Mql), " ")
-		for _, condition := range verdict.neverTrue {
-			l.entries = append(l.entries, &Entry{
-				RuleID:   FilterMatchesNoPlatformRuleID,
-				Level:    LevelError,
-				Message:  fmt.Sprintf("%s has a filter with a condition that none of the platforms of the required providers satisfies, so it can never pass: %s (in: %s)", subject, condition, sample),
-				Location: loc,
-			})
-		}
-		if verdict.selectsNone {
-			l.entries = append(l.entries, &Entry{
-				RuleID:   FilterMatchesNoPlatformRuleID,
-				Level:    LevelError,
-				Message:  fmt.Sprintf("%s has a filter that selects none of the platforms that the required providers can set on an asset, so it never applies: %s", subject, sample),
-				Location: loc,
-			})
-		}
-	}
-}
-
-// verdict returns the verdict of the filter. It judges each filter one time.
-func (l *filterPlatformLint) verdict(mql string) filterVerdict {
-	if verdict, ok := l.verdicts[mql]; ok {
-		return verdict
-	}
-	verdict := l.judge(mql)
-	l.verdicts[mql] = verdict
-	return verdict
-}
-
-// judge runs each condition of the filter on the catalog assets, and then
-// the filter as a whole. A filter that does not parse has no verdict:
-// bundle-compile-error reports it.
-func (l *filterPlatformLint) judge(mql string) filterVerdict {
-	ast, err := parser.Parse(mql)
-	if err != nil || ast == nil {
-		return filterVerdict{}
-	}
-
-	var conditions []*parser.Expression
-	for _, statement := range ast.Expressions {
-		// This step changes each operator into a call, for example
-		// `a && b` into `&&(a, b)`, also inside parentheses.
-		if statement == nil || statement.IsEmpty() || statement.ProcessOperators() != nil {
+		problem := l.problemOf(filter.Mql)
+		if problem == "" {
 			continue
 		}
-		conditions = appendConditions(conditions, statement)
+		l.entries = append(l.entries, &Entry{
+			RuleID:   FilterMatchesNoPlatformRuleID,
+			Level:    LevelError,
+			Message:  fmt.Sprintf("%s has a filter with a comparison that can never pass, because none of the required providers sets this value: %s (in: %s)", subject, problem, strings.Join(strings.Fields(filter.Mql), " ")),
+			Location: []Location{{File: l.filename, Line: filters.FileContext.Line, Column: filters.FileContext.Column}},
+		})
 	}
-
-	var verdict filterVerdict
-	for _, condition := range conditions {
-		if l.isNeverTrue(&parser.AST{Expressions: []*parser.Expression{condition}}) {
-			verdict.neverTrue = append(verdict.neverTrue, mqlOfExpression(condition))
-		}
-	}
-	if len(verdict.neverTrue) == 0 {
-		verdict.selectsNone = l.isNeverTrue(ast)
-	}
-	return verdict
 }
 
-// appendConditions adds the conditions of the expression: the expression
-// itself, or the two sides of an `&&` or `||`, and their sides in turn.
-func appendConditions(conditions []*parser.Expression, expression *parser.Expression) []*parser.Expression {
-	left, right, ok := sidesOfAndOr(expression)
-	if !ok {
-		return append(conditions, expression)
+// problemOf returns the problem of the filter, or "". It compiles each filter
+// one time.
+func (l *filterPlatformLint) problemOf(mql string) string {
+	if problem, ok := l.problems[mql]; ok {
+		return problem
 	}
-	conditions = appendConditions(conditions, left)
-	return appendConditions(conditions, right)
+	problem := l.compileProblem(mql)
+	l.problems[mql] = problem
+	return problem
 }
 
-// sidesOfAndOr returns the two sides of an expression that is `a && b` or
-// `a || b`, in the call form that ProcessOperators gives it.
-func sidesOfAndOr(expression *parser.Expression) (*parser.Expression, *parser.Expression, bool) {
-	left, right, operator, ok := sidesOfOperator(expression)
-	if !ok || (operator != "&&" && operator != "||") {
-		return nil, nil, false
-	}
-	return left, right, true
-}
-
-// sidesOfOperator returns the two sides and the operator of an expression in
-// the call form `operator(a, b)`.
-func sidesOfOperator(expression *parser.Expression) (*parser.Expression, *parser.Expression, string, bool) {
-	if expression == nil || len(expression.Operations) != 0 {
-		return nil, nil, "", false
-	}
-	operand := expression.Operand
-	if operand == nil || operand.Value == nil || operand.Value.Ident == nil || len(operand.Block) != 0 {
-		return nil, nil, "", false
-	}
-	if _, isOperator := parser.Operators[*operand.Value.Ident]; !isOperator {
-		return nil, nil, "", false
-	}
-	if len(operand.Calls) != 1 || len(operand.Calls[0].Function) != 2 {
-		return nil, nil, "", false
-	}
-	args := operand.Calls[0].Function
-	return args[0].Value, args[1].Value, *operand.Value.Ident, true
-}
-
-// isNeverTrue reports if the MQL is false for each catalog asset. It reports
-// false when the rule cannot judge the MQL: it does not compile with the
-// schema of the catalog asset, because it reads something else, or it has no
-// result on an asset, because the catalog entry declares no kind or no
-// runtime.
-func (l *filterPlatformLint) isNeverTrue(ast *parser.AST) bool {
-	code, err := mqlc.CompileAST(ast, nil, l.conf)
-	if err != nil || code == nil || code.CodeV2 == nil {
-		return false
-	}
-	for _, asset := range l.assets {
-		if filterResult(code, l.conf, asset) != filterIsFalse {
-			return false
-		}
-	}
-	return true
-}
-
-// mqlOfExpression returns the expression as MQL, for a message. It writes the
-// forms that a filter condition has, and "..." for a block.
-func mqlOfExpression(expression *parser.Expression) string {
-	if expression == nil {
+// compileProblem returns the error of the compile with the values of the
+// catalog. A filter that does not compile without them either has no problem
+// here: bundle-compile-error reports it.
+func (l *filterPlatformLint) compileProblem(mql string) string {
+	_, err := mqlc.Compile(mql, nil, l.limited)
+	if err == nil {
 		return ""
 	}
-	if left, right, operator, ok := sidesOfOperator(expression); ok {
-		return mqlOfExpression(left) + " " + operator + " " + mqlOfExpression(right)
-	}
-
-	text := mqlOfOperand(expression.Operand)
-	for _, operation := range expression.Operations {
-		text += " " + mqlOfOperand(operation.Operand)
-	}
-	return text
-}
-
-func mqlOfOperand(operand *parser.Operand) string {
-	if operand == nil {
+	if _, plainErr := mqlc.Compile(mql, nil, l.conf); plainErr != nil {
 		return ""
 	}
-	text := mqlOfValue(operand.Value)
-	for _, call := range operand.Calls {
-		switch {
-		case call.Ident != nil:
-			text += "." + *call.Ident
-		case call.Accessor != nil:
-			text += "[" + mqlOfExpression(call.Accessor) + "]"
-		default:
-			args := make([]string, len(call.Function))
-			for i, arg := range call.Function {
-				args[i] = mqlOfExpression(arg.Value)
-			}
-			text += "(" + strings.Join(args, ", ") + ")"
-		}
-	}
-	if len(operand.Block) != 0 {
-		text += " { ... }"
-	}
-	return text
-}
-
-func mqlOfValue(value *parser.Value) string {
-	switch {
-	case value == nil:
-		return ""
-	case value.String != nil:
-		return strconv.Quote(*value.String)
-	case value.Regex != nil:
-		return "/" + *value.Regex + "/"
-	case value.Ident != nil:
-		return *value.Ident
-	case value.Int != nil:
-		return strconv.FormatInt(*value.Int, 10)
-	case value.Float != nil:
-		return strconv.FormatFloat(*value.Float, 'g', -1, 64)
-	case value.Bool != nil:
-		return strconv.FormatBool(*value.Bool)
-	case value.Array != nil:
-		items := make([]string, len(value.Array))
-		for i, item := range value.Array {
-			items[i] = mqlOfExpression(item)
-		}
-		return "[" + strings.Join(items, ", ") + "]"
-	}
-	return "..."
+	return strings.ReplaceAll(err.Error(), "failed to compile: ", "")
 }
