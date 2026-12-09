@@ -19,22 +19,26 @@ import (
 )
 
 // TestFilterPlatformsExist rejects a filter that compares asset.platform, by
-// == or by !=, with a name that no provider sets.
+// == or by !=, with a name that no provider sets. It also rejects a filter
+// that looks for a family that no provider sets, with
+// asset.family.contains("x").
 //
-// Such a comparison is never true, so the filter does not select the assets
+// Such a condition is never true, so the filter does not select the assets
 // that its author expected. A family is a frequent cause: the tailscale
 // provider sets "tailscale-org", "tailscale-device" and "tailscale-user", and
 // "tailscale" is only their family, so `asset.platform == "tailscale"` matched
 // no asset. Select a family with `asset.family.contains("linux")`.
 //
-// The names are the generated platform lists of the providers, in the mql
-// version of go.mod. A platform that a provider added after that version
-// fails here until go.mod has a version with it. A bundle for a provider that
-// is not in the mql repository has its platforms in otherProviderPlatforms.
+// The names and the families are the generated platform lists of the
+// providers, in the mql version of go.mod. A platform that a provider added
+// after that version fails here until go.mod has a version with it. A bundle
+// for a provider that is not in the mql repository has its platforms in
+// otherProviderPlatforms and its families in otherProviderFamilies.
 func TestFilterPlatformsExist(t *testing.T) {
 	lists, err := platforms.All()
 	require.NoError(t, err)
-	known := platforms.Names(lists)
+	knownNames := platforms.Names(lists)
+	knownFamilies := platforms.Families(lists)
 
 	var files []string
 	for _, g := range contentGlobs {
@@ -56,7 +60,10 @@ func TestFilterPlatformsExist(t *testing.T) {
 		require.NoError(t, yaml.Unmarshal(raw, &doc), f)
 
 		name := filepath.Base(f)
-		found := filterPlatforms{known: slices.Concat(known, otherProviderPlatforms[name])}
+		found := filterPlatforms{
+			knownNames:    slices.Concat(knownNames, otherProviderPlatforms[name]),
+			knownFamilies: slices.Concat(knownFamilies, otherProviderFamilies[name]),
+		}
 		require.NoError(t, found.add(doc, ""), f)
 		for _, line := range found.unknown {
 			unknown = append(unknown, name+": "+line)
@@ -68,12 +75,12 @@ func TestFilterPlatformsExist(t *testing.T) {
 
 	// The test cannot judge these filters. It lists them, so that a reader
 	// knows that they are not covered.
-	t.Logf("%d filters read the platform in a form that this test does not check:\n  %s",
+	t.Logf("%d filters read the platform or the family in a form that this test does not check:\n  %s",
 		len(unchecked), strings.Join(unchecked, "\n  "))
 
 	if len(unknown) > 0 {
-		t.Errorf("filters compare asset.platform with a name that no provider sets; "+
-			"use a platform of the provider, or asset.family.contains(...) for a family:\n  %s",
+		t.Errorf("filters name a platform or a family that no provider sets; "+
+			"use a platform or a family of the provider, and asset.family.contains(...) for a family:\n  %s",
 			strings.Join(unknown, "\n  "))
 	}
 }
@@ -93,6 +100,10 @@ policies:
               - mql: asset.platform == "linux"
           - uid: example-check-regex
             filters: asset.platform == /^tailscale/
+          - uid: example-check-family
+            filters: asset.family.contains("tailscale-org")
+          - uid: example-check-family-regex
+            filters: asset.family.contains(/tail|scale/)
           - uid: example-check-known
             filters: |
               asset.platform == "tailscale-device"
@@ -101,15 +112,20 @@ policies:
 	var doc any
 	require.NoError(t, yaml.Unmarshal([]byte(bundle), &doc))
 
-	found := filterPlatforms{known: []string{"tailscale-org", "tailscale-device"}}
+	found := filterPlatforms{
+		knownNames:    []string{"tailscale-org", "tailscale-device"},
+		knownFamilies: []string{"tailscale"},
+	}
 	require.NoError(t, found.add(doc, ""))
 
 	assert.ElementsMatch(t, []string{
 		`example-policy: no provider sets the platform "tailscale"`,
 		`example-check: no provider sets the platform "linux"`,
+		`example-check-family: no provider sets the family "tailscale-org"`,
 	}, found.unknown)
-	assert.Equal(t, []string{
+	assert.ElementsMatch(t, []string{
 		`example-check-regex: asset.platform == /^tailscale/`,
+		`example-check-family-regex: asset.family.contains(/tail|scale/)`,
 	}, found.unchecked)
 }
 
@@ -132,15 +148,25 @@ var otherProviderPlatforms = map[string][]string{
 	"mondoo-unifi-security.mql.yaml":       {"unifi"},
 }
 
+// otherProviderFamilies are the families of providers that are not in the mql
+// repository, for each bundle that looks for such a family.
+var otherProviderFamilies = map[string][]string{
+	"mondoo-netscaler-security.mql.yaml": {"netscaler"},
+}
+
 // filterPlatforms collects the findings of the platform rule in the filters
 // of one bundle.
 type filterPlatforms struct {
-	// known are the platform names that a provider sets.
-	known []string
-	// unknown has one line for each filter and name that is not in known.
+	// knownNames are the platform names that a provider sets.
+	knownNames []string
+	// knownFamilies are the families that a provider sets.
+	knownFamilies []string
+	// unknown has one line for each filter and each name or family that is
+	// not known.
 	unknown []string
-	// unchecked has one line for each filter that reads the platform in a
-	// form that the rule cannot judge, for example a regular expression.
+	// unchecked has one line for each filter that reads the platform or the
+	// family in a form that the rule cannot judge, for example a regular
+	// expression.
 	unchecked []string
 }
 
@@ -198,8 +224,13 @@ func (f *filterPlatforms) addMQL(mql string, uid string) error {
 		return fmt.Errorf("%s: %w", uid, err)
 	}
 	for _, name := range reads.Names {
-		if !slices.Contains(f.known, name) {
+		if !slices.Contains(f.knownNames, name) {
 			f.unknown = append(f.unknown, fmt.Sprintf("%s: no provider sets the platform %q", uid, name))
+		}
+	}
+	for _, family := range reads.Families {
+		if !slices.Contains(f.knownFamilies, family) {
+			f.unknown = append(f.unknown, fmt.Sprintf("%s: no provider sets the family %q", uid, family))
 		}
 	}
 	if reads.Unchecked > 0 {

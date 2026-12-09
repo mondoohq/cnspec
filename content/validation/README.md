@@ -280,7 +280,9 @@ Every multi-item list in `content/` was an AND written as a list when the test w
 
 `TestFilterPlatformsExist` rejects a filter that compares `asset.platform`, by `==` or by `!=`, with a name that no provider sets. Such a comparison is never true. A family is the usual cause: the tailscale provider sets `tailscale-org`, `tailscale-device` and `tailscale-user`, and `tailscale` is only their family, so the filter `asset.platform == "tailscale"` selected no asset. Select a family with `asset.family.contains("linux")`.
 
-The names are the generated platform lists of the providers (`go.mondoo.com/mql/platforms`), at the mql version in `go.mod`. A bundle for a provider that is not in the mql repository names its platforms in `otherProviderPlatforms` in the test file. The test does not check a regular expression or `asset.platform.contains(...)`, and logs each such filter.
+The test also rejects a filter that looks for a family that no provider sets, with `asset.family.contains("x")`.
+
+The names and the families are the generated platform lists of the providers (`go.mondoo.com/mql/platforms`), at the mql version in `go.mod`. A bundle for a provider that is not in the mql repository names its platforms in `otherProviderPlatforms` and its families in `otherProviderFamilies` in the test file. The test does not check a regular expression, `asset.platform.contains(...)` or `asset.family.contains(/x|y/)`, and logs each such filter.
 
 Static, like `compliance/`: it reads the bundle files and needs no providers.
 
