@@ -4,31 +4,83 @@
 package policy
 
 // ExceptedQrIds returns the query and policy ids that an exception, an ignore
-// or a disable takes out of scoring: every reporting job that some parent
-// reaches over an IGNORE_SCORE or DISABLED edge. Reporters list these checks
-// as exceptions rather than as findings.
+// or a disable takes out of scoring: every reporting job whose every path from
+// the root crosses an IGNORE_SCORE or DISABLED edge. The edge can sit on the
+// job itself, as with a check-level preview, or anywhere above it, as with a
+// policy set to preview as a whole, whose edge sits on policy -> parent and
+// not on its checks. A job that is also reachable over a path with no such
+// edge is not excepted: a check that a preview policy and a scored policy both
+// include still counts. Reporters list these checks as exceptions rather than
+// as findings.
 func (rp *ResolvedPolicy) ExceptedQrIds() map[string]struct{} {
 	if rp == nil || rp.CollectorJob == nil {
 		return nil
 	}
+	jobs := rp.CollectorJob.ReportingJobs
 
-	uuidToQrId := make(map[string]string, len(rp.CollectorJob.ReportingJobs))
-	for _, rj := range rp.CollectorJob.ReportingJobs {
-		uuidToQrId[rj.Uuid] = rj.QrId
+	roots := []string{rp.ReportingJobUuid}
+	if _, ok := jobs[rp.ReportingJobUuid]; !ok {
+		// Without a known root, start from every job that is no job's child.
+		// Starting nowhere would drop every exception, check-level ones
+		// included.
+		hasParent := map[string]struct{}{}
+		for _, rj := range jobs {
+			for childUuid := range rj.ChildJobs {
+				hasParent[childUuid] = struct{}{}
+			}
+		}
+		roots = roots[:0]
+		for uuid := range jobs {
+			if _, ok := hasParent[uuid]; !ok {
+				roots = append(roots, uuid)
+			}
+		}
+	}
+
+	reached := map[string]struct{}{}
+	// live holds the jobs reachable over at least one path that crosses no
+	// IGNORE_SCORE or DISABLED edge.
+	live := map[string]struct{}{}
+
+	// Each job is descended at most twice: when it is first reached, and
+	// again if a later path is the first live one to reach it, so that its
+	// children become live too.
+	var visit func(uuid string, isLive bool)
+	visit = func(uuid string, isLive bool) {
+		_, wasReached := reached[uuid]
+		_, wasLive := live[uuid]
+		if wasLive || (wasReached && !isLive) {
+			return
+		}
+		reached[uuid] = struct{}{}
+		if isLive {
+			live[uuid] = struct{}{}
+		}
+
+		rj, ok := jobs[uuid]
+		if !ok {
+			return
+		}
+		for childUuid, impact := range rj.ChildJobs {
+			childIsLive := isLive
+			if impact != nil && (impact.Scoring == ScoringSystem_IGNORE_SCORE ||
+				impact.Scoring == ScoringSystem_DISABLED) {
+				childIsLive = false
+			}
+			visit(childUuid, childIsLive)
+		}
+	}
+	for _, root := range roots {
+		visit(root, true)
 	}
 
 	exceptions := map[string]struct{}{}
-	for _, rj := range rp.CollectorJob.ReportingJobs {
-		for childUuid, impact := range rj.ChildJobs {
-			if impact == nil {
-				continue
-			}
-			if impact.Scoring == ScoringSystem_IGNORE_SCORE ||
-				impact.Scoring == ScoringSystem_DISABLED {
-				if qrId, ok := uuidToQrId[childUuid]; ok {
-					exceptions[qrId] = struct{}{}
-				}
-			}
+	for uuid := range reached {
+		if _, ok := live[uuid]; ok {
+			continue
+		}
+		if rj, ok := jobs[uuid]; ok {
+			exceptions[rj.QrId] = struct{}{}
 		}
 	}
 	return exceptions
