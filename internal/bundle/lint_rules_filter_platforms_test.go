@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.mondoo.com/mql/mqlc"
 	"go.mondoo.com/mql/providers-sdk/v1/plugin"
 )
 
@@ -18,9 +19,9 @@ var testCatalog = []*plugin.PlatformInfo{
 }
 
 func TestCatalogFieldValues(t *testing.T) {
-	assert.Equal(t, map[string][]string{
-		"asset.platform": {"ubuntu", "tailscale-org", "tailscale-device"},
-		"asset.family":   {"debian", "linux", "unix", "os", "tailscale", "tailscale"},
+	assert.Equal(t, map[string]mqlc.FieldValues{
+		"asset.platform": {Strings: []string{"ubuntu", "tailscale-org", "tailscale-device"}},
+		"asset.family":   {Strings: []string{"debian", "linux", "unix", "os", "tailscale", "tailscale"}},
 	}, catalogFieldValues(testCatalog))
 }
 

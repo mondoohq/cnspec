@@ -52,13 +52,16 @@ func lintFilterPlatforms(conf mqlc.CompilerConfig, filename string, b *Bundle, c
 
 // catalogFieldValues returns the values that the catalog allows for
 // asset.platform and asset.family.
-func catalogFieldValues(catalog []*plugin.PlatformInfo) map[string][]string {
+func catalogFieldValues(catalog []*plugin.PlatformInfo) map[string]mqlc.FieldValues {
 	var names, families []string
 	for _, entry := range catalog {
 		names = append(names, entry.Name)
 		families = append(families, entry.Family...)
 	}
-	return map[string][]string{"asset.platform": names, "asset.family": families}
+	return map[string]mqlc.FieldValues{
+		"asset.platform": {Strings: names},
+		"asset.family":   {Strings: families},
+	}
 }
 
 // requiredProviderPlatforms returns the platform catalogs of the providers
