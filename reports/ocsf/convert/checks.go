@@ -14,10 +14,12 @@ import (
 
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/cnspec/reports/ocsf"
+	"go.mondoo.com/cnspec/reports/reportdoc"
 )
 
-// addCheckFindings emits one finding per reporting check of an asset.
-func (c *converter) addCheckFindings(events *ocsf.Events, r *policy.ReportCollection, ctx *assetContext, queries map[string]*policy.Mquery) {
+// addCheckFindings emits one finding per reporting check of an asset. One code
+// id can stand for several checks, and each of them is a finding.
+func (c *converter) addCheckFindings(events *ocsf.Events, r *policy.ReportCollection, ctx *assetContext, queries map[string][]*policy.Mquery) {
 	report, ok := r.Reports[ctx.assetMrn]
 	if !ok {
 		return
@@ -27,25 +29,20 @@ func (c *converter) addCheckFindings(events *ocsf.Events, r *policy.ReportCollec
 		return
 	}
 
+	checks := reportdoc.AssetChecks(queries, resolved)
 	for _, id := range slices.Sorted(maps.Keys(report.Scores)) {
 		score := report.Scores[id]
-		if _, ok := resolved.CollectorJob.ReportingQueries[id]; !ok {
-			continue
-		}
-		query, ok := queries[id]
-		if !ok {
-			continue
-		}
-
-		// Both classes report every check, passing ones included, with the outcome
-		// in status_code. A detection stream that dropped the passes would not be
-		// a complete record of the scan on its own.
-		if c.detection() {
-			events.DetectionFindings = append(events.DetectionFindings,
-				c.detectionFinding(resolved, report, query, score, ctx))
-		} else {
-			events.ComplianceFindings = append(events.ComplianceFindings,
-				c.complianceFinding(resolved, report, query, score, ctx))
+		for _, query := range checks[id] {
+			// Both classes report every check, passing ones included, with the outcome
+			// in status_code. A detection stream that dropped the passes would not be
+			// a complete record of the scan on its own.
+			if c.detection() {
+				events.DetectionFindings = append(events.DetectionFindings,
+					c.detectionFinding(resolved, report, query, score, ctx))
+			} else {
+				events.ComplianceFindings = append(events.ComplianceFindings,
+					c.complianceFinding(resolved, report, query, score, ctx))
+			}
 		}
 	}
 }

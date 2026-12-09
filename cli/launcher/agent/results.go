@@ -170,7 +170,7 @@ func (c CheckData) Finding() Finding {
 
 // Assets reads a report: its assets, and on each the checks that ran.
 func Assets(coll *policy.ReportCollection) []AssetData {
-	queries, titles := map[string]*policy.Mquery{}, map[string][]string{}
+	queries, titles := map[string][]*policy.Mquery{}, map[string][]string{}
 	if coll.Bundle != nil {
 		bundle := coll.Bundle.ToMap()
 		queries, titles = reportdoc.QueryMap(bundle), reportdoc.PolicyTitlesByQuery(bundle)
@@ -191,21 +191,21 @@ func Assets(coll *policy.ReportCollection) []AssetData {
 			a.Score = rep.Score
 		}
 		if rep != nil && res != nil && res.CollectorJob != nil {
+			// One code id can stand for several checks, and each is listed.
+			checks := reportdoc.AssetChecks(queries, res)
 			for _, id := range slices.Sorted(maps.Keys(rep.Scores)) {
-				q := queries[id]
-				if _, ran := res.CollectorJob.ReportingQueries[id]; !ran || q == nil {
-					continue
+				for _, q := range checks[id] {
+					score := reportdoc.CheckRating(rep.Scores, q.Mrn, rep.Scores[id])
+					c := CheckData{Query: q, Score: score, Outcome: reportdoc.OutcomeOf(score), Policies: titles[q.Mrn],
+						Asset: a.Name, AssetMrn: mrn, Platform: a.Platform, PlatformKeys: keys, Resolved: res, Report: rep}
+					var hasImpact bool
+					c.Impact, hasImpact = reportdoc.QueryImpact(q)
+					c.Severity = c.Impact
+					if !hasImpact && c.Outcome == reportdoc.OutcomeFail {
+						c.Severity = reportdoc.ScoreRisk(score)
+					}
+					a.Checks = append(a.Checks, c)
 				}
-				score := reportdoc.CheckRating(rep.Scores, q.Mrn, rep.Scores[id])
-				c := CheckData{Query: q, Score: score, Outcome: reportdoc.OutcomeOf(score), Policies: titles[q.Mrn],
-					Asset: a.Name, AssetMrn: mrn, Platform: a.Platform, PlatformKeys: keys, Resolved: res, Report: rep}
-				var hasImpact bool
-				c.Impact, hasImpact = reportdoc.QueryImpact(q)
-				c.Severity = c.Impact
-				if !hasImpact && c.Outcome == reportdoc.OutcomeFail {
-					c.Severity = reportdoc.ScoreRisk(score)
-				}
-				a.Checks = append(a.Checks, c)
 			}
 		}
 		out = append(out, a)

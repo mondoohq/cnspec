@@ -18,13 +18,12 @@ import (
 )
 
 // QueryMap indexes a bundle's queries the way the reporters look them up:
-// by code id, falling back to the MRN. Several queries can share a code id (e.g.
-// variants that compile to the same MQL), so the one with the lowest MRN wins.
-// policy.PolicyBundleMap.QueryMap picks an arbitrary one instead - it iterates a
-// map - which makes SARIF rule ids and JUnit test names flip between runs of the
-// same report.
-func QueryMap(bundle *policy.PolicyBundleMap) map[string]*policy.Mquery {
-	res := make(map[string]*policy.Mquery, len(bundle.Queries))
+// by code id, falling back to the MRN. Queries with identical MQL compile to the
+// same code id and run once, so a code id stands for every query that shares it,
+// listed in MRN order. policy.PolicyBundleMap.QueryMap keeps only one of them,
+// and an arbitrary one, since it iterates a map.
+func QueryMap(bundle *policy.PolicyBundleMap) map[string][]*policy.Mquery {
+	res := make(map[string][]*policy.Mquery, len(bundle.Queries))
 	for _, key := range slices.Sorted(maps.Keys(bundle.Queries)) {
 		query := bundle.Queries[key]
 		if query == nil {
@@ -37,10 +36,48 @@ func QueryMap(bundle *policy.PolicyBundleMap) map[string]*policy.Mquery {
 		if id == "" {
 			continue
 		}
-		if _, ok := res[id]; ok {
+		res[id] = append(res[id], query)
+	}
+	return res
+}
+
+// AssetChecks narrows queries, a QueryMap, to the checks an asset has a result
+// for: for each code id the resolved policy scores, those of its queries that
+// the resolved policy reports as checks. Each of them is a check of its own,
+// with its own impact, and each is reported. A query that shares the code id
+// but was not resolved for the asset (the Windows twin of a Linux check), or
+// that is only a data query, is left out.
+//
+// A code id none of whose queries has a check reporting job keeps the first of
+// them, so its result is still reported under some name.
+func AssetChecks(queries map[string][]*policy.Mquery, resolved *policy.ResolvedPolicy) map[string][]*policy.Mquery {
+	if resolved == nil || resolved.CollectorJob == nil {
+		return nil
+	}
+
+	checks := make(map[string]struct{}, len(resolved.CollectorJob.ReportingJobs))
+	for _, rj := range resolved.CollectorJob.ReportingJobs {
+		if rj.Type == policy.ReportingJob_CHECK || rj.Type == policy.ReportingJob_CHECK_AND_DATA_QUERY {
+			checks[rj.QrId] = struct{}{}
+		}
+	}
+
+	res := make(map[string][]*policy.Mquery, len(resolved.CollectorJob.ReportingQueries))
+	for id := range resolved.CollectorJob.ReportingQueries {
+		all := queries[id]
+		if len(all) == 0 {
 			continue
 		}
-		res[id] = query
+		var reported []*policy.Mquery
+		for _, query := range all {
+			if _, ok := checks[query.Mrn]; ok {
+				reported = append(reported, query)
+			}
+		}
+		if len(reported) == 0 {
+			reported = all[:1]
+		}
+		res[id] = reported
 	}
 	return res
 }

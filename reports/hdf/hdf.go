@@ -281,7 +281,7 @@ func writeHDFFile(report *hdfReport, path string) error {
 type hdfConverter struct {
 	r            *policy.ReportCollection
 	bundle       *policy.PolicyBundleMap
-	queries      map[string]*policy.Mquery
+	queries      map[string][]*policy.Mquery
 	policyTitles map[string][]string
 	assetMrns    []string
 }
@@ -485,7 +485,7 @@ func hdfStartTime(report *policy.Report) string {
 // one root profile and tally only that one, so anything in a second, unlinked
 // profile is dropped without a word - a vulnerability finding parked in its own
 // profile never reaches the summary. Grouping keeps the two kinds distinguishable.
-func hdfAssetProfile(r *policy.ReportCollection, ctx *hdfAssetContext, bundle *policy.PolicyBundleMap, queries map[string]*policy.Mquery) *hdfProfile {
+func hdfAssetProfile(r *policy.ReportCollection, ctx *hdfAssetContext, bundle *policy.PolicyBundleMap, queries map[string][]*policy.Mquery) *hdfProfile {
 	profile := hdfNewProfile(hdfProfileName(ctx.asset, ctx.assetMrn))
 	profile.Title = new("cnspec policy scan of " + hdfAssetLabel(ctx.asset, ctx.assetMrn))
 	profile.Summary = new(hdfAssetSummary(ctx.asset))
@@ -498,19 +498,15 @@ func hdfAssetProfile(r *policy.ReportCollection, ctx *hdfAssetContext, bundle *p
 	report := r.Reports[ctx.assetMrn]
 	resolved := r.ResolvedPolicies[ctx.assetMrn]
 	if report != nil && resolved != nil && resolved.CollectorJob != nil {
+		// One code id can stand for several checks, and each is a control.
+		checks := reportdoc.AssetChecks(queries, resolved)
 		for _, id := range slices.Sorted(maps.Keys(report.Scores)) {
-			if _, ok := resolved.CollectorJob.ReportingQueries[id]; !ok {
-				continue
-			}
-			query, ok := queries[id]
-			if !ok {
-				continue
-			}
-
-			control := hdfCheckControl(ctx, resolved, report, query, report.Scores[id])
-			profile.Controls = append(profile.Controls, control)
-			if query.Mrn != "" {
-				controlIDs[query.Mrn] = control.ID
+			for _, query := range checks[id] {
+				control := hdfCheckControl(ctx, resolved, report, query, report.Scores[id])
+				profile.Controls = append(profile.Controls, control)
+				if query.Mrn != "" {
+					controlIDs[query.Mrn] = control.ID
+				}
 			}
 		}
 	}
