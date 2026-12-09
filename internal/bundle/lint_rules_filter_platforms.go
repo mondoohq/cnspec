@@ -4,20 +4,15 @@
 package bundle
 
 import (
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
-	"go.mondoo.com/cnspec/policy"
-	"go.mondoo.com/mql/exec"
-	"go.mondoo.com/mql/llx"
 	"go.mondoo.com/mql/mqlc"
-	"go.mondoo.com/mql/providers"
-	"go.mondoo.com/mql/providers-sdk/v1/inventory"
+	"go.mondoo.com/mql/mqlc/parser"
 	"go.mondoo.com/mql/providers-sdk/v1/plugin"
-	"go.mondoo.com/mql/providers-sdk/v1/resources"
 )
 
 // FilterMatchesNoPlatformRuleID is for a filter that selects none of the
@@ -25,112 +20,60 @@ import (
 const FilterMatchesNoPlatformRuleID = "filter-matches-no-platform"
 
 // lintFilterPlatforms runs each filter of the bundle on one asset for each
-// platform in the catalog, and reports a filter that selects none of them.
+// platform in the catalog. It reports each condition of a filter that is true
+// for none of them, and a filter that selects none of them.
 //
-// Such a filter never selects an asset, so its checks never run. A family
-// that is used as a platform is a frequent cause: the tailscale provider sets
-// "tailscale-org", "tailscale-device" and "tailscale-user", and "tailscale"
-// is only their family, so `asset.platform == "tailscale"` selects no asset.
+// A condition is a part of a filter between `&&` and `||`, such as
+// `asset.platform == "tailscale"`. A condition that no platform satisfies can
+// never pass, also when the filter can still be true through another side of
+// an `||`. A family that is used as a platform is a frequent cause: the
+// tailscale provider sets "tailscale-org", "tailscale-device" and
+// "tailscale-user", and "tailscale" is only their family.
 //
 // The catalog is the list of platforms that a provider declares: the name,
-// family, kind and runtime that it can set on an asset. The asset of a run
-// has only these four fields. A filter that reads something else, such as
-// asset.version or a resource of a provider, has no result on that asset, and
-// the rule does not report it.
+// family, kind and runtime that it can set on an asset. The rule judges only
+// MQL that reads nothing but these four fields of the asset. It finds that
+// out with a schema that has only them: MQL that reads something else, such
+// as asset.version or a resource of a provider, does not compile with that
+// schema, and the rule leaves it alone. The compile of the bundle with the
+// schema of the providers guards that part.
 func lintFilterPlatforms(conf mqlc.CompilerConfig, filename string, b *Bundle, catalog []*plugin.PlatformInfo) []*Entry {
-	if len(catalog) == 0 {
+	schema := catalogSchema(conf.Schema)
+	if len(catalog) == 0 || schema == nil {
 		return nil
 	}
 
+	conf.Schema = schema
 	lint := &filterPlatformLint{
 		conf:     conf,
 		filename: filename,
 		assets:   catalogAssets(catalog),
-		selects:  map[string]bool{},
+		verdicts: map[string]filterVerdict{},
 	}
 	lint.addBundle(b)
 	return lint.entries
 }
 
-// requiredProviderPlatforms returns the platform catalogs of the providers
-// that the policies and query packs of the bundle require. It reads them from
-// the installed providers. It returns nothing when the bundle requires no
-// provider, or when one of them is not installed or declares no platforms:
-// the rule cannot judge a filter without the full catalog.
-func requiredProviderPlatforms(b *policy.Bundle) []*plugin.PlatformInfo {
-	installed, err := providers.ListActive()
-	if err != nil {
-		return nil
-	}
-
-	var requires []*policy.Requirement
-	for _, p := range b.Policies {
-		requires = append(requires, p.Require...)
-	}
-	for _, pack := range b.Packs {
-		requires = append(requires, pack.Require...)
-	}
-
-	var catalog []*plugin.PlatformInfo
-	for _, require := range requires {
-		if require.Provider == "" {
-			continue
-		}
-		provider := installed.Lookup(providers.ProviderLookup{ID: require.Id, ProviderName: require.Provider})
-		if provider == nil || len(provider.Platforms) == 0 {
-			return nil
-		}
-		catalog = append(catalog, provider.Platforms...)
-	}
-	return catalog
-}
-
-// catalogAsset has the fields of the asset resource that a catalog entry
-// declares, by field name.
-type catalogAsset map[string]any
-
-// catalogAssets returns one asset for each combination of kind and runtime
-// of each catalog entry. An entry that declares no kind or no runtime gives
-// assets without that field.
-func catalogAssets(catalog []*plugin.PlatformInfo) []catalogAsset {
-	var assets []catalogAsset
-	for _, entry := range catalog {
-		family := make([]any, len(entry.Family))
-		for i, f := range entry.Family {
-			family[i] = f
-		}
-		for _, kind := range valuesOrOneEmpty(entry.Kind) {
-			for _, runtime := range valuesOrOneEmpty(entry.Runtime) {
-				asset := catalogAsset{"platform": entry.Name, "family": family}
-				if kind != "" {
-					asset["kind"] = kind
-				}
-				if runtime != "" {
-					asset["runtime"] = runtime
-				}
-				assets = append(assets, asset)
-			}
-		}
-	}
-	return assets
-}
-
-func valuesOrOneEmpty(values []string) []string {
-	if len(values) == 0 {
-		return []string{""}
-	}
-	return values
-}
-
 // filterPlatformLint collects the findings of the rule in one bundle.
 type filterPlatformLint struct {
+	// conf has the schema of the catalog asset.
 	conf     mqlc.CompilerConfig
 	filename string
 	assets   []catalogAsset
-	// selects has the result of selectsAnAsset for each filter that was run.
-	// A bundle repeats the same filter on many checks.
-	selects map[string]bool
-	entries []*Entry
+	// verdicts has the verdict of each filter that was judged. A bundle
+	// repeats the same filter on many checks.
+	verdicts map[string]filterVerdict
+	entries  []*Entry
+}
+
+// filterVerdict is what the rule found for one filter.
+type filterVerdict struct {
+	// neverTrue are the conditions of the filter that are true for none of
+	// the catalog assets, as MQL.
+	neverTrue []string
+	// selectsNone is true when each condition can be true, and the filter as
+	// a whole is still true for none of the catalog assets.
+	selectsNone bool
 }
 
 func (l *filterPlatformLint) addBundle(b *Bundle) {
@@ -169,126 +112,204 @@ func (l *filterPlatformLint) addQuery(q *Mquery) {
 	l.addFilters(fmt.Sprintf("query '%s'", queryDisplayID(q)), q.Filters)
 }
 
-// addFilters adds one finding for each filter of the block that selects no
-// asset. It reads the items in the order of their keys, so that the findings
-// have a stable order.
+// addFilters adds the findings of each filter of the block. It reads the
+// items in the order of their keys, so that the findings have a stable order.
 func (l *filterPlatformLint) addFilters(subject string, filters *Filters) {
 	if filters == nil {
 		return
 	}
 
+	loc := []Location{{File: l.filename, Line: filters.FileContext.Line, Column: filters.FileContext.Column}}
 	for _, key := range slices.Sorted(maps.Keys(filters.Items)) {
 		filter := filters.Items[key]
-		if filter == nil || filter.Mql == "" || l.selectsAnAsset(filter.Mql) {
+		if filter == nil || filter.Mql == "" {
 			continue
 		}
-		l.entries = append(l.entries, &Entry{
-			RuleID:   FilterMatchesNoPlatformRuleID,
-			Level:    LevelError,
-			Message:  fmt.Sprintf("%s has a filter that selects none of the platforms that the required providers can set on an asset, so it never applies: %s", subject, strings.Join(strings.Fields(filter.Mql), " ")),
-			Location: []Location{{File: l.filename, Line: filters.FileContext.Line, Column: filters.FileContext.Column}},
-		})
+		verdict := l.verdict(filter.Mql)
+		sample := strings.Join(strings.Fields(filter.Mql), " ")
+		for _, condition := range verdict.neverTrue {
+			l.entries = append(l.entries, &Entry{
+				RuleID:   FilterMatchesNoPlatformRuleID,
+				Level:    LevelError,
+				Message:  fmt.Sprintf("%s has a filter with a condition that none of the platforms of the required providers satisfies, so it can never pass: %s (in: %s)", subject, condition, sample),
+				Location: loc,
+			})
+		}
+		if verdict.selectsNone {
+			l.entries = append(l.entries, &Entry{
+				RuleID:   FilterMatchesNoPlatformRuleID,
+				Level:    LevelError,
+				Message:  fmt.Sprintf("%s has a filter that selects none of the platforms that the required providers can set on an asset, so it never applies: %s", subject, sample),
+				Location: loc,
+			})
+		}
 	}
 }
 
-// selectsAnAsset reports if the filter is true for one of the catalog assets.
-// It also reports true when the rule cannot judge the filter: the filter does
-// not compile (bundle-compile-error reports that), or it has no result on an
-// asset because it reads a field that the catalog does not have.
-func (l *filterPlatformLint) selectsAnAsset(mql string) bool {
-	if selects, ok := l.selects[mql]; ok {
-		return selects
+// verdict returns the verdict of the filter. It judges each filter one time.
+func (l *filterPlatformLint) verdict(mql string) filterVerdict {
+	if verdict, ok := l.verdicts[mql]; ok {
+		return verdict
 	}
-	selects := l.runOnAssets(mql)
-	l.selects[mql] = selects
-	return selects
+	verdict := l.judge(mql)
+	l.verdicts[mql] = verdict
+	return verdict
 }
 
-func (l *filterPlatformLint) runOnAssets(mql string) bool {
-	code, err := mqlc.Compile(mql, nil, l.conf)
+// judge runs each condition of the filter on the catalog assets, and then
+// the filter as a whole. A filter that does not parse has no verdict:
+// bundle-compile-error reports it.
+func (l *filterPlatformLint) judge(mql string) filterVerdict {
+	ast, err := parser.Parse(mql)
+	if err != nil || ast == nil {
+		return filterVerdict{}
+	}
+
+	var conditions []*parser.Expression
+	for _, statement := range ast.Expressions {
+		// This step changes each operator into a call, for example
+		// `a && b` into `&&(a, b)`, also inside parentheses.
+		if statement == nil || statement.IsEmpty() || statement.ProcessOperators() != nil {
+			continue
+		}
+		conditions = appendConditions(conditions, statement)
+	}
+
+	var verdict filterVerdict
+	for _, condition := range conditions {
+		if l.isNeverTrue(&parser.AST{Expressions: []*parser.Expression{condition}}) {
+			verdict.neverTrue = append(verdict.neverTrue, mqlOfExpression(condition))
+		}
+	}
+	if len(verdict.neverTrue) == 0 {
+		verdict.selectsNone = l.isNeverTrue(ast)
+	}
+	return verdict
+}
+
+// appendConditions adds the conditions of the expression: the expression
+// itself, or the two sides of an `&&` or `||`, and their sides in turn.
+func appendConditions(conditions []*parser.Expression, expression *parser.Expression) []*parser.Expression {
+	left, right, ok := sidesOfAndOr(expression)
+	if !ok {
+		return append(conditions, expression)
+	}
+	conditions = appendConditions(conditions, left)
+	return appendConditions(conditions, right)
+}
+
+// sidesOfAndOr returns the two sides of an expression that is `a && b` or
+// `a || b`, in the call form that ProcessOperators gives it.
+func sidesOfAndOr(expression *parser.Expression) (*parser.Expression, *parser.Expression, bool) {
+	left, right, operator, ok := sidesOfOperator(expression)
+	if !ok || (operator != "&&" && operator != "||") {
+		return nil, nil, false
+	}
+	return left, right, true
+}
+
+// sidesOfOperator returns the two sides and the operator of an expression in
+// the call form `operator(a, b)`.
+func sidesOfOperator(expression *parser.Expression) (*parser.Expression, *parser.Expression, string, bool) {
+	if expression == nil || len(expression.Operations) != 0 {
+		return nil, nil, "", false
+	}
+	operand := expression.Operand
+	if operand == nil || operand.Value == nil || operand.Value.Ident == nil || len(operand.Block) != 0 {
+		return nil, nil, "", false
+	}
+	if _, isOperator := parser.Operators[*operand.Value.Ident]; !isOperator {
+		return nil, nil, "", false
+	}
+	if len(operand.Calls) != 1 || len(operand.Calls[0].Function) != 2 {
+		return nil, nil, "", false
+	}
+	args := operand.Calls[0].Function
+	return args[0].Value, args[1].Value, *operand.Value.Ident, true
+}
+
+// isNeverTrue reports if the MQL is false for each catalog asset. It reports
+// false when the rule cannot judge the MQL: it does not compile with the
+// schema of the catalog asset, because it reads something else, or it has no
+// result on an asset, because the catalog entry declares no kind or no
+// runtime.
+func (l *filterPlatformLint) isNeverTrue(ast *parser.AST) bool {
+	code, err := mqlc.CompileAST(ast, nil, l.conf)
 	if err != nil || code == nil || code.CodeV2 == nil {
-		return true
+		return false
 	}
 	for _, asset := range l.assets {
 		if filterResult(code, l.conf, asset) != filterIsFalse {
-			return true
+			return false
 		}
 	}
-	return false
+	return true
 }
 
-const (
-	filterIsTrue = iota
-	filterIsFalse
-	// filterHasNoResult is for a filter that reads something the catalog
-	// asset does not have.
-	filterHasNoResult
-)
-
-// filterResult runs the compiled filter on one catalog asset. A filter is
-// true when each of its statements is true. One statement that is false makes
-// the filter false, also when another statement has no result.
-func filterResult(code *llx.CodeBundle, conf mqlc.CompilerConfig, asset catalogAsset) int {
-	runtime := &catalogRuntime{schema: conf.Schema, asset: asset}
-	results, err := exec.ExecuteCode(runtime, code, nil, conf.Features)
-	if err != nil {
-		return filterHasNoResult
+// mqlOfExpression returns the expression as MQL, for a message. It writes the
+// forms that a filter condition has, and "..." for a block.
+func mqlOfExpression(expression *parser.Expression) string {
+	if expression == nil {
+		return ""
+	}
+	if left, right, operator, ok := sidesOfOperator(expression); ok {
+		return mqlOfExpression(left) + " " + operator + " " + mqlOfExpression(right)
 	}
 
-	result := filterIsTrue
-	for _, value := range llx.ReturnValuesV2(code, catalogResults(results).get) {
-		if value == nil || value.Data == nil || value.Data.Error != nil {
-			result = filterHasNoResult
-			continue
+	text := mqlOfOperand(expression.Operand)
+	for _, operation := range expression.Operations {
+		text += " " + mqlOfOperand(operation.Operand)
+	}
+	return text
+}
+
+func mqlOfOperand(operand *parser.Operand) string {
+	if operand == nil {
+		return ""
+	}
+	text := mqlOfValue(operand.Value)
+	for _, call := range operand.Calls {
+		switch {
+		case call.Ident != nil:
+			text += "." + *call.Ident
+		case call.Accessor != nil:
+			text += "[" + mqlOfExpression(call.Accessor) + "]"
+		default:
+			args := make([]string, len(call.Function))
+			for i, arg := range call.Function {
+				args[i] = mqlOfExpression(arg.Value)
+			}
+			text += "(" + strings.Join(args, ", ") + ")"
 		}
-		if truthy, _ := value.Data.IsTruthy(); !truthy {
-			return filterIsFalse
+	}
+	if len(operand.Block) != 0 {
+		text += " { ... }"
+	}
+	return text
+}
+
+func mqlOfValue(value *parser.Value) string {
+	switch {
+	case value == nil:
+		return ""
+	case value.String != nil:
+		return strconv.Quote(*value.String)
+	case value.Regex != nil:
+		return "/" + *value.Regex + "/"
+	case value.Ident != nil:
+		return *value.Ident
+	case value.Int != nil:
+		return strconv.FormatInt(*value.Int, 10)
+	case value.Float != nil:
+		return strconv.FormatFloat(*value.Float, 'g', -1, 64)
+	case value.Bool != nil:
+		return strconv.FormatBool(*value.Bool)
+	case value.Array != nil:
+		items := make([]string, len(value.Array))
+		for i, item := range value.Array {
+			items[i] = mqlOfExpression(item)
 		}
+		return "[" + strings.Join(items, ", ") + "]"
 	}
-	return result
+	return "..."
 }
-
-type catalogResults map[string]*llx.RawResult
-
-func (r catalogResults) get(checksum string) (*llx.RawResult, bool) {
-	res, ok := r[checksum]
-	return res, ok
-}
-
-var errNotInCatalog = errors.New("the platform catalog does not have this value")
-
-// catalogRuntime is the runtime of one catalog asset. It has the asset
-// resource with the fields of the catalog entry, and no other resource.
-type catalogRuntime struct {
-	schema resources.ResourcesSchema
-	asset  catalogAsset
-}
-
-func (r *catalogRuntime) CreateResource(name string, _ map[string]*llx.Primitive) (llx.Resource, error) {
-	if name != "asset" {
-		return nil, errNotInCatalog
-	}
-	return &llx.MockResource{Name: "asset"}, nil
-}
-
-func (r *catalogRuntime) WatchAndUpdate(resource llx.Resource, field string, _ string, callback func(res any, err error)) error {
-	value, ok := r.asset[field]
-	if resource.MqlName() != "asset" || !ok {
-		callback(nil, errNotInCatalog)
-		return nil
-	}
-	callback(value, nil)
-	return nil
-}
-
-func (r *catalogRuntime) CloneResource(llx.Resource, string, []string, map[string]*llx.Primitive) (llx.Resource, error) {
-	return nil, errNotInCatalog
-}
-
-func (r *catalogRuntime) Schema() resources.ResourcesSchema { return r.schema }
-func (r *catalogRuntime) AssetMRN() string                  { return "" }
-func (r *catalogRuntime) Unregister(string) error           { return nil }
-func (r *catalogRuntime) Close()                            {}
-func (r *catalogRuntime) Recording() llx.Recording          { return nil }
-func (r *catalogRuntime) SetRecording(llx.Recording) error  { return nil }
-func (r *catalogRuntime) AssetUpdated(*inventory.Asset)     {}

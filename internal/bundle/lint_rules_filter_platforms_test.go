@@ -8,70 +8,94 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.mondoo.com/mql/providers-sdk/v1/plugin"
 )
 
-// testCatalog has a platform with two kinds and no runtime, as an OS
-// platform, and two platforms with one kind and one runtime, as an API.
-var testCatalog = []*plugin.PlatformInfo{
-	{Name: "ubuntu", Family: []string{"debian", "linux", "unix", "os"}, Kind: []string{"baremetal", "container"}},
-	{Name: "tailscale-org", Family: []string{"tailscale"}, Kind: []string{"api"}, Runtime: []string{"tailscale"}},
-	{Name: "tailscale-device", Family: []string{"tailscale"}, Kind: []string{"api"}, Runtime: []string{"tailscale"}},
+func testFilterPlatformLint() *filterPlatformLint {
+	conf := newConf(schema)
+	conf.Schema = catalogSchema(schema)
+	return &filterPlatformLint{conf: conf, assets: catalogAssets(testCatalog), verdicts: map[string]filterVerdict{}}
 }
 
-func TestFilterSelectsAnAsset(t *testing.T) {
+// A condition is a part of a filter between && and ||. The rule names each
+// condition that no catalog asset satisfies.
+func TestFilterVerdict_ConditionsThatAreNeverTrue(t *testing.T) {
 	cases := []struct {
 		name string
 		mql  string
-		want bool
+		want []string
 	}{
-		{"platform of the catalog", `asset.platform == "tailscale-org"`, true},
-		{"family used as platform", `asset.platform == "tailscale"`, false},
-		{"family of the catalog", `asset.family.contains("tailscale")`, true},
-		{"platform used as family", `asset.family.contains("tailscale-org")`, false},
-		{"one side of an or is in the catalog", `asset.platform == "tailscale" || asset.platform == "tailscale-org"`, true},
-		{"name and family of different entries", `asset.platform == "ubuntu" && asset.family.contains("tailscale")`, false},
-		{"name and family of one entry", `asset.platform == "ubuntu" && asset.family.contains("linux")`, true},
-		{"regular expression that matches", `asset.platform == /^tailscale-/`, true},
-		{"regular expression that matches nothing", `asset.platform == /^okta/`, false},
-		{"kind of the entry", `asset.platform == "ubuntu" && asset.kind == "container"`, true},
-		{"kind of another entry", `asset.platform == "ubuntu" && asset.kind == "api"`, false},
-		{"runtime of the entry", `asset.platform == "tailscale-org" && asset.runtime == "tailscale"`, true},
-		{"runtime that the entry does not declare", `asset.platform == "ubuntu" && asset.runtime == "docker-container"`, true},
-		{"two statements, the second is false", "asset.family.contains(\"tailscale\")\nasset.kind == \"baremetal\"", false},
-		{"two statements, both are true", "asset.family.contains(\"tailscale\")\nasset.kind == \"api\"", true},
-		{"not equal", `asset.platform != "tailscale"`, true},
-		{"unknown platform and a field that is not in the catalog", `asset.platform == "tailscale" && asset.version == "1"`, false},
-		{"known platform and a field that is not in the catalog", `asset.platform == "ubuntu" && asset.version == "24.04"`, true},
-		{"only a field that is not in the catalog", `asset.version == "24.04"`, true},
-		{"another resource", `mondoo.version != ""`, true},
-		{"unknown platform and a resource", `asset.platform == "tailscale" && file("/etc/passwd").exists`, false},
-		{"known platform and a resource", `asset.platform == "ubuntu" && file("/etc/passwd").exists`, true},
-		// The left side of && has no result, and MQL then gives no result for
-		// the whole expression.
-		{"resource first, then an unknown platform", `file("/etc/passwd").exists && asset.platform == "tailscale"`, true},
-		{"unknown platform or a resource", `asset.platform == "tailscale" || file("/etc/passwd").exists`, true},
-		{"two statements: unknown platform, then a resource", "asset.platform == \"tailscale\"\nfile(\"/etc/passwd\").exists", false},
-		{"two statements: a resource, then an unknown platform", "file(\"/etc/passwd\").exists\nasset.platform == \"tailscale\"", false},
-		{"two statements: known platform, then a resource", "asset.platform == \"ubuntu\"\nfile(\"/etc/passwd\").exists", true},
-		{"does not compile", `asset.platform ==`, true},
+		{"family used as platform", `asset.platform == "tailscale"`, []string{`asset.platform == "tailscale"`}},
+		{"platform used as family", `asset.family.contains("tailscale-org")`, []string{`asset.family.contains("tailscale-org")`}},
+		{"one side of an or", `asset.platform == "tailscale" || asset.platform == "tailscale-org"`, []string{`asset.platform == "tailscale"`}},
+		{"two sides of an or", `asset.platform == "okta" || asset.platform == 'tailscale'`, []string{`asset.platform == "okta"`, `asset.platform == "tailscale"`}},
+		{"regular expression that matches nothing", `asset.platform == /^okta/`, []string{`asset.platform == /^okta/`}},
+		{"kind that no entry has", `asset.platform == "ubuntu" && asset.kind == "network"`, []string{`asset.kind == "network"`}},
+		{"in parentheses", `asset.family.contains("linux") && (asset.platform == "ubuntu" || asset.platform == "linux")`, []string{`asset.platform == "linux"`}},
+		{"before a resource", `asset.platform == "tailscale" && file("/etc/passwd").exists`, []string{`asset.platform == "tailscale"`}},
+		{"after a resource", `file("/etc/passwd").exists && asset.platform == "tailscale"`, []string{`asset.platform == "tailscale"`}},
+		{"or a resource", `asset.platform == "tailscale" || file("/etc/passwd").exists`, []string{`asset.platform == "tailscale"`}},
+		{"and a field outside the catalog", `asset.platform == "tailscale" && asset.version == "1"`, []string{`asset.platform == "tailscale"`}},
+		{"first of two statements", "asset.platform == \"tailscale\"\nfile(\"/etc/passwd\").exists", []string{`asset.platform == "tailscale"`}},
+		{"second of two statements", "file(\"/etc/passwd\").exists\nasset.platform == \"tailscale\"", []string{`asset.platform == "tailscale"`}},
+		{"string on the left", `"tailscale" == asset.platform`, []string{`"tailscale" == asset.platform`}},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			lint := &filterPlatformLint{conf: newConf(schema), assets: catalogAssets(testCatalog), selects: map[string]bool{}}
-			assert.Equal(t, tc.want, lint.selectsAnAsset(tc.mql))
+			assert.Equal(t, filterVerdict{neverTrue: tc.want}, testFilterPlatformLint().verdict(tc.mql))
 		})
 	}
 }
 
-func TestCatalogAssets(t *testing.T) {
-	assert.Equal(t, []catalogAsset{
-		{"platform": "ubuntu", "family": []any{"debian", "linux", "unix", "os"}, "kind": "baremetal"},
-		{"platform": "ubuntu", "family": []any{"debian", "linux", "unix", "os"}, "kind": "container"},
-		{"platform": "tailscale-org", "family": []any{"tailscale"}, "kind": "api", "runtime": "tailscale"},
-		{"platform": "tailscale-device", "family": []any{"tailscale"}, "kind": "api", "runtime": "tailscale"},
-	}, catalogAssets(testCatalog))
+// Each condition can be true, and still no catalog asset satisfies all of
+// them together.
+func TestFilterVerdict_SelectsNone(t *testing.T) {
+	cases := []struct {
+		name string
+		mql  string
+	}{
+		{"name and family of different entries", `asset.platform == "ubuntu" && asset.family.contains("tailscale")`},
+		{"kind of another entry", `asset.platform == "ubuntu" && asset.kind == "api"`},
+		{"two statements of different entries", "asset.family.contains(\"tailscale\")\nasset.kind == \"baremetal\""},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, filterVerdict{selectsNone: true}, testFilterPlatformLint().verdict(tc.mql))
+		})
+	}
+}
+
+func TestFilterVerdict_NoFinding(t *testing.T) {
+	cases := []struct {
+		name string
+		mql  string
+	}{
+		{"platform of the catalog", `asset.platform == "tailscale-org"`},
+		{"family of the catalog", `asset.family.contains("tailscale")`},
+		{"name and family of one entry", `asset.platform == "ubuntu" && asset.family.contains("linux")`},
+		{"regular expression that matches", `asset.platform == /^tailscale-/`},
+		{"kind of the entry", `asset.platform == "ubuntu" && asset.kind == "container"`},
+		{"runtime of the entry", `asset.platform == "tailscale-org" && asset.runtime == "tailscale"`},
+		{"runtime that the entry does not declare", `asset.platform == "ubuntu" && asset.runtime == "docker-container"`},
+		{"two statements of one entry", "asset.family.contains(\"tailscale\")\nasset.kind == \"api\""},
+		{"not equal", `asset.platform != "tailscale"`},
+		{"known platform and a field outside the catalog", `asset.platform == "ubuntu" && asset.version == "24.04"`},
+		{"only a field outside the catalog", `asset.version == "24.04"`},
+		{"known platform and a resource", `asset.platform == "ubuntu" && file("/etc/passwd").exists`},
+		{"only a resource", `mondoo.version != ""`},
+		{"does not compile", `asset.platform ==`},
+		// A block on a list gives false, not an error, when the resource in
+		// it has no value. The rule must not judge such a condition.
+		{"list of paths with a resource in a block", `["/etc/a", "/etc/b"].any(file(_).exists)`},
+		{"each condition can be true, with a resource", `asset.platform == "ubuntu" && asset.family.contains("tailscale") && file("/etc/passwd").exists`},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, filterVerdict{}, testFilterPlatformLint().verdict(tc.mql))
+		})
+	}
 }
 
 func TestLintFilterPlatforms_NamesTheOwnerAndTheLine(t *testing.T) {
@@ -102,7 +126,7 @@ func TestLintFilterPlatforms_NamesTheOwnerAndTheLine(t *testing.T) {
 	require.Len(t, entries, 1)
 	assert.Equal(t, FilterMatchesNoPlatformRuleID, entries[0].RuleID)
 	assert.Equal(t, LevelError, entries[0].Level)
-	assert.Equal(t, `policy 'example-policy' group 'Tailscale' has a filter that selects none of the platforms that the required providers can set on an asset, so it never applies: asset.platform == "tailscale"`, entries[0].Message)
+	assert.Equal(t, `policy 'example-policy' group 'Tailscale' has a filter with a condition that none of the platforms of the required providers satisfies, so it can never pass: asset.platform == "tailscale" (in: asset.platform == "tailscale")`, entries[0].Message)
 	assert.Equal(t, []Location{{File: "test.mql.yaml", Line: 7, Column: 9}}, entries[0].Location)
 }
 
@@ -122,8 +146,8 @@ func TestLintFilterPlatforms_OneFindingForEachItem(t *testing.T) {
 	entries := lintFilterPlatforms(newConf(schema), "test.mql.yaml", b, testCatalog)
 	require.Len(t, entries, 2)
 	assert.Contains(t, entries[0].Message, `query pack 'example-pack' has a filter`)
-	assert.Contains(t, entries[0].Message, `asset.platform == "okta"`)
-	assert.Contains(t, entries[1].Message, `asset.family.contains("okta")`)
+	assert.Contains(t, entries[0].Message, `can never pass: asset.platform == "okta" (in: `)
+	assert.Contains(t, entries[1].Message, `can never pass: asset.family.contains("okta") (in: `)
 }
 
 // Without a catalog the rule cannot judge a filter.

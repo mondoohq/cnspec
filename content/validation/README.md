@@ -176,11 +176,12 @@ Each rule gives at most one finding for a policy, with all its providers.
 
 A check that a policy only overrides belongs to the policy that defines it. The rule uses the schemas of the installed providers, and MQL that reads a provider which is neither required nor installed fails to compile first (`bundle-compile-error`).
 
-`filter-matches-no-platform` (error) names a filter that selects no asset. The rule runs each filter on one pretend asset for each platform that the required providers can set, and reports a filter that is true for none of them. The checks behind such a filter never run. A family that is used as a platform is the usual cause: the tailscale provider sets `tailscale-org`, `tailscale-device` and `tailscale-user`, and `tailscale` is only their family, so `asset.platform == "tailscale"` selects no asset.
+`filter-matches-no-platform` (error) names a condition of a filter that can never pass. A condition is a part of a filter between `&&` and `||`, such as `asset.platform == "tailscale"`. The rule runs each condition on one pretend asset for each platform that the required providers can set, and reports a condition that is true for none of them. It reports it also when the filter can still be true through another side of an `||`. A family that is used as a platform is the usual cause: the tailscale provider sets `tailscale-org`, `tailscale-device` and `tailscale-user`, and `tailscale` is only their family.
 
 - The platforms come from the installed providers that the policies and query packs of the bundle `require`. Each provider declares the name, family, kind and runtime of the platforms that it can set. A platform is known to the rule only after the provider that sets it is released and installed.
-- The pretend asset has only these four fields. A filter that reads something else, such as `asset.version` or a resource of a provider, has no result on that asset, and the rule does not report it.
-- Each item of a `filters:` list is a filter of its own. One side of an `||` that selects nothing is not reported when the other side selects an asset.
+- The rule judges only MQL that reads nothing but `asset.platform`, `asset.family`, `asset.kind` and `asset.runtime`. It leaves a condition that reads something else, such as `asset.version` or a resource of a provider, to the compile of the bundle.
+- When each condition can pass, the rule also runs the filter as a whole, and reports a filter that is true for no platform, such as `asset.platform == "ubuntu" && asset.family.contains("windows")`.
+- Each item of a `filters:` list is a filter of its own.
 - The rule does not run when the bundle requires no provider, or when a required provider is not installed or declares no platforms.
 
 #### Ignore a finding
