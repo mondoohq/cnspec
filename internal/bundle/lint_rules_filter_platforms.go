@@ -19,35 +19,119 @@ import (
 // the family of the asset with a value that no required provider sets.
 const FilterMatchesNoPlatformRuleID = "filter-matches-no-platform"
 
-// lintFilterPlatforms compiles each filter of the bundle again, with the
-// platform names and the families of the catalog as the only values of
-// asset.platform and asset.family. It reports a filter that does not compile
-// then: the filter compares the platform or the family with a value that no
-// required provider sets, so that comparison can never pass.
+// lintFilterPlatforms reports each filter that compares asset.platform or
+// asset.family with a value that none of the required providers sets. Such a
+// comparison can never pass.
 //
 // A family that is used as a platform is a frequent cause: the tailscale
 // provider sets "tailscale-org", "tailscale-device" and "tailscale-user", and
 // "tailscale" is only their family, so `asset.platform == "tailscale"` is
 // never true.
 //
-// The catalog is the list of platforms that a provider declares. The compiler
-// checks a string and a regular expression that the filter compares the field
-// with, and the argument of asset.family.contains.
+// How it works:
+//  1. catalogs has the platforms that each required provider declares.
+//  2. The rule gives their names and families to the compiler as the only
+//     values of asset.platform and asset.family.
+//  3. It compiles each filter with that limit. The compiler fails a filter
+//     that uses another value, and the rule reports the compiler's message.
 func lintFilterPlatforms(conf mqlc.CompilerConfig, filename string, b *Bundle, catalogs map[string][]*plugin.PlatformInfo) []*Entry {
 	if len(catalogs) == 0 {
 		return nil
 	}
-
 	limited := conf
 	limited.FieldValues = catalogFieldValues(catalogs)
-	lint := &filterPlatformLint{
-		conf:     conf,
-		limited:  limited,
-		filename: filename,
-		problems: map[string]string{},
+
+	var entries []*Entry
+	for _, block := range filterBlocksOf(b) {
+		for _, mql := range block.mql {
+			problem := unknownValueIn(mql, conf, limited)
+			if problem == "" {
+				continue
+			}
+			entries = append(entries, &Entry{
+				RuleID:   FilterMatchesNoPlatformRuleID,
+				Level:    LevelError,
+				Message:  fmt.Sprintf("%s has a filter with a comparison that can never pass, because none of the required providers sets this value: %s (in: %s)", block.owner, problem, strings.Join(strings.Fields(mql), " ")),
+				Location: []Location{{File: filename, Line: block.line, Column: block.column}},
+			})
+		}
 	}
-	lint.addBundle(b)
-	return lint.entries
+	return entries
+}
+
+// unknownValueIn returns the message of the compiler when the filter compiles
+// with conf and does not compile with limited: it uses a value that the limit
+// does not have. It returns "" for each other filter. A filter that does not
+// compile with conf either is left to bundle-compile-error.
+func unknownValueIn(mql string, conf mqlc.CompilerConfig, limited mqlc.CompilerConfig) string {
+	_, err := mqlc.Compile(mql, nil, limited)
+	if err == nil {
+		return ""
+	}
+	if _, plainErr := mqlc.Compile(mql, nil, conf); plainErr != nil {
+		return ""
+	}
+	return strings.ReplaceAll(err.Error(), "failed to compile: ", "")
+}
+
+// filterBlock is one `filters:` block of a bundle.
+type filterBlock struct {
+	// owner names what has the block, for a message: "query 'x'" or
+	// "policy 'x' group 'y'".
+	owner string
+	// mql has the MQL of each item of the block, in the order of the item
+	// keys. Each item is a filter of its own.
+	mql    []string
+	line   int
+	column int
+}
+
+// filterBlocksOf returns each `filters:` block of the bundle: of the queries,
+// of the policy groups and their checks and queries, and of the query packs,
+// their queries and their groups.
+func filterBlocksOf(b *Bundle) []filterBlock {
+	var blocks []filterBlock
+	blocks = appendQueryBlocks(blocks, b.Queries)
+	for _, p := range b.Policies {
+		policy := fmt.Sprintf("policy '%s'", policyDisplayID(p))
+		for i, group := range p.Groups {
+			blocks = appendBlock(blocks, fmt.Sprintf("%s %s", policy, groupDisplay(group.Uid, group.Title, i)), group.Filters)
+			blocks = appendQueryBlocks(blocks, group.Checks)
+			blocks = appendQueryBlocks(blocks, group.Queries)
+		}
+	}
+	for _, pack := range b.Packs {
+		queryPack := fmt.Sprintf("query pack '%s'", queryPackDisplayID(pack))
+		blocks = appendBlock(blocks, queryPack, pack.Filters)
+		blocks = appendQueryBlocks(blocks, pack.Queries)
+		for i, group := range pack.Groups {
+			blocks = appendBlock(blocks, fmt.Sprintf("%s %s", queryPack, groupDisplay(group.Uid, group.Title, i)), group.Filters)
+			blocks = appendQueryBlocks(blocks, group.Queries)
+		}
+	}
+	return blocks
+}
+
+func appendQueryBlocks(blocks []filterBlock, queries []*Mquery) []filterBlock {
+	for _, q := range queries {
+		if q != nil {
+			blocks = appendBlock(blocks, fmt.Sprintf("query '%s'", queryDisplayID(q)), q.Filters)
+		}
+	}
+	return blocks
+}
+
+func appendBlock(blocks []filterBlock, owner string, filters *Filters) []filterBlock {
+	if filters == nil {
+		return blocks
+	}
+	block := filterBlock{owner: owner, line: filters.FileContext.Line, column: filters.FileContext.Column}
+	for _, key := range slices.Sorted(maps.Keys(filters.Items)) {
+		if item := filters.Items[key]; item != nil && item.Mql != "" {
+			block.mql = append(block.mql, item.Mql)
+		}
+	}
+	return append(blocks, block)
 }
 
 // providersNamedInFilters returns the required providers that a filter of the
@@ -115,105 +199,4 @@ func requiredProviderPlatforms(b *policy.Bundle) map[string][]*plugin.PlatformIn
 		catalogs[require.Provider] = provider.Platforms
 	}
 	return catalogs
-}
-
-// filterPlatformLint collects the findings of the rule in one bundle.
-type filterPlatformLint struct {
-	// conf is the compiler config of the bundle.
-	conf mqlc.CompilerConfig
-	// limited is conf with the values of the catalog for asset.platform and
-	// asset.family.
-	limited  mqlc.CompilerConfig
-	filename string
-	// problems has the problem of each filter that was compiled, or "". A
-	// bundle repeats the same filter on many checks.
-	problems map[string]string
-	entries  []*Entry
-}
-
-func (l *filterPlatformLint) addBundle(b *Bundle) {
-	for _, q := range b.Queries {
-		l.addQuery(q)
-	}
-	for _, p := range b.Policies {
-		policy := fmt.Sprintf("policy '%s'", policyDisplayID(p))
-		for i, group := range p.Groups {
-			l.addFilters(fmt.Sprintf("%s %s", policy, groupDisplay(group.Uid, group.Title, i)), group.Filters)
-			l.addQueries(group.Checks)
-			l.addQueries(group.Queries)
-		}
-	}
-	for _, pack := range b.Packs {
-		queryPack := fmt.Sprintf("query pack '%s'", queryPackDisplayID(pack))
-		l.addFilters(queryPack, pack.Filters)
-		l.addQueries(pack.Queries)
-		for i, group := range pack.Groups {
-			l.addFilters(fmt.Sprintf("%s %s", queryPack, groupDisplay(group.Uid, group.Title, i)), group.Filters)
-			l.addQueries(group.Queries)
-		}
-	}
-}
-
-func (l *filterPlatformLint) addQueries(queries []*Mquery) {
-	for _, q := range queries {
-		l.addQuery(q)
-	}
-}
-
-func (l *filterPlatformLint) addQuery(q *Mquery) {
-	if q == nil {
-		return
-	}
-	l.addFilters(fmt.Sprintf("query '%s'", queryDisplayID(q)), q.Filters)
-}
-
-// addFilters adds one finding for each filter of the block that has a
-// problem. It reads the items in the order of their keys, so that the
-// findings have a stable order.
-func (l *filterPlatformLint) addFilters(subject string, filters *Filters) {
-	if filters == nil {
-		return
-	}
-
-	for _, key := range slices.Sorted(maps.Keys(filters.Items)) {
-		filter := filters.Items[key]
-		if filter == nil || filter.Mql == "" {
-			continue
-		}
-		problem := l.problemOf(filter.Mql)
-		if problem == "" {
-			continue
-		}
-		l.entries = append(l.entries, &Entry{
-			RuleID:   FilterMatchesNoPlatformRuleID,
-			Level:    LevelError,
-			Message:  fmt.Sprintf("%s has a filter with a comparison that can never pass, because none of the required providers sets this value: %s (in: %s)", subject, problem, strings.Join(strings.Fields(filter.Mql), " ")),
-			Location: []Location{{File: l.filename, Line: filters.FileContext.Line, Column: filters.FileContext.Column}},
-		})
-	}
-}
-
-// problemOf returns the problem of the filter, or "". It compiles each filter
-// one time.
-func (l *filterPlatformLint) problemOf(mql string) string {
-	if problem, ok := l.problems[mql]; ok {
-		return problem
-	}
-	problem := l.compileProblem(mql)
-	l.problems[mql] = problem
-	return problem
-}
-
-// compileProblem returns the error of the compile with the values of the
-// catalog. A filter that does not compile without them either has no problem
-// here: bundle-compile-error reports it.
-func (l *filterPlatformLint) compileProblem(mql string) string {
-	_, err := mqlc.Compile(mql, nil, l.limited)
-	if err == nil {
-		return ""
-	}
-	if _, plainErr := mqlc.Compile(mql, nil, l.conf); plainErr != nil {
-		return ""
-	}
-	return strings.ReplaceAll(err.Error(), "failed to compile: ", "")
 }

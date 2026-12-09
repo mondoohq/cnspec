@@ -30,14 +30,11 @@ func TestCatalogFieldValues(t *testing.T) {
 	}, catalogFieldValues(testCatalog))
 }
 
-func testFilterPlatformLint() *filterPlatformLint {
+func TestUnknownValueIn(t *testing.T) {
 	conf := newConf(schema)
 	limited := conf
 	limited.FieldValues = catalogFieldValues(testCatalog)
-	return &filterPlatformLint{conf: conf, limited: limited, problems: map[string]string{}}
-}
 
-func TestFilterProblem(t *testing.T) {
 	cases := []struct {
 		name string
 		mql  string
@@ -61,7 +58,7 @@ func TestFilterProblem(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, testFilterPlatformLint().problemOf(tc.mql))
+			assert.Equal(t, tc.want, unknownValueIn(tc.mql, conf, limited))
 		})
 	}
 }
