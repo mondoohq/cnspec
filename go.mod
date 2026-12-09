@@ -49,7 +49,7 @@ require (
 	github.com/xeipuuv/gojsonschema v1.2.0
 	github.com/zclconf/go-cty v1.20.0
 	go.mondoo.com/mondoo-go v0.0.0-20261112084338-6bd209e2cc03
-	go.mondoo.com/mql v0.0.0-20261208072755-62c9c5ca754d
+	go.mondoo.com/mql v0.0.0-20261209104100-c7ac63df8b1b
 	go.mondoo.com/ranger-rpc v0.8.3
 	gocloud.dev v0.49.0
 	golang.org/x/sync v0.25.0

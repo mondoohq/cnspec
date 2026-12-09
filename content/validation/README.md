@@ -176,6 +176,15 @@ Each rule gives at most one finding for a policy, with all its providers.
 
 A check that a policy only overrides belongs to the policy that defines it. The rule uses the schemas of the installed providers, and MQL that reads a provider which is neither required nor installed fails to compile first (`bundle-compile-error`).
 
+`filter-matches-no-platform` (error) names a filter with a comparison that can never pass: it compares `asset.platform` or `asset.family` with a value that none of the installed providers sets. A family that is used as a platform is the usual cause: the tailscale provider sets `tailscale-org`, `tailscale-device` and `tailscale-user`, and `tailscale` is only their family, so `asset.platform == "tailscale"` is never true. The rule reports it also when it is one side of an `||`.
+
+- The rule compiles each filter again, with the platform names and the families of the installed providers as the only values of `asset.platform` and `asset.family`. The compiler then fails a comparison with another value: `"tailscale" is not a value of asset.platform`.
+- The values come from the installed providers. These are the providers whose schema the lint compiles the bundle with: it installs the providers that a bundle requires first. Each provider declares the platforms that it can set, in the field `Platforms` of its config file (`<providers directory>/<provider>/<provider>.json`). A platform is known to the rule only after the provider that sets it is released and installed.
+- The compiler checks each raw string and each raw regular expression that the filter uses with the field: in an operator with the field on the left, in `contains`, `in` and `notIn`, and in `asset.family.contains(...)`, `containsOnly`, `containsAll` and `containsNone`. For `asset.platform.contains("x")` the string must be a whole platform name. It does not check a value from a variable or a property, or the fields `asset.kind` and `asset.runtime`.
+- Each item of a `filters:` list is a filter of its own.
+- When the value is a family that is used as a platform, or a platform that is used as a family, the finding says so and names the right form.
+- When the value is correct, there are three causes: the provider that sets it is not installed, the installed provider is older than the content, or the provider does not declare the platform in its catalog.
+
 #### Ignore a finding
 
 A comment `# lint:ignore <rule-id> <reason>` drops the findings of one rule in the YAML node that has the comment, and in the nodes inside it. The node covers its own line and the lines up to the next node at the same level.
