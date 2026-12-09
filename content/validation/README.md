@@ -282,7 +282,7 @@ Every multi-item list in `content/` was an AND written as a list when the test w
 
 The test also rejects a filter that looks for a family that no provider sets, with `asset.family.contains("x")`.
 
-The names and the families are the generated platform lists of the providers (`go.mondoo.com/mql/platforms`), at the mql version in `go.mod`. A bundle for a provider that is not in the mql repository names its platforms in `otherProviderPlatforms` and its families in `otherProviderFamilies` in the test file. The test does not check a regular expression, `asset.platform.contains(...)` or `asset.family.contains(/x|y/)`, and logs each such filter.
+The names and the families are the generated platform lists of the providers (`go.mondoo.com/mql/platforms`), at the mql version in `go.mod`. A bundle for a provider that is not in the mql repository names its platforms in `otherProviderPlatforms` and its families in `otherProviderFamilies` in the test file. The test matches the text of a filter and does not parse the MQL. It does not check a regular expression, `asset.platform.contains(...)` or `asset.family.contains(/x|y/)`, and logs each such filter.
 
 Static, like `compliance/`: it reads the bundle files and needs no providers.
 

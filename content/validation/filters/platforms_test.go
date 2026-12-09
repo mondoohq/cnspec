@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -64,7 +65,7 @@ func TestFilterPlatformsExist(t *testing.T) {
 			knownNames:    slices.Concat(knownNames, otherProviderPlatforms[name]),
 			knownFamilies: slices.Concat(knownFamilies, otherProviderFamilies[name]),
 		}
-		require.NoError(t, found.add(doc, ""), f)
+		found.add(doc, "")
 		for _, line := range found.unknown {
 			unknown = append(unknown, name+": "+line)
 		}
@@ -116,7 +117,7 @@ policies:
 		knownNames:    []string{"tailscale-org", "tailscale-device"},
 		knownFamilies: []string{"tailscale"},
 	}
-	require.NoError(t, found.add(doc, ""))
+	found.add(doc, "")
 
 	assert.ElementsMatch(t, []string{
 		`example-policy: no provider sets the platform "tailscale"`,
@@ -173,7 +174,7 @@ type filterPlatforms struct {
 // add walks the YAML tree and adds the findings of each filter. A filter is
 // the value of a `filters` key: a string, or a list of strings or of `mql:`
 // items. uid is the uid of the nearest map that has one.
-func (f *filterPlatforms) add(node any, uid string) error {
+func (f *filterPlatforms) add(node any, uid string) {
 	switch n := node.(type) {
 	case map[string]any:
 		if own, ok := n["uid"].(string); ok {
@@ -181,60 +182,68 @@ func (f *filterPlatforms) add(node any, uid string) error {
 		}
 		for key, value := range n {
 			if key == "filters" {
-				if err := f.addFilters(value, uid); err != nil {
-					return err
-				}
+				f.addFilters(value, uid)
 				continue
 			}
-			if err := f.add(value, uid); err != nil {
-				return err
-			}
+			f.add(value, uid)
 		}
 	case []any:
 		for _, value := range n {
-			if err := f.add(value, uid); err != nil {
-				return err
-			}
+			f.add(value, uid)
 		}
 	}
-	return nil
 }
 
-func (f *filterPlatforms) addFilters(filters any, uid string) error {
+func (f *filterPlatforms) addFilters(filters any, uid string) {
 	switch n := filters.(type) {
 	case string:
-		return f.addMQL(n, uid)
+		f.addMQL(n, uid)
 	case map[string]any:
 		if mql, ok := n["mql"].(string); ok {
-			return f.addMQL(mql, uid)
+			f.addMQL(mql, uid)
 		}
 	case []any:
 		for _, item := range n {
-			if err := f.addFilters(item, uid); err != nil {
-				return err
-			}
+			f.addFilters(item, uid)
 		}
 	}
-	return nil
 }
 
-func (f *filterPlatforms) addMQL(mql string, uid string) error {
-	reads, err := platforms.ReadsOf(mql)
-	if err != nil {
-		return fmt.Errorf("%s: %w", uid, err)
+// The rule matches the text of a filter with these expressions. It does not
+// parse the MQL.
+var (
+	// comparedPlatformName matches asset.platform == "x" and != "x".
+	comparedPlatformName = regexp.MustCompile(`asset\.platform\s*[=!]=\s*["']([^"']*)["']`)
+	// containedFamily matches asset.family.contains("x").
+	containedFamily = regexp.MustCompile(`asset\.family\.contains\(\s*["']([^"']*)["']\s*\)`)
+	// platformOrFamilyRead matches each read of asset.platform or asset.family.
+	platformOrFamilyRead = regexp.MustCompile(`asset\.(platform|family)\b`)
+)
+
+// quotedValues returns the quoted string of each match of the expression in
+// the filter.
+func quotedValues(expression *regexp.Regexp, filter string) []string {
+	var values []string
+	for _, match := range expression.FindAllStringSubmatch(filter, -1) {
+		values = append(values, match[1])
 	}
-	for _, name := range reads.Names {
+	return values
+}
+
+func (f *filterPlatforms) addMQL(mql string, uid string) {
+	names := quotedValues(comparedPlatformName, mql)
+	families := quotedValues(containedFamily, mql)
+	for _, name := range names {
 		if !slices.Contains(f.knownNames, name) {
 			f.unknown = append(f.unknown, fmt.Sprintf("%s: no provider sets the platform %q", uid, name))
 		}
 	}
-	for _, family := range reads.Families {
+	for _, family := range families {
 		if !slices.Contains(f.knownFamilies, family) {
 			f.unknown = append(f.unknown, fmt.Sprintf("%s: no provider sets the family %q", uid, family))
 		}
 	}
-	if reads.Unchecked > 0 {
+	if len(platformOrFamilyRead.FindAllString(mql, -1)) > len(names)+len(families) {
 		f.unchecked = append(f.unchecked, uid+": "+strings.Join(strings.Fields(mql), " "))
 	}
-	return nil
 }
