@@ -6,6 +6,8 @@ package bundle
 import (
 	"fmt"
 	"maps"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -18,6 +20,14 @@ import (
 // FilterMatchesNoPlatformRuleID is for a filter that compares the platform or
 // the family of the asset with a value that no required provider sets.
 const FilterMatchesNoPlatformRuleID = "filter-matches-no-platform"
+
+// providerCatalog is the platform catalog of one installed provider.
+type providerCatalog struct {
+	// file is the config file of the provider. Its field `Platforms` is the
+	// catalog.
+	file      string
+	platforms []*plugin.PlatformInfo
+}
 
 // lintFilterPlatforms reports each filter that compares asset.platform or
 // asset.family with a value that none of the required providers sets. Such a
@@ -34,7 +44,7 @@ const FilterMatchesNoPlatformRuleID = "filter-matches-no-platform"
 //     values of asset.platform and asset.family.
 //  3. It compiles each filter with that limit. The compiler fails a filter
 //     that uses another value, and the rule reports the compiler's message.
-func lintFilterPlatforms(conf mqlc.CompilerConfig, filename string, b *Bundle, catalogs map[string][]*plugin.PlatformInfo) []*Entry {
+func lintFilterPlatforms(conf mqlc.CompilerConfig, filename string, b *Bundle, catalogs map[string]providerCatalog) []*Entry {
 	if len(catalogs) == 0 {
 		return nil
 	}
@@ -51,7 +61,7 @@ func lintFilterPlatforms(conf mqlc.CompilerConfig, filename string, b *Bundle, c
 			entries = append(entries, &Entry{
 				RuleID:   FilterMatchesNoPlatformRuleID,
 				Level:    LevelError,
-				Message:  fmt.Sprintf("%s has a filter with a comparison that can never pass, because none of the required providers sets this value: %s (in: %s)", block.owner, problem, strings.Join(strings.Fields(mql), " ")),
+				Message:  unknownValueMessage(block.owner, problem, mql, catalogs),
 				Location: []Location{{File: filename, Line: block.line, Column: block.column}},
 			})
 		}
@@ -72,6 +82,58 @@ func unknownValueIn(mql string, conf mqlc.CompilerConfig, limited mqlc.CompilerC
 		return ""
 	}
 	return strings.ReplaceAll(err.Error(), "failed to compile: ", "")
+}
+
+// unknownValueMessage returns the text of a finding. It has the message of
+// the compiler, a hint when a family and a platform are mixed up, and the
+// config files that have the platforms of the required providers.
+func unknownValueMessage(owner string, problem string, mql string, catalogs map[string]providerCatalog) string {
+	message := fmt.Sprintf("%s has a filter with a comparison that can never pass: %s (in: %s).", owner, problem, strings.Join(strings.Fields(mql), " "))
+	if hint := mixedUpHint(problem, catalogs); hint != "" {
+		message += " " + hint
+	}
+	return message + " The lint knows the platforms that the required providers declare, in the field `Platforms` of " + strings.Join(catalogFiles(catalogs), ", ") +
+		". If the value is correct, the provider that sets it is not in `require`, is older than this content, or does not declare it."
+}
+
+// unknownValue matches the message of the compiler for a string that is not a
+// value of asset.platform or asset.family.
+var unknownValue = regexp.MustCompile(`^"(.*)" is not a value of asset\.(platform|family)$`)
+
+// mixedUpHint returns a hint when the filter uses a family as a platform, or
+// a platform as a family. It returns "" for each other problem.
+func mixedUpHint(problem string, catalogs map[string]providerCatalog) string {
+	match := unknownValue.FindStringSubmatch(problem)
+	if match == nil {
+		return ""
+	}
+	value, field := match[1], match[2]
+
+	var platforms []string
+	for _, provider := range slices.Sorted(maps.Keys(catalogs)) {
+		for _, entry := range catalogs[provider].platforms {
+			if field == "platform" && slices.Contains(entry.Family, value) {
+				platforms = append(platforms, entry.Name)
+			}
+			if field == "family" && entry.Name == value {
+				return fmt.Sprintf("%q is a platform, not a family: use asset.platform == %q.", value, value)
+			}
+		}
+	}
+	if len(platforms) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%q is a family, not a platform: use asset.family.contains(%q), or one of its platforms: %s.", value, value, strings.Join(platforms, ", "))
+}
+
+// catalogFiles returns the config file of each provider of the catalogs, in
+// the order of the provider names.
+func catalogFiles(catalogs map[string]providerCatalog) []string {
+	var files []string
+	for _, provider := range slices.Sorted(maps.Keys(catalogs)) {
+		files = append(files, catalogs[provider].file)
+	}
+	return files
 }
 
 // filterBlock is one `filters:` block of a bundle.
@@ -139,7 +201,7 @@ func appendBlock(blocks []filterBlock, owner string, filters *Filters) []filterB
 // provider, the filter has a comparison that can never pass. Such a provider
 // is the provider of the assets that the bundle is for, also when no MQL of
 // the bundle reads its resources.
-func providersNamedInFilters(conf mqlc.CompilerConfig, b *Bundle, catalogs map[string][]*plugin.PlatformInfo) []string {
+func providersNamedInFilters(conf mqlc.CompilerConfig, b *Bundle, catalogs map[string]providerCatalog) []string {
 	var named []string
 	for _, provider := range slices.Sorted(maps.Keys(catalogs)) {
 		others := maps.Clone(catalogs)
@@ -153,10 +215,10 @@ func providersNamedInFilters(conf mqlc.CompilerConfig, b *Bundle, catalogs map[s
 
 // catalogFieldValues returns the values that the catalogs allow for
 // asset.platform and asset.family. The order of the values has no meaning.
-func catalogFieldValues(catalogs map[string][]*plugin.PlatformInfo) map[string]mqlc.FieldValues {
+func catalogFieldValues(catalogs map[string]providerCatalog) map[string]mqlc.FieldValues {
 	var names, families []string
 	for _, provider := range slices.Sorted(maps.Keys(catalogs)) {
-		for _, entry := range catalogs[provider] {
+		for _, entry := range catalogs[provider].platforms {
 			names = append(names, entry.Name)
 			families = append(families, entry.Family...)
 		}
@@ -173,7 +235,7 @@ func catalogFieldValues(catalogs map[string][]*plugin.PlatformInfo) map[string]m
 // when the bundle requires no provider, or when one of them is not installed
 // or declares no platforms: the rule cannot judge a filter without the full
 // catalog.
-func requiredProviderPlatforms(b *policy.Bundle) map[string][]*plugin.PlatformInfo {
+func requiredProviderPlatforms(b *policy.Bundle) map[string]providerCatalog {
 	installed, err := providers.ListActive()
 	if err != nil {
 		return nil
@@ -187,7 +249,7 @@ func requiredProviderPlatforms(b *policy.Bundle) map[string][]*plugin.PlatformIn
 		requires = append(requires, pack.Require...)
 	}
 
-	catalogs := map[string][]*plugin.PlatformInfo{}
+	catalogs := map[string]providerCatalog{}
 	for _, require := range requires {
 		if require.Provider == "" {
 			continue
@@ -196,7 +258,10 @@ func requiredProviderPlatforms(b *policy.Bundle) map[string][]*plugin.PlatformIn
 		if provider == nil || len(provider.Platforms) == 0 {
 			return nil
 		}
-		catalogs[require.Provider] = provider.Platforms
+		catalogs[require.Provider] = providerCatalog{
+			file:      filepath.Join(provider.Path, provider.Name+".json"),
+			platforms: provider.Platforms,
+		}
 	}
 	return catalogs
 }

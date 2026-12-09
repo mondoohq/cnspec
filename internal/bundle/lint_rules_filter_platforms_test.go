@@ -13,13 +13,19 @@ import (
 )
 
 // testCatalog has the catalogs of two providers, by provider name.
-var testCatalog = map[string][]*plugin.PlatformInfo{
+var testCatalog = map[string]providerCatalog{
 	"os": {
-		{Name: "ubuntu", Family: []string{"debian", "linux", "unix", "os"}, Kind: []string{"baremetal", "container"}},
+		file: "/providers/os/os.json",
+		platforms: []*plugin.PlatformInfo{
+			{Name: "ubuntu", Family: []string{"debian", "linux", "unix", "os"}, Kind: []string{"baremetal", "container"}},
+		},
 	},
 	"tailscale": {
-		{Name: "tailscale-org", Family: []string{"tailscale"}, Kind: []string{"api"}, Runtime: []string{"tailscale"}},
-		{Name: "tailscale-device", Family: []string{"tailscale"}, Kind: []string{"api"}, Runtime: []string{"tailscale"}},
+		file: "/providers/tailscale/tailscale.json",
+		platforms: []*plugin.PlatformInfo{
+			{Name: "tailscale-org", Family: []string{"tailscale"}, Kind: []string{"api"}, Runtime: []string{"tailscale"}},
+			{Name: "tailscale-device", Family: []string{"tailscale"}, Kind: []string{"api"}, Runtime: []string{"tailscale"}},
+		},
 	},
 }
 
@@ -89,6 +95,17 @@ func TestNotIn(t *testing.T) {
 	assert.Equal(t, []string{"aws"}, notIn([]string{"aws"}, nil))
 }
 
+func TestMixedUpHint(t *testing.T) {
+	assert.Equal(t,
+		`"tailscale" is a family, not a platform: use asset.family.contains("tailscale"), or one of its platforms: tailscale-org, tailscale-device.`,
+		mixedUpHint(`"tailscale" is not a value of asset.platform`, testCatalog))
+	assert.Equal(t,
+		`"ubuntu" is a platform, not a family: use asset.platform == "ubuntu".`,
+		mixedUpHint(`"ubuntu" is not a value of asset.family`, testCatalog))
+	assert.Equal(t, "", mixedUpHint(`"made-up" is not a value of asset.platform`, testCatalog))
+	assert.Equal(t, "", mixedUpHint(`/^okta/ matches no value of asset.platform`, testCatalog))
+}
+
 func TestLintFilterPlatforms_NamesTheOwnerAndTheLine(t *testing.T) {
 	b := &Bundle{
 		Policies: []*Policy{{
@@ -117,7 +134,11 @@ func TestLintFilterPlatforms_NamesTheOwnerAndTheLine(t *testing.T) {
 	require.Len(t, entries, 1)
 	assert.Equal(t, FilterMatchesNoPlatformRuleID, entries[0].RuleID)
 	assert.Equal(t, LevelError, entries[0].Level)
-	assert.Equal(t, `policy 'example-policy' group 'Tailscale' has a filter with a comparison that can never pass, because none of the required providers sets this value: "tailscale" is not a value of asset.platform (in: asset.platform == "tailscale" || asset.platform == "tailscale-org")`, entries[0].Message)
+	assert.Equal(t, "policy 'example-policy' group 'Tailscale' has a filter with a comparison that can never pass: "+
+		`"tailscale" is not a value of asset.platform (in: asset.platform == "tailscale" || asset.platform == "tailscale-org"). `+
+		`"tailscale" is a family, not a platform: use asset.family.contains("tailscale"), or one of its platforms: tailscale-org, tailscale-device. `+
+		"The lint knows the platforms that the required providers declare, in the field `Platforms` of /providers/os/os.json, /providers/tailscale/tailscale.json. "+
+		"If the value is correct, the provider that sets it is not in `require`, is older than this content, or does not declare it.", entries[0].Message)
 	assert.Equal(t, []Location{{File: "test.mql.yaml", Line: 7, Column: 9}}, entries[0].Location)
 }
 

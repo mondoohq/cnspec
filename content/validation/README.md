@@ -182,6 +182,8 @@ A check that a policy only overrides belongs to the policy that defines it. The 
 - The values come from the installed providers that the policies and query packs of the bundle `require`. Each provider declares the platforms that it can set. A platform is known to the rule only after the provider that sets it is released and installed.
 - The compiler checks each raw string and each raw regular expression that the filter uses with the field: in an operator with the field on the left, in `contains`, `in` and `notIn`, and in `asset.family.contains(...)`, `containsOnly`, `containsAll` and `containsNone`. For `asset.platform.contains("x")` the string must be a whole platform name. It does not check a value from a variable or a property, or the fields `asset.kind` and `asset.runtime`.
 - Each item of a `filters:` list is a filter of its own.
+- A finding names the config file of each required provider (`<providers directory>/<provider>/<provider>.json`). Its field `Platforms` is the list that the rule read. When the value is a family that is used as a platform, or a platform that is used as a family, the finding says so and names the right form.
+- When the value is correct, there are three causes: the provider that sets it is not in `require`, the installed provider is older than the content, or the provider does not declare the platform in its catalog.
 - The rule does not run when the bundle requires no provider, or when a required provider is not installed or declares no platforms.
 
 #### Ignore a finding
