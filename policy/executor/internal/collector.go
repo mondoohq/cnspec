@@ -17,6 +17,7 @@ import (
 	"go.mondoo.com/mql/llx"
 	"go.mondoo.com/mql/providers-sdk/v1/upstream/health"
 	"go.mondoo.com/mql/utils/iox"
+	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -26,7 +27,21 @@ const (
 	// TODO: needed to increase the size for vulnerability reports
 	// we need to size down the vulnerability reports with just current cves and advisories
 	MAX_DATAPOINT = 2 * (1 << 20)
+
+	// MAX_SCAN_DATA_STORE_RESULT is the largest single query result kept
+	// when results go to the scan data store, which is uploaded to the bucket
+	// in one file. The 6 MB limit of iox.ChunkMessages exists for results
+	// sent upstream in StoreResults requests and does not apply to them; this
+	// bound keeps one runaway query from growing the scan file and the
+	// processing of it without limit.
+	MAX_SCAN_DATA_STORE_RESULT = 20 * (1 << 20)
 )
+
+// bucketUploader is implemented by resolvers that can tell whether their
+// results go to the bucket with the scan data store (policy.LocalServices).
+type bucketUploader interface {
+	UploadsResultsToBucket() bool
+}
 
 type DatapointCollector interface {
 	SinkData([]*llx.RawResult)
@@ -223,13 +238,21 @@ func (c *BufferedCollector) SinkScore(scores []*policy.Score) {
 type PolicyServiceCollector struct {
 	assetMrn string
 	resolver policy.PolicyResolver
+	// bucketUpload is set when results go to the scan data store for the
+	// bucket upload, so they are bound by MAX_SCAN_DATA_STORE_RESULT instead
+	// of the request size of iox.ChunkMessages
+	bucketUpload bool
 }
 
 func NewPolicyServiceCollector(assetMrn string, resolver policy.PolicyResolver) *PolicyServiceCollector {
-	return &PolicyServiceCollector{
+	c := &PolicyServiceCollector{
 		assetMrn: assetMrn,
 		resolver: resolver,
 	}
+	if bu, ok := resolver.(bucketUploader); ok {
+		c.bucketUpload = bu.UploadsResultsToBucket()
+	}
+	return c
 }
 
 func toResult(assetMrn string, rr *llx.RawResult) *llx.Result {
@@ -332,7 +355,25 @@ func (c *PolicyServiceCollector) Sink(ctx context.Context, results []*llx.RawRes
 			llxResults[i] = toResult(c.assetMrn, rr)
 		}
 
-		err := iox.ChunkMessages(sendFn, mql.GetDisableMaxLimit(), onTooLargeFn, llxResults...)
+		var err error
+		if c.bucketUpload && !mql.GetDisableMaxLimit() {
+			// Results stay in the local scan data store, so there is no
+			// request size to chunk for: store them in one call and only
+			// drop a result over the scan data store bound.
+			kept := make([]*llx.Result, 0, len(llxResults))
+			for _, rr := range llxResults {
+				if size := proto.Size(rr); size > MAX_SCAN_DATA_STORE_RESULT {
+					onTooLargeFn(rr, size)
+					continue
+				}
+				kept = append(kept, rr)
+			}
+			if len(kept) > 0 {
+				err = sendFn(kept)
+			}
+		} else {
+			err = iox.ChunkMessages(sendFn, mql.GetDisableMaxLimit(), onTooLargeFn, llxResults...)
+		}
 		if err != nil {
 			log.Error().Err(err).Msg("failed to send datapoints")
 		}

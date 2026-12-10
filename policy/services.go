@@ -128,8 +128,25 @@ func newMaxParallelConnTransport(transport http.RoundTripper, parallel int64) *m
 	}
 }
 
+// NoStoreResults is an upstream resolver that does not receive results.
+// The SQLite datalake wraps its upstream in it: results are written to the
+// local scan data store, which is uploaded to the bucket in one file at the
+// end of the scan.
 type NoStoreResults struct {
 	PolicyResolver
+}
+
+// UploadsResultsToBucket reports whether StoreResults keeps results in the
+// local scan data store for the upload to the bucket, instead of sending them
+// upstream in StoreResults requests. Those requests are what the per-result
+// message size limit protects; a result in the scan data store only has to
+// fit the upload (see executor MAX_SCAN_DATA_STORE_RESULT).
+func (s *LocalServices) UploadsResultsToBucket() bool {
+	if s.Upstream == nil || s.Incognito {
+		return false
+	}
+	_, ok := s.Upstream.PolicyResolver.(*NoStoreResults)
+	return ok
 }
 
 func (n *NoStoreResults) StoreResults(context.Context, *StoreResultsReq) (*Empty, error) {
