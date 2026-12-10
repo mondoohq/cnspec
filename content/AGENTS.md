@@ -29,6 +29,20 @@ The parts you can't infer from reading a policy file:
 - **`filters:` is asset selection, not logic.** A filter picks *which assets a check applies to* (`asset.platform == "aws"`). Predicates (`field != empty`, `flag == true`, a threshold) belong in `mql:`. Lifting a predicate into `filters:` doesn't make the check stricter, it drops the failing assets from scoring, so the policy reports compliant on assets it never evaluated.
 - **Multi-line `filters:` join with an explicit `&&`.** Multi-line `mql:` uses newline-as-AND. One exception, and it's a trap: a filter compiles as a single MQL snippet, so its lines also join with newline-as-AND. When a later line is itself an `||` chain (`platform == "terraform-hcl"` on one line, `resources.contains(a) || resources.contains(b)` on the next), adding the `&&` regroups it, because `&&` binds tighter: `platform && a || b` means `(platform && a) || b`, which matches any platform. MQL has no parens to restore the grouping, so leave those filters on separate lines.
 - **A list of filters is an OR, not an AND.** `filters:` written as `- mql: a` / `- mql: b` applies the check when *either* item matches: the resolver takes the first hit (`policy.Filters.Supports`). It reads like "this asset type, and this condition", which is exactly how it gets misused, and then the broad item matches alone and the narrowing one never takes effect. Write an AND as one expression with a trailing `&&`, and a real OR with an explicit `||`. `content/validation/filters` rejects the list form outright.
+- **A group filter reads only the asset. Each check under it carries the resource condition, together with the asset condition.** A group `filters:` uses only `asset.*` (`asset.platform`, `asset.family`, `asset.kind`). A group filter has no filter in front of it, so a client that runs the asset filters level by level runs it on every asset, and it installs every provider that the filter reads: a group filter with `gcp.project.gkeService...` makes a scan of a macOS host install the gcp provider. The filter of a check runs only after a filter of its group matched. So a condition on a resource goes on each check, query or variant of the group, in one `&&` expression with the asset condition first:
+
+  ```yaml
+  groups:
+    - title: GKE Autopilot
+      filters: asset.platform == "gcp-gke-cluster"
+      checks:
+        - uid: my-check
+  queries:
+    - uid: my-check
+      filters: asset.platform == "gcp-gke-cluster" && gcp.project.gkeService.cluster.autopilotEnabled == true
+  ```
+
+  Keep the asset condition in the check filter: the filter then says by itself which assets it is for. Write it with `&&`, not on separate lines: `&&` stops after a false left side, and separate lines all run. Expand a resource condition that has `||` at its top level: `asset.platform == "x" && a || asset.platform == "x" && b`.
 - **A check that can only read its data as root runs only in a root scan.** Some sources are closed to other users: `/etc/sudoers`, a 0600 config file, `systemsetup`, `profiles`. In a non-root scan the check can't reach a verdict and scores `error`. Filter it with `command("id -u").stdout.trim == 0` so a non-root scan skips it instead. Don't filter on the file existing: it exists, it just isn't readable.
 - **A check's `mql:` can hold several top-level statements.** Each is scored as its own datapoint and the check passes only if all of them pass. It is *not* "last expression wins". Use it when you want each assertion to surface separately in scan output; collapse to one `&&`-joined expression if you want a single datapoint.
 - **`summary:` is required, 130 chars max.** See below.
