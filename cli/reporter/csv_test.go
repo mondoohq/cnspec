@@ -44,7 +44,7 @@ func TestConvertToCSV(t *testing.T) {
 
 	assert.Equal(t, []string{
 		"Asset", "Asset MRN", "Platform", "Platform Version",
-		"Check", "Title", "Status", "Score", "Impact", "Message",
+		"Check", "Title", "Status", "Score", "Impact", "Message", "Excepted",
 	}, records[0])
 
 	// Three checks on one asset. The asset's own aggregate score and the

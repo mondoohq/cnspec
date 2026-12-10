@@ -30,21 +30,38 @@ func (c *converter) addCheckFindings(events *ocsf.Events, r *policy.ReportCollec
 	}
 
 	checks := reportdoc.AssetChecks(queries, resolved)
+	excepted := resolved.ExceptedQrIds()
 	for _, id := range slices.Sorted(maps.Keys(report.Scores)) {
 		score := report.Scores[id]
 		for _, query := range checks[id] {
+			_, isExcepted := excepted[query.Mrn]
 			// Both classes report every check, passing ones included, with the outcome
 			// in status_code. A detection stream that dropped the passes would not be
 			// a complete record of the scan on its own.
 			if c.detection() {
-				events.DetectionFindings = append(events.DetectionFindings,
-					c.detectionFinding(resolved, report, query, score, ctx))
+				finding := c.detectionFinding(resolved, report, query, score, ctx)
+				if isExcepted {
+					finding.StatusID, finding.Status = exceptedStatus()
+				}
+				events.DetectionFindings = append(events.DetectionFindings, finding)
 			} else {
-				events.ComplianceFindings = append(events.ComplianceFindings,
-					c.complianceFinding(resolved, report, query, score, ctx))
+				finding := c.complianceFinding(resolved, report, query, score, ctx)
+				if isExcepted {
+					finding.StatusID, finding.Status = exceptedStatus()
+				}
+				events.ComplianceFindings = append(events.ComplianceFindings, finding)
 			}
 		}
 	}
+}
+
+// exceptedStatus is the finding status of a check that cnspec excepts from
+// scoring and from --risk-threshold, such as a check in preview (see
+// policy.ResolvedPolicy.ExceptedQrIds). It is suppressed: reported, and not
+// to be acted on. status_code and the compliance verdict keep the outcome, so
+// the finding still says whether the check failed.
+func exceptedStatus() (int, string) {
+	return ocsf.StatusSuppressed, ocsf.StatusName(ocsf.StatusSuppressed)
 }
 
 // assetErrorUID identifies the finding that stands in for a whole failed scan.

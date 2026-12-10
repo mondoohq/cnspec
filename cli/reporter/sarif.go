@@ -4,6 +4,7 @@
 package reporter
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -74,6 +75,9 @@ type sarifRunContext struct {
 	// checks are the checks the asset has a result for, by the code id they
 	// ran under (see reportdoc.AssetChecks).
 	checks map[string][]*policy.Mquery
+	// excepted are the checks excepted from scoring and from --risk-threshold,
+	// by MRN (see policy.ResolvedPolicy.ExceptedQrIds).
+	excepted map[string]struct{}
 }
 
 // ConvertToSarif converts a ReportCollection into a SARIF 2.1.0 report.
@@ -107,6 +111,7 @@ func ConvertToSarif(r *policy.ReportCollection, out iox.OutputHelper) error {
 			platformKeys: reportdoc.PlatformRemediationKeys(assetObj.Platform),
 			policyTitles: policyTitles,
 			checks:       reportdoc.AssetChecks(queries, r.ResolvedPolicies[assetMrn]),
+			excepted:     r.ResolvedPolicies[assetMrn].ExceptedQrIds(),
 		}
 		run := newAssetRun(r, ctx)
 
@@ -189,6 +194,11 @@ func newAssetRun(r *policy.ReportCollection, ctx *sarifRunContext) *sarif.Run {
 
 // addRunScoreProperties summarizes the asset's policy results (overall score and
 // per-status counts) into the run's property bag.
+//
+// checksExcepted counts the excepted checks that failed or errored. They are
+// not in checksFailed or checksErrored, the same way the compact output lists
+// them under Exceptions and not under Failing, and --risk-threshold does not
+// count them.
 func addRunScoreProperties(props sarif.Properties, r *policy.ReportCollection, ctx *sarifRunContext) {
 	report, ok := r.Reports[ctx.assetMrn]
 	if !ok || report == nil {
@@ -204,28 +214,31 @@ func addRunScoreProperties(props sarif.Properties, r *policy.ReportCollection, c
 		return
 	}
 
-	var total, passed, failed, errored, skipped int
+	var total, passed, failed, errored, skipped, excepted int
 	for id, score := range report.Scores {
 		// Every check behind the code id has this outcome.
-		n := len(ctx.checks[id])
-		if n == 0 {
-			continue
-		}
-		total += n
-		// The counts switch on the outcome, not on the SARIF kind. SARIF has no
-		// error kind, so scoreToSarifKind folds Error into "fail"; counting off it
-		// meant reaching back into policy.ScoreType to undo that fold right after
-		// the helper had discarded it. reportdoc.Outcome is the shared collapse
-		// that keeps the error case distinct, which is the whole reason it exists.
-		switch reportdoc.OutcomeOf(score) {
-		case reportdoc.OutcomePass:
-			passed += n
-		case reportdoc.OutcomeFail:
-			failed += n
-		case reportdoc.OutcomeError:
-			errored += n
-		case reportdoc.OutcomeSkipped:
-			skipped += n
+		for _, query := range ctx.checks[id] {
+			total++
+			// The counts switch on the outcome, not on the SARIF kind. SARIF has no
+			// error kind, so scoreToSarifKind folds Error into "fail"; counting off it
+			// meant reaching back into policy.ScoreType to undo that fold right after
+			// the helper had discarded it. reportdoc.Outcome is the shared collapse
+			// that keeps the error case distinct, which is the whole reason it exists.
+			outcome := reportdoc.OutcomeOf(score)
+			if _, ok := ctx.excepted[query.Mrn]; ok && (outcome == reportdoc.OutcomeFail || outcome == reportdoc.OutcomeError) {
+				excepted++
+				continue
+			}
+			switch outcome {
+			case reportdoc.OutcomePass:
+				passed++
+			case reportdoc.OutcomeFail:
+				failed++
+			case reportdoc.OutcomeError:
+				errored++
+			case reportdoc.OutcomeSkipped:
+				skipped++
+			}
 		}
 	}
 
@@ -234,6 +247,7 @@ func addRunScoreProperties(props sarif.Properties, r *policy.ReportCollection, c
 	props["checksFailed"] = failed
 	props["checksErrored"] = errored
 	props["checksSkipped"] = skipped
+	props["checksExcepted"] = excepted
 }
 
 // addRunVulnProperties summarizes the asset's vulnerability report into the run's
@@ -455,6 +469,10 @@ func addAssetResults(run *sarif.Run, r *policy.ReportCollection, ctx *sarifRunCo
 				detail = strings.TrimSpace(printer.PlainNoColorPrinter.Assessment(codeBundle, assessment))
 			}
 			props := checkResultProperties(query, score, ctx)
+			_, isExcepted := ctx.excepted[query.Mrn]
+			if isExcepted {
+				props["excepted"] = true
+			}
 			findingURL := reportdoc.CheckPlatformURL(ctx.asset, query)
 			if findingURL != "" {
 				props["findingUrl"] = findingURL
@@ -497,6 +515,7 @@ func addAssetResults(run *sarif.Run, r *policy.ReportCollection, ctx *sarifRunCo
 				result.Properties = props
 				withRiskRank(result, score)
 				withFindingURL(result, findingURL)
+				withExceptedSuppression(result, isExcepted)
 				run.AddResult(result)
 				continue
 			}
@@ -517,6 +536,7 @@ func addAssetResults(run *sarif.Run, r *policy.ReportCollection, ctx *sarifRunCo
 				result.Properties = props
 				withRiskRank(result, score)
 				withFindingURL(result, findingURL)
+				withExceptedSuppression(result, isExcepted)
 				run.AddResult(result)
 			}
 		}
@@ -608,6 +628,23 @@ func withFindingURL(result *sarif.Result, findingURL string) {
 	if findingURL != "" {
 		result.WithHostedViewerUri(findingURL)
 	}
+}
+
+// sarifExceptedJustification says why an excepted result is suppressed.
+const sarifExceptedJustification = "cnspec excepts this check from scoring and from --risk-threshold: it is in preview, disabled, or covered by an exception."
+
+// withExceptedSuppression marks the result of an excepted check as suppressed,
+// the field SARIF defines for a finding that is reported but not acted on.
+// The suppression is external because it comes from the policy or the
+// platform, not from the scanned source. kind and level stay the outcome, so
+// the result still says the check failed.
+func withExceptedSuppression(result *sarif.Result, excepted bool) {
+	if !excepted {
+		return
+	}
+	result.AddSuppression(sarif.NewSuppression("external").
+		WithStatus("accepted").
+		WithJustifcation(sarifExceptedJustification))
 }
 
 // withRiskRank sets the SARIF rank (0-100, higher is more important) of failing
@@ -1068,8 +1105,21 @@ func markdownReferences(query *policy.Mquery) string {
 	return markdownList(items)
 }
 
+// sarifSuppressionNulls is what go-sarif writes for the location and guid of
+// a suppression when they are unset: its Suppression type has no omitempty on
+// them. The SARIF schema types location as an object and guid as a string, so
+// null is invalid and a validating consumer rejects the file. cnspec sets
+// neither, and the two fields are adjacent in that type and in no other, so
+// the sequence occurs only in suppressions.
+var sarifSuppressionNulls = []byte(`"location":null,"guid":null,`)
+
 func writeSarif(report *sarif.Report, out iox.OutputHelper) error {
-	return report.Write(out)
+	buf := bytes.Buffer{}
+	if err := report.Write(&buf); err != nil {
+		return err
+	}
+	_, err := out.Write(bytes.ReplaceAll(buf.Bytes(), sarifSuppressionNulls, nil))
+	return err
 }
 
 func sortedKeys[V any](m map[string]V) []string {

@@ -128,7 +128,9 @@ func TestIdenticalChecksAreAllReportedInEveryFormat(t *testing.T) {
 		}
 		assert.EqualValues(t, map[string]any{"check-a": 80.0, "check-b": 20.0}, risks)
 		assert.EqualValues(t, 2, run.Properties["checksTotal"])
-		assert.EqualValues(t, 2, run.Properties["checksFailed"])
+		// Check B is in preview, so its failure is excepted, not failed.
+		assert.EqualValues(t, 1, run.Properties["checksFailed"])
+		assert.EqualValues(t, 1, run.Properties["checksExcepted"])
 	})
 
 	t.Run("junit", func(t *testing.T) {
