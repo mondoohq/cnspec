@@ -76,8 +76,8 @@ type sarifRunContext struct {
 	// ran under (see reportdoc.AssetChecks).
 	checks map[string][]*policy.Mquery
 	// excepted are the checks excepted from scoring and from --risk-threshold,
-	// by MRN (see policy.ResolvedPolicy.ExceptedQrIds).
-	excepted map[string]struct{}
+	// by MRN, with why (see reportdoc.AssetExceptions).
+	excepted map[string]reportdoc.Exception
 }
 
 // ConvertToSarif converts a ReportCollection into a SARIF 2.1.0 report.
@@ -111,7 +111,7 @@ func ConvertToSarif(r *policy.ReportCollection, out iox.OutputHelper) error {
 			platformKeys: reportdoc.PlatformRemediationKeys(assetObj.Platform),
 			policyTitles: policyTitles,
 			checks:       reportdoc.AssetChecks(queries, r.ResolvedPolicies[assetMrn]),
-			excepted:     r.ResolvedPolicies[assetMrn].ExceptedQrIds(),
+			excepted:     reportdoc.AssetExceptions(r, assetMrn),
 		}
 		run := newAssetRun(r, ctx)
 
@@ -469,9 +469,12 @@ func addAssetResults(run *sarif.Run, r *policy.ReportCollection, ctx *sarifRunCo
 				detail = strings.TrimSpace(printer.PlainNoColorPrinter.Assessment(codeBundle, assessment))
 			}
 			props := checkResultProperties(query, score, ctx)
-			_, isExcepted := ctx.excepted[query.Mrn]
+			exception, isExcepted := ctx.excepted[query.Mrn]
 			if isExcepted {
 				props["excepted"] = true
+				if exception != reportdoc.ExceptionUnknown {
+					props["exception"] = string(exception)
+				}
 			}
 			findingURL := reportdoc.CheckPlatformURL(ctx.asset, query)
 			if findingURL != "" {
@@ -515,7 +518,7 @@ func addAssetResults(run *sarif.Run, r *policy.ReportCollection, ctx *sarifRunCo
 				result.Properties = props
 				withRiskRank(result, score)
 				withFindingURL(result, findingURL)
-				withExceptedSuppression(result, isExcepted)
+				withExceptedSuppression(result, isExcepted, exception)
 				run.AddResult(result)
 				continue
 			}
@@ -536,7 +539,7 @@ func addAssetResults(run *sarif.Run, r *policy.ReportCollection, ctx *sarifRunCo
 				result.Properties = props
 				withRiskRank(result, score)
 				withFindingURL(result, findingURL)
-				withExceptedSuppression(result, isExcepted)
+				withExceptedSuppression(result, isExcepted, exception)
 				run.AddResult(result)
 			}
 		}
@@ -630,21 +633,36 @@ func withFindingURL(result *sarif.Result, findingURL string) {
 	}
 }
 
-// sarifExceptedJustification says why an excepted result is suppressed.
-const sarifExceptedJustification = "cnspec excepts this check from scoring and from --risk-threshold: it is in preview, disabled, or covered by an exception."
+// sarifExceptedJustification says why an excepted result is suppressed, by
+// the reason it is excepted for.
+func sarifExceptedJustification(exception reportdoc.Exception) string {
+	const excepted = "cnspec excepts this check from scoring and from --risk-threshold"
+	switch exception {
+	case reportdoc.ExceptionPreview:
+		return excepted + ": it is in preview."
+	case reportdoc.ExceptionIgnored:
+		return excepted + ": it is in a policy group of type ignored."
+	case reportdoc.ExceptionDisabled:
+		return excepted + ": it is disabled."
+	case reportdoc.ExceptionUnknown:
+		return excepted + "."
+	default:
+		return excepted + ": an exception from a config file marks it " + string(exception) + "."
+	}
+}
 
 // withExceptedSuppression marks the result of an excepted check as suppressed,
 // the field SARIF defines for a finding that is reported but not acted on.
 // The suppression is external because it comes from the policy or the
 // platform, not from the scanned source. kind and level stay the outcome, so
 // the result still says the check failed.
-func withExceptedSuppression(result *sarif.Result, excepted bool) {
+func withExceptedSuppression(result *sarif.Result, excepted bool, exception reportdoc.Exception) {
 	if !excepted {
 		return
 	}
 	result.AddSuppression(sarif.NewSuppression("external").
 		WithStatus("accepted").
-		WithJustifcation(sarifExceptedJustification))
+		WithJustifcation(sarifExceptedJustification(exception)))
 }
 
 // withRiskRank sets the SARIF rank (0-100, higher is more important) of failing

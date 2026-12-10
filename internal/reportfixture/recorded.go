@@ -66,11 +66,13 @@ func IdenticalChecksScan() (*policy.ReportCollection, error) {
 
 // exceptedChecksScan is a recorded `cnspec scan terraform plan` of
 // testdata/excepted-checks/tfplan.json with the policy in bundle.mql.yaml next
-// to it, written with `-o json-full`. All three checks fail, and each has MQL
+// to it, written with `-o json-full`. All four checks fail, and each has MQL
 // of its own. Check Scored (impact 80) is scored. Check Preview (impact 80) is
 // set to preview by an override group, on the check itself. Check Preview
-// Policy (impact 90) is in a policy that the root policy imports through an
-// ignored group, so the preview sits one level above the check.
+// Policy (impact 90) is in a policy that the root policy imports with
+// `action: preview`, so the preview sits one level above the check. Check
+// Ignored (impact 70) is in a group of type ignored, the way an upstream
+// sends an exception: excepted, and not in preview.
 //
 //go:embed testdata/excepted-checks/report.json
 var exceptedChecksScan []byte
@@ -80,9 +82,10 @@ const (
 	ExceptedCheckScored        = "//local.cnspec.io/run/local-execution/queries/check-scored"
 	ExceptedCheckPreview       = "//local.cnspec.io/run/local-execution/queries/check-preview"
 	ExceptedCheckPreviewPolicy = "//local.cnspec.io/run/local-execution/queries/check-preview-policy"
+	ExceptedCheckIgnored       = "//local.cnspec.io/run/local-execution/queries/check-ignored"
 )
 
-// ExceptedChecksScan decodes the recorded scan of one scored check and two
+// ExceptedChecksScan decodes the recorded scan of one scored check and three
 // excepted ones, all failing.
 func ExceptedChecksScan() (*policy.ReportCollection, error) {
 	res := &policy.ReportCollection{}

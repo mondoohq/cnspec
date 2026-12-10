@@ -22,9 +22,10 @@ import (
 
 // printScore writes one entry of the scores section. excepted marks a check
 // that is excepted from scoring and from --risk-threshold (see
-// policy.ResolvedPolicy.ExceptedQrIds); the entry gets "excepted":true beside
-// its status, and an entry that is not excepted keeps its shape.
-func printScore(score *policy.Score, mrn string, excepted bool, out iox.OutputHelper, prefix string) bool {
+// reportdoc.AssetExceptions); the entry gets "excepted":true beside its
+// status, and "exception" with the reason when the report says why. An entry
+// that is not excepted keeps its shape.
+func printScore(score *policy.Score, mrn string, excepted bool, exception reportdoc.Exception, out iox.OutputHelper, prefix string) bool {
 	if score == nil {
 		return false
 	}
@@ -44,6 +45,9 @@ func printScore(score *policy.Score, mrn string, excepted bool, out iox.OutputHe
 		"\"status\":\"" + status + "\"")
 	if excepted {
 		_ = out.WriteString(",\"excepted\":true")
+		if exception != reportdoc.ExceptionUnknown {
+			_ = out.WriteString(",\"exception\":" + llx.PrettyPrintString(string(exception)))
+		}
 	}
 	if len(score.ErrorDetails) != 0 {
 		details := make([]errorDetailJSON, len(score.ErrorDetails))
@@ -221,26 +225,26 @@ func ConvertToJSON(data *policy.ReportCollection, out iox.OutputHelper) error {
 			reportingJobByQrId[job.QrId] = job
 		}
 
-		excepted := resolved.ExceptedQrIds()
+		excepted := reportdoc.AssetExceptions(data, id)
 
 		pre2 := ""
 		// try to get the policy first
-		if printScore(report.Scores[id], id, false, out, pre2) {
+		if printScore(report.Scores[id], id, false, reportdoc.ExceptionUnknown, out, pre2) {
 			pre2 = ","
 		}
 
 		for qid := range resolved.ExecutionJob.Queries {
 			// policies and other stuff have no query mrn
 			for _, mrn := range queryMrns(qid2mrns[qid], reportingJobByQrId) {
-				_, isExcepted := excepted[mrn]
-				if printScore(reportdoc.CheckRating(report.Scores, mrn, report.Scores[qid]), mrn, isExcepted, out, pre2) {
+				exception, isExcepted := excepted[mrn]
+				if printScore(reportdoc.CheckRating(report.Scores, mrn, report.Scores[qid]), mrn, isExcepted, exception, out, pre2) {
 					pre2 = ","
 				}
 			}
 		}
 
 		for _, mrn := range aggregateQueries {
-			if printScore(report.Scores[mrn], mrn, false, out, pre2) {
+			if printScore(report.Scores[mrn], mrn, false, reportdoc.ExceptionUnknown, out, pre2) {
 				pre2 = ","
 			}
 		}

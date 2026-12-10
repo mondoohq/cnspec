@@ -119,7 +119,7 @@ func assetPolicyTests(r *policy.ReportCollection, assetMrn string, assetObj *inv
 	// for several checks, and each of them is a test case of its own.
 	platformKeys := reportdoc.PlatformRemediationKeys(assetObj.Platform)
 	checks := reportdoc.AssetChecks(queries, resolved)
-	excepted := resolved.ExceptedQrIds()
+	excepted := reportdoc.AssetExceptions(r, assetMrn)
 	for _, id := range sortedKeys(report.Scores) {
 		score := report.Scores[id]
 		for _, query := range checks[id] {
@@ -171,9 +171,14 @@ func assetPolicyTests(r *policy.ReportCollection, assetMrn string, assetObj *inv
 				// A check excepted from scoring, such as one in preview, does
 				// not fail the suite, the same way it does not trip
 				// --risk-threshold. It is reported as skipped, so a CI system
-				// counting failures leaves it out and still lists it.
-				if _, ok := excepted[query.Mrn]; ok && testCase.Failure != nil {
-					testCase.Skipped = &junit.Result{Message: "excepted", Data: testCase.Failure.Data}
+				// counting failures leaves it out and still lists it, with
+				// why it is excepted, such as "excepted: preview".
+				if exception, ok := excepted[query.Mrn]; ok && testCase.Failure != nil {
+					message := "excepted"
+					if exception != reportdoc.ExceptionUnknown {
+						message += ": " + string(exception)
+					}
+					testCase.Skipped = &junit.Result{Message: message, Data: testCase.Failure.Data}
 					testCase.Failure = nil
 					ts.Failures--
 				}

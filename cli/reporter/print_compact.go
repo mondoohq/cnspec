@@ -467,7 +467,7 @@ func (r *defaultReporter) printAssetQueries(resolved *policy.ResolvedPolicy, rep
 	}
 
 	if r.Conf.printChecks {
-		exceptionSet := resolved.ExceptedQrIds()
+		exceptionSet := reportdoc.AssetExceptions(r.data, assetMrn)
 
 		// Build a map of matched queries keyed by MRN. We use the resolved
 		// policy's CHECK reporting jobs to determine which queries actually
@@ -495,6 +495,7 @@ func (r *defaultReporter) printAssetQueries(resolved *policy.ResolvedPolicy, rep
 		sortedWarnings := []string{}
 		sortedFailed := []string{}
 		sortedExceptions := []string{}
+		sortedPreview := []string{}
 		sortedErrors := []string{}
 		sortedSkipped := []string{}
 
@@ -525,12 +526,18 @@ func (r *defaultReporter) printAssetQueries(resolved *policy.ResolvedPolicy, rep
 			}
 			foundChecks[mrn] = score
 
-			if _, isException := exceptionSet[mrn]; isException {
-				sortedExceptions = append(sortedExceptions, mrn)
-				continue
+			// A check in preview gets a section of its own; the other
+			// excepted checks share Exceptions.
+			exception, isException := exceptionSet[mrn]
+			if !isException {
+				exception, isException = exceptionSet[query.CodeId]
 			}
-			if _, isException := exceptionSet[query.CodeId]; isException {
-				sortedExceptions = append(sortedExceptions, mrn)
+			if isException {
+				if exception == reportdoc.ExceptionPreview {
+					sortedPreview = append(sortedPreview, mrn)
+				} else {
+					sortedExceptions = append(sortedExceptions, mrn)
+				}
 				continue
 			}
 
@@ -652,6 +659,15 @@ func (r *defaultReporter) printAssetQueries(resolved *policy.ResolvedPolicy, rep
 				ps := policy.Score{Value: score.Value, Type: score.Type, ScoreCompletion: 100}
 				score.Rating = ps.Rating()
 				r.printCheck(score, matchedByMrn[mrn], resolved, report, results, false)
+			}
+		}
+
+		if len(sortedPreview) > 0 {
+			r.beginAssetSection()
+			byTitle(sortedPreview)
+			r.out("Preview:" + NewLineCharacter)
+			for _, mrn := range sortedPreview {
+				r.printCheck(foundChecks[mrn], matchedByMrn[mrn], resolved, report, results, true)
 			}
 		}
 
