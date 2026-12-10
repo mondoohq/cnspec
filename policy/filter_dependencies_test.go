@@ -277,4 +277,10 @@ func TestMqueryChecksum_DependsOn(t *testing.T) {
 	require.NoError(t, with.RefreshChecksum(context.Background(), conf, nil))
 
 	assert.NotEqual(t, without.Checksum, with.Checksum)
+
+	reordered := &Mquery{Mql: "asset.platform == 'a'", DependsOn: []string{"tf", "gcp"}}
+	sorted := &Mquery{Mql: "asset.platform == 'a'", DependsOn: []string{"gcp", "tf"}}
+	require.NoError(t, reordered.RefreshChecksum(context.Background(), conf, nil))
+	require.NoError(t, sorted.RefreshChecksum(context.Background(), conf, nil))
+	assert.Equal(t, sorted.Checksum, reordered.Checksum)
 }
