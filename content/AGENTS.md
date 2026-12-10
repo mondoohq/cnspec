@@ -43,7 +43,7 @@ The parts you can't infer from reading a policy file:
   ```
 
   Keep the asset condition in the check filter: the filter then says by itself which assets it is for. Write it with `&&`, not on separate lines: `&&` stops after a false left side, and separate lines all run. Expand a resource condition that has `||` at its top level: `asset.platform == "x" && a || asset.platform == "x" && b`.
-- **A check that can only read its data as root runs only in a root scan.** Some sources are closed to other users: `/etc/sudoers`, a 0600 config file, `systemsetup`, `profiles`. In a non-root scan the check can't reach a verdict and scores `error`. Filter it with `command("id -u").stdout.trim == 0` so a non-root scan skips it instead. Don't filter on the file existing: it exists, it just isn't readable.
+- **A check that can only read its data as root runs only in a root scan.** Some sources are closed to other users: `/etc/sudoers`, a 0600 config file, `systemsetup`, `profiles`. In a non-root scan the check can't reach a verdict and scores `error`. Filter it with `os.base.elevated == true`, after the asset condition, so a non-root scan skips it instead. Don't filter on the file existing: it exists, it just isn't readable.
 - **A check's `mql:` can hold several top-level statements.** Each is scored as its own datapoint and the check passes only if all of them pass. It is *not* "last expression wins". Use it when you want each assertion to surface separately in scan output; collapse to one `&&`-joined expression if you want a single datapoint.
 - **`summary:` is required, 130 chars max.** See below.
 - **`version:` follows semver, judged by what the change does to the policy.** One PR gets one bump, at the highest level that applies:
