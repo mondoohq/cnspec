@@ -160,7 +160,9 @@ func (v *Filters) MarshalYAML() (any, error) {
 		i++
 	}
 
-	if len(res) == 1 {
+	// One filter is written as its MQL, unless it has a uid or depends_on:
+	// those need the list form.
+	if len(res) == 1 && res[0].Uid == "" && len(res[0].DependsOn) == 0 {
 		return res[0].Mql, nil
 	}
 

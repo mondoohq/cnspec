@@ -20,6 +20,23 @@ import (
 // filters, and it depends on roots only: a filter that is a root anywhere is
 // never a child.
 //
+// A child depends on every filter of its group, unless it names some of them
+// by uid in depends_on. Then it depends only on those. In a group that has a
+// filter for each platform of its checks, a check filter for one platform
+// then runs only when the filter for that platform matched:
+//
+//	groups:
+//	  - filters:
+//	      - uid: gcp-kms-keyring
+//	        mql: asset.platform == "gcp-kms-keyring"
+//	      - uid: terraform-hcl
+//	        mql: asset.platform == "terraform-hcl"
+//	queries:
+//	  - uid: key-rotation-terraform-hcl
+//	    filters:
+//	      - mql: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "google_kms_crypto_key")
+//	        depends_on: [terraform-hcl]
+//
 // A client does not rely on the two levels. It runs the filters level by
 // level to any depth (executor.ExecuteFilterQueriesWithDependencies), so a
 // service can report deeper dependencies, for example for the group filters
@@ -87,13 +104,13 @@ func (d *filterDependencies) addPolicy(policy *Policy) error {
 func (d *filterDependencies) addGroup(group *PolicyGroup) error {
 	d.addUnconditional(group.Filters)
 
-	queryFilters := &Filters{Items: map[string]*Mquery{}}
 	for _, query := range slices.Concat(group.Checks, group.Queries) {
+		queryFilters := &Filters{Items: map[string]*Mquery{}}
 		if err := queryFilters.AddQueryFilters(d.withBundleQuery(query), d.queries); err != nil {
 			return err
 		}
+		d.addDependent(queryFilters, group.Filters)
 	}
-	d.addDependent(queryFilters, group.Filters)
 	return nil
 }
 
@@ -142,10 +159,26 @@ func (d *filterDependencies) addDependent(filters *Filters, groupFilters *Filter
 		if d.isUnconditional(f.CodeId) {
 			continue
 		}
-		for _, g := range groupFilters.Items {
+		for _, g := range dependsOnOf(f, groupFilters) {
 			d.addDependency(f.CodeId, g.CodeId)
 		}
 	}
+}
+
+// dependsOnOf returns the group filters that a filter depends on: the ones
+// that it names by uid in depends_on, or all of them when it names none of
+// them.
+func dependsOnOf(filter *Mquery, groupFilters *Filters) []*Mquery {
+	var named []*Mquery
+	for _, g := range groupFilters.Items {
+		if g.Uid != "" && slices.Contains(filter.DependsOn, g.Uid) {
+			named = append(named, g)
+		}
+	}
+	if len(named) == 0 {
+		return slices.Collect(maps.Values(groupFilters.Items))
+	}
+	return named
 }
 
 func (d *filterDependencies) addDependency(codeID string, dependsOn string) {

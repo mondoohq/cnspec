@@ -103,6 +103,12 @@ func (m *Mquery) RefreshChecksum(
 		c = c.Add("strict")
 	}
 
+	// The group filters that this asset filter depends on. Mixed in only when
+	// set, so filters without it keep the checksums they have today.
+	for _, uid := range m.DependsOn {
+		c = c.Add("depends_on").Add(uid)
+	}
+
 	for i := range m.Props {
 		prop := m.Props[i]
 		if _, err := prop.RefreshChecksumAndType(conf); err != nil {

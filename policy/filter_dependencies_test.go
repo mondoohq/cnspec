@@ -4,9 +4,14 @@
 package policy
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.mondoo.com/mql"
+	"go.mondoo.com/mql/mqlc"
+	"go.mondoo.com/mql/providers-sdk/v1/testutils"
 )
 
 func testFilter(codeIDs ...string) *Filters {
@@ -233,4 +238,43 @@ func TestAssetFilterDependencies(t *testing.T) {
 
 		assert.Empty(t, filterDependenciesOf(t, &Bundle{Policies: []*Policy{p}}, p.ComputedFilters))
 	})
+}
+
+func TestAssetFilterDependencies_DependsOn(t *testing.T) {
+	groupFilters := &Filters{Items: map[string]*Mquery{
+		"is-gcp": {CodeId: "is-gcp", Uid: "gcp"},
+		"is-tf":  {CodeId: "is-tf", Uid: "tf"},
+	}}
+	checkFilter := func(codeID string, dependsOn ...string) *Filters {
+		return &Filters{Items: map[string]*Mquery{codeID: {CodeId: codeID, DependsOn: dependsOn}}}
+	}
+	p := &Policy{
+		Mrn:             "p",
+		ComputedFilters: testFilter("is-gcp", "is-tf", "tf-check", "no-depends-on", "unknown-uid"),
+		Groups: []*PolicyGroup{{
+			Filters: groupFilters,
+			Checks: []*Mquery{
+				{Mrn: "c1", Filters: checkFilter("tf-check", "tf")},
+				{Mrn: "c2", Filters: checkFilter("no-depends-on")},
+				{Mrn: "c3", Filters: checkFilter("unknown-uid", "aws")},
+			},
+		}},
+	}
+
+	assert.Equal(t, map[string][]string{
+		"tf-check":      {"is-tf"},
+		"no-depends-on": {"is-gcp", "is-tf"},
+		"unknown-uid":   {"is-gcp", "is-tf"},
+	}, filterDependenciesOf(t, &Bundle{Policies: []*Policy{p}}, p.ComputedFilters))
+}
+
+func TestMqueryChecksum_DependsOn(t *testing.T) {
+	without := &Mquery{Mql: "asset.platform == 'a'"}
+	with := &Mquery{Mql: "asset.platform == 'a'", DependsOn: []string{"tf"}}
+	conf := mqlc.NewConfig(testutils.LinuxMock().Schema(), mql.DefaultFeatures)
+
+	require.NoError(t, without.RefreshChecksum(context.Background(), conf, nil))
+	require.NoError(t, with.RefreshChecksum(context.Background(), conf, nil))
+
+	assert.NotEqual(t, without.Checksum, with.Checksum)
 }

@@ -50,6 +50,8 @@ func main() {
 			"Tags":     70,
 			"Require":  69,
 			"Mql":      60,
+			// a filter: after its MQL
+			"DependsOn": 59,
 
 			"Authors": 51,
 
