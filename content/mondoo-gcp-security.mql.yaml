@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-gcp-security
     name: Mondoo Google Cloud (GCP) Security
-    version: 11.2.0
+    version: 11.3.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -434,6 +434,7 @@ policies:
           - uid: mondoo-gcp-security-vertexai-custom-job-web-access-disabled
           - uid: mondoo-gcp-security-vertexai-additional-resources-cmek-encryption
           - uid: mondoo-gcp-security-vertexai-notebook-runtime-template-cmek-encryption
+          - uid: mondoo-gcp-security-vertexai-notebook-runtime-cmek-encryption
           - uid: mondoo-gcp-security-vertexai-notebook-runtime-template-shielded-vm
           - uid: mondoo-gcp-security-vertexai-notebook-runtime-template-private-network
           - uid: mondoo-gcp-security-workbench-instance-no-default-service-account
@@ -441,6 +442,8 @@ policies:
           - uid: mondoo-gcp-security-vertexai-job-cmek-encryption
           - uid: mondoo-gcp-security-vertexai-agent-engine-no-plaintext-secrets
           - uid: mondoo-gcp-security-vertexai-agent-engine-cmek-encryption
+          - uid: mondoo-gcp-security-vertexai-agent-engine-not-public
+          - uid: mondoo-gcp-security-vertexai-agent-engine-dedicated-identity
           - uid: mondoo-gcp-security-vertexai-notebook-runtime-template-no-actas-bypass
           - uid: mondoo-gcp-security-workbench-instance-not-public
       - title: Gemini Enterprise
@@ -448,6 +451,7 @@ policies:
           - uid: mondoo-gcp-security-gemini-enterprise-widget-no-public-access
           - uid: mondoo-gcp-security-gemini-enterprise-assistant-model-armor
           - uid: mondoo-gcp-security-gemini-enterprise-assistant-model-armor-fail-closed
+          - uid: mondoo-gcp-security-gemini-enterprise-assistant-no-google-search-grounding
           - uid: mondoo-gcp-security-gemini-enterprise-app-not-public
           - uid: mondoo-gcp-security-gemini-enterprise-data-store-not-public
           - uid: mondoo-gcp-security-gemini-enterprise-app-sensitive-logging-disabled
@@ -43713,6 +43717,136 @@ queries:
         values['encryption_spec'] != empty &&
         values['encryption_spec'].all(_['kms_key_name'] != null && _['kms_key_name'] != "")
       )
+  # No Terraform variants: google_colab_runtime has no encryption argument; a runtime takes its key from the google_colab_runtime_template it references, which mondoo-gcp-security-vertexai-notebook-runtime-template-cmek-encryption checks.
+  - uid: mondoo-gcp-security-vertexai-notebook-runtime-cmek-encryption
+    title: Ensure Vertex AI notebook runtimes are encrypted with CMEK
+    impact: 70
+    filters: asset.platform == 'gcp-vertexai-notebookruntime'
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-2-iv-access-control-encryption-and-decryption
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-1
+      compliance/nist-csf-2: nist-csf-2-pr-ds-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-28
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-8
+      compliance/owasp-llm-top-10-2025: owasp-llm-top-10-2025-llm02
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-3-6-1
+      compliance/soc2-2017: soc2-control-cc6-1-11
+      compliance/vda-isa-5: vda-isa-5-5-1-1
+    mql: |
+      gcp.project.vertexaiService.notebookRuntime.kmsKey != null
+    docs:
+      desc: |
+        This check verifies that the disks of every running Colab Enterprise notebook runtime are encrypted under a key the organization controls.
+
+        A notebook runtime is the virtual machine a Colab Enterprise notebook executes on. It is created from a runtime template and keeps the encryption setting the template had at that moment. The Google Cloud console shows the runtime under Vertex AI > Colab Enterprise > Runtimes, and `gcloud colab runtimes list` returns its `encryptionSpec.kmsKeyName`. A runtime without a Cloud KMS key is encrypted with a Google-managed key, and the check fails it.
+
+        **Why this matters**
+
+        Checking the template is not enough. Google's documentation for runtime templates states that "Any changes made to the runtime template only apply to newly-created runtimes made from this template." A runtime created before its template gained a customer-managed encryption key keeps running under a Google-managed key while every template in the project looks compliant.
+
+        That runtime's disk holds notebook code, data pulled down for analysis, cached query results, and the credentials the notebook uses, so it is the copy of the data that the key policy was meant to govern. Under a Google-managed key it cannot be revoked by disabling the organization's key during an incident, and its use does not appear in the organization's Cloud KMS audit logs.
+
+        The key of an existing runtime cannot be changed. Create a replacement runtime from a template that sets a Cloud KMS key, move the work to it, and delete the old runtime.
+      audit: |
+        ### Audit via Console
+
+        1. In the Google Cloud console, go to **Vertex AI** > **Colab Enterprise** > **Runtimes**.
+        2. Select each runtime and open its details.
+        3. Under **Encryption**, confirm that a Cloud KMS key is configured.
+
+        A passing runtime shows a customer-managed Cloud KMS key. A failing runtime shows Google-managed encryption.
+
+        ### Audit via CLI
+
+        1. List runtimes and their encryption key:
+
+        ```bash
+        gcloud colab runtimes list \
+          --region=REGION \
+          --format="table(name,displayName,encryptionSpec.kmsKeyName)"
+        ```
+
+        A passing runtime returns a Cloud KMS key name. A failing runtime returns an empty value.
+      remediation:
+        - id: console
+          desc: |
+            The key of a runtime comes from its template when the runtime is created. To replace a runtime with one encrypted under a customer-managed key using the Google Cloud console:
+
+            1. Go to **Vertex AI** > **Colab Enterprise** > **Runtime templates** and select **New template**.
+            2. Under **Encryption**, select **Cloud KMS key** and choose your customer-managed key.
+            3. Go to **Runtimes**, select **Create**, and choose the new template.
+            4. Move the work to the new runtime and delete the old one.
+        - id: cli
+          desc: |
+            To replace a runtime with one encrypted under a customer-managed key using the Google Cloud CLI:
+
+            1. Create a runtime template that sets the key:
+
+            ```bash
+            gcloud colab runtime-templates create \
+              --display-name=TEMPLATE_NAME \
+              --runtime-template-id=TEMPLATE_ID \
+              --machine-type=e2-standard-4 \
+              --region=REGION \
+              --kms-key=KEY \
+              --kms-keyring=KEYRING \
+              --kms-location=LOCATION \
+              --kms-project=PROJECT
+            ```
+
+            2. Create a runtime from it and delete the old runtime:
+
+            ```bash
+            gcloud colab runtimes create \
+              --display-name=RUNTIME_NAME \
+              --runtime-template=TEMPLATE_ID \
+              --runtime-user=USER@DOMAIN.COM \
+              --region=REGION
+
+            gcloud colab runtimes delete OLD_RUNTIME_ID \
+              --region=REGION
+            ```
+        - id: terraform
+          desc: |
+            To create a runtime encrypted under a customer-managed key in Terraform, set `kms_key_name` in the `encryption_spec` block of a `google_colab_runtime_template` and create the `google_colab_runtime` from that template. The `google_colab_runtime` resource has no encryption argument of its own:
+
+            ```hcl
+            resource "google_colab_runtime_template" "cmek" {
+              name         = "cmek-template"
+              display_name = "cmek-template"
+              location     = "us-central1"
+
+              machine_spec {
+                machine_type = "e2-standard-4"
+              }
+
+              encryption_spec {
+                kms_key_name = google_kms_crypto_key.notebooks.id
+              }
+            }
+
+            resource "google_colab_runtime" "analysis" {
+              name         = "analysis-runtime"
+              display_name = "analysis-runtime"
+              location     = "us-central1"
+              runtime_user = "analyst@example.com"
+
+              notebook_runtime_template_ref {
+                notebook_runtime_template = google_colab_runtime_template.cmek.id
+              }
+            }
+            ```
+    refs:
+      - url: https://docs.cloud.google.com/colab/docs/manage-runtime-templates
+        title: Manage Colab Enterprise runtime templates
+      - url: https://docs.cloud.google.com/colab/docs/cmek
+        title: Use customer-managed encryption keys (CMEK)
   - uid: mondoo-gcp-security-vertexai-notebook-runtime-template-shielded-vm
     title: Ensure Vertex AI notebook runtime templates enable Shielded VM
     impact: 70
@@ -44631,6 +44765,330 @@ queries:
         values['encryption_spec'] != empty &&
         values['encryption_spec'].all(_['kms_key_name'] != empty)
       )
+  - uid: mondoo-gcp-security-vertexai-agent-engine-not-public
+    title: Ensure Vertex AI Agent Engine agents are not publicly accessible
+    impact: 95
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-16
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-5-15
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-3
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-2
+      compliance/owasp-llm-top-10-2025: owasp-llm-top-10-2025-llm06
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-1
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    variants:
+      - uid: mondoo-gcp-security-vertexai-agent-engine-not-public-gcp
+        tags:
+          mondoo.com/filter-title: GCP Vertex AI Agent Engine
+          mondoo.com/filter-icon: gcp
+      - uid: mondoo-gcp-security-vertexai-agent-engine-not-public-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-gcp-security-vertexai-agent-engine-not-public-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-gcp-security-vertexai-agent-engine-not-public-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+    docs:
+      desc: |
+        This check verifies that no Vertex AI Agent Engine agent grants access to a principal that represents the public rather than a known identity.
+
+        Each deployed agent has its own IAM policy, which decides who may query, update, and manage that agent in addition to the grants inherited from the project. The check fails an agent when any binding names `allUsers` or `allAuthenticatedUsers`. It also fails an agent whose IAM policy the scan cannot read, so a scanner without the `aiplatform.reasoningEngines.getIamPolicy` permission gets a failed check rather than a pass.
+
+        **Why this matters**
+
+        An agent is a program that acts. With a public binding that carries `aiplatform.reasoningEngines.query`, anyone on the internet can call the agent's `query` and `streamQuery` methods and steer it with their own prompts. Every tool the agent has is then driven by a stranger, and each tool call runs as the agent's service account, so the caller reaches the databases, APIs, and secrets that identity can reach without holding any permission on them.
+
+        The agent's stored state is exposed the same way. Sessions keep the conversation history of real users and Memory Bank keeps facts extracted from it, and both are read through the agent. A public caller also spends the project's model quota and budget on every request.
+
+        Remove the public bindings and grant a custom role that holds only `aiplatform.reasoningEngines.query` to the users and service accounts that need to call the agent. The `constraints/iam.allowedPolicyMemberDomains` organization policy rejects future bindings to public principals across the organization.
+      audit: |
+        ### Audit via Console
+
+        1. In the Google Cloud console, go to the **Agent Platform** > **Deployments** page.
+        2. Note each agent's ID and region, and read its IAM policy as shown in the CLI audit below.
+
+        ### Audit via CLI
+
+        1. Read the agent's IAM policy and list any binding to a public principal:
+
+        ```bash
+        curl -s -X POST \
+          -H "Authorization: Bearer $(gcloud auth print-access-token)" \
+          "https://REGION-aiplatform.googleapis.com/v1/projects/PROJECT_ID/locations/REGION/reasoningEngines/AGENT_ID:getIamPolicy" \
+          | jq '.bindings[]? | select(.members[] | test("^allUsers$|^allAuthenticatedUsers$"))'
+        ```
+
+        A passing agent returns no output from the `jq` filter. A failing agent returns one or more bindings that include `allUsers` or `allAuthenticatedUsers`. A `PERMISSION_DENIED` error means the caller lacks `aiplatform.reasoningEngines.getIamPolicy` and the agent cannot be assessed.
+      remediation:
+        - id: console
+          desc: |
+            Google documents per-agent grants through the API, the Vertex AI SDK, and Terraform rather than through a console page. To remove public access starting from the console:
+
+            1. In the Google Cloud console, go to the **Agent Platform** > **Deployments** page and note the agent's ID and region.
+            2. Read the agent's IAM policy and remove every member named `allUsers` or `allAuthenticatedUsers`.
+            3. Grant a custom role that holds only `aiplatform.reasoningEngines.query` to the specific users or service accounts that call the agent.
+        - id: cli
+          desc: |
+            To remove public access from an agent using the Google Cloud CLI and the Vertex AI API:
+
+            1. Save the agent's current IAM policy:
+
+            ```bash
+            curl -s -X POST \
+              -H "Authorization: Bearer $(gcloud auth print-access-token)" \
+              "https://REGION-aiplatform.googleapis.com/v1/projects/PROJECT_ID/locations/REGION/reasoningEngines/AGENT_ID:getIamPolicy" \
+              > policy.json
+            ```
+
+            2. Remove the public members and write the policy back. The `etag` in the saved policy makes the write fail if the policy changed in between:
+
+            ```bash
+            jq '{policy: (.bindings |= map(.members |= map(select(. != "allUsers" and . != "allAuthenticatedUsers"))
+                  | select(.members | length > 0)))}' policy.json > request.json
+
+            curl -s -X POST \
+              -H "Authorization: Bearer $(gcloud auth print-access-token)" \
+              -H "Content-Type: application/json" \
+              "https://REGION-aiplatform.googleapis.com/v1/projects/PROJECT_ID/locations/REGION/reasoningEngines/AGENT_ID:setIamPolicy" \
+              -d @request.json
+            ```
+        - id: terraform
+          desc: |
+            To grant agent access to named principals in Terraform, use `google_vertex_ai_reasoning_engine_iam_member` with a specific member, and never `allUsers` or `allAuthenticatedUsers`:
+
+            ```hcl
+            resource "google_vertex_ai_reasoning_engine_iam_member" "caller" {
+              project          = google_vertex_ai_reasoning_engine.agent.project
+              region           = google_vertex_ai_reasoning_engine.agent.region
+              reasoning_engine = google_vertex_ai_reasoning_engine.agent.name
+              role             = google_project_iam_custom_role.agent_query.id
+              member           = "serviceAccount:caller@PROJECT_ID.iam.gserviceaccount.com"
+            }
+            ```
+
+            The custom role holds only the `aiplatform.reasoningEngines.query` permission.
+    refs:
+      - url: https://docs.cloud.google.com/gemini-enterprise-agent-platform/govern/share-agent
+        title: Share an agent
+      - url: https://docs.cloud.google.com/gemini-enterprise-agent-platform/scale/runtime/manage-agent-access
+        title: Managing access for deployed agents
+  - uid: mondoo-gcp-security-vertexai-agent-engine-not-public-gcp
+    filters: asset.platform == 'gcp-vertexai-reasoningengine'
+    mql: |
+      gcp.project.vertexaiService.reasoningEngine.public == false
+  # google_vertex_ai_reasoning_engine_iam_policy is assessed in plan and state only: in HCL its policy_data is normally a data.google_iam_policy reference that does not resolve statically.
+  - uid: mondoo-gcp-security-vertexai-agent-engine-not-public-terraform-hcl
+    filters: |
+      asset.platform == 'terraform-hcl' && terraform.resources.contains(nameLabel == 'google_vertex_ai_reasoning_engine_iam_member') ||
+      asset.platform == 'terraform-hcl' && terraform.resources.contains(nameLabel == 'google_vertex_ai_reasoning_engine_iam_binding')
+    mql: |
+      terraform.resources('google_vertex_ai_reasoning_engine_iam_member').all(
+        arguments['member'] != "allUsers" &&
+        arguments['member'] != "allAuthenticatedUsers"
+      )
+      terraform.resources('google_vertex_ai_reasoning_engine_iam_binding').all(
+        arguments['members'].none(_ == "allUsers" || _ == "allAuthenticatedUsers")
+      )
+  - uid: mondoo-gcp-security-vertexai-agent-engine-not-public-terraform-plan
+    filters: |
+      asset.platform == 'terraform-plan' && terraform.plan.resourceChanges.contains(type == 'google_vertex_ai_reasoning_engine_iam_member') ||
+      asset.platform == 'terraform-plan' && terraform.plan.resourceChanges.contains(type == 'google_vertex_ai_reasoning_engine_iam_binding') ||
+      asset.platform == 'terraform-plan' && terraform.plan.resourceChanges.contains(type == 'google_vertex_ai_reasoning_engine_iam_policy')
+    mql: |
+      terraform.plan.resourceChanges.where(type == 'google_vertex_ai_reasoning_engine_iam_member').all(
+        change.after['member'] != "allUsers" &&
+        change.after['member'] != "allAuthenticatedUsers"
+      )
+      terraform.plan.resourceChanges.where(type == 'google_vertex_ai_reasoning_engine_iam_binding').all(
+        change.after['members'].none(_ == "allUsers" || _ == "allAuthenticatedUsers")
+      )
+      terraform.plan.resourceChanges.where(type == 'google_vertex_ai_reasoning_engine_iam_policy').all(
+        change.after['policy_data'] != /"(allUsers|allAuthenticatedUsers)"/
+      )
+  - uid: mondoo-gcp-security-vertexai-agent-engine-not-public-terraform-state
+    filters: |
+      asset.platform == 'terraform-state' && terraform.state.resources.contains(type == 'google_vertex_ai_reasoning_engine_iam_member') ||
+      asset.platform == 'terraform-state' && terraform.state.resources.contains(type == 'google_vertex_ai_reasoning_engine_iam_binding') ||
+      asset.platform == 'terraform-state' && terraform.state.resources.contains(type == 'google_vertex_ai_reasoning_engine_iam_policy')
+    mql: |
+      terraform.state.resources.where(type == 'google_vertex_ai_reasoning_engine_iam_member').all(
+        values['member'] != "allUsers" &&
+        values['member'] != "allAuthenticatedUsers"
+      )
+      terraform.state.resources.where(type == 'google_vertex_ai_reasoning_engine_iam_binding').all(
+        values['members'].none(_ == "allUsers" || _ == "allAuthenticatedUsers")
+      )
+      terraform.state.resources.where(type == 'google_vertex_ai_reasoning_engine_iam_policy').all(
+        values['policy_data'] != /"(allUsers|allAuthenticatedUsers)"/
+      )
+  - uid: mondoo-gcp-security-vertexai-agent-engine-dedicated-identity
+    title: Ensure Vertex AI Agent Engine agents run as a dedicated identity
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-2-i-access-control-unique-user-identification
+      compliance/iso-27001-2022: iso-27001-2022-a-5-16
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-1
+      compliance/nist-csf-2: nist-csf-2-pr-aa-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-6
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-5
+      compliance/owasp-llm-top-10-2025: owasp-llm-top-10-2025-llm06
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-5
+      compliance/soc2-2017: soc2-control-cc6-1-4
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    variants:
+      - uid: mondoo-gcp-security-vertexai-agent-engine-dedicated-identity-gcp
+        tags:
+          mondoo.com/filter-title: GCP Vertex AI Agent Engine
+          mondoo.com/filter-icon: gcp
+      - uid: mondoo-gcp-security-vertexai-agent-engine-dedicated-identity-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-gcp-security-vertexai-agent-engine-dedicated-identity-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-gcp-security-vertexai-agent-engine-dedicated-identity-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+    docs:
+      desc: |
+        This check verifies that each Vertex AI Agent Engine agent runs as an identity of its own rather than as an identity shared with other agents or workloads in the project.
+
+        An agent's deployment specification sets its identity type and service account. An agent passes when its identity type is `AGENT_IDENTITY`, which gives it a per-agent principal, or when it names a custom service account. It fails when it names no service account and so runs as the project's default Reasoning Engine service agent, an address ending in `@gcp-sa-aiplatform-re.iam.gserviceaccount.com`, and when it names that service agent or the default Compute Engine service account explicitly.
+
+        **Why this matters**
+
+        Google's API reference for the agent specification warns that the default Reasoning Engine service agent "is shared across all Reasoning Engines in the project that do not specify an isolated identity or custom service account", and that any permissions or secrets granted to it can be accessed by any principal permitted to deploy or update agents. A Secret Manager secret granted to the service agent for one agent is therefore readable by every other agent in the project, and by the code of anyone allowed to deploy a new one.
+
+        The same sharing defeats least privilege for the agent's tools. An agent that only needs one dataset ends up with the combined access of every agent in the project, so a prompt injection against the least important agent reaches the data of the most important one. Audit logs show the shared service agent for all of them and cannot tell the agents apart.
+
+        Google recommends `AGENT_IDENTITY`, together with restricting `aiplatform.reasoningEngines.update` on the agent, or a dedicated service account that holds only the roles the agent needs.
+      audit: |
+        ### Audit via Console
+
+        1. In the Google Cloud console, go to the **Agent Platform** > **Deployments** page.
+        2. Review the **Identity** column for each agent.
+
+        A passing agent shows an agent identity or a dedicated service account. A failing agent shows an address ending in `@gcp-sa-aiplatform-re.iam.gserviceaccount.com` or `-compute@developer.gserviceaccount.com`.
+
+        ### Audit via CLI
+
+        1. Read the identity type and service account of an agent:
+
+        ```bash
+        curl -s \
+          -H "Authorization: Bearer $(gcloud auth print-access-token)" \
+          "https://REGION-aiplatform.googleapis.com/v1/projects/PROJECT_ID/locations/REGION/reasoningEngines/AGENT_ID" \
+          | jq '{identityType: .spec.identityType, serviceAccount: .spec.serviceAccount}'
+        ```
+
+        A passing agent returns `AGENT_IDENTITY` as its identity type, or a service account that is neither the Reasoning Engine service agent nor the default Compute Engine service account. A failing agent returns no service account and an identity type other than `AGENT_IDENTITY`.
+      remediation:
+        - id: console
+          desc: |
+            To move an agent off the shared service agent:
+
+            1. Create a dedicated service account for the agent, or plan to use agent identity.
+            2. Grant that identity only the roles and secrets the agent's tools need, and remove grants that exist only for the agent from the Reasoning Engine service agent.
+            3. Redeploy the agent with its identity type set to agent identity or with the dedicated service account, using the Vertex AI SDK, the Agents CLI, or Terraform.
+            4. In the Google Cloud console, go to the **Agent Platform** > **Deployments** page and confirm that the **Identity** column shows the new identity.
+        - id: cli
+          desc: |
+            To create an agent that runs with agent identity using the Google Cloud CLI and the Vertex AI API:
+
+            ```bash
+            curl -s -X POST \
+              -H "Authorization: Bearer $(gcloud auth print-access-token)" \
+              -H "Content-Type: application/json" \
+              "https://REGION-aiplatform.googleapis.com/v1/projects/PROJECT_ID/locations/REGION/reasoningEngines" \
+              -d '{"displayName": "support-agent", "spec": {"identityType": "AGENT_IDENTITY"}}'
+            ```
+
+            Deploy the agent code to the new agent, grant its principal the roles it needs, move callers to it, and delete the old agent. To use a dedicated service account instead, set `"serviceAccount": "agent-sa@PROJECT_ID.iam.gserviceaccount.com"` in `spec` and leave out `identityType`.
+        - id: terraform
+          desc: |
+            To give an agent its own identity in Terraform, set `identity_type = "AGENT_IDENTITY"` in the `spec` block of `google_vertex_ai_reasoning_engine`, or set `service_account` to a dedicated service account:
+
+            ```hcl
+            resource "google_vertex_ai_reasoning_engine" "agent" {
+              display_name = "support-agent"
+              region       = "us-central1"
+
+              spec {
+                identity_type = "AGENT_IDENTITY"
+              }
+            }
+            ```
+
+            Agent identity and `service_account` are mutually exclusive, so set only one of them.
+    refs:
+      - url: https://docs.cloud.google.com/vertex-ai/docs/reference/rest/v1/projects.locations.reasoningEngines
+        title: "REST Resource: projects.locations.reasoningEngines"
+      - url: https://docs.cloud.google.com/gemini-enterprise-agent-platform/scale/runtime/agent-identity
+        title: Use Agent Identity with Agent Runtime
+  - uid: mondoo-gcp-security-vertexai-agent-engine-dedicated-identity-gcp
+    filters: asset.platform == 'gcp-vertexai-reasoningengine'
+    mql: |
+      gcp.project.vertexaiService.reasoningEngine.identityType == "AGENT_IDENTITY" || gcp.project.vertexaiService.reasoningEngine.serviceAccountEmail != empty && gcp.project.vertexaiService.reasoningEngine.serviceAccountEmail != /@gcp-sa-aiplatform-re\.iam\.gserviceaccount\.com$/ && gcp.project.vertexaiService.reasoningEngine.serviceAccountEmail != /-compute@developer\.gserviceaccount\.com$/
+  - uid: mondoo-gcp-security-vertexai-agent-engine-dedicated-identity-terraform-hcl
+    filters: |
+      asset.platform == 'terraform-hcl' && terraform.resources.contains(nameLabel == 'google_vertex_ai_reasoning_engine')
+    mql: |
+      terraform.resources('google_vertex_ai_reasoning_engine').all(
+        blocks.where(type == 'spec') != empty &&
+        blocks.where(type == 'spec').all(
+          arguments['identity_type'] == "AGENT_IDENTITY" ||
+          arguments['service_account'] != empty &&
+          arguments['service_account'] != /@gcp-sa-aiplatform-re\.iam\.gserviceaccount\.com$/ &&
+          arguments['service_account'] != /-compute@developer\.gserviceaccount\.com$/
+        )
+      )
+  - uid: mondoo-gcp-security-vertexai-agent-engine-dedicated-identity-terraform-plan
+    filters: |
+      asset.platform == 'terraform-plan' && terraform.plan.resourceChanges.contains(type == 'google_vertex_ai_reasoning_engine')
+    mql: |
+      terraform.plan.resourceChanges.where(type == 'google_vertex_ai_reasoning_engine').all(
+        change.after['spec'] != empty &&
+        change.after['spec'].all(
+          _['identity_type'] == "AGENT_IDENTITY" ||
+          _['service_account'] != empty &&
+          _['service_account'] != /@gcp-sa-aiplatform-re\.iam\.gserviceaccount\.com$/ &&
+          _['service_account'] != /-compute@developer\.gserviceaccount\.com$/
+        )
+      )
+  - uid: mondoo-gcp-security-vertexai-agent-engine-dedicated-identity-terraform-state
+    filters: |
+      asset.platform == 'terraform-state' && terraform.state.resources.contains(type == 'google_vertex_ai_reasoning_engine')
+    mql: |
+      terraform.state.resources.where(type == 'google_vertex_ai_reasoning_engine').all(
+        values['spec'] != empty &&
+        values['spec'].all(
+          _['identity_type'] == "AGENT_IDENTITY" ||
+          _['service_account'] != empty &&
+          _['service_account'] != /@gcp-sa-aiplatform-re\.iam\.gserviceaccount\.com$/ &&
+          _['service_account'] != /-compute@developer\.gserviceaccount\.com$/
+        )
+      )
   # No Terraform variants: google_colab_runtime_template exposes only euc_config.euc_disabled; the act-as bypass is set through the Vertex AI API and has no Terraform attribute.
   - uid: mondoo-gcp-security-vertexai-notebook-runtime-template-no-actas-bypass
     title: Ensure Colab Enterprise runtime templates keep the act-as permission check
@@ -45295,6 +45753,141 @@ queries:
           _['model_armor_config'] == empty ||
           _['model_armor_config'].all(_['failure_mode'] != "FAIL_OPEN")
         )
+      )
+  - uid: mondoo-gcp-security-gemini-enterprise-assistant-no-google-search-grounding
+    title: Ensure Gemini Enterprise assistants do not ground with Google Search
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-dsp-19
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-5-14
+      compliance/nis-2: false
+      compliance/nist-csf-1: nist-csf-1-pr-ds-5
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-4
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-3
+      compliance/owasp-llm-top-10-2025: owasp-llm-top-10-2025-llm02
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-7-1
+      compliance/vda-isa-5: false
+    variants:
+      - uid: mondoo-gcp-security-gemini-enterprise-assistant-no-google-search-grounding-gcp
+        tags:
+          mondoo.com/filter-title: GCP Discovery Engine App
+          mondoo.com/filter-icon: gcp
+      - uid: mondoo-gcp-security-gemini-enterprise-assistant-no-google-search-grounding-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-gcp-security-gemini-enterprise-assistant-no-google-search-grounding-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-gcp-security-gemini-enterprise-assistant-no-google-search-grounding-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+    docs:
+      desc: |
+        This check verifies that Gemini Enterprise assistants do not send user prompts to the public Google Search service for web grounding.
+
+        Web grounding lets the assistant answer with information from the web. The console offers it under **Configurations** > **Assistant** > **Enable web grounding** with two sources: **Google search**, which Google labels as not Data Residency compliant, and **Enterprise web search**, labelled Data Residency compliant. The API records the choice as the assistant's `webGroundingType`. The check fails an assistant set to `WEB_GROUNDING_TYPE_GOOGLE_SEARCH`. Enterprise web search, disabled web grounding, and an unset value pass; Google documents an unset value as the same as disabled. Apps without an assistant have nothing to evaluate and pass.
+
+        **Why this matters**
+
+        To ground an answer, the assistant turns the user's question into search queries, and those queries carry whatever the user typed, including customer names, internal project details, and pasted data. With Google Search grounding, they leave the app's data residency boundary. Google's documentation for Web Grounding for Enterprise states that Grounding with Google Search stores reliability logs for up to 3 days, while the enterprise service "doesn't log customer data and supports VPC service controls."
+
+        For an organization that chose a regional Gemini Enterprise location or a VPC Service Controls perimeter to keep its data in place, Google Search grounding is a path around both controls that users take without noticing, because the toggle appears in their chat.
+
+        Switching to Enterprise web search keeps web answers available to users. Both sources still bring open web content into the conversation, which can carry indirect prompt injection, so pair this setting with Model Armor screening on the assistant.
+      audit: |
+        ### Audit via Console
+
+        1. In the Google Cloud console, go to **Gemini Enterprise** and select each app.
+        2. Select **Configurations** > **Assistant**.
+        3. Review the **Enable web grounding** section.
+
+        A passing assistant has web grounding turned off or set to **Enterprise web search**. A failing assistant has web grounding set to **Google search**.
+
+        ### Audit via CLI
+
+        1. Read the web grounding type of the app's default assistant:
+
+        ```bash
+        curl -s \
+          -H "Authorization: Bearer $(gcloud auth print-access-token)" \
+          "https://discoveryengine.googleapis.com/v1/projects/PROJECT_ID/locations/LOCATION/collections/default_collection/engines/APP_ID/assistants/default_assistant" \
+          | jq -r '.webGroundingType // "unset"'
+        ```
+
+        A passing assistant returns `WEB_GROUNDING_TYPE_ENTERPRISE_WEB_SEARCH`, `WEB_GROUNDING_TYPE_DISABLED`, or `unset`. A failing assistant returns `WEB_GROUNDING_TYPE_GOOGLE_SEARCH`.
+      remediation:
+        - id: console
+          desc: |
+            To switch the assistant to Enterprise web search:
+
+            1. In the Google Cloud console, go to **Gemini Enterprise** and select the app.
+            2. Select **Configurations** > **Assistant**.
+            3. In the **Enable web grounding** section, select **Enterprise web search**, or turn web grounding off.
+            4. Select **Save and publish**.
+        - id: cli
+          desc: |
+            Set the web grounding type of the app's default assistant to Enterprise web search:
+
+            ```bash
+            curl -s -X PATCH \
+              -H "Authorization: Bearer $(gcloud auth print-access-token)" \
+              -H "Content-Type: application/json" \
+              "https://discoveryengine.googleapis.com/v1/projects/PROJECT_ID/locations/LOCATION/collections/default_collection/engines/APP_ID/assistants/default_assistant?update_mask=webGroundingType" \
+              -d '{"webGroundingType": "WEB_GROUNDING_TYPE_ENTERPRISE_WEB_SEARCH"}'
+            ```
+        - id: terraform
+          desc: |
+            Set `web_grounding_type` on the assistant to Enterprise web search:
+
+            ```hcl
+            resource "google_discovery_engine_assistant" "default" {
+              location      = "global"
+              collection_id = "default_collection"
+              engine_id     = google_discovery_engine_search_engine.assistant.engine_id
+              assistant_id  = "default_assistant"
+              display_name  = "Default assistant"
+
+              web_grounding_type = "WEB_GROUNDING_TYPE_ENTERPRISE_WEB_SEARCH"
+            }
+            ```
+    refs:
+      - url: https://docs.cloud.google.com/gemini/enterprise/docs/configure-assistant
+        title: Configure the assistant
+      - url: https://docs.cloud.google.com/vertex-ai/generative-ai/docs/grounding/web-grounding-enterprise
+        title: Web Grounding for Enterprise
+  - uid: mondoo-gcp-security-gemini-enterprise-assistant-no-google-search-grounding-gcp
+    filters: asset.platform == 'gcp-discoveryengine-engine'
+    mql: |
+      gcp.project.discoveryEngineService.engine.assistants.all(webGroundingType != "WEB_GROUNDING_TYPE_GOOGLE_SEARCH")
+  - uid: mondoo-gcp-security-gemini-enterprise-assistant-no-google-search-grounding-terraform-hcl
+    filters: |
+      asset.platform == 'terraform-hcl' && terraform.resources.contains(nameLabel == 'google_discovery_engine_assistant')
+    mql: |
+      terraform.resources('google_discovery_engine_assistant').all(
+        arguments['web_grounding_type'] != "WEB_GROUNDING_TYPE_GOOGLE_SEARCH"
+      )
+  - uid: mondoo-gcp-security-gemini-enterprise-assistant-no-google-search-grounding-terraform-plan
+    filters: |
+      asset.platform == 'terraform-plan' && terraform.plan.resourceChanges.contains(type == 'google_discovery_engine_assistant')
+    mql: |
+      terraform.plan.resourceChanges.where(type == 'google_discovery_engine_assistant').all(
+        change.after['web_grounding_type'] != "WEB_GROUNDING_TYPE_GOOGLE_SEARCH"
+      )
+  - uid: mondoo-gcp-security-gemini-enterprise-assistant-no-google-search-grounding-terraform-state
+    filters: |
+      asset.platform == 'terraform-state' && terraform.state.resources.contains(type == 'google_discovery_engine_assistant')
+    mql: |
+      terraform.state.resources.where(type == 'google_discovery_engine_assistant').all(
+        values['web_grounding_type'] != "WEB_GROUNDING_TYPE_GOOGLE_SEARCH"
       )
   # No Terraform variants: an app's IAM policy is managed by google_discovery_engine_search_engine_iam_policy, _iam_binding and _iam_member, and an allUsers member can come from any of them, so an HCL variant would need cross-resource correlation. Revisit with a variant over all three IAM resources.
   # No console remediation: the Google Cloud console does not manage app-level IAM grants for Gemini Enterprise apps; Google documents the getIamPolicy and setIamPolicy API methods for them.
