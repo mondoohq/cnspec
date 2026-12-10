@@ -133,12 +133,41 @@ func TestLinter_Fail(t *testing.T) {
 		assert.Empty(t, results.Entries)
 	})
 
+	// A policy that only carries a crypto policy has no groups by design.
+	t.Run("pass-policy-crypto-only", func(t *testing.T) {
+		file := "./testdata/pass-policy-crypto-only.mql.yaml"
+		results, err := Lint(schema, testLintOptions, file)
+		require.NoError(t, err)
+		assert.Empty(t, results.Entries)
+	})
+
+	t.Run("fail-policy-invalid-crypto", func(t *testing.T) {
+		file := "./testdata/fail-policy-invalid-crypto.mql.yaml"
+		results, err := Lint(schema, testLintOptions, file)
+		require.NoError(t, err)
+		var msgs []string
+		for _, e := range results.Entries {
+			if e.RuleID == "policy-invalid-crypto" {
+				msgs = append(msgs, e.Message)
+				assert.Equal(t, 14, e.Location[0].Line)
+			}
+		}
+		assert.Equal(t, []string{
+			`policy 'example-bad-crypto': crypto rule 1: classification "forbidden" is not one of approved, deprecated, quantum-vulnerable, disallowed, unknown`,
+			"policy 'example-bad-crypto': crypto rule 2: match.scope is not supported yet",
+			"policy 'example-bad-crypto': crypto rule 2: deprecated_after 2031-01-01 is later than disallowed_after 2030-12-31",
+			"policy 'example-bad-crypto': crypto rule 3: match is empty; it would match every algorithm",
+			`policy 'example-bad-crypto': crypto protocol TLSv1.0: classification "banned" is not one of approved, deprecated, quantum-vulnerable, disallowed, unknown`,
+			"policy 'example-bad-crypto': crypto risk disallowed: 120 is outside 0-100",
+		}, msgs)
+	})
+
 	t.Run("fail-policy-no-groups-or-risk-factors", func(t *testing.T) {
 		file := "./testdata/fail-policy-no-groups-or-risk-factors.mql.yaml"
 		results, err := Lint(schema, testLintOptions, file)
 		require.NoError(t, err)
 		require.Equal(t, 1, len(results.Entries))
-		assert.Equal(t, "policy 'example-empty' has no groups or risk factors defined", results.Entries[0].Message)
+		assert.Equal(t, "policy 'example-empty' has no groups, risk factors or crypto policy defined", results.Entries[0].Message)
 		assert.Equal(t, "policy-missing-checks", results.Entries[0].RuleID)
 		assert.Equal(t, "error", results.Entries[0].Level)
 	})

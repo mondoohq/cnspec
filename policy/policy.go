@@ -661,6 +661,12 @@ func (p *Policy) updateAllChecksums(ctx context.Context,
 		contentChecksum = contentChecksum.AddUint(uint64(csum))
 	}
 
+	// CRYPTO POLICY: content only. It classifies what the queries collect and
+	// changes no query, so changing it must not trigger a rescan.
+	if p.Crypto != nil {
+		contentChecksum = contentChecksum.AddUint(uint64(p.Crypto.Checksum()))
+	}
+
 	p.LocalExecutionChecksum = executionChecksum.String()
 	p.LocalContentChecksum = executionChecksum.AddUint(uint64(contentChecksum)).String()
 

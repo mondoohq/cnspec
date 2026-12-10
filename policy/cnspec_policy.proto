@@ -537,6 +537,12 @@ message Policy {
   // former falls back to the operator's config default, the latter does not.
   // Applies to the whole policy; nothing below it can override.
   optional bool strict = 49;
+
+  // The crypto policy this policy carries: how algorithms, protocol versions
+  // and certificates found on an asset are classified, by which dates, and
+  // with how much risk. It changes no query, so it is part of the content
+  // checksum and not the execution checksum: changing it needs no rescan.
+  CryptoPolicy crypto = 50;
 }
 
 message Policies {
@@ -813,6 +819,67 @@ message RiskFactor {
 
   Action action = 77;
   map<string,string> tags = 78;
+}
+
+// CryptoPolicy classifies the cryptography found on assets. Rules match
+// universal facts about an algorithm (primitive, family, security level,
+// quantum safety), or its canonical name, never a source's spelling of it.
+// Several crypto policies may apply to one asset: each one classifies, and
+// the strictest verdict remains.
+message CryptoPolicy {
+  // Informational id of the standard the policy follows, e.g. nist-ir-8547.
+  string standard = 1;
+  // The uid or MRN of another crypto policy that classifies what no rule here
+  // matches.
+  string extends = 2;
+  // Evaluated in order; the first match wins. No match falls through to
+  // extends, then to "unknown".
+  repeated CryptoRule rules = 3;
+  // Canonical protocol version (e.g. TLSv1.0, SSHv1) to its classification.
+  map<string,string> protocols = 4;
+  CryptoCertificates certificates = 5;
+  // Risk value (0-100) per classification, and for the certificate states
+  // "expired" and "expiring".
+  map<string,int32> risk = 6;
+  // The classification an item takes once its rule's disallowed_after date
+  // has passed. Defaults to "disallowed".
+  string after_deadline = 7;
+}
+
+message CryptoRule {
+  CryptoMatch match = 1;
+  // One of approved, deprecated, quantum-vulnerable, disallowed, unknown.
+  string classification = 2;
+  // Once this day (YYYY-MM-DD) has passed, the item is at least deprecated.
+  // "Deprecated after 2030" is 2030-12-31.
+  string deprecated_after = 3;
+  // Once this day (YYYY-MM-DD) has passed, the item takes the policy's
+  // after_deadline classification.
+  string disallowed_after = 4;
+  // The clause of the standard the rule implements, shown with the verdict.
+  string clause = 5;
+}
+
+// CryptoMatch selects algorithms. Every set field must match; a list matches
+// when it contains the value.
+message CryptoMatch {
+  // Canonical algorithm names from the server's crypto catalog.
+  repeated string name = 1;
+  repeated string primitive = 2;
+  repeated string family = 3;
+  optional bool quantum_safe = 4;
+  optional bool broken = 5;
+  // Matches algorithms whose classical security level (bits) is known and at
+  // most this value.
+  int32 classical_security_level_at_most = 6;
+  // Reserved for scoping a rule to some assets (business priority, labels,
+  // platform). Not supported yet: a rule that sets it is rejected.
+  map<string,string> scope = 7;
+}
+
+message CryptoCertificates {
+  // A certificate that expires within this many days is "expiring".
+  int32 expiring_within_days = 1;
 }
 
 message RiskFactorDocs {

@@ -927,6 +927,11 @@ func (p *Bundle) CompileExt(ctx context.Context, conf BundleCompileConf) (*Polic
 			}
 		}
 
+		// ---- CRYPTO POLICY ---------
+		if err := policy.Crypto.Validate(); err != nil {
+			return nil, errors.New("invalid crypto policy in " + policy.Mrn + ": " + err.Error())
+		}
+
 		policyCache.finalize(cache)
 	}
 

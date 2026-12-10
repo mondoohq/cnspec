@@ -408,6 +408,226 @@ func (d ControlRef) MarshalYAML() (any, error) {
 	return node, nil
 }
 
+type CryptoCertificates struct {
+	ExpiringWithinDays int32       `protobuf:"varint,1,opt,name=expiring_within_days,json=expiringWithinDays,proto3" json:"expiring_within_days,omitempty" yaml:"expiring_within_days,omitempty"`
+	FileContext        FileContext `json:"-" yaml:"-"`
+	Comments           Comments    `json:"-" yaml:"-"`
+}
+
+func (x *CryptoCertificates) UnmarshalYAML(node *yaml.Node) error {
+	// prevent recursive calls into UnmarshalYAML with a placeholder type
+	type tmp CryptoCertificates
+	err := node.Decode((*tmp)(x))
+	if err != nil {
+		return err
+	}
+
+	x.FileContext.Column = node.Column
+	x.FileContext.Line = node.Line
+
+	headComment := node.HeadComment
+	if headComment == "" && len(node.Content) > 1 {
+		headComment = node.Content[0].HeadComment
+	}
+
+	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
+
+	footComment := node.FootComment
+	if footComment == "" && len(node.Content) > 1 {
+		last := len(node.Content) - 1
+		footComment = node.Content[last].FootComment
+	}
+
+	x.Comments.HeadComment = headComment
+	x.Comments.LineComment = lineComment
+	x.Comments.FootComment = footComment
+	return nil
+}
+
+func (d CryptoCertificates) MarshalYAML() (any, error) {
+	type alias CryptoCertificates
+	node, err := nodeWithComments(alias(d))
+	if err != nil {
+		return nil, err
+	}
+	node.HeadComment = d.Comments.HeadComment
+	setLineComment(&node, d.Comments.LineComment)
+	node.FootComment = d.Comments.FootComment
+	return node, nil
+}
+
+type CryptoMatch struct {
+	Primitive                    []string          `protobuf:"bytes,2,rep,name=primitive,proto3" json:"primitive,omitempty" yaml:"primitive,omitempty"`
+	Family                       []string          `protobuf:"bytes,3,rep,name=family,proto3" json:"family,omitempty" yaml:"family,omitempty"`
+	QuantumSafe                  *bool             `protobuf:"varint,4,opt,name=quantum_safe,json=quantumSafe,proto3,oneof" json:"quantum_safe,omitempty" yaml:"quantum_safe,omitempty"`
+	Broken                       *bool             `protobuf:"varint,5,opt,name=broken,proto3,oneof" json:"broken,omitempty" yaml:"broken,omitempty"`
+	ClassicalSecurityLevelAtMost int32             `protobuf:"varint,6,opt,name=classical_security_level_at_most,json=classicalSecurityLevelAtMost,proto3" json:"classical_security_level_at_most,omitempty" yaml:"classical_security_level_at_most,omitempty"`
+	Scope                        map[string]string `protobuf:"bytes,7,rep,name=scope,proto3" json:"scope,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value" yaml:"scope,omitempty"`
+	Name                         []string          `protobuf:"bytes,1,rep,name=name,proto3" json:"name,omitempty" yaml:"name,omitempty"`
+	FileContext                  FileContext       `json:"-" yaml:"-"`
+	Comments                     Comments          `json:"-" yaml:"-"`
+}
+
+func (x *CryptoMatch) UnmarshalYAML(node *yaml.Node) error {
+	// prevent recursive calls into UnmarshalYAML with a placeholder type
+	type tmp CryptoMatch
+	err := node.Decode((*tmp)(x))
+	if err != nil {
+		return err
+	}
+
+	x.FileContext.Column = node.Column
+	x.FileContext.Line = node.Line
+
+	headComment := node.HeadComment
+	if headComment == "" && len(node.Content) > 1 {
+		headComment = node.Content[0].HeadComment
+	}
+
+	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
+
+	footComment := node.FootComment
+	if footComment == "" && len(node.Content) > 1 {
+		last := len(node.Content) - 1
+		footComment = node.Content[last].FootComment
+	}
+
+	x.Comments.HeadComment = headComment
+	x.Comments.LineComment = lineComment
+	x.Comments.FootComment = footComment
+	return nil
+}
+
+func (d CryptoMatch) MarshalYAML() (any, error) {
+	type alias CryptoMatch
+	node, err := nodeWithComments(alias(d))
+	if err != nil {
+		return nil, err
+	}
+	node.HeadComment = d.Comments.HeadComment
+	setLineComment(&node, d.Comments.LineComment)
+	node.FootComment = d.Comments.FootComment
+	return node, nil
+}
+
+type CryptoPolicy struct {
+	Standard      string              `protobuf:"bytes,1,opt,name=standard,proto3" json:"standard,omitempty" yaml:"standard,omitempty"`
+	Extends       string              `protobuf:"bytes,2,opt,name=extends,proto3" json:"extends,omitempty" yaml:"extends,omitempty"`
+	Rules         []*CryptoRule       `protobuf:"bytes,3,rep,name=rules,proto3" json:"rules,omitempty" yaml:"rules,omitempty"`
+	Protocols     map[string]string   `protobuf:"bytes,4,rep,name=protocols,proto3" json:"protocols,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value" yaml:"protocols,omitempty"`
+	Certificates  *CryptoCertificates `protobuf:"bytes,5,opt,name=certificates,proto3" json:"certificates,omitempty" yaml:"certificates,omitempty"`
+	Risk          map[string]int32    `protobuf:"bytes,6,rep,name=risk,proto3" json:"risk,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value" yaml:"risk,omitempty"`
+	AfterDeadline string              `protobuf:"bytes,7,opt,name=after_deadline,json=afterDeadline,proto3" json:"after_deadline,omitempty" yaml:"after_deadline,omitempty"`
+	FileContext   FileContext         `json:"-" yaml:"-"`
+	Comments      Comments            `json:"-" yaml:"-"`
+}
+
+func (x *CryptoPolicy) UnmarshalYAML(node *yaml.Node) error {
+	// prevent recursive calls into UnmarshalYAML with a placeholder type
+	type tmp CryptoPolicy
+	err := node.Decode((*tmp)(x))
+	if err != nil {
+		return err
+	}
+
+	x.FileContext.Column = node.Column
+	x.FileContext.Line = node.Line
+
+	headComment := node.HeadComment
+	if headComment == "" && len(node.Content) > 1 {
+		headComment = node.Content[0].HeadComment
+	}
+
+	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
+
+	footComment := node.FootComment
+	if footComment == "" && len(node.Content) > 1 {
+		last := len(node.Content) - 1
+		footComment = node.Content[last].FootComment
+	}
+
+	x.Comments.HeadComment = headComment
+	x.Comments.LineComment = lineComment
+	x.Comments.FootComment = footComment
+	return nil
+}
+
+func (d CryptoPolicy) MarshalYAML() (any, error) {
+	type alias CryptoPolicy
+	node, err := nodeWithComments(alias(d))
+	if err != nil {
+		return nil, err
+	}
+	node.HeadComment = d.Comments.HeadComment
+	setLineComment(&node, d.Comments.LineComment)
+	node.FootComment = d.Comments.FootComment
+	return node, nil
+}
+
+type CryptoRule struct {
+	Match           *CryptoMatch `protobuf:"bytes,1,opt,name=match,proto3" json:"match,omitempty" yaml:"match,omitempty"`
+	Classification  string       `protobuf:"bytes,2,opt,name=classification,proto3" json:"classification,omitempty" yaml:"classification,omitempty"`
+	DeprecatedAfter string       `protobuf:"bytes,3,opt,name=deprecated_after,json=deprecatedAfter,proto3" json:"deprecated_after,omitempty" yaml:"deprecated_after,omitempty"`
+	DisallowedAfter string       `protobuf:"bytes,4,opt,name=disallowed_after,json=disallowedAfter,proto3" json:"disallowed_after,omitempty" yaml:"disallowed_after,omitempty"`
+	Clause          string       `protobuf:"bytes,5,opt,name=clause,proto3" json:"clause,omitempty" yaml:"clause,omitempty"`
+	FileContext     FileContext  `json:"-" yaml:"-"`
+	Comments        Comments     `json:"-" yaml:"-"`
+}
+
+func (x *CryptoRule) UnmarshalYAML(node *yaml.Node) error {
+	// prevent recursive calls into UnmarshalYAML with a placeholder type
+	type tmp CryptoRule
+	err := node.Decode((*tmp)(x))
+	if err != nil {
+		return err
+	}
+
+	x.FileContext.Column = node.Column
+	x.FileContext.Line = node.Line
+
+	headComment := node.HeadComment
+	if headComment == "" && len(node.Content) > 1 {
+		headComment = node.Content[0].HeadComment
+	}
+
+	lineComment := node.LineComment
+	if lineComment == "" && len(node.Content) > 1 && node.Content[1].Line == node.Line {
+		lineComment = node.Content[1].LineComment
+	}
+
+	footComment := node.FootComment
+	if footComment == "" && len(node.Content) > 1 {
+		last := len(node.Content) - 1
+		footComment = node.Content[last].FootComment
+	}
+
+	x.Comments.HeadComment = headComment
+	x.Comments.LineComment = lineComment
+	x.Comments.FootComment = footComment
+	return nil
+}
+
+func (d CryptoRule) MarshalYAML() (any, error) {
+	type alias CryptoRule
+	node, err := nodeWithComments(alias(d))
+	if err != nil {
+		return nil, err
+	}
+	node.HeadComment = d.Comments.HeadComment
+	setLineComment(&node, d.Comments.LineComment)
+	node.FootComment = d.Comments.FootComment
+	return node, nil
+}
+
 type Evidence struct {
 	Uid         string        `protobuf:"bytes,3,opt,name=uid,proto3" json:"uid,omitempty" yaml:"uid,omitempty"`
 	Mrn         string        `protobuf:"bytes,4,opt,name=mrn,proto3" json:"mrn,omitempty" yaml:"mrn,omitempty"`
@@ -1510,6 +1730,7 @@ type Policy struct {
 	ComputedFilters        *Filters             `protobuf:"bytes,43,opt,name=computed_filters,json=computedFilters,proto3" json:"computed_filters,omitempty" yaml:"computed_filters,omitempty"`
 	QueryCounts            *QueryCounts         `protobuf:"bytes,42,opt,name=query_counts,json=queryCounts,proto3" json:"query_counts,omitempty" yaml:"query_counts,omitempty"`
 	Strict                 *bool                `protobuf:"varint,49,opt,name=strict,proto3,oneof" json:"strict,omitempty" yaml:"strict,omitempty"`
+	Crypto                 *CryptoPolicy        `protobuf:"bytes,50,opt,name=crypto,proto3" json:"crypto,omitempty" yaml:"crypto,omitempty"`
 	Uid                    string               `protobuf:"bytes,36,opt,name=uid,proto3" json:"uid,omitempty" yaml:"uid,omitempty"`
 	OwnerMrn               string               `protobuf:"bytes,8,opt,name=owner_mrn,json=ownerMrn,proto3" json:"owner_mrn,omitempty" yaml:"owner_mrn,omitempty"`
 	Mrn                    string               `protobuf:"bytes,1,opt,name=mrn,proto3" json:"mrn,omitempty" yaml:"mrn,omitempty"`

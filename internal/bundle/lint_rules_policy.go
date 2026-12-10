@@ -4,6 +4,8 @@
 package bundle
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 
@@ -62,6 +64,7 @@ const (
 	PolicyMissingRequireRuleID       = "policy-missing-require"
 	PolicyMissingStrictRuleID        = "policy-missing-strict"
 	PolicyCyclicDependencyRuleID     = "policy-cyclic-dependency"
+	PolicyInvalidCryptoRuleID        = "policy-invalid-crypto"
 
 	QueryPackMissingRequireRuleID = "querypack-missing-require"
 )
@@ -107,7 +110,7 @@ func GetPolicyLintRules() []LintRule {
 		{
 			ID:          PolicyMissingChecksRuleID, // Covers empty groups and empty checks/queries in groups
 			Name:        "Policy Missing Checks or Groups",
-			Description: "Ensures policies define groups or risk factors, and groups have checks or queries.",
+			Description: "Ensures policies define groups, risk factors or a crypto policy, and groups have checks or queries.",
 			Severity:    LevelError,
 			Run:         runRulePolicyGroupsAndChecks,
 		},
@@ -139,7 +142,58 @@ func GetPolicyLintRules() []LintRule {
 			Severity:    LevelWarning,
 			Run:         runRulePolicyRequireExist,
 		},
+		{
+			ID:          PolicyInvalidCryptoRuleID,
+			Name:        "Policy Crypto Policy",
+			Description: "Ensures a policy's crypto policy uses known classifications, valid dates and risk values, and no reserved fields.",
+			Severity:    LevelError,
+			Run:         runRulePolicyCrypto,
+		},
 	}
+}
+
+func runRulePolicyCrypto(ctx *LintContext, item any) []*Entry {
+	p, ok := item.(*Policy)
+	if !ok || p.Crypto == nil {
+		return nil
+	}
+	err := validateCrypto(p.Crypto)
+	if err == nil {
+		return nil
+	}
+	var entries []*Entry
+	var multi interface{ Unwrap() []error }
+	errs := []error{err}
+	if errors.As(err, &multi) {
+		errs = multi.Unwrap()
+	}
+	for _, e := range errs {
+		entries = append(entries, &Entry{
+			RuleID:  PolicyInvalidCryptoRuleID,
+			Message: fmt.Sprintf("%s: %s", policyIdentifier(p), e.Error()),
+			Level:   LevelError,
+			Location: []Location{{
+				File:   ctx.FilePath,
+				Line:   p.Crypto.FileContext.Line,
+				Column: p.Crypto.FileContext.Column,
+			}},
+		})
+	}
+	return entries
+}
+
+// validateCrypto runs the policy package's validation, which compile also
+// runs, so lint and upload reject the same crypto policies.
+func validateCrypto(c *CryptoPolicy) error {
+	raw, err := json.Marshal(c)
+	if err != nil {
+		return err
+	}
+	var cp policy.CryptoPolicy
+	if err := json.Unmarshal(raw, &cp); err != nil {
+		return err
+	}
+	return cp.Validate()
 }
 
 func policyIdentifier(p *Policy) string {
@@ -339,13 +393,14 @@ func runRulePolicyGroupsAndChecks(ctx *LintContext, item any) []*Entry {
 		return nil
 	}
 	var entries []*Entry
-	// A policy that only defines risk factors is complete without groups: its
-	// content is the risk factors and the checks they carry. Only a policy with
-	// neither has nothing to evaluate.
-	if len(p.Groups) == 0 && len(p.RiskFactors) == 0 {
+	// A policy that only defines risk factors or a crypto policy is complete
+	// without groups: its content is the risk factors (and the checks they
+	// carry) or the crypto policy. Only a policy with none of them has nothing
+	// to evaluate.
+	if len(p.Groups) == 0 && len(p.RiskFactors) == 0 && p.Crypto == nil {
 		entries = append(entries, &Entry{
 			RuleID:  PolicyMissingChecksRuleID, // Using this ID for missing groups too
-			Message: fmt.Sprintf("%s has no groups or risk factors defined", policyIdentifier(p)),
+			Message: fmt.Sprintf("%s has no groups, risk factors or crypto policy defined", policyIdentifier(p)),
 			Level:   LevelError,
 			Location: []Location{{
 				File:   ctx.FilePath,
