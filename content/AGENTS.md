@@ -563,8 +563,6 @@ cnspec policy lint content/mondoo-aws-security.mql.yaml
 cnspec scan local -f content/your-policy.mql.yaml
 ```
 
-**A new query must not use a deprecated resource or field, in new content or in existing content.** A resource that content uses can never be removed. The list `.github/deprecated-symbols-baseline.txt` does not permit new uses: a file in the list keeps the uses that it has today, and a new query in that file must still use the replacement. The Lint Policies workflow fails only for a file that is not in the list. For a file in the list, read the `query-deprecated-symbol` and `filter-deprecated-symbol` warnings of `cnspec policy lint` and make sure that none of them is for the new query or its filters. The `.lr` schema of the provider in the mql repository names the replacement, in `@replaced_by` or in the comment above the symbol: `providers/os/resources/os.lr` has `os @maturity("deprecated") @replaced_by("os.base")`.
-
 Three consequences of how the gates are wired, all invisible while they're wrong:
 
 - **A skipped check is a fixture bug, not a pass.** A variant whose filter never matches anything is indistinguishable from one that passes, in every report, forever. Group filters are evaluated before the check's own filter, so a policy with variants leaves its groups unfiltered. See [Group filters and variants do not mix](validation/README.md#group-filters-and-variants-do-not-mix).
