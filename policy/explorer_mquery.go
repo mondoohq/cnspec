@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"slices"
 	"sort"
 	"strings"
 
@@ -102,13 +101,6 @@ func (m *Mquery) RefreshChecksum(
 	// strict, so non-strict content keeps the checksums it has today.
 	if m.GetStrict() {
 		c = c.Add("strict")
-	}
-
-	// The group filters that this asset filter depends on. Mixed in only when
-	// set, so filters without it keep the checksums they have today. The
-	// order of the uids does not matter: one matched filter is enough.
-	for _, uid := range slices.Sorted(slices.Values(m.DependsOn)) {
-		c = c.Add("depends_on").Add(uid)
 	}
 
 	for i := range m.Props {

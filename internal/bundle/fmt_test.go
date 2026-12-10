@@ -328,15 +328,18 @@ queries:
 	assert.Equal(t, "", b.Queries[2].Mql)
 }
 
-// A filter with depends_on, or with a uid that another filter names, keeps
-// the list form. A filter with MQL only is still written as its MQL.
+// A filter with a uid keeps the list form, also when it is the only filter.
+// depends_on comes after mql. A filter with MQL only is still written as its
+// MQL.
 func TestBundleFormatter_FilterDependsOn(t *testing.T) {
 	data := `
 queries:
   - uid: query1
     filters:
-      - mql: asset.family.contains("unix") && users.length > 0
-        depends_on: [unix]
+      - uid: unix
+        mql: asset.family.contains("unix")
+      - mql: users.length > 0
+        depends_on: unix
     mql: users.length > 0
   - uid: query2
     filters:
@@ -357,9 +360,10 @@ queries:
 	expected := `queries:
   - uid: query1
     filters:
-      - mql: asset.family.contains("unix") && users.length > 0
-        depends_on:
-          - unix
+      - uid: unix
+        mql: asset.family.contains("unix")
+      - mql: users.length > 0
+        depends_on: unix
     mql: users.length > 0
   - uid: query2
     filters:

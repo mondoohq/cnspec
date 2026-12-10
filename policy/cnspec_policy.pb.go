@@ -2625,12 +2625,12 @@ type Mquery struct {
 	// ("core"). Empty for a query with variants, which has no MQL of its own,
 	// and for MQL that was compiled before this field existed.
 	Providers []string `protobuf:"bytes,43,rep,name=providers,proto3" json:"providers,omitempty"`
-	// Only for an asset filter of a check or query in a policy group. It names,
-	// by uid, the filters of the group that this filter depends on. A client
-	// that runs the asset filters level by level runs this filter only when one
-	// of the named filters matched. Without it, the filter depends on every
-	// filter of its group.
-	DependsOn     []string `protobuf:"bytes,44,rep,name=depends_on,json=dependsOn,proto3" json:"depends_on,omitempty"`
+	// Only for an asset filter. It names, by uid, another filter of the same
+	// filters block that this filter depends on. The two filters then mean: the
+	// named filter and this one. A client runs the named filter first, and this
+	// one only when the named filter matched. The named filter does not match
+	// the block by itself.
+	DependsOn     string `protobuf:"bytes,44,opt,name=depends_on,json=dependsOn,proto3" json:"depends_on,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2805,11 +2805,11 @@ func (x *Mquery) GetProviders() []string {
 	return nil
 }
 
-func (x *Mquery) GetDependsOn() []string {
+func (x *Mquery) GetDependsOn() string {
 	if x != nil {
 		return x.DependsOn
 	}
-	return nil
+	return ""
 }
 
 type QueryPackDocs struct {
@@ -12088,7 +12088,7 @@ const file_cnspec_policy_proto_rawDesc = "" +
 	"\x06strict\x18* \x01(\bH\x00R\x06strict\x88\x01\x01\x12\x1c\n" +
 	"\tproviders\x18+ \x03(\tR\tproviders\x12\x1d\n" +
 	"\n" +
-	"depends_on\x18, \x03(\tR\tdependsOn\x1a7\n" +
+	"depends_on\x18, \x01(\tR\tdependsOn\x1a7\n" +
 	"\tTagsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\t\n" +

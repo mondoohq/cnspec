@@ -881,15 +881,7 @@ func (b *resolvedPolicyBuilder) isGroupMatching(group group) bool {
 	}
 
 	if groupWithFilters, ok := group.(groupWithFilters); ok {
-		if groupWithFilters.GetFilters() == nil || len(groupWithFilters.GetFilters().Items) == 0 {
-			return true
-		}
-
-		for _, filter := range groupWithFilters.GetFilters().Items {
-			if _, ok := b.assetFilters[filter.CodeId]; ok {
-				return true
-			}
-		}
+		return b.anyFilterMatches(groupWithFilters.GetFilters())
 	} else {
 		return true
 	}
@@ -906,7 +898,10 @@ func (b *resolvedPolicyBuilder) addPolicy(policy *Policy) bool {
 		return false
 	}
 
-	if !b.policyFiltersV2 && !b.anyFilterMatches(policy.ComputedFilters) {
+	// The computed filters merge the blocks of the policy, so a depends_on can
+	// name a filter of another block there. This first check ignores the
+	// links: the groups and queries check them in their own blocks.
+	if !b.policyFiltersV2 && !policy.ComputedFilters.anyMatched(b.assetFilters) {
 		return false
 	}
 	propsBefore := b.propsBeforePolicy()

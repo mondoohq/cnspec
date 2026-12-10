@@ -1280,7 +1280,7 @@ type Mquery struct {
 	Props       []*Property       `protobuf:"bytes,38,rep,name=props,proto3" json:"props,omitempty" yaml:"props,omitempty"`
 	Mql         string            `protobuf:"bytes,1,opt,name=mql,proto3" json:"mql,omitempty" yaml:"mql,omitempty"`
 	Variants    []*ObjectRef      `protobuf:"bytes,39,rep,name=variants,proto3" json:"variants,omitempty" yaml:"variants,omitempty"`
-	DependsOn   []string          `protobuf:"bytes,44,rep,name=depends_on,json=dependsOn,proto3" json:"depends_on,omitempty" yaml:"depends_on,omitempty"`
+	DependsOn   string            `protobuf:"bytes,44,opt,name=depends_on,json=dependsOn,proto3" json:"depends_on,omitempty" yaml:"depends_on,omitempty"`
 	Docs        *MqueryDocs       `protobuf:"bytes,21,opt,name=docs,proto3" json:"docs,omitempty" yaml:"docs,omitempty"`
 	Refs        []*MqueryRef      `protobuf:"bytes,22,rep,name=refs,proto3" json:"refs,omitempty" yaml:"refs,omitempty"`
 	Query       string            `protobuf:"bytes,40,opt,name=query,proto3" json:"query,omitempty" yaml:"query,omitempty"`

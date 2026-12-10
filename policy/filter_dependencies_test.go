@@ -4,14 +4,12 @@
 package policy
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.mondoo.com/mql"
+	"go.mondoo.com/mql/checksums"
 	"go.mondoo.com/mql/mqlc"
-	"go.mondoo.com/mql/providers-sdk/v1/testutils"
 )
 
 func testFilter(codeIDs ...string) *Filters {
@@ -240,47 +238,100 @@ func TestAssetFilterDependencies(t *testing.T) {
 	})
 }
 
-func TestAssetFilterDependencies_DependsOn(t *testing.T) {
-	groupFilters := &Filters{Items: map[string]*Mquery{
-		"is-gcp": {CodeId: "is-gcp", Uid: "gcp"},
-		"is-tf":  {CodeId: "is-tf", Uid: "tf"},
+// linkedFilters returns a filters block in which the second filter depends on
+// the first one.
+func linkedFilters(first string, second string) *Filters {
+	return &Filters{Items: map[string]*Mquery{
+		first:  {CodeId: first, Uid: first},
+		second: {CodeId: second, DependsOn: first},
 	}}
-	checkFilter := func(codeID string, dependsOn ...string) *Filters {
-		return &Filters{Items: map[string]*Mquery{codeID: {CodeId: codeID, DependsOn: dependsOn}}}
-	}
-	p := &Policy{
-		Mrn:             "p",
-		ComputedFilters: testFilter("is-gcp", "is-tf", "tf-check", "no-depends-on", "unknown-uid"),
-		Groups: []*PolicyGroup{{
-			Filters: groupFilters,
-			Checks: []*Mquery{
-				{Mrn: "c1", Filters: checkFilter("tf-check", "tf")},
-				{Mrn: "c2", Filters: checkFilter("no-depends-on")},
-				{Mrn: "c3", Filters: checkFilter("unknown-uid", "aws")},
-			},
-		}},
-	}
-
-	assert.Equal(t, map[string][]string{
-		"tf-check":      {"is-tf"},
-		"no-depends-on": {"is-gcp", "is-tf"},
-		"unknown-uid":   {"is-gcp", "is-tf"},
-	}, filterDependenciesOf(t, &Bundle{Policies: []*Policy{p}}, p.ComputedFilters))
 }
 
-func TestMqueryChecksum_DependsOn(t *testing.T) {
-	without := &Mquery{Mql: "asset.platform == 'a'"}
-	with := &Mquery{Mql: "asset.platform == 'a'", DependsOn: []string{"tf"}}
-	conf := mqlc.NewConfig(testutils.LinuxMock().Schema(), mql.DefaultFeatures)
+func TestAssetFilterDependencies_DependsOn(t *testing.T) {
+	t.Run("a group filter depends on the filter of the block that it names", func(t *testing.T) {
+		p := &Policy{
+			Mrn:             "p",
+			ComputedFilters: testFilter("is-tf", "tf-resource"),
+			Groups:          []*PolicyGroup{{Filters: linkedFilters("is-tf", "tf-resource")}},
+		}
 
-	require.NoError(t, without.RefreshChecksum(context.Background(), conf, nil))
-	require.NoError(t, with.RefreshChecksum(context.Background(), conf, nil))
+		assert.Equal(t, map[string][]string{"tf-resource": {"is-tf"}},
+			filterDependenciesOf(t, &Bundle{Policies: []*Policy{p}}, p.ComputedFilters))
+	})
 
-	assert.NotEqual(t, without.Checksum, with.Checksum)
+	t.Run("a check filter depends on the filter of its block, which depends on the group", func(t *testing.T) {
+		p := &Policy{
+			Mrn:             "p",
+			ComputedFilters: testFilter("is-unix", "is-tf", "tf-resource", "plain"),
+			Groups: []*PolicyGroup{{
+				Filters: testFilter("is-unix"),
+				Checks: []*Mquery{
+					{Mrn: "c1", Filters: linkedFilters("is-tf", "tf-resource")},
+					{Mrn: "c2", Filters: testFilter("plain")},
+				},
+			}},
+		}
 
-	reordered := &Mquery{Mql: "asset.platform == 'a'", DependsOn: []string{"tf", "gcp"}}
-	sorted := &Mquery{Mql: "asset.platform == 'a'", DependsOn: []string{"gcp", "tf"}}
-	require.NoError(t, reordered.RefreshChecksum(context.Background(), conf, nil))
-	require.NoError(t, sorted.RefreshChecksum(context.Background(), conf, nil))
-	assert.Equal(t, sorted.Checksum, reordered.Checksum)
+		assert.Equal(t, map[string][]string{
+			"is-tf":       {"is-unix"},
+			"tf-resource": {"is-tf"},
+			"plain":       {"is-unix"},
+		}, filterDependenciesOf(t, &Bundle{Policies: []*Policy{p}}, p.ComputedFilters))
+	})
+
+	t.Run("a depends_on that names no filter of the block has no effect", func(t *testing.T) {
+		p := &Policy{
+			Mrn:             "p",
+			ComputedFilters: testFilter("is-unix", "unknown"),
+			Groups: []*PolicyGroup{{
+				Filters: testFilter("is-unix"),
+				Checks: []*Mquery{{Mrn: "c1", Filters: &Filters{Items: map[string]*Mquery{
+					"unknown": {CodeId: "unknown", DependsOn: "nothing"},
+				}}}},
+			}},
+		}
+
+		assert.Equal(t, map[string][]string{"unknown": {"is-unix"}},
+			filterDependenciesOf(t, &Bundle{Policies: []*Policy{p}}, p.ComputedFilters))
+	})
+}
+
+// The filter that another filter depends on does not match the block by
+// itself. The other filter matches only together with it.
+func TestFiltersSupports_DependsOn(t *testing.T) {
+	block := linkedFilters("is-tf", "tf-resource")
+	block.Items["plain"] = &Mquery{CodeId: "plain"}
+
+	assert.True(t, block.Supports(map[string]struct{}{"is-tf": {}, "tf-resource": {}}))
+	assert.True(t, block.Supports(map[string]struct{}{"plain": {}}))
+	assert.False(t, block.Supports(map[string]struct{}{"is-tf": {}}))
+	assert.False(t, block.Supports(map[string]struct{}{"tf-resource": {}}))
+}
+
+func TestFiltersChecksum_DependsOn(t *testing.T) {
+	plain := &Filters{Items: map[string]*Mquery{
+		"a": {CodeId: "a", Checksum: "a"},
+		"b": {CodeId: "b", Checksum: "b"},
+	}}
+	linked := &Filters{Items: map[string]*Mquery{
+		"a": {CodeId: "a", Checksum: "a", Uid: "a"},
+		"b": {CodeId: "b", Checksum: "b", DependsOn: "a"},
+	}}
+
+	plainChecksum, err := plain.ComputeChecksum(checksums.New, "", mqlc.CompilerConfig{})
+	require.NoError(t, err)
+	linkedChecksum, err := linked.ComputeChecksum(checksums.New, "", mqlc.CompilerConfig{})
+	require.NoError(t, err)
+
+	assert.NotEqual(t, plainChecksum, linkedChecksum)
+}
+
+// The computed filters of a policy merge its blocks. The first check of the
+// resolver on them ignores the links, so a filter that another depends on is
+// enough there.
+func TestFiltersAnyMatched_IgnoresLinks(t *testing.T) {
+	merged := linkedFilters("is-tf", "tf-resource")
+
+	assert.True(t, merged.anyMatched(map[string]struct{}{"is-tf": {}}))
+	assert.False(t, merged.Supports(map[string]struct{}{"is-tf": {}}))
 }

@@ -20,22 +20,16 @@ import (
 // filters, and it depends on roots only: a filter that is a root anywhere is
 // never a child.
 //
-// A child depends on every filter of its group, unless it names some of them
-// by uid in depends_on. Then it depends only on those. In a group that has a
-// filter for each platform of its checks, a check filter for one platform
-// then runs only when the filter for that platform matched:
+// A filter can also depend on another filter of its own block, which it
+// names by uid in depends_on (see Filters.dependency). Then it depends only on
+// that filter, and that filter takes the place of the filter in the
+// hierarchy above:
 //
-//	groups:
-//	  - filters:
-//	      - uid: gcp-kms-keyring
-//	        mql: asset.platform == "gcp-kms-keyring"
-//	      - uid: terraform-hcl
-//	        mql: asset.platform == "terraform-hcl"
-//	queries:
-//	  - uid: key-rotation-terraform-hcl
-//	    filters:
-//	      - mql: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "google_kms_crypto_key")
-//	        depends_on: [terraform-hcl]
+//	filters:
+//	  - uid: is-terraform-hcl
+//	    mql: asset.platform == "terraform-hcl"
+//	  - mql: terraform.resources.contains(nameLabel == "google_kms_crypto_key")
+//	    depends_on: is-terraform-hcl
 //
 // A client does not rely on the two levels. It runs the filters level by
 // level to any depth (executor.ExecuteFilterQueriesWithDependencies), so a
@@ -105,13 +99,37 @@ func (d *filterDependencies) addGroup(group *PolicyGroup) error {
 	d.addUnconditional(group.Filters)
 
 	for _, query := range slices.Concat(group.Checks, group.Queries) {
-		queryFilters := &Filters{Items: map[string]*Mquery{}}
-		if err := queryFilters.AddQueryFilters(d.withBundleQuery(query), d.queries); err != nil {
+		blocks, err := d.filterBlocks(d.withBundleQuery(query))
+		if err != nil {
 			return err
 		}
-		d.addDependent(queryFilters, group.Filters)
+		for _, block := range blocks {
+			d.addDependent(block, group.Filters)
+		}
 	}
 	return nil
+}
+
+// filterBlocks returns the filters block of a query and the ones of its
+// variants, as AddQueryFilters reads them. A depends_on names a filter of the
+// same block, so the blocks stay apart here.
+func (d *filterDependencies) filterBlocks(query *Mquery) ([]*Filters, error) {
+	var blocks []*Filters
+	if query.Filters != nil {
+		blocks = append(blocks, query.Filters)
+	}
+	for _, ref := range query.Variants {
+		variant, ok := d.queries[ref.Mrn]
+		if !ok {
+			return nil, ErrQueryNotFound
+		}
+		variantBlocks, err := d.filterBlocks(variant)
+		if err != nil {
+			return nil, err
+		}
+		blocks = append(blocks, variantBlocks...)
+	}
+	return blocks, nil
 }
 
 // withBundleQuery returns the check or query of a group, merged with the
@@ -134,11 +152,25 @@ func (d *filterDependencies) addRiskFactor(rf *RiskFactor) {
 }
 
 // addUnconditional records the given filters (or nil) as unconditional, also
-// when they were recorded as dependent before.
+// when they were recorded as dependent before. A filter that depends on
+// another filter of the block depends on that filter only.
 func (d *filterDependencies) addUnconditional(filters *Filters) {
 	for _, f := range filters.GetItems() {
+		if dependency := filters.dependency(f); dependency != nil {
+			d.addLink(f.CodeId, dependency.CodeId)
+			continue
+		}
 		d.dependsOn[f.CodeId] = []string{}
 	}
+}
+
+// addLink records that a filter depends on another filter of its block. A
+// filter that is unconditional somewhere else stays unconditional.
+func (d *filterDependencies) addLink(codeID string, dependsOn string) {
+	if d.isUnconditional(codeID) {
+		return
+	}
+	d.addDependency(codeID, dependsOn)
 }
 
 // isUnconditional reports if the filter was recorded as unconditional.
@@ -159,26 +191,14 @@ func (d *filterDependencies) addDependent(filters *Filters, groupFilters *Filter
 		if d.isUnconditional(f.CodeId) {
 			continue
 		}
-		for _, g := range dependsOnOf(f, groupFilters) {
+		if dependency := filters.dependency(f); dependency != nil {
+			d.addLink(f.CodeId, dependency.CodeId)
+			continue
+		}
+		for _, g := range groupFilters.Items {
 			d.addDependency(f.CodeId, g.CodeId)
 		}
 	}
-}
-
-// dependsOnOf returns the group filters that a filter depends on: the ones
-// that it names by uid in depends_on, or all of them when it names none of
-// them.
-func dependsOnOf(filter *Mquery, groupFilters *Filters) []*Mquery {
-	var named []*Mquery
-	for _, g := range groupFilters.Items {
-		if g.Uid != "" && slices.Contains(filter.DependsOn, g.Uid) {
-			named = append(named, g)
-		}
-	}
-	if len(named) == 0 {
-		return slices.Collect(maps.Values(groupFilters.Items))
-	}
-	return named
 }
 
 func (d *filterDependencies) addDependency(codeID string, dependsOn string) {

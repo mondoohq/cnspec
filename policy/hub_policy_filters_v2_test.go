@@ -177,11 +177,11 @@ func TestGetPolicyFiltersV2_Local(t *testing.T) {
 	})
 }
 
-// One group has a filter for unix and one for windows. Each platform check
-// names the group filter it depends on. The third check names none, so it
-// depends on both. A check filter that names a group filter must imply it:
-// then a client that skips it, because the named filter is false, gets the
-// same result as a client that runs every filter.
+// A check filter and a group filter are written as two linked filters each:
+// the second filter of a block depends on the first one, so together they
+// mean "the first and the second". The asset is Linux. The first filter of
+// the linked check is false there, and its second filter is true: alone it
+// would make the check apply.
 const dependsOnPolicy = `
 owner_mrn: //test.sth
 policies:
@@ -189,29 +189,28 @@ policies:
     name: Depends on
     version: "1.0.0"
     groups:
-      - filters:
-          - uid: unix
-            mql: asset.family.contains('unix')
-          - uid: windows
-            mql: asset.family.contains('windows')
+      - filters: asset.family.contains('unix')
         checks:
-          - uid: unix-check
+          - uid: linked-check
             filters:
-              - mql: asset.family.contains('unix') && asset.platform != 'u'
-                depends_on: [unix]
+              - uid: is-windows
+                mql: asset.family.contains('windows')
+              - mql: asset.platform != 'w'
+                depends_on: is-windows
             mql: 1 == 1
-          - uid: windows-check
-            filters:
-              - mql: asset.family.contains('windows') && asset.platform != 'w'
-                depends_on: [windows]
-            mql: 2 == 2
-          - uid: any-check
+          - uid: plain-check
             filters: asset.platform != 'a'
+            mql: 2 == 2
+      - filters:
+          - uid: is-linux
+            mql: asset.family.contains('linux')
+          - mql: asset.platform != 'z'
+            depends_on: is-linux
+        checks:
+          - uid: linked-group-check
             mql: 3 == 3
 `
 
-// The asset is Linux, so the windows filter does not match, and the filter of
-// the windows check does not run.
 func TestGetPolicyFiltersV2_DependsOn(t *testing.T) {
 	ctx := context.Background()
 	const assetMrn = "//test.sth/assets/asset1"
@@ -242,15 +241,16 @@ func TestGetPolicyFiltersV2_DependsOn(t *testing.T) {
 		return mqls(ids)
 	}
 
-	t.Run("a check filter depends on the group filters it names", func(t *testing.T) {
+	t.Run("the second filter of a block depends on the first one", func(t *testing.T) {
 		got := map[string][]string{}
 		for _, d := range resp.Dependencies {
 			got[mqlOf[d.CodeId]] = mqls(d.DependsOn)
 		}
 		assert.Equal(t, map[string][]string{
-			"asset.family.contains('unix') && asset.platform != 'u'":    {"asset.family.contains('unix')"},
-			"asset.family.contains('windows') && asset.platform != 'w'": {"asset.family.contains('windows')"},
-			"asset.platform != 'a'": {"asset.family.contains('unix')", "asset.family.contains('windows')"},
+			"asset.family.contains('windows')": {"asset.family.contains('unix')"},
+			"asset.platform != 'w'":            {"asset.family.contains('windows')"},
+			"asset.platform != 'a'":            {"asset.family.contains('unix')"},
+			"asset.platform != 'z'":            {"asset.family.contains('linux')"},
 		}, got)
 	})
 
@@ -261,8 +261,11 @@ func TestGetPolicyFiltersV2_DependsOn(t *testing.T) {
 		applicable, errs := executor.ExecuteFilterQueriesWithDependencies(ctx, runtime, resp, 5*time.Second)
 		require.Empty(t, errs)
 
+		// The second filter of the linked check is true on Linux. Only the
+		// scan without dependencies runs it.
+		assert.Contains(t, matchedMqls(all), "asset.platform != 'w'")
 		assert.Equal(t, []string{
-			"asset.family.contains('unix')", "asset.family.contains('unix') && asset.platform != 'u'", "asset.platform != 'a'",
+			"asset.family.contains('linux')", "asset.family.contains('unix')", "asset.platform != 'a'", "asset.platform != 'z'",
 		}, matchedMqls(applicable))
 
 		want, err := srv.ResolveAndUpdateJobs(ctx, &policy.UpdateAssetJobsReq{AssetMrn: assetMrn, AssetFilters: all})
@@ -270,6 +273,7 @@ func TestGetPolicyFiltersV2_DependsOn(t *testing.T) {
 		got, err := srv.ResolveAndUpdateJobs(mql.WithFeature(ctx, mql.PolicyFiltersV2), &policy.UpdateAssetJobsReq{AssetMrn: assetMrn, AssetFilters: applicable})
 		require.NoError(t, err)
 
+		// plain-check and linked-group-check, not linked-check.
 		require.Len(t, want.ExecutionJob.Queries, 2)
 		assert.Equal(t, want.ExecutionJob.Checksum, got.ExecutionJob.Checksum)
 	})

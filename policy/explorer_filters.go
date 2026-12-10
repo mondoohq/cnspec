@@ -139,6 +139,15 @@ func (s *Filters) ComputeChecksum(checksum checksums.Fast, queryMrn string, conf
 			}
 		}
 		checksum = checksum.Add(query.Checksum)
+
+		// The links between the filters of the block. Mixed in only when set,
+		// so blocks without them keep the checksums they have today.
+		if query.Uid != "" {
+			checksum = checksum.Add("uid").Add(query.Uid)
+		}
+		if query.DependsOn != "" {
+			checksum = checksum.Add("depends_on").Add(query.DependsOn)
+		}
 	}
 	return checksum, nil
 }
@@ -197,12 +206,84 @@ func (s *Filters) Supports(supported map[string]struct{}) bool {
 		return true
 	}
 
+	for _, filter := range s.Items {
+		if !s.isDependency(filter) && s.matched(filter, supported) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// anyMatched reports if any filter matched, without the links between
+// filters. It is Supports for a list that merges several blocks.
+func (s *Filters) anyMatched(supported map[string]struct{}) bool {
+	if s == nil || len(s.Items) == 0 {
+		return true
+	}
 	for k := range s.Items {
 		if _, ok := supported[k]; ok {
 			return true
 		}
 	}
+	return false
+}
 
+// A filter can depend on another filter of the same block, which it names by
+// uid in depends_on:
+//
+//	filters:
+//	  - uid: is-terraform-hcl
+//	    mql: asset.platform == "terraform-hcl"
+//	  - mql: terraform.resources.contains(nameLabel == "google_kms_crypto_key")
+//	    depends_on: is-terraform-hcl
+//
+// The two filters then mean: the named filter and this one. A client runs the
+// named filter first, and this one only when the named filter matched, so it
+// does not need the provider of this one when the named filter is false. The
+// named filter does not match the block by itself. A depends_on that names no
+// filter of the block has no effect.
+
+// dependency returns the filter of the block that the filter depends on, or
+// nil.
+func (s *Filters) dependency(filter *Mquery) *Mquery {
+	if filter.DependsOn == "" {
+		return nil
+	}
+	for _, other := range s.Items {
+		if other.Uid == filter.DependsOn {
+			return other
+		}
+	}
+	return nil
+}
+
+// isDependency reports if another filter of the block depends on the filter.
+func (s *Filters) isDependency(filter *Mquery) bool {
+	if filter.Uid == "" {
+		return false
+	}
+	for _, other := range s.Items {
+		if other.DependsOn == filter.Uid {
+			return true
+		}
+	}
+	return false
+}
+
+// matched reports if the filter and each filter that it depends on, directly
+// or through others, matched.
+func (s *Filters) matched(filter *Mquery, supported map[string]struct{}) bool {
+	// A chain is never longer than the block: this stops a cycle.
+	for range len(s.Items) {
+		if _, ok := supported[filter.CodeId]; !ok {
+			return false
+		}
+		filter = s.dependency(filter)
+		if filter == nil {
+			return true
+		}
+	}
 	return false
 }
 

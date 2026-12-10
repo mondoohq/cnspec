@@ -418,6 +418,7 @@ func (m *Mquery) CloneVT() *Mquery {
 	r.Impact = m.Impact.CloneVT()
 	r.Filters = m.Filters.CloneVT()
 	r.Action = m.Action
+	r.DependsOn = m.DependsOn
 	if rhs := m.Refs; rhs != nil {
 		tmpContainer := make([]*MqueryRef, len(rhs))
 		for k, v := range rhs {
@@ -454,11 +455,6 @@ func (m *Mquery) CloneVT() *Mquery {
 		tmpContainer := make([]string, len(rhs))
 		copy(tmpContainer, rhs)
 		r.Providers = tmpContainer
-	}
-	if rhs := m.DependsOn; rhs != nil {
-		tmpContainer := make([]string, len(rhs))
-		copy(tmpContainer, rhs)
-		r.DependsOn = tmpContainer
 	}
 	if len(m.unknownFields) > 0 {
 		r.unknownFields = make([]byte, len(m.unknownFields))
@@ -4883,15 +4879,13 @@ func (m *Mquery) MarshalToSizedBufferVT(dAtA []byte) (int, error) {
 		copy(dAtA[i:], m.unknownFields)
 	}
 	if len(m.DependsOn) > 0 {
-		for iNdEx := len(m.DependsOn) - 1; iNdEx >= 0; iNdEx-- {
-			i -= len(m.DependsOn[iNdEx])
-			copy(dAtA[i:], m.DependsOn[iNdEx])
-			i = protohelpers.EncodeVarint(dAtA, i, uint64(len(m.DependsOn[iNdEx])))
-			i--
-			dAtA[i] = 0x2
-			i--
-			dAtA[i] = 0xe2
-		}
+		i -= len(m.DependsOn)
+		copy(dAtA[i:], m.DependsOn)
+		i = protohelpers.EncodeVarint(dAtA, i, uint64(len(m.DependsOn)))
+		i--
+		dAtA[i] = 0x2
+		i--
+		dAtA[i] = 0xe2
 	}
 	if len(m.Providers) > 0 {
 		for iNdEx := len(m.Providers) - 1; iNdEx >= 0; iNdEx-- {
@@ -14860,11 +14854,9 @@ func (m *Mquery) SizeVT() (n int) {
 			n += 2 + l + protohelpers.SizeOfVarint(uint64(l))
 		}
 	}
-	if len(m.DependsOn) > 0 {
-		for _, s := range m.DependsOn {
-			l = len(s)
-			n += 2 + l + protohelpers.SizeOfVarint(uint64(l))
-		}
+	l = len(m.DependsOn)
+	if l > 0 {
+		n += 2 + l + protohelpers.SizeOfVarint(uint64(l))
 	}
 	n += len(m.unknownFields)
 	return n
@@ -22351,7 +22343,7 @@ func (m *Mquery) UnmarshalVT(dAtA []byte) error {
 			if postIndex > l {
 				return io.ErrUnexpectedEOF
 			}
-			m.DependsOn = append(m.DependsOn, string(dAtA[iNdEx:postIndex]))
+			m.DependsOn = string(dAtA[iNdEx:postIndex])
 			iNdEx = postIndex
 		default:
 			iNdEx = preIndex
