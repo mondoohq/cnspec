@@ -8,7 +8,6 @@ on:
       - "content/**"
       - "go.mod"
       - ".github/workflows/policies_lint.yaml"
-      - ".github/deprecated-symbols-baseline.txt"
   push:
     branches:
       - main
@@ -16,7 +15,6 @@ on:
       - "content/**"
       - "go.mod"
       - ".github/workflows/policies_lint.yaml"
-      - ".github/deprecated-symbols-baseline.txt"
   workflow_dispatch:
 
 permissions:
@@ -30,6 +28,11 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # A pull request checks out its merge commit. The first parent of
+          # that commit is the tip of the base branch: the check of new
+          # queries compares with it.
+          fetch-depth: 2
       - name: Import environment variables from file
         run: cat ".github/env" >> $GITHUB_ENV
 
@@ -68,35 +71,91 @@ jobs:
             echo "Found $error_count error(s). Check the Security tab or review the SARIF output above."
             exit 1
           fi
-      # New content must not use a deprecated resource or field, because a
-      # resource that content uses can never be removed. The baseline lists the
-      # files that used one before this check. Each other file fails here.
-      - name: Check new content for deprecated resources
+      # A new query must not use a deprecated resource or field, in new
+      # content or in existing content, because a resource that content uses
+      # can never be removed. An existing query keeps its warnings, also when a
+      # provider release deprecates a field that it reads. A query is new when
+      # its uid is in no changed content file at the base of the pull request.
+      - name: Check new queries for deprecated resources
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          CONTENT_DIR: content
         run: |
-          baseline=.github/deprecated-symbols-baseline.txt
-          # Print what this step compares, so that the log shows the files.
-          echo "The lint run covered $(jq '.runs[0].artifacts | length' results.sarif) content files."
-          echo "::group::Files in the baseline: $(grep -vc '^#' "$baseline")"
-          sed '/^#/d' "$baseline"
+          # Print the names that the lint messages give to the queries, policy
+          # groups, query packs and pack groups of the bundle on stdin. The
+          # name of a query is its uid, or its mrn if it has no uid. A variant
+          # is a query in `queries`: an entry of `variants` only refers to it.
+          # A group without a uid or a title is named by its position.
+          subjects() {
+            yq -o=json '.' | jq -r --arg q "'" '
+              def named: map(select(. != null and . != ""))[0];
+              def quoted: "\($q)\(.)\($q)";
+              def query: [.uid, .mrn] | named | select(. != null) | "query \(quoted)";
+              def groups($owner): to_entries[] | ([.value.uid, .value.title] | named) as $name
+                | "\($owner) group \(if $name then ($name | quoted) else .key + 1 end)";
+              ((.queries // [])[] | query),
+              ((.policies // [])[] | "policy \([.uid, .mrn] | named | quoted)" as $policy
+                | ((.groups // []) | groups($policy)),
+                  ((.groups // [])[] | (.checks // [])[], (.queries // [])[] | query)),
+              ((.packs // [])[] | "query pack \([.uid, .mrn] | named | quoted)" as $pack
+                | $pack,
+                  ((.groups // []) | groups($pack)),
+                  ((.queries // [])[], ((.groups // [])[] | (.queries // [])[]) | query))'
+          }
+          new_subjects="$RUNNER_TEMP/new-subjects.txt"
+          : >"$new_subjects"
+          if [ -n "$BASE_REF" ]; then
+            if ! git rev-parse -q --verify 'HEAD^2' >/dev/null; then
+              echo "::error::HEAD is not the merge commit of the pull request, so the base is not known"
+              exit 1
+            fi
+            base=$(git rev-parse 'HEAD^1')
+            # A deleted or renamed file gives its queries at the base, so a
+            # query that moves to another file stays an existing query.
+            mapfile -t changed < <(git diff --name-only --no-renames "$base" HEAD -- "$CONTENT_DIR/*.mql.yaml" "$CONTENT_DIR/*.mql.yml")
+            echo "::group::Changed files, compared with ${BASE_REF} at ${base} (${#changed[@]})"
+            printf '%s\n' "${changed[@]}"
+            echo "::endgroup::"
+            for file in "${changed[@]}"; do
+              if git cat-file -e "$base:$file" 2>/dev/null; then git show "$base:$file" | subjects; fi
+            done | sort -u >"$RUNNER_TEMP/base-subjects.txt"
+            for file in "${changed[@]}"; do
+              if [ -f "$file" ]; then subjects <"$file"; fi
+            done | sort -u >"$RUNNER_TEMP/head-subjects.txt"
+            comm -13 "$RUNNER_TEMP/base-subjects.txt" "$RUNNER_TEMP/head-subjects.txt" >"$new_subjects"
+          else
+            echo "No base: a ${GITHUB_EVENT_NAME} event has no new queries."
+          fi
+          echo "::group::New queries and groups ($(grep -c . "$new_subjects"))"
+          cat "$new_subjects"
           echo "::endgroup::"
-          echo "::group::Files with a finding of a deprecated resource or field"
-          jq -r --rawfile baseline "$baseline" '
-            ($baseline | split("\n")) as $listed
-            | [.runs[0].results[] | select(.ruleId == "query-deprecated-symbol" or .ruleId == "filter-deprecated-symbol")]
-            | group_by(.locations[0].physicalLocation.artifactLocation.uri)[]
-            | .[0].locations[0].physicalLocation.artifactLocation.uri as $file
-            | "\($file): \(length) finding(s), \(if $listed | index($file) then "baseline" else "NOT IN BASELINE" end)"' results.sarif
-          echo "::endgroup::"
-          findings=$(jq -r --rawfile baseline "$baseline" '
-            ($baseline | split("\n")) as $listed
+          # A finding names its query or group in front of " uses deprecated".
+          # A finding that does not have this format fails, so that a change
+          # of the message cannot hide a new query.
+          findings=$(jq -r --rawfile new "$new_subjects" '
+            ($new | split("\n") | map(select(. != ""))) as $new
             | .runs[0].results[]
             | select(.ruleId == "query-deprecated-symbol" or .ruleId == "filter-deprecated-symbol")
             | .locations[0].physicalLocation as $at
-            | select($listed | index($at.artifactLocation.uri) | not)
-            | "\($at.artifactLocation.uri):\($at.region.startLine): \(.message.text)"' results.sarif)
-          if [ -n "$findings" ]; then
-            echo "$findings"
-            echo "These files are not in ${baseline}. Replace the deprecated resource or field."
-            echo "Do not add a file to the list. The list is not for new content."
+            | .message.text as $text
+            | ([$text | capture("^(?<subject>.+) uses deprecated (resource|field) [^ ]+( in its filters)?$").subject][0]) as $subject
+            | (if $subject == null then "unknown format"
+               elif ($subject | IN($new[])) then "new"
+               else "existing" end) as $age
+            | (if $subject == null then ""
+               elif ($subject | startswith("query pack ")) then
+                 (if ($subject | test(" group ")) then " group" else " query pack" end)
+               elif ($subject | startswith("query ")) then " query"
+               else " group" end) as $kind
+            | "\($age)\($kind): \($at.artifactLocation.uri):\($at.region.startLine): \($text)"' results.sarif)
+          echo "::group::Deprecated resources and fields ($(grep -c . <<<"$findings"))"
+          echo "$findings"
+          echo "::endgroup::"
+          failed=$(grep -E '^(new|unknown format)' <<<"$findings" || true)
+          if [ -n "$failed" ]; then
+            while read -r line; do echo "::error::$line"; done <<<"$failed"
+            echo "Replace the deprecated resource or field in each new query or group above."
+            echo "The .lr file of the provider names the replacement in @replaced_by or in the comment."
             exit 1
           fi
+          echo "No new query or group uses a deprecated resource or field."
