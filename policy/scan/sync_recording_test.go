@@ -52,9 +52,22 @@ func TestSyncKeepsTheRecordingTheConnectionInstalled(t *testing.T) {
 	assert.Same(t, installed, runtime.Recording())
 }
 
-// With --record there is a recording to write to, and the runtime takes it.
+// With --record the scanner's recording is a real one, and the sbom connection's
+// recording must survive that too.
+func TestSyncKeepsTheConnectionsRecordingWhenRecording(t *testing.T) {
+	runtime := testutils.LinuxMock().(*providers.Runtime)
+	installed := runtime.Recording()
+	rec := recording.NewWithAsset(&inventory.Asset{Name: "a"})
+
+	syncOne(t, runtime, rec)
+
+	assert.Same(t, installed, runtime.Recording())
+}
+
+// A runtime that holds no real recording takes the one the scan writes to.
 func TestSyncHandsOverARealRecording(t *testing.T) {
 	runtime := testutils.LinuxMock().(*providers.Runtime)
+	require.NoError(t, runtime.SetRecording(recording.Null{}))
 	rec := recording.NewWithAsset(&inventory.Asset{Name: "a"})
 
 	syncOne(t, runtime, rec)

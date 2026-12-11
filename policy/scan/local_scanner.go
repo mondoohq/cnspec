@@ -1049,6 +1049,22 @@ func recordsSomething(rec llx.Recording) bool {
 	return !isNull
 }
 
+// handsOverRecording reports whether the sync should give a runtime rec, the
+// recording the scan writes to, in place of the one it holds (current).
+//
+// A runtime is given the scanner's recording before it connects (mql
+// discovery), so with --record a normal asset already holds rec and there is
+// nothing to hand over. A connection that installs a recording of its own (sbom,
+// mock) replaces it with one that serves the asset's data; replacing that one
+// again with rec would lose the data. Only a runtime that holds no recording, or
+// the Null one, takes rec.
+func handsOverRecording(current, rec llx.Recording) bool {
+	if !recordsSomething(rec) {
+		return false
+	}
+	return !recordsSomething(current)
+}
+
 // syncBatchWithUpstream synchronizes a batch of connected assets with the
 // upstream Mondoo Platform, or assigns local MRNs when running in incognito mode.
 func syncBatchWithUpstream(
@@ -1122,7 +1138,7 @@ func syncBatchWithUpstream(
 					}
 					dropRejectedAnnotations(asset, details.RejectedAnnotations)
 
-					if recordsSomething(rec) {
+					if handsOverRecording(tracked.Runtime.Recording(), rec) {
 						err = tracked.Runtime.SetRecording(rec)
 						if err != nil {
 							log.Error().Err(err).Msg("could not set recording")
