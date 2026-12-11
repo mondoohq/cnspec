@@ -56,6 +56,7 @@ Our comprehensive collection of security policies covers major platforms and ser
 - **Windows Server** - `mondoo-windows-security.mql.yaml` - Windows security hardening and compliance validation
 - **Windows Workstation** - `mondoo-windows-workstation-security.mql.yaml` - Security baseline for Windows desktop and workstation environments
 - **Windows 11 Compatibility** - `mondoo-windows-11-compatibility.mql.yaml` - Windows 11 upgrade readiness checks
+- **IIS NemesIIS Exploitation Traces** - `mondoo-iis-nemesiis-exploitation.mql.yaml` - Detect traces of NemesIIS (CVE-2026-142748) exploitation in compiled ASP.NET pages and IIS logs
 
 ### Container & Infrastructure
 
