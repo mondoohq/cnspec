@@ -20,7 +20,11 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 )
 
-func printScore(score *policy.Score, mrn string, out iox.OutputHelper, prefix string) bool {
+// printScore writes one entry of the scores section. excepted marks a check
+// that is excepted from scoring and from --risk-threshold (see
+// policy.ResolvedPolicy.ExceptedQrIds); the entry gets "excepted":true beside
+// its status, and an entry that is not excepted keeps its shape.
+func printScore(score *policy.Score, mrn string, excepted bool, out iox.OutputHelper, prefix string) bool {
 	if score == nil {
 		return false
 	}
@@ -38,6 +42,9 @@ func printScore(score *policy.Score, mrn string, out iox.OutputHelper, prefix st
 		":{\"score\":" + strconv.FormatUint(uint64(score.Value), 10) + "," +
 		"\"riskScore\":" + strconv.FormatUint(uint64(100-score.Value), 10) + "," +
 		"\"status\":\"" + status + "\"")
+	if excepted {
+		_ = out.WriteString(",\"excepted\":true")
+	}
 	if len(score.ErrorDetails) != 0 {
 		details := make([]errorDetailJSON, len(score.ErrorDetails))
 		for i, d := range score.ErrorDetails {
@@ -214,23 +221,26 @@ func ConvertToJSON(data *policy.ReportCollection, out iox.OutputHelper) error {
 			reportingJobByQrId[job.QrId] = job
 		}
 
+		excepted := resolved.ExceptedQrIds()
+
 		pre2 := ""
 		// try to get the policy first
-		if printScore(report.Scores[id], id, out, pre2) {
+		if printScore(report.Scores[id], id, false, out, pre2) {
 			pre2 = ","
 		}
 
 		for qid := range resolved.ExecutionJob.Queries {
 			// policies and other stuff have no query mrn
 			for _, mrn := range queryMrns(qid2mrns[qid], reportingJobByQrId) {
-				if printScore(reportdoc.CheckRating(report.Scores, mrn, report.Scores[qid]), mrn, out, pre2) {
+				_, isExcepted := excepted[mrn]
+				if printScore(reportdoc.CheckRating(report.Scores, mrn, report.Scores[qid]), mrn, isExcepted, out, pre2) {
 					pre2 = ","
 				}
 			}
 		}
 
 		for _, mrn := range aggregateQueries {
-			if printScore(report.Scores[mrn], mrn, out, pre2) {
+			if printScore(report.Scores[mrn], mrn, false, out, pre2) {
 				pre2 = ","
 			}
 		}

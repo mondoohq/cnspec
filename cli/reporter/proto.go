@@ -186,6 +186,7 @@ func ConvertToProto(data *policy.ReportCollection) (*Report, error) {
 		for _, job := range resolved.GetCollectorJob().GetReportingJobs() {
 			reportingJobByQrId[job.QrId] = job
 		}
+		excepted := resolved.ExceptedQrIds()
 
 		// Getters, not field access: a ResolvedPolicy with no ExecutionJob is a
 		// nil pointer dereference here, and this runs on the `-o json` path, so
@@ -197,6 +198,7 @@ func ConvertToProto(data *policy.ReportCollection) (*Report, error) {
 			for _, qmrn := range queryMrns(qid2mrns[qid], reportingJobByQrId) {
 				score := gatherScoreValue(reportdoc.CheckRating(report.Scores, qmrn, report.Scores[qid]))
 				if score != nil {
+					_, score.Excepted = excepted[qmrn]
 					protoReport.Scores[mrn].Values[qmrn] = score
 				}
 			}

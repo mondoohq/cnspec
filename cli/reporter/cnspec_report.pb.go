@@ -148,9 +148,13 @@ func (x *ScoreValues) GetValues() map[string]*ScoreValue {
 }
 
 type ScoreValue struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Status        string                 `protobuf:"bytes,2,opt,name=status,proto3" json:"status,omitempty"`
-	RiskScore     uint32                 `protobuf:"varint,3,opt,name=riskScore,proto3" json:"riskScore,omitempty"`
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	Status    string                 `protobuf:"bytes,2,opt,name=status,proto3" json:"status,omitempty"`
+	RiskScore uint32                 `protobuf:"varint,3,opt,name=riskScore,proto3" json:"riskScore,omitempty"`
+	// The check is excepted from scoring and from --risk-threshold: every path
+	// to it crosses a preview, a disable or an exception. status keeps the
+	// outcome, so an excepted failure is status "fail" with excepted true.
+	Excepted      bool `protobuf:"varint,4,opt,name=excepted,proto3" json:"excepted,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -197,6 +201,13 @@ func (x *ScoreValue) GetRiskScore() uint32 {
 		return x.RiskScore
 	}
 	return 0
+}
+
+func (x *ScoreValue) GetExcepted() bool {
+	if x != nil {
+		return x.Excepted
+	}
+	return false
 }
 
 type ExceptionDecisions struct {
@@ -489,11 +500,12 @@ const file_cnspec_report_proto_rawDesc = "" +
 	"\x06values\x18\x01 \x03(\v20.mondoo.report.cnspec.v1.ScoreValues.ValuesEntryR\x06values\x1a^\n" +
 	"\vValuesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x129\n" +
-	"\x05value\x18\x02 \x01(\v2#.mondoo.report.cnspec.v1.ScoreValueR\x05value:\x028\x01\"O\n" +
+	"\x05value\x18\x02 \x01(\v2#.mondoo.report.cnspec.v1.ScoreValueR\x05value:\x028\x01\"k\n" +
 	"\n" +
 	"ScoreValue\x12\x16\n" +
 	"\x06status\x18\x02 \x01(\tR\x06status\x12\x1c\n" +
-	"\triskScore\x18\x03 \x01(\rR\triskScoreJ\x04\b\x01\x10\x02R\x05score\"V\n" +
+	"\triskScore\x18\x03 \x01(\rR\triskScore\x12\x1a\n" +
+	"\bexcepted\x18\x04 \x01(\bR\bexceptedJ\x04\b\x01\x10\x02R\x05score\"V\n" +
 	"\x12ExceptionDecisions\x12@\n" +
 	"\x05items\x18\x01 \x03(\v2*.mondoo.report.cnspec.v1.ExceptionDecisionR\x05items\"\x83\x03\n" +
 	"\x11ExceptionDecision\x12\x14\n" +

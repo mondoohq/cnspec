@@ -29,12 +29,13 @@ type scanCSVRow struct {
 	Score           string
 	Impact          string
 	Message         string
+	Excepted        string
 }
 
 func (r scanCSVRow) toSlice() []string {
 	return []string{
 		r.Asset, r.AssetMrn, r.Platform, r.PlatformVersion,
-		r.Check, r.Title, r.Status, r.Score, r.Impact, r.Message,
+		r.Check, r.Title, r.Status, r.Score, r.Impact, r.Message, r.Excepted,
 	}
 }
 
@@ -50,6 +51,7 @@ func scanCSVHeader() []string {
 		Score:           "Score",
 		Impact:          "Impact",
 		Message:         "Message",
+		Excepted:        "Excepted",
 	}.toSlice()
 }
 
@@ -64,6 +66,13 @@ func scanCSVHeader() []string {
 // inverted riskScore instead; here the score is the number a spreadsheet will
 // be sorted and conditionally formatted on, and "higher is better" matches
 // every other place cnspec shows a score to a person.
+//
+// Excepted is "true" for a check that cnspec excepts from scoring and from
+// --risk-threshold, such as a check in preview, and "false" for every other
+// check. Status still holds the outcome, so an excepted failure is a "fail"
+// row with Excepted "true": filtering on Status alone gives the rows it gave
+// before. The column is last so that a reader that indexes columns by
+// position finds the others where they were.
 func ConvertToCSV(data *policy.ReportCollection, out iox.OutputHelper) error {
 	w := csv.NewWriter(out)
 	if err := w.Write(scanCSVHeader()); err != nil {
@@ -124,6 +133,7 @@ func ConvertToCSV(data *policy.ReportCollection, out iox.OutputHelper) error {
 		// behind them. One code id can stand for several checks, and each of
 		// them is a row.
 		checks := reportdoc.AssetChecks(queries, resolved)
+		excepted := resolved.ExceptedQrIds()
 		for _, id := range sortedKeys(report.Scores) {
 			score := report.Scores[id]
 			for _, query := range checks[id] {
@@ -138,6 +148,8 @@ func ConvertToCSV(data *policy.ReportCollection, out iox.OutputHelper) error {
 					Impact:          impactValue(query),
 					Message:         score.MessageLine(),
 				}
+				_, isExcepted := excepted[query.Mrn]
+				row.Excepted = strconv.FormatBool(isExcepted)
 				if score != nil && score.Type == policy.ScoreType_Result {
 					// Only a scored result has a meaningful number. Writing 0 for a
 					// skipped or errored check would sort it alongside a real
