@@ -192,8 +192,8 @@ func TestIdenticalChecksPreviewExceptsOnlyItsOwnCheck(t *testing.T) {
 		}
 	}
 	assert.Equal(t, map[string][]string{
-		"Failing":    {"Check A"},
-		"Exceptions": {"Check B"},
+		"Failing": {"Check A"},
+		"Preview": {"Check B"},
 	}, sections, buf.String())
 }
 

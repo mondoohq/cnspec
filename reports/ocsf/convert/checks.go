@@ -30,11 +30,11 @@ func (c *converter) addCheckFindings(events *ocsf.Events, r *policy.ReportCollec
 	}
 
 	checks := reportdoc.AssetChecks(queries, resolved)
-	excepted := resolved.ExceptedQrIds()
+	excepted := reportdoc.AssetExceptions(r, ctx.assetMrn)
 	for _, id := range slices.Sorted(maps.Keys(report.Scores)) {
 		score := report.Scores[id]
 		for _, query := range checks[id] {
-			_, isExcepted := excepted[query.Mrn]
+			exception, isExcepted := excepted[query.Mrn]
 			// Both classes report every check, passing ones included, with the outcome
 			// in status_code. A detection stream that dropped the passes would not be
 			// a complete record of the scan on its own.
@@ -42,12 +42,14 @@ func (c *converter) addCheckFindings(events *ocsf.Events, r *policy.ReportCollec
 				finding := c.detectionFinding(resolved, report, query, score, ctx)
 				if isExcepted {
 					finding.StatusID, finding.Status = exceptedStatus()
+					finding.Unmapped = withException(finding.Unmapped, exception)
 				}
 				events.DetectionFindings = append(events.DetectionFindings, finding)
 			} else {
 				finding := c.complianceFinding(resolved, report, query, score, ctx)
 				if isExcepted {
 					finding.StatusID, finding.Status = exceptedStatus()
+					finding.Unmapped = withException(finding.Unmapped, exception)
 				}
 				events.ComplianceFindings = append(events.ComplianceFindings, finding)
 			}
@@ -62,6 +64,20 @@ func (c *converter) addCheckFindings(events *ocsf.Events, r *policy.ReportCollec
 // the finding still says whether the check failed.
 func exceptedStatus() (int, string) {
 	return ocsf.StatusSuppressed, ocsf.StatusName(ocsf.StatusSuppressed)
+}
+
+// withException adds why a suppressed finding's check is excepted, such as
+// "preview", to its unmapped attributes. OCSF has no attribute for it:
+// status_detail is taken by the check's assessment on a detection finding.
+func withException(unmapped map[string]string, exception reportdoc.Exception) map[string]string {
+	if exception == reportdoc.ExceptionUnknown {
+		return unmapped
+	}
+	if unmapped == nil {
+		unmapped = map[string]string{}
+	}
+	unmapped["exception"] = string(exception)
+	return unmapped
 }
 
 // assetErrorUID identifies the finding that stands in for a whole failed scan.
