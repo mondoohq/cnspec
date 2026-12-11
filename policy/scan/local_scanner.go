@@ -1032,6 +1032,23 @@ func syncAssetsLegacy(ctx context.Context, services *policy.Services, req *polic
 	return resp, nil
 }
 
+// recordsSomething reports whether rec is a recording the scan writes to.
+//
+// The Null recording records nothing, so there is nothing to hand the runtime.
+// Handing it over anyway replaces the recording the runtime already holds, and
+// an sbom or mock connection keeps the asset's data in that recording: the sbom
+// provider serves every package of the document through it. Replaced, each
+// query that reads it fails ("could not find an rpm database"), and an uploaded
+// SBOM reaches the platform with no packages. Incognito scans never sync, which
+// is why they kept their packages.
+func recordsSomething(rec llx.Recording) bool {
+	if rec == nil {
+		return false
+	}
+	_, isNull := rec.(recording.Null)
+	return !isNull
+}
+
 // syncBatchWithUpstream synchronizes a batch of connected assets with the
 // upstream Mondoo Platform, or assigns local MRNs when running in incognito mode.
 func syncBatchWithUpstream(
@@ -1105,10 +1122,12 @@ func syncBatchWithUpstream(
 					}
 					dropRejectedAnnotations(asset, details.RejectedAnnotations)
 
-					err = tracked.Runtime.SetRecording(rec)
-					if err != nil {
-						log.Error().Err(err).Msg("could not set recording")
-						break
+					if recordsSomething(rec) {
+						err = tracked.Runtime.SetRecording(rec)
+						if err != nil {
+							log.Error().Err(err).Msg("could not set recording")
+							break
+						}
 					}
 					tracked.Runtime.AssetUpdated(asset)
 					break
