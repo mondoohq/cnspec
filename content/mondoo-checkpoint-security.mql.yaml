@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-checkpoint-security
     name: Mondoo Check Point Security
-    version: 1.0.1
+    version: 1.1.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -26,7 +26,7 @@ policies:
         - **Management access**: Management API exposure and SmartConsole trusted clients
         - **Gateways**: Anti-spoofing, IPS, Anti-Bot and Anti-Virus blades, and supported software versions
         - **Site-to-site VPN**: IKEv2 for VPN communities
-        - **Gaia operating system**: Telnet, SNMP, allowed clients, password and lockout rules, session timeouts, login banner, NTP, audit logging, backups, and saved configuration
+        - **Gaia operating system**: Telnet, SNMP, allowed clients, password and lockout rules, session timeouts, login banner, NTP, audit and remote logging, backups, and saved configuration
 
         The Gaia checks read the management server's operating system over SSH and need a Gaia user, given with `--gaia-user`. A user with the read-only `monitorRole` role is enough.
 
@@ -48,6 +48,7 @@ policies:
           - uid: mondoo-checkpoint-security-global-properties-no-implied-dns-tcp
           - uid: mondoo-checkpoint-security-global-properties-no-implied-dns-udp
           - uid: mondoo-checkpoint-security-global-properties-no-implied-icmp
+          - uid: mondoo-checkpoint-security-global-properties-no-implied-gateway-administration
           - uid: mondoo-checkpoint-security-global-properties-drop-out-of-state-tcp
           - uid: mondoo-checkpoint-security-global-properties-drop-out-of-state-icmp
           - uid: mondoo-checkpoint-security-global-properties-track-security-events
@@ -81,6 +82,7 @@ policies:
           - uid: mondoo-checkpoint-security-gaia-password-complexity
           - uid: mondoo-checkpoint-security-gaia-password-history
           - uid: mondoo-checkpoint-security-gaia-account-lockout
+          - uid: mondoo-checkpoint-security-gaia-account-lockout-admin
           - uid: mondoo-checkpoint-security-gaia-lock-unused-accounts
           - uid: mondoo-checkpoint-security-gaia-cli-inactivity-timeout
           - uid: mondoo-checkpoint-security-gaia-web-session-timeout
@@ -88,6 +90,7 @@ policies:
           - uid: mondoo-checkpoint-security-gaia-ntp-enabled
           - uid: mondoo-checkpoint-security-gaia-audit-log-permanent
           - uid: mondoo-checkpoint-security-gaia-audit-logs-to-management
+          - uid: mondoo-checkpoint-security-gaia-remote-syslog
           - uid: mondoo-checkpoint-security-gaia-scheduled-backup
           - uid: mondoo-checkpoint-security-gaia-configuration-saved
 queries:
@@ -675,6 +678,78 @@ queries:
     refs:
       - url: https://sc1.checkpoint.com/documents/R82/WebAdminGuides/EN/CP_R82_SecurityManagement_AdminGuide/Content/Topics-SECMG/Implied_Rules.htm
         title: Implied Rules
+  - uid: mondoo-checkpoint-security-global-properties-no-implied-gateway-administration
+    title: Ensure implied rules do not accept web and SSH gateway administration
+    impact: 75
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
+      compliance/iso-27001-2022: iso-27001-2022-a-8-20
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-5
+      compliance/nist-csf-2: nist-csf-2-pr-ir-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-7
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-6
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: pcidss-requirement-1-2-5
+      compliance/soc2-2017: soc2-control-cc6-6-1
+      compliance/vda-isa-5: vda-isa-5-5-2-7
+    mql: |
+      checkpoint.management.globalProperties.acceptWebAndSshConnectionsForGwAdministration == false
+    docs:
+      desc: |
+        This check verifies that the implied rules do not accept web and SSH connections to the gateways for administration.
+
+        SmartConsole calls the setting **Accept Web and SSH connections for Gateway's administration**, under Global Properties, Firewall. When it is selected, the gateways accept HTTPS and SSH connections to themselves from any source, before the Access Control policy is evaluated. It is selected by default. The check requires it to be cleared.
+
+        **Why this matters**
+
+        The Gaia Portal and SSH are the gateway's administrative interfaces. An implied accept exposes them to every network the gateway touches, including the internet side, and no rule in the rulebase shows it. A stealth rule that drops traffic to the gateway does not help, because implied rules match first.
+
+        Allow administration with an explicit rule whose source is limited to the administrators' hosts or a jump host, placed above the stealth rule.
+      audit: |
+        ### Audit via SmartConsole
+
+        1. Open the SmartConsole menu and select **Global properties**, then **Firewall**.
+
+        If **Accept Web and SSH connections for Gateway's administration** is cleared, the check passes. If it is selected, the check fails.
+
+        ### Audit via the Management API
+
+        ```bash
+        mgmt_cli -r true show global-properties --format json
+        ```
+
+        The check passes if `firewall.accept-web-and-ssh-connections-for-gw-administration` is `false`.
+      remediation:
+        - id: console
+          desc: |
+            To stop accepting web and SSH administration in the implied rules using SmartConsole:
+
+            1. Add an explicit Access Control rule that accepts HTTPS and SSH to the gateways from the administrators' hosts only, above the stealth rule, and install it.
+            2. Open the SmartConsole menu and select **Global properties**, then **Firewall**.
+            3. Clear **Accept Web and SSH connections for Gateway's administration** and click **OK**.
+            4. Click **Publish**, then **Install Policy** on every gateway.
+
+            **Add the explicit rule first.** Without it, installing the policy cuts off web and SSH access to the gateways.
+        - id: cli
+          desc: |
+            To stop accepting web and SSH administration in the implied rules with the Management API, after an explicit rule allows the administrators' hosts:
+
+            ```bash
+            mgmt_cli login user admin > id.txt
+            mgmt_cli set global-properties firewall.accept-web-and-ssh-connections-for-gw-administration false -s id.txt
+            mgmt_cli publish -s id.txt
+            mgmt_cli install-policy policy-package "Standard" targets "<gateway-name>" -s id.txt
+            mgmt_cli logout -s id.txt
+            ```
+    refs:
+      - url: https://sc1.checkpoint.com/documents/R82/WebAdminGuides/EN/CP_R82_SecurityManagement_AdminGuide/Content/Topics-SECMG/Implied_Rules.htm
+        title: Implied Rules
+      - url: https://sc1.checkpoint.com/documents/Check_Point_Gateway_and_Management_Hardening/Hardening_GW_and_MGMT/Decreasing-Security-Gateway-Exposure-with-Policy.html
+        title: Decreasing Security Gateway Exposure with Policy
   - uid: mondoo-checkpoint-security-global-properties-drop-out-of-state-tcp
     title: Ensure out-of-state TCP packets are dropped and logged
     impact: 70
@@ -1043,7 +1118,7 @@ queries:
       - url: https://sc1.checkpoint.com/documents/Check_Point_Gateway_and_Management_Hardening/Hardening_GW_and_MGMT/Management-Plane-Protection.html
         title: Management Plane Protection
   - uid: mondoo-checkpoint-security-gateway-anti-spoofing-prevent
-    title: Ensure external gateway interfaces enforce anti-spoofing in Prevent mode
+    title: Ensure gateway interfaces enforce anti-spoofing in Prevent mode
     impact: 85
     tags:
       compliance/bsi-sys-1-5: false
@@ -1062,21 +1137,21 @@ queries:
       compliance/vda-isa-5: vda-isa-5-5-2-7
     mql: |
       checkpoint.gateways.where(interfaces != empty).all(
-        interfaces.where(topology == "external").all(
+        interfaces.where(interfaceType != "sync").all(
           antiSpoofing == true && antiSpoofingAction == "prevent"
         )
       )
     docs:
       desc: |
-        This check verifies that every external gateway and cluster interface drops packets whose source address does not belong behind it.
+        This check verifies that every gateway and cluster interface drops packets whose source address does not belong behind it.
 
-        Anti-spoofing compares the source address of each packet with the networks the interface's topology says are behind it. In Prevent mode a mismatch is dropped; in Detect mode it is only logged. The setting is on each interface, under the gateway object's Network Management, Topology. The check requires anti-spoofing with the action Prevent on every interface whose topology is External, on every gateway and cluster.
+        Anti-spoofing compares the source address of each packet with the networks the interface's topology says are behind it. In Prevent mode a mismatch is dropped; in Detect mode it is only logged. The setting is on each interface, under the gateway object's Network Management, Topology. The check requires anti-spoofing with the action Prevent on every interface of every gateway and cluster, except a cluster's Sync interfaces.
 
         **Why this matters**
 
         Rules that trust internal source addresses only mean something if packets claiming those addresses really came from inside. Without anti-spoofing, a host on the internet side can send packets with an internal source address, slip past rules written for internal networks, and use the gateway to reflect traffic at internal hosts.
 
-        Detect mode is useful while an interface's topology is being verified, but it blocks nothing. Enable Prevent mode on internal interfaces as well, so one internal segment cannot impersonate another. Cluster Sync interfaces carry only cluster state and are left out.
+        On internal interfaces, anti-spoofing keeps one internal segment from impersonating another. Detect mode is useful while an interface's topology is being verified, but it blocks nothing. Cluster Sync interfaces carry only state synchronization between the members and are left out.
       audit: |
         ### Audit via SmartConsole
 
@@ -1084,7 +1159,7 @@ queries:
         2. Open **Network Management**, select each interface, and click **Edit**.
         3. Under **Topology**, click **Modify** and review the anti-spoofing settings.
 
-        If every interface with an External topology has **Perform Anti-Spoofing based on interface topology** selected with the action **Prevent**, the check passes. Otherwise the check fails.
+        If every interface other than a cluster's Sync interfaces has **Perform Anti-Spoofing based on interface topology** selected with the action **Prevent**, the check passes. Otherwise the check fails.
 
         ### Audit via the Management API
 
@@ -1093,7 +1168,7 @@ queries:
         mgmt_cli -r true show simple-cluster name "<cluster-name>" --format json
         ```
 
-        The check fails if an interface with `topology` set to `external` has `anti-spoofing` set to `false`, or `anti-spoofing-settings.action` set to `detect`.
+        The check fails if an interface whose `interface-type` is not `sync` has `anti-spoofing` set to `false`, or `anti-spoofing-settings.action` set to `detect`. Simple gateways report no `interface-type`.
       remediation:
         - id: console
           desc: |
@@ -1102,7 +1177,7 @@ queries:
             1. Open **Gateways & Servers** and double-click the gateway or cluster.
             2. Open **Network Management**, select the interface, and click **Edit**.
             3. Under **Topology**, click **Modify**, select **Perform Anti-Spoofing based on interface topology**, and set **Anti-Spoofing action** to **Prevent**.
-            4. Repeat for every external interface, click **OK**, then **Publish** and **Install Policy**.
+            4. Repeat for every interface except a cluster's Sync interfaces, click **OK**, then **Publish** and **Install Policy**.
 
             **Check the topology before switching to Prevent.** An interface whose topology omits a network behind it drops that network's legitimate traffic. Run in Detect mode and review the spoofing logs first if the topology is uncertain.
         - id: cli
@@ -1110,7 +1185,7 @@ queries:
             To enforce anti-spoofing with the Management API:
 
             1. Find the UID of the gateway or cluster with `mgmt_cli show simple-gateway name "<gateway-name>"` or `mgmt_cli show simple-cluster name "<cluster-name>"`.
-            2. Set anti-spoofing on each external interface, then publish and install the policy:
+            2. Set anti-spoofing on each interface except a cluster's Sync interfaces, then publish and install the policy:
 
             ```bash
             mgmt_cli login user admin > id.txt
@@ -1899,6 +1974,75 @@ queries:
         title: Password Policy
       - url: https://sc1.checkpoint.com/documents/Check_Point_Gateway_and_Management_Hardening/Hardening_GW_and_MGMT/Gaia-OS-Hardening.html
         title: Gaia OS Hardening
+  - uid: mondoo-checkpoint-security-gaia-account-lockout-admin
+    title: Ensure the Gaia failed-login lockout also applies to the admin user
+    impact: 65
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-02
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-d-person-or-entity-authentication
+      compliance/iso-27001-2022: iso-27001-2022-a-8-5
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-7
+      compliance/nist-csf-2: nist-csf-2-pr-aa-03
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-7
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-8
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-8-3-4
+      compliance/soc2-2017: soc2-control-cc6-1-8
+      compliance/vda-isa-5: vda-isa-5-4-1-2
+    filters: asset.platform == "checkpoint-smartconsole" && checkpoint.gaia != null
+    mql: |
+      checkpoint.gaia.passwordControls.denyOnFail == true
+      checkpoint.gaia.passwordControls.blockAdmin == true
+    docs:
+      desc: |
+        This check verifies that Gaia's lockout after failed logins also locks the admin user.
+
+        Gaia's **Deny access after failed login attempts**, under User Management, Password Policy, locks an account after too many failed logins. Its **Block admin user** option extends the lockout to the admin user, which it otherwise exempts. The option is off by default. The check requires the lockout on and the option enabled, as Check Point's Gaia hardening guide recommends.
+
+        **Why this matters**
+
+        admin is the account every Gaia machine has and the one an attacker guesses first. Exempting it from the lockout leaves password guessing unlimited against the most powerful account, however strict the lockout is for every other user.
+
+        While admin is locked, it can still log in on the machine's console, so a lockout caused by an attacker does not take away recovery.
+      audit: |
+        ### Audit via the Gaia Portal
+
+        1. Open **User Management**, then **Password Policy**.
+
+        If **Deny access after failed login attempts** is selected and **Block admin user** is enabled, the check passes. Otherwise the check fails.
+
+        ### Audit via clish
+
+        ```text
+        show password-controls deny-on-fail enable
+        show password-controls deny-on-fail block-admin
+        ```
+
+        The check passes if both are on.
+      remediation:
+        - id: console
+          desc: |
+            To lock the admin user after failed logins using the Gaia Portal:
+
+            1. Open **User Management**, then **Password Policy**.
+            2. Select **Deny access after failed login attempts**, enable **Block admin user**, and click **Apply**.
+        - id: cli
+          desc: |
+            To lock the admin user after failed logins from clish:
+
+            ```text
+            set password-controls deny-on-fail enable true
+            set password-controls deny-on-fail block-admin true
+            save config
+            ```
+    refs:
+      - url: https://sc1.checkpoint.com/documents/R82/WebAdminGuides/EN/CP_R82_Gaia_AdminGuide/Content/Topics-GAG/Password-Policy.htm
+        title: Password Policy
+      - url: https://sc1.checkpoint.com/documents/Check_Point_Gateway_and_Management_Hardening/Hardening_GW_and_MGMT/Gaia-OS-Hardening.html
+        title: Gaia OS Hardening
   - uid: mondoo-checkpoint-security-gaia-lock-unused-accounts
     title: Ensure Gaia locks accounts unused for 90 days
     impact: 70
@@ -2346,6 +2490,74 @@ queries:
     refs:
       - url: https://sc1.checkpoint.com/documents/R82/WebAdminGuides/EN/CP_R82_Gaia_AdminGuide/Content/Topics-GAG/System-Logging.htm
         title: System Logging
+  - uid: mondoo-checkpoint-security-gaia-remote-syslog
+    title: Ensure Gaia sends its system logs to a remote syslog server
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-log-08
+      compliance/dora: dora-art-10
+      compliance/hipaa: hipaa-security-ss164-312-b-audit-controls
+      compliance/iso-27001-2022: iso-27001-2022-a-8-15
+      compliance/nis-2: nis-2-21-2-b
+      compliance/nist-csf-1: nist-csf-1-pr-pt-1
+      compliance/nist-csf-2: nist-csf-2-pr-ps-04
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-au-12
+      compliance/nist-sp-800-171: nist-sp-800-171--3-3-1
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a09
+      compliance/pci-dss-4: pcidss-requirement-10-2-1-2
+      compliance/soc2-2017: soc2-control-cc7-2-1
+      compliance/vda-isa-5: vda-isa-5-5-2-4
+    filters: asset.platform == "checkpoint-smartconsole" && checkpoint.gaia != null
+    mql: |
+      checkpoint.gaia.syslogRemoteServers != empty
+    docs:
+      desc: |
+        This check verifies that Gaia sends its system log messages to at least one remote syslog server.
+
+        Remote servers are set under System Management, System Logging, in the Gaia Portal's Remote System Logging section. Each one receives the messages of a chosen severity and above. Without one, the operating system's logs stay on the machine. The check requires at least one remote server.
+
+        **Why this matters**
+
+        An attacker who gains a shell on the management server can delete or rewrite local logs, and a failed disk takes them along. A copy on a remote server outlives both, and puts logins, configuration changes and service failures of the management server in front of the SIEM.
+
+        Sending audit logs to the management server covers only Check Point's own log system, which runs on the same machine.
+      audit: |
+        ### Audit via the Gaia Portal
+
+        1. Open **System Management**, then **System Logging**.
+
+        If the **Remote System Logging** section lists at least one server, the check passes. Otherwise the check fails.
+
+        ### Audit via clish
+
+        ```text
+        show syslog log-remote-addresses
+        ```
+
+        The check passes if the output lists at least one remote address.
+      remediation:
+        - id: console
+          desc: |
+            To send Gaia's logs to a remote syslog server using the Gaia Portal:
+
+            1. Open **System Management**, then **System Logging**.
+            2. In the **Remote System Logging** section, click **Add**, enter the server's address and the lowest severity to send, and click **OK**.
+        - id: cli
+          desc: |
+            To send Gaia's logs to a remote syslog server from clish:
+
+            ```text
+            add syslog log-remote-address 192.0.2.10 level info
+            save config
+            ```
+
+            Replace `192.0.2.10` with the address of your syslog server.
+    refs:
+      - url: https://sc1.checkpoint.com/documents/R82/WebAdminGuides/EN/CP_R82_Gaia_AdminGuide/Content/Topics-GAG/System-Logging.htm
+        title: System Logging
+      - url: https://sc1.checkpoint.com/documents/Check_Point_Gateway_and_Management_Hardening/Hardening_GW_and_MGMT/Gaia-OS-Hardening.html
+        title: Gaia OS Hardening
   - uid: mondoo-checkpoint-security-gaia-scheduled-backup
     title: Ensure a scheduled Gaia backup is configured
     impact: 65
