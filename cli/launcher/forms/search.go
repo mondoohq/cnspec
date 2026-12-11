@@ -17,7 +17,7 @@ var titles = map[string]string{
 	"k8s": "Kubernetes", "opentofu": "OpenTofu", "terraform": "Terraform",
 	"iac": "Infrastructure as code", "host": "HTTP(S) host", "ipinfo": "ipinfo.io",
 	"nmap": "Nmap", "networkdiscovery": "Network discovery", "ciscocatalyst": "Cisco Catalyst",
-	"nd-ssh": "Network device (SSH)", "mcp": "MCP server", "sbom": "SBOM",
+	"cisco": "Cisco IOS XE, IOS XR, NX-OS", "mcp": "MCP server", "sbom": "SBOM",
 	"depsdev": "deps.dev", "mondoo": "Mondoo Platform", "huggingface": "Hugging Face",
 	"ibmi": "IBM i", "ibmz": "IBM Z", "mongo": "MongoDB", "mysqldb": "MySQL",
 	"postgresdb": "PostgreSQL", "redisdb": "Redis", "oracledb": "Oracle Database",
