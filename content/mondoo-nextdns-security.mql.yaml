@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-nextdns-security
     name: Mondoo NextDNS Security
-    version: 1.1.0
+    version: 2.0.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -40,8 +40,6 @@ policies:
           - uid: mondoo-nextdns-security-cryptojacking-protection-enabled
           - uid: mondoo-nextdns-security-dga-protection-enabled
           - uid: mondoo-nextdns-security-google-safe-browsing-enabled
-          - uid: mondoo-nextdns-security-idn-homograph-protection-enabled
-          - uid: mondoo-nextdns-security-typosquatting-protection-enabled
           - uid: mondoo-nextdns-security-nrd-blocking-enabled
           - uid: mondoo-nextdns-security-dynamic-dns-blocking-enabled
           - uid: mondoo-nextdns-security-csam-blocking-enabled
@@ -367,12 +365,12 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-8-4
       compliance/vda-isa-5: vda-isa-5-5-2-3
     mql: |
-      nextdns.profile.security.dga == true
+      nextdns.profile.security.algorithmicallyGeneratedDomains == true
     docs:
       desc: |
         This check verifies that detection of algorithmically generated command-and-control domains is enabled for the profile.
 
-        Many malware families carry no fixed address for their operator. They derive a fresh batch of domain names from a seed such as the current date, try them in turn, and the operator only has to register one of that batch to be found. NextDNS identifies these names from their structure rather than from list membership. NextDNS calls the toggle **Enable DGA Protection** on the Security tab of a profile, and this check requires it to be on.
+        Many malware families carry no fixed address for their operator. They derive a fresh batch of domain names from a seed such as the current date, try them in turn, and the operator only has to register one of that batch to be found. NextDNS identifies these names from their structure rather than from list membership. The protection is the algorithmically generated domains setting on the Security tab of a profile, and this check requires it to be on.
 
         **Why this matters**
 
@@ -388,11 +386,11 @@ queries:
 
         1. Sign in to the [NextDNS dashboard](https://my.nextdns.io) and select the profile.
         2. Open the **Security** tab.
-        3. Inspect the **Enable DGA Protection** toggle.
+        3. Inspect the toggle for algorithmically generated domains.
 
         If the toggle is on, the check passes. If it is off, the check fails.
 
-        To verify via the NextDNS API, inspect `dga`:
+        To verify via the NextDNS API, inspect `algorithmicallyGeneratedDomains`:
 
         ```bash
         curl -s https://api.nextdns.io/profiles/<profile-id>/security \
@@ -405,7 +403,7 @@ queries:
 
             1. Sign in to the [NextDNS dashboard](https://my.nextdns.io) and select the profile.
             2. Open the **Security** tab.
-            3. Turn on **Enable DGA Protection**.
+            3. Turn on the toggle for algorithmically generated domains.
         - id: api
           desc: |
             To enable DGA protection using the NextDNS API:
@@ -414,7 +412,7 @@ queries:
             curl -X PATCH https://api.nextdns.io/profiles/<profile-id>/security \
               -H "X-Api-Key: $NEXTDNS_API_KEY" \
               -H "Content-Type: application/json" \
-              -d '{"dga": true}'
+              -d '{"algorithmicallyGeneratedDomains": true}'
             ```
     refs:
       - url: https://nextdns.github.io/api/#security
@@ -485,150 +483,6 @@ queries:
               -H "X-Api-Key: $NEXTDNS_API_KEY" \
               -H "Content-Type: application/json" \
               -d '{"googleSafeBrowsing": true}'
-            ```
-    refs:
-      - url: https://nextdns.github.io/api/#security
-        title: NextDNS API — Security
-
-  - uid: mondoo-nextdns-security-idn-homograph-protection-enabled
-    title: Ensure NextDNS IDN homograph protection is enabled
-    impact: 70
-    tags:
-      compliance/bsi-sys-1-5: false
-      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-09
-      compliance/dora: dora-art-9
-      compliance/hipaa: hipaa-security-ss164-308-a-5-ii-b-security-awareness-training-and-tools-protection-from-malicious-software
-      compliance/iso-27001-2022: iso-27001-2022-a-8-23
-      compliance/nis-2: nis-2-21-2-e
-      compliance/nist-csf-1: false
-      compliance/nist-csf-2: nist-csf-2-de-cm-01
-      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-si-3
-      compliance/nist-sp-800-171: nist-sp-800-171--3-14-2
-      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
-      compliance/pci-dss-4: pcidss-requirement-5-4-1
-      compliance/soc2-2017: soc2-control-cc6-6-4
-      compliance/vda-isa-5: false
-    mql: |
-      nextdns.profile.security.idnHomographs == true
-    docs:
-      desc: |
-        This check verifies that blocking of look-alike internationalized domain names is enabled for the profile.
-
-        Domain names may be registered using characters from non-Latin scripts, and many of those characters are drawn identically to Latin ones. A Cyrillic `а` and a Latin `a` are different characters that render the same, so `аpple.com` and `apple.com` are two different domains that look like one. NextDNS calls the toggle **Enable Homograph Attacks Protection** on the Security tab of a profile, and this check requires it to be on.
-
-        **Why this matters**
-
-        This defeats the advice every user has been given. "Check the address bar" works against a misspelled domain, a wrong suffix, or an extra word bolted onto a brand. It does nothing when the rendered string is character for character indistinguishable from the real one, which is why look-alike domains are reserved for the pages that have to survive a careful look: banking portals, single sign-on prompts, and password reset flows.
-
-        The rest of the stack cooperates with the attacker here. The look-alike domain is one the attacker genuinely owns, so it gets a valid certificate, a padlock, and no browser warning of any kind. Nothing visible to the user separates it from the site being impersonated, and a stolen password is entered with full confidence.
-
-        Resolution is where the two are still distinguishable, because the resolver compares the encoded form of the name rather than its rendering. Refusing the answer removes the page before anything is displayed to judge.
-
-        Browsers apply rules of their own and will sometimes show the encoded form instead, but those rules differ by browser and version, and a user who followed a link from a mail client or a chat app may never see an address bar at all. Do not rely on the client to catch this.
-      audit: |
-        To verify that IDN homograph protection is enabled from the NextDNS dashboard:
-
-        1. Sign in to the [NextDNS dashboard](https://my.nextdns.io) and select the profile.
-        2. Open the **Security** tab.
-        3. Inspect the **Enable Homograph Attacks Protection** toggle.
-
-        If the toggle is on, the check passes. If it is off, the check fails.
-
-        To verify via the NextDNS API, inspect `idnHomographs`:
-
-        ```bash
-        curl -s https://api.nextdns.io/profiles/<profile-id>/security \
-          -H "X-Api-Key: $NEXTDNS_API_KEY"
-        ```
-      remediation:
-        - id: console
-          desc: |
-            To enable IDN homograph protection from the NextDNS dashboard:
-
-            1. Sign in to the [NextDNS dashboard](https://my.nextdns.io) and select the profile.
-            2. Open the **Security** tab.
-            3. Turn on **Enable Homograph Attacks Protection**.
-        - id: api
-          desc: |
-            To enable IDN homograph protection using the NextDNS API:
-
-            ```bash
-            curl -X PATCH https://api.nextdns.io/profiles/<profile-id>/security \
-              -H "X-Api-Key: $NEXTDNS_API_KEY" \
-              -H "Content-Type: application/json" \
-              -d '{"idnHomographs": true}'
-            ```
-    refs:
-      - url: https://nextdns.github.io/api/#security
-        title: NextDNS API — Security
-
-  - uid: mondoo-nextdns-security-typosquatting-protection-enabled
-    title: Ensure NextDNS typosquatting protection is enabled
-    impact: 65
-    tags:
-      compliance/bsi-sys-1-5: false
-      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-09
-      compliance/dora: dora-art-9
-      compliance/hipaa: hipaa-security-ss164-308-a-5-ii-b-security-awareness-training-and-tools-protection-from-malicious-software
-      compliance/iso-27001-2022: iso-27001-2022-a-8-23
-      compliance/nis-2: nis-2-21-2-e
-      compliance/nist-csf-1: false
-      compliance/nist-csf-2: nist-csf-2-de-cm-01
-      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-si-3
-      compliance/nist-sp-800-171: nist-sp-800-171--3-14-2
-      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
-      compliance/pci-dss-4: pcidss-requirement-5-4-1
-      compliance/soc2-2017: soc2-control-cc6-6-4
-      compliance/vda-isa-5: false
-    mql: |
-      nextdns.profile.security.typosquatting == true
-    docs:
-      desc: |
-        This check verifies that blocking of misspelled look-alike domains is enabled for the profile.
-
-        Typosquatting registrations are the near misses of names people type often: a dropped letter, a doubled letter, two letters transposed, or a neighboring key struck by accident. NextDNS calls the toggle **Enable Typosquatting Protection** on the Security tab of a profile, and this check requires it to be on.
-
-        **Why this matters**
-
-        The traffic arrives without being sent. An attacker who registers a plausible misspelling of a service your organization uses every day does not need to phish anyone; a steady share of the people who mistype the real name land on the impostor already intending to sign in, and a copy of the expected login page collects their credentials with no pretext required.
-
-        Mail is the other half of the same registration. A near-miss domain that also accepts mail harvests the messages people fumble the address on, which in a company means invoices, contracts, and password resets delivered to a stranger's mailbox. It also gives the attacker a sending domain that survives a glance at the From header.
-
-        Machines mistype too. Build systems, installers, and scripts fetch by name, and a typo in a hostname inside a configuration file sends the request, sometimes with a token attached, to whoever registered the near miss.
-
-        Public lists cover well-known brands, so the near misses of your own domains will not be on them. Register or monitor the obvious variants of the names your organization depends on, and add any that are already in someone else's hands to the profile's Denylist tab.
-      audit: |
-        To verify that typosquatting protection is enabled from the NextDNS dashboard:
-
-        1. Sign in to the [NextDNS dashboard](https://my.nextdns.io) and select the profile.
-        2. Open the **Security** tab.
-        3. Inspect the **Enable Typosquatting Protection** toggle.
-
-        If the toggle is on, the check passes. If it is off, the check fails.
-
-        To verify via the NextDNS API, inspect `typosquatting`:
-
-        ```bash
-        curl -s https://api.nextdns.io/profiles/<profile-id>/security \
-          -H "X-Api-Key: $NEXTDNS_API_KEY"
-        ```
-      remediation:
-        - id: console
-          desc: |
-            To enable typosquatting protection from the NextDNS dashboard:
-
-            1. Sign in to the [NextDNS dashboard](https://my.nextdns.io) and select the profile.
-            2. Open the **Security** tab.
-            3. Turn on **Enable Typosquatting Protection**.
-        - id: api
-          desc: |
-            To enable typosquatting protection using the NextDNS API:
-
-            ```bash
-            curl -X PATCH https://api.nextdns.io/profiles/<profile-id>/security \
-              -H "X-Api-Key: $NEXTDNS_API_KEY" \
-              -H "Content-Type: application/json" \
-              -d '{"typosquatting": true}'
             ```
     refs:
       - url: https://nextdns.github.io/api/#security
@@ -797,7 +651,7 @@ queries:
       compliance/soc2-2017: false
       compliance/vda-isa-5: false
     mql: |
-      nextdns.profile.security.csam == true
+      nextdns.profile.settings.csam == true
     docs:
       desc: |
         This check verifies that blocking of child sexual abuse material is enabled for the profile.
@@ -822,10 +676,10 @@ queries:
 
         If the toggle is on, the check passes. If it is off, the check fails.
 
-        To verify via the NextDNS API, inspect `csam`:
+        To verify via the NextDNS API, inspect `csam` in the profile settings:
 
         ```bash
-        curl -s https://api.nextdns.io/profiles/<profile-id>/security \
+        curl -s https://api.nextdns.io/profiles/<profile-id>/settings \
           -H "X-Api-Key: $NEXTDNS_API_KEY"
         ```
       remediation:
@@ -841,7 +695,7 @@ queries:
             To enable CSAM blocking using the NextDNS API:
 
             ```bash
-            curl -X PATCH https://api.nextdns.io/profiles/<profile-id>/security \
+            curl -X PATCH https://api.nextdns.io/profiles/<profile-id>/settings \
               -H "X-Api-Key: $NEXTDNS_API_KEY" \
               -H "Content-Type: application/json" \
               -d '{"csam": true}'
