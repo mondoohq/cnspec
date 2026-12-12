@@ -54,7 +54,7 @@ func TestMain(m *testing.M) {
 	viper.Set(config.KeyUpdateChannel, config.ChannelPreview)
 
 	// ensure providers are loaded
-	providerList := append([]string{"terraform", "k8s", "aws", "azure", "gcp", "cloudformation"}, extraProviders...)
+	providerList := append([]string{"terraform", "k8s", "aws", "azure", "gcp", "cloudformation", "os"}, extraProviders...)
 	for _, p := range providerList {
 		_, err := providers.EnsureProvider(providers.ProviderLookup{ProviderName: p}, true, nil)
 		if err != nil {

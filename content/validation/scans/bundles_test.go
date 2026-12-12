@@ -39,6 +39,19 @@ func tfAsset(dir string) *inventory.Asset {
 	}
 }
 
+// fsAsset scans a fixture directory as the root filesystem of a host, so OS
+// policies read their configuration files from it.
+func fsAsset(dir string) *inventory.Asset {
+	return &inventory.Asset{
+		Connections: []*inventory.Config{{
+			Type: "filesystem",
+			Options: map[string]string{
+				"path": dir,
+			},
+		}},
+	}
+}
+
 func k8sAsset(dir string) *inventory.Asset {
 	return &inventory.Asset{
 		Connections: []*inventory.Config{{
@@ -175,6 +188,22 @@ func TestBundles(t *testing.T) {
 			policyMrn:  "//policy.api.mondoo.app/policies/mondoo-gcp-security",
 			score:      0,
 		},
+		// cnspec scan fs fixtures/bundles/mondoo-haproxy-security-pass -f mondoo-haproxy-security.mql.yaml
+		{
+			provider:   "os",
+			bundleFile: "mondoo-haproxy-security.mql.yaml",
+			testDir:    "mondoo-haproxy-security-pass",
+			policyMrn:  "//policy.api.mondoo.app/policies/mondoo-haproxy-security",
+			score:      100,
+		},
+		{
+			provider:   "os",
+			bundleFile: "mondoo-haproxy-security.mql.yaml",
+			testDir:    "mondoo-haproxy-security-fail",
+			policyMrn:  "//policy.api.mondoo.app/policies/mondoo-haproxy-security",
+			// Highest impact scoring: the impact 80 checks that fail score 20.
+			score: 20,
+		},
 	}
 
 	for i := range tests {
@@ -188,6 +217,8 @@ func TestBundles(t *testing.T) {
 				asset = tfAsset(fixtureDir)
 			case "k8s":
 				asset = k8sAsset(fixtureDir)
+			case "os":
+				asset = fsAsset(fixtureDir)
 			default:
 				t.Fatalf("unknown provider type: %s", test.provider)
 			}
