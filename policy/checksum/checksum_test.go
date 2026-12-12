@@ -97,6 +97,14 @@ func TestHashRiskRow(t *testing.T) {
 	r2, err := HashRiskRow(risk)
 	require.NoError(t, err)
 	assert.NotEqual(t, r1, r2)
+
+	// An errored factor is reported not detected, but the server keeps its
+	// stored state for it, so it must not hash like a real "not detected".
+	risk.IsDetected = false
+	risk.IsErrored = true
+	r3, err := HashRiskRow(risk)
+	require.NoError(t, err)
+	assert.NotEqual(t, r1, r3)
 }
 
 // TestEmptyContainersHashAsNil pins the round-trip normalization: the scandb

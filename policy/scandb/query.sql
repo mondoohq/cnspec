@@ -37,14 +37,25 @@ SELECT code_id, data FROM data ORDER BY code_id;
 
 -- Risk factor operations
 -- name: InsertRiskFactor :exec
-INSERT OR REPLACE INTO scored_risk_factors (mrn, risk, is_toxic, is_detected, checksum)
-VALUES (?, ?, ?, ?, ?);
+INSERT OR REPLACE INTO scored_risk_factors (mrn, risk, is_toxic, is_detected, checksum, is_errored)
+VALUES (?, ?, ?, ?, ?, ?);
 
 -- name: GetRiskFactor :one
-SELECT mrn, risk, is_toxic, is_detected
+SELECT mrn, risk, is_toxic, is_detected, is_errored
 FROM scored_risk_factors WHERE mrn = ?;
 
 -- name: StreamRiskFactors :many
+SELECT mrn, risk, is_toxic, is_detected, is_errored
+FROM scored_risk_factors ORDER BY mrn;
+
+-- Files written by clients before is_errored existed lack the column; the
+-- store falls back to these.
+
+-- name: GetRiskFactorWithoutErrored :one
+SELECT mrn, risk, is_toxic, is_detected
+FROM scored_risk_factors WHERE mrn = ?;
+
+-- name: StreamRiskFactorsWithoutErrored :many
 SELECT mrn, risk, is_toxic, is_detected
 FROM scored_risk_factors ORDER BY mrn;
 

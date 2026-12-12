@@ -51,7 +51,8 @@ CREATE TABLE scored_risk_factors (
     risk REAL NOT NULL,              -- ScoredRiskFactor.risk (float32)
     is_toxic BOOLEAN NOT NULL,       -- ScoredRiskFactor.is_toxic
     is_detected BOOLEAN NOT NULL,    -- ScoredRiskFactor.is_detected
-    checksum INTEGER NOT NULL DEFAULT 0 -- 8-byte row content checksum
+    checksum INTEGER NOT NULL DEFAULT 0, -- 8-byte row content checksum
+    is_errored BOOLEAN NOT NULL DEFAULT 0 -- ScoredRiskFactor.is_errored; absent from files of older clients
 );
 
 CREATE TABLE resources (
