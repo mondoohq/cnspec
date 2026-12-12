@@ -2300,6 +2300,7 @@ func (m *ScoredRiskFactor) CloneVT() *ScoredRiskFactor {
 	r.Risk = m.Risk
 	r.IsToxic = m.IsToxic
 	r.IsDetected = m.IsDetected
+	r.IsErrored = m.IsErrored
 	if rhs := m.Data; rhs != nil {
 		tmpContainer := make(map[string]*llx.Result, len(rhs))
 		for k, v := range rhs {
@@ -10364,6 +10365,16 @@ func (m *ScoredRiskFactor) MarshalToSizedBufferVT(dAtA []byte) (int, error) {
 		i -= len(m.unknownFields)
 		copy(dAtA[i:], m.unknownFields)
 	}
+	if m.IsErrored {
+		i--
+		if m.IsErrored {
+			dAtA[i] = 1
+		} else {
+			dAtA[i] = 0
+		}
+		i--
+		dAtA[i] = 0x30
+	}
 	if len(m.Data) > 0 {
 		for k := range m.Data {
 			v := m.Data[k]
@@ -17097,6 +17108,9 @@ func (m *ScoredRiskFactor) SizeVT() (n int) {
 			mapEntrySize := 1 + len(k) + protohelpers.SizeOfVarint(uint64(len(k))) + l
 			n += mapEntrySize + 1 + protohelpers.SizeOfVarint(uint64(mapEntrySize))
 		}
+	}
+	if m.IsErrored {
+		n += 2
 	}
 	n += len(m.unknownFields)
 	return n
@@ -38286,6 +38300,26 @@ func (m *ScoredRiskFactor) UnmarshalVT(dAtA []byte) error {
 			}
 			m.Data[mapkey] = mapvalue
 			iNdEx = postIndex
+		case 6:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field IsErrored", wireType)
+			}
+			var v int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return protohelpers.ErrIntOverflow
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				v |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			m.IsErrored = bool(v != 0)
 		default:
 			iNdEx = preIndex
 			skippy, err := protohelpers.Skip(dAtA[iNdEx:])

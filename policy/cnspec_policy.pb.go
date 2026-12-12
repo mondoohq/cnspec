@@ -7744,7 +7744,13 @@ type ScoredRiskFactor struct {
 	IsToxic    bool                   `protobuf:"varint,3,opt,name=is_toxic,json=isToxic,proto3" json:"is_toxic,omitempty"`
 	IsDetected bool                   `protobuf:"varint,4,opt,name=is_detected,json=isDetected,proto3" json:"is_detected,omitempty"`
 	// maps data query MRN to its result
-	Data          map[string]*llx.Result `protobuf:"bytes,5,rep,name=data,proto3" json:"data,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	Data map[string]*llx.Result `protobuf:"bytes,5,rep,name=data,proto3" json:"data,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// is_errored is set when the risk factor's checks could not answer: none
+	// of them detected the factor and at least one of them errored. The scan
+	// cannot tell whether the factor applies. is_detected stays false, which is
+	// what clients reported before this field existed; a server that reads the
+	// field keeps the state it stored from an earlier scan instead.
+	IsErrored     bool `protobuf:"varint,6,opt,name=is_errored,json=isErrored,proto3" json:"is_errored,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -7812,6 +7818,13 @@ func (x *ScoredRiskFactor) GetData() map[string]*llx.Result {
 		return x.Data
 	}
 	return nil
+}
+
+func (x *ScoredRiskFactor) GetIsErrored() bool {
+	if x != nil {
+		return x.IsErrored
+	}
+	return false
 }
 
 type ScoredRiskFactors struct {
@@ -12635,14 +12648,16 @@ const file_cnspec_policy_proto_rawDesc = "" +
 	"\x04type\x18\x03 \x01(\rR\x04type\x12\x16\n" +
 	"\x06weight\x18\a \x01(\rR\x06weight\x12\x12\n" +
 	"\x04time\x18\n" +
-	" \x01(\x03R\x04time\"\x80\x02\n" +
+	" \x01(\x03R\x04time\"\x9f\x02\n" +
 	"\x10ScoredRiskFactor\x12\x10\n" +
 	"\x03mrn\x18\x01 \x01(\tR\x03mrn\x12\x12\n" +
 	"\x04risk\x18\x02 \x01(\x02R\x04risk\x12\x19\n" +
 	"\bis_toxic\x18\x03 \x01(\bR\aisToxic\x12\x1f\n" +
 	"\vis_detected\x18\x04 \x01(\bR\n" +
 	"isDetected\x12@\n" +
-	"\x04data\x18\x05 \x03(\v2,.cnspec.policy.v1.ScoredRiskFactor.DataEntryR\x04data\x1aH\n" +
+	"\x04data\x18\x05 \x03(\v2,.cnspec.policy.v1.ScoredRiskFactor.DataEntryR\x04data\x12\x1d\n" +
+	"\n" +
+	"is_errored\x18\x06 \x01(\bR\tisErrored\x1aH\n" +
 	"\tDataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12%\n" +
 	"\x05value\x18\x02 \x01(\v2\x0f.mql.llx.ResultR\x05value:\x028\x01\"M\n" +

@@ -15,6 +15,9 @@ type Querier interface {
 	GetMetadataByKey(ctx context.Context, key string) (string, error)
 	GetResource(ctx context.Context, arg GetResourceParams) ([]byte, error)
 	GetRiskFactor(ctx context.Context, mrn string) (GetRiskFactorRow, error)
+	// Files written by clients before is_errored existed lack the column; the
+	// store falls back to these.
+	GetRiskFactorWithoutErrored(ctx context.Context, mrn string) (GetRiskFactorWithoutErroredRow, error)
 	GetScore(ctx context.Context, qrID string) (GetScoreRow, error)
 	// Asset operations (optional table, announced by its presence;
 	// schema_version stays 1.0 - see SchemaVersion in scan_data_store.go)
@@ -38,6 +41,7 @@ type Querier interface {
 	StreamData(ctx context.Context) ([]StreamDataRow, error)
 	StreamResources(ctx context.Context) ([]StreamResourcesRow, error)
 	StreamRiskFactors(ctx context.Context) ([]StreamRiskFactorsRow, error)
+	StreamRiskFactorsWithoutErrored(ctx context.Context) ([]StreamRiskFactorsWithoutErroredRow, error)
 	StreamScores(ctx context.Context) ([]StreamScoresRow, error)
 }
 

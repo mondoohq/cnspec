@@ -920,3 +920,72 @@ func TestSqliteScanDataStore_StreamResources(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, llx.StringPrimitive("beta"), got.Fields["name"].Data)
 }
+
+func TestSqliteScanDataStore_ErroredRiskFactor(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "errored_risk.db")
+
+	store, err := NewSqliteScanDataStore(dbPath, "//assets.api.mondoo.com/spaces/s/assets/errored-risk")
+	require.NoError(t, err)
+	require.NoError(t, store.WriteRisk(ctx, &policy.ScoredRiskFactor{Mrn: "risk-errored", Risk: 0.05, IsToxic: true, IsErrored: true}))
+	require.NoError(t, store.WriteRisk(ctx, &policy.ScoredRiskFactor{Mrn: "risk-not-detected", Risk: 0.05, IsToxic: true}))
+	path, err := store.Finalize()
+	require.NoError(t, err)
+	require.NoError(t, store.Close())
+
+	reader, err := NewSqliteScanDataStoreReader(path)
+	require.NoError(t, err)
+	defer reader.Close()
+
+	got, err := reader.GetRisk(ctx, "risk-errored")
+	require.NoError(t, err)
+	assert.True(t, got.IsErrored)
+	assert.False(t, got.IsDetected)
+
+	streamed := map[string]bool{}
+	require.NoError(t, reader.StreamRisks(ctx, func(r *policy.ScoredRiskFactor) error {
+		streamed[r.Mrn] = r.IsErrored
+		return nil
+	}))
+	assert.Equal(t, map[string]bool{"risk-errored": true, "risk-not-detected": false}, streamed)
+}
+
+// A file written by a client that predates is_errored has no such column.
+// Reading it must still work and report every risk factor as not errored.
+func TestSqliteScanDataStore_RiskFactorsWithoutErroredColumn(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "old_client.db")
+
+	store, err := NewSqliteScanDataStore(dbPath, "//assets.api.mondoo.com/spaces/s/assets/old-client")
+	require.NoError(t, err)
+	require.NoError(t, store.WriteRisk(ctx, &policy.ScoredRiskFactor{Mrn: "risk-1", Risk: 0.4, IsDetected: true}))
+	require.NoError(t, store.WriteRisk(ctx, &policy.ScoredRiskFactor{Mrn: "risk-2", Risk: 0.4}))
+	_, err = store.sqlDB.ExecContext(ctx, `ALTER TABLE scored_risk_factors DROP COLUMN is_errored`)
+	require.NoError(t, err)
+	path, err := store.Finalize()
+	require.NoError(t, err)
+	require.NoError(t, store.Close())
+
+	reader, err := NewSqliteScanDataStoreReader(path)
+	require.NoError(t, err)
+	defer reader.Close()
+
+	got, err := reader.GetRisk(ctx, "risk-1")
+	require.NoError(t, err)
+	assert.True(t, got.IsDetected)
+	assert.False(t, got.IsErrored)
+	_, err = reader.GetRisk(ctx, "missing")
+	assert.ErrorIs(t, err, policy.ErrRiskNotFound)
+
+	var mrns []string
+	require.NoError(t, reader.StreamRisks(ctx, func(r *policy.ScoredRiskFactor) error {
+		assert.False(t, r.IsErrored)
+		mrns = append(mrns, r.Mrn)
+		return nil
+	}))
+	assert.Equal(t, []string{"risk-1", "risk-2"}, mrns)
+
+	rows, err := reader.hashRiskRows(ctx)
+	require.NoError(t, err)
+	assert.Len(t, rows, 2)
+}

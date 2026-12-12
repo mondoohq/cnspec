@@ -518,6 +518,7 @@ func (s *SqliteScanDataStore) WriteRisk(ctx context.Context, risk *policy.Scored
 		Risk:       float64(risk.Risk),
 		IsToxic:    risk.IsToxic,
 		IsDetected: risk.IsDetected,
+		IsErrored:  risk.IsErrored,
 		Checksum: s.rowChecksum("risk", risk.Mrn, &s.checksumStats.risks, func() (uint64, error) {
 			return checksum.HashRiskRow(risk)
 		}),
@@ -674,6 +675,30 @@ func (s *SqliteScanDataStore) GetData(ctx context.Context, codeId string) (*llx.
 // GetRisk retrieves a specific risk factor by MRN
 func (s *SqliteScanDataStore) GetRisk(ctx context.Context, mrn string) (*policy.ScoredRiskFactor, error) {
 	riskRow, err := s.queries.GetRiskFactor(ctx, mrn)
+	if isMissingIsErroredColumn(err) {
+		return s.getRiskWithoutErrored(ctx, mrn)
+	}
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, policy.ErrRiskNotFound
+		}
+		return nil, fmt.Errorf("failed to get risk: %w", err)
+	}
+
+	return &policy.ScoredRiskFactor{
+		Mrn:        riskRow.Mrn,
+		Risk:       float32(riskRow.Risk),
+		IsToxic:    riskRow.IsToxic,
+		IsDetected: riskRow.IsDetected,
+		IsErrored:  riskRow.IsErrored,
+	}, nil
+}
+
+// getRiskWithoutErrored is GetRisk for a file written before the is_errored
+// column existed. Every risk factor in it is reported as not errored, which
+// is what such a client meant.
+func (s *SqliteScanDataStore) getRiskWithoutErrored(ctx context.Context, mrn string) (*policy.ScoredRiskFactor, error) {
+	riskRow, err := s.queries.GetRiskFactorWithoutErrored(ctx, mrn)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, policy.ErrRiskNotFound
@@ -692,6 +717,34 @@ func (s *SqliteScanDataStore) GetRisk(ctx context.Context, mrn string) (*policy.
 // StreamRisks reads all risk factors with a callback function for memory-efficient processing
 func (s *SqliteScanDataStore) StreamRisks(ctx context.Context, callback func(*policy.ScoredRiskFactor) error) error {
 	riskRows, err := s.queries.StreamRiskFactors(ctx)
+	if isMissingIsErroredColumn(err) {
+		return s.streamRisksWithoutErrored(ctx, callback)
+	}
+	if err != nil {
+		return fmt.Errorf("failed to query risk factors: %w", err)
+	}
+
+	for _, row := range riskRows {
+		risk := &policy.ScoredRiskFactor{
+			Mrn:        row.Mrn,
+			Risk:       float32(row.Risk),
+			IsToxic:    row.IsToxic,
+			IsDetected: row.IsDetected,
+			IsErrored:  row.IsErrored,
+		}
+
+		if err := callback(risk); err != nil {
+			return fmt.Errorf("callback error for risk %s: %w", risk.Mrn, err)
+		}
+	}
+
+	return nil
+}
+
+// streamRisksWithoutErrored is StreamRisks for a file written before the
+// is_errored column existed.
+func (s *SqliteScanDataStore) streamRisksWithoutErrored(ctx context.Context, callback func(*policy.ScoredRiskFactor) error) error {
+	riskRows, err := s.queries.StreamRiskFactorsWithoutErrored(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to query risk factors: %w", err)
 	}
@@ -728,6 +781,12 @@ func (s *SqliteScanDataStore) GetAsset(ctx context.Context) (*inventory.Asset, e
 		return nil, fmt.Errorf("failed to unmarshal asset: %w", err)
 	}
 	return asset, nil
+}
+
+// isMissingIsErroredColumn detects the SQLite error returned when reading
+// is_errored from a file written by a client that predates the column.
+func isMissingIsErroredColumn(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "no such column: is_errored")
 }
 
 // isMissingAssetTable detects the SQLite error returned when reading from a
