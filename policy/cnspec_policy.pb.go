@@ -4778,15 +4778,22 @@ type RiskFactor struct {
 	Title    string                 `protobuf:"bytes,24,opt,name=title,proto3" json:"title,omitempty"`
 	Docs     *RiskFactorDocs        `protobuf:"bytes,25,opt,name=docs,proto3" json:"docs,omitempty"`
 	// filter for the assets this applies to
-	Filters                 *Filters            `protobuf:"bytes,20,opt,name=filters,proto3" json:"filters,omitempty"`
-	Checks                  []*Mquery           `protobuf:"bytes,2,rep,name=checks,proto3" json:"checks,omitempty"`
-	Queries                 []*Mquery           `protobuf:"bytes,79,rep,name=queries,proto3" json:"queries,omitempty"`
-	Scope                   ScopeType           `protobuf:"varint,70,opt,name=scope,proto3,enum=cnspec.policy.v1.ScopeType" json:"scope,omitempty"`
-	DeprecatedV11Magnitude  float32             `protobuf:"fixed32,71,opt,name=deprecated_v11_magnitude,json=deprecatedV11Magnitude,proto3" json:"deprecated_v11_magnitude,omitempty"`
-	DeprecatedV11IsAbsolute bool                `protobuf:"varint,72,opt,name=deprecated_v11_is_absolute,json=deprecatedV11IsAbsolute,proto3" json:"deprecated_v11_is_absolute,omitempty"`
-	Magnitude               *RiskMagnitude      `protobuf:"bytes,76,opt,name=magnitude,proto3" json:"magnitude,omitempty"`
-	Software                []*SoftwareSelector `protobuf:"bytes,73,rep,name=software,proto3" json:"software,omitempty"`
-	Resources               []*ResourceSelector `protobuf:"bytes,74,rep,name=resources,proto3" json:"resources,omitempty"`
+	Filters                 *Filters       `protobuf:"bytes,20,opt,name=filters,proto3" json:"filters,omitempty"`
+	Checks                  []*Mquery      `protobuf:"bytes,2,rep,name=checks,proto3" json:"checks,omitempty"`
+	Queries                 []*Mquery      `protobuf:"bytes,79,rep,name=queries,proto3" json:"queries,omitempty"`
+	Scope                   ScopeType      `protobuf:"varint,70,opt,name=scope,proto3,enum=cnspec.policy.v1.ScopeType" json:"scope,omitempty"`
+	DeprecatedV11Magnitude  float32        `protobuf:"fixed32,71,opt,name=deprecated_v11_magnitude,json=deprecatedV11Magnitude,proto3" json:"deprecated_v11_magnitude,omitempty"`
+	DeprecatedV11IsAbsolute bool           `protobuf:"varint,72,opt,name=deprecated_v11_is_absolute,json=deprecatedV11IsAbsolute,proto3" json:"deprecated_v11_is_absolute,omitempty"`
+	Magnitude               *RiskMagnitude `protobuf:"bytes,76,opt,name=magnitude,proto3" json:"magnitude,omitempty"`
+	// detection_window keeps the risk factor detected for this long after the
+	// last scan that detected it, as a duration such as "72h". It is for
+	// factors whose checks look at a moment in time, such as open network
+	// connections. Empty: the factor is as detected as the latest scan says.
+	// Only a factor with a magnitude of 0 or more may set it: a window on a
+	// mitigation would keep claiming a protection the asset has lost.
+	DetectionWindow string              `protobuf:"bytes,80,opt,name=detection_window,json=detectionWindow,proto3" json:"detection_window,omitempty"`
+	Software        []*SoftwareSelector `protobuf:"bytes,73,rep,name=software,proto3" json:"software,omitempty"`
+	Resources       []*ResourceSelector `protobuf:"bytes,74,rep,name=resources,proto3" json:"resources,omitempty"`
 	// Risk Factor indicators are freely configurable. Currently we support:
 	//
 	// 1. Contextual risks
@@ -4972,6 +4979,13 @@ func (x *RiskFactor) GetMagnitude() *RiskMagnitude {
 		return x.Magnitude
 	}
 	return nil
+}
+
+func (x *RiskFactor) GetDetectionWindow() string {
+	if x != nil {
+		return x.DetectionWindow
+	}
+	return ""
 }
 
 func (x *RiskFactor) GetSoftware() []*SoftwareSelector {
@@ -12275,7 +12289,7 @@ const file_cnspec_policy_proto_rawDesc = "" +
 	"\x04name\x18\x01 \x01(\tR\x04name\"@\n" +
 	"\rRiskMagnitude\x12\x14\n" +
 	"\x05value\x18\x01 \x01(\x02R\x05value\x12\x19\n" +
-	"\bis_toxic\x18\x02 \x01(\bR\aisToxic\"\xe3\x06\n" +
+	"\bis_toxic\x18\x02 \x01(\bR\aisToxic\"\x8e\a\n" +
 	"\n" +
 	"RiskFactor\x12\x10\n" +
 	"\x03mrn\x18\x01 \x01(\tR\x03mrn\x12\x10\n" +
@@ -12289,7 +12303,8 @@ const file_cnspec_policy_proto_rawDesc = "" +
 	"\x05scope\x18F \x01(\x0e2\x1b.cnspec.policy.v1.ScopeTypeR\x05scope\x128\n" +
 	"\x18deprecated_v11_magnitude\x18G \x01(\x02R\x16deprecatedV11Magnitude\x12;\n" +
 	"\x1adeprecated_v11_is_absolute\x18H \x01(\bR\x17deprecatedV11IsAbsolute\x12=\n" +
-	"\tmagnitude\x18L \x01(\v2\x1f.cnspec.policy.v1.RiskMagnitudeR\tmagnitude\x12>\n" +
+	"\tmagnitude\x18L \x01(\v2\x1f.cnspec.policy.v1.RiskMagnitudeR\tmagnitude\x12)\n" +
+	"\x10detection_window\x18P \x01(\tR\x0fdetectionWindow\x12>\n" +
 	"\bsoftware\x18I \x03(\v2\".cnspec.policy.v1.SoftwareSelectorR\bsoftware\x12@\n" +
 	"\tresources\x18J \x03(\v2\".cnspec.policy.v1.ResourceSelectorR\tresources\x12\x1c\n" +
 	"\tindicator\x18K \x01(\tR\tindicator\x120\n" +

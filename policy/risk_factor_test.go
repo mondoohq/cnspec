@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -110,6 +111,11 @@ func TestRiskFactor_Checksums(t *testing.T) {
 		// 1
 		func(rf RiskFactor) RiskFactor {
 			rf.Docs = nil
+			return rf
+		},
+		// 2
+		func(rf RiskFactor) RiskFactor {
+			rf.DetectionWindow = "72h"
 			return rf
 		},
 	}
@@ -667,4 +673,35 @@ func TestMergeSorted(t *testing.T) {
 
 		assert.Equal(t, expected, result)
 	})
+}
+
+func TestRiskFactor_DetectionWindowDuration(t *testing.T) {
+	positive := &RiskMagnitude{Value: 0.05, IsToxic: true}
+	tests := []struct {
+		name      string
+		rf        *RiskFactor
+		want      time.Duration
+		wantError string
+	}{
+		{name: "not set", rf: &RiskFactor{Magnitude: positive}},
+		{name: "hours", rf: &RiskFactor{Magnitude: positive, DetectionWindow: "72h"}, want: 72 * time.Hour},
+		{name: "zero magnitude", rf: &RiskFactor{Magnitude: &RiskMagnitude{}, DetectionWindow: "1h30m"}, want: 90 * time.Minute},
+		{name: "relative factor", rf: &RiskFactor{Magnitude: &RiskMagnitude{Value: 0.3}, DetectionWindow: "24h"}, want: 24 * time.Hour},
+		{name: "not a duration", rf: &RiskFactor{Magnitude: positive, DetectionWindow: "3 days"}, wantError: "is not a duration"},
+		{name: "zero", rf: &RiskFactor{Magnitude: positive, DetectionWindow: "0s"}, wantError: "must be positive"},
+		{name: "negative", rf: &RiskFactor{Magnitude: positive, DetectionWindow: "-1h"}, wantError: "must be positive"},
+		{name: "mitigation", rf: &RiskFactor{Magnitude: &RiskMagnitude{Value: -0.05}, DetectionWindow: "72h"}, wantError: "negative magnitude"},
+		{name: "legacy negative magnitude", rf: &RiskFactor{DeprecatedV11Magnitude: -0.05, DetectionWindow: "72h"}, wantError: "negative magnitude"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := tc.rf.DetectionWindowDuration()
+			if tc.wantError != "" {
+				assert.ErrorContains(t, err, tc.wantError)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
 }
