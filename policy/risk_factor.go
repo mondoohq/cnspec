@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/cockroachdb/errors"
 	"github.com/rs/zerolog/log"
@@ -139,6 +140,12 @@ func (r *RiskFactor) RefreshChecksum(ctx context.Context, conf mqlc.CompilerConf
 
 	if r.Docs != nil {
 		csum = csum.Add(r.Docs.Active).Add(r.Docs.Inactive)
+	}
+
+	// Only a factor that sets a window hashes it, so every existing risk
+	// factor keeps its checksum.
+	if r.DetectionWindow != "" {
+		csum = csum.Add("detection_window").Add(r.DetectionWindow)
 	}
 
 	r.Checksum = csum.String()
@@ -276,6 +283,32 @@ func (s *RiskFactor) UnmarshalJSON(data []byte) error {
 	}
 
 	return nil
+}
+
+// DetectionWindowDuration returns how long the risk factor stays detected
+// after the last scan that detected it, and 0 when it sets no window. It
+// fails when the window is not a positive duration, or when the factor's
+// magnitude is negative: a window on a mitigation would keep claiming a
+// protection after the asset lost it.
+func (r *RiskFactor) DetectionWindowDuration() (time.Duration, error) {
+	if r.GetDetectionWindow() == "" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(r.GetDetectionWindow())
+	if err != nil {
+		return 0, errors.Newf("risk factor %s: detection_window %q is not a duration such as \"72h\"", r.Mrn, r.GetDetectionWindow())
+	}
+	if d <= 0 {
+		return 0, errors.Newf("risk factor %s: detection_window must be positive, got %q", r.Mrn, r.GetDetectionWindow())
+	}
+	magnitude := r.GetMagnitude().GetValue()
+	if r.GetMagnitude() == nil {
+		magnitude = r.GetDeprecatedV11Magnitude()
+	}
+	if magnitude < 0 {
+		return 0, errors.Newf("risk factor %s: detection_window is not allowed on a factor with a negative magnitude, because it would keep a mitigation in place after the asset lost it", r.Mrn)
+	}
+	return d, nil
 }
 
 func (s *RiskFactor) Migrate() {
