@@ -42,6 +42,11 @@ func TestQueryPack(t *testing.T) {
 		"mondoo-sbom-packages",
 		"mondoo-sbom-python-packages",
 		"mondoo-sbom-npm-packages",
+		"mondoo-sbom-java-packages",
+		"mondoo-sbom-rust-packages",
+		"mondoo-sbom-php-packages",
+		"mondoo-sbom-elixir-packages",
+		"mondoo-sbom-erlang-packages",
 		"mondoo-sbom-windows-printer-drivers",
 		"mondoo-sbom-kernel-installed",
 	}
