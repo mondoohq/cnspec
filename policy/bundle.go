@@ -1310,7 +1310,14 @@ func (cache *bundleCache) defineReplacedChecks(ctx context.Context, policy *Poli
 		if err != nil {
 			return fmt.Errorf("failed to read the uid of check %s: %w", entry.Mrn, err)
 		}
-		checkMrn, err := mrn.NewChildMRN(cache.ownerMrn, MRN_RESOURCE_QUERY, policyUid+"-"+baseUid)
+		// The scope of the policy, not the owner of the bundle: a caller may
+		// have named the policy in another form of the owner's scope, and the
+		// check has to be in the scope that the policy is in.
+		scope, ok := policyOwnerScope(policy.Mrn)
+		if !ok {
+			return fmt.Errorf("failed to read the scope of policy %s", policy.Mrn)
+		}
+		checkMrn, err := mrn.NewChildMRN(scope, MRN_RESOURCE_QUERY, policyUid+"-"+baseUid)
 		if err != nil {
 			return fmt.Errorf("failed to name the check that replaces %s in policy %s: %w", entry.Mrn, policy.Mrn, err)
 		}
