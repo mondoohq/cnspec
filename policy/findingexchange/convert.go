@@ -259,3 +259,83 @@ func isSha256(s string) bool {
 	_, err := hex.DecodeString(s)
 	return err == nil
 }
+
+// severityNames reverses severities onto the canonical name of each rating.
+var severityNames = func() map[fex.SeverityRating]string {
+	res := make(map[fex.SeverityRating]string, len(severities))
+	for name, rating := range severities {
+		res[rating] = name
+	}
+	// info and informational are aliases of none.
+	res[fex.SeverityRating_SEVERITY_RATING_NONE] = "none"
+	return res
+}()
+
+// categoryNames reverses categories.
+var categoryNames = func() map[fex.FindingDetail_Category]string {
+	res := make(map[fex.FindingDetail_Category]string, len(categories))
+	for name, category := range categories {
+		res[category] = name
+	}
+	return res
+}()
+
+// Normalize gives a FindingExchange that did not come from the
+// finding.exchange resource, such as one a provider streamed, the shape and
+// the bounds of one that did: it reads the values Convert takes from the
+// document and converts them. So both routes store the same fields, bounded
+// the same way.
+//
+// What Convert does not take is dropped: the MRN, timestamps, the status,
+// affected components, remediations, sub-findings, scan errors, every
+// evidence but the first file evidence and, of that one, everything but its
+// path and SHA-256 (in particular its contents: no matched content is
+// stored). The ref is the group id. A reference keeps its URL, or its name
+// when it has no URL. A category or severity rating that has no
+// finding.exchange name is rejected, an unset one reads as empty.
+//
+// A document that is not a FindingExchange (a VulnerabilityExchange) is
+// rejected: the scan file stores findings only. Errors wrap ErrInvalid.
+func Normalize(doc *fex.FindingDocument) (*fex.FindingExchange, error) {
+	f := doc.GetFex()
+	if f == nil {
+		return nil, fmt.Errorf("%w: only finding exchange documents are stored", ErrInvalid)
+	}
+
+	v := Values{
+		ID:          f.GetId(),
+		Source:      f.GetSource().GetName(),
+		Ref:         f.GetRef(),
+		Summary:     f.GetSummary(),
+		Description: f.GetDetails().GetDescription(),
+		Properties:  f.GetDetails().GetProperties(),
+	}
+	if c := f.GetDetails().GetCategory(); c != fex.FindingDetail_CATEGORY_UNSPECIFIED {
+		name, ok := categoryNames[c]
+		if !ok {
+			return nil, fmt.Errorf("%w: category %s is not supported", ErrInvalid, c)
+		}
+		v.Category = name
+	}
+	if r := f.GetDetails().GetSeverity().GetRating(); r != fex.SeverityRating_SEVERITY_RATING_UNSPECIFIED {
+		name, ok := severityNames[r]
+		if !ok {
+			return nil, fmt.Errorf("%w: severity %s is not supported", ErrInvalid, r)
+		}
+		v.Severity = name
+	}
+	for _, r := range f.GetDetails().GetReferences() {
+		if u := r.GetUrl(); u != "" {
+			v.References = append(v.References, u)
+		} else {
+			v.References = append(v.References, r.GetName())
+		}
+	}
+	for _, e := range f.GetEvidences() {
+		if file := e.GetFile(); file != nil {
+			v.FilePath, v.FileSha256 = file.GetPath(), file.GetSha256()
+			break
+		}
+	}
+	return Convert(v)
+}

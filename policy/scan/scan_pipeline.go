@@ -246,6 +246,12 @@ func (d *scanDispatcher) scanSingleAsset(ctx context.Context, tracked *discovery
 	asset := tracked.Asset
 	runtime := tracked.Runtime
 
+	// The findings sink goes on the runtime before anything else connects a
+	// provider for this asset: delayed discovery below, and the peers queries
+	// start. The asset's main provider was connected by the explorer before
+	// this point and is not told it may stream (see ADR 0024).
+	findings := installFindingsSink(ctx, runtime)
+
 	if err := runtime.EnsureProvidersConnected(); err != nil {
 		log.Error().Err(err).Msg("could not connect to providers")
 	}
@@ -306,6 +312,7 @@ func (d *scanDispatcher) scanSingleAsset(ctx context.Context, tracked *discovery
 		runtime:          runtime,
 		providers:        d.providers,
 		vulnResult:       d.vulnHints.take(asset.Mrn),
+		findings:         findings,
 	})
 
 	// Surface any recovered provider panics/crashes without treating the

@@ -21,6 +21,8 @@ require (
 	github.com/go-viper/mapstructure/v2 v2.5.0
 	github.com/google/go-cmdtest v0.4.0
 	github.com/google/uuid v1.6.0
+	github.com/hashicorp/go-hclog v1.6.3
+	github.com/hashicorp/go-plugin v1.8.1-0.20260626113307-2d71c1b8b0e6
 	github.com/hashicorp/go-version v1.9.0
 	github.com/hashicorp/hc-install v0.10.1
 	github.com/hashicorp/hcl/v2 v2.25.0
@@ -49,7 +51,7 @@ require (
 	github.com/xeipuuv/gojsonschema v1.2.0
 	github.com/zclconf/go-cty v1.20.0
 	go.mondoo.com/mondoo-go v0.0.0-20261112084338-6bd209e2cc03
-	go.mondoo.com/mql v0.0.0-20261210132203-2c30c6c72ca3
+	go.mondoo.com/mql v0.0.0-20261214135800-9db9a6d97758
 	go.mondoo.com/ranger-rpc v0.8.3
 	gocloud.dev v0.50.0
 	golang.org/x/sync v0.25.0
@@ -198,9 +200,7 @@ require (
 	github.com/gsterjov/go-libsecret v0.0.0-20161001094733-a6f4afe4910c // indirect
 	github.com/hashicorp/errwrap v1.1.0 // indirect
 	github.com/hashicorp/go-cleanhttp v0.5.2 // indirect
-	github.com/hashicorp/go-hclog v1.6.3 // indirect
 	github.com/hashicorp/go-multierror v1.1.1 // indirect
-	github.com/hashicorp/go-plugin v1.8.1-0.20260626113307-2d71c1b8b0e6 // indirect
 	github.com/hashicorp/go-retryablehttp v0.7.8 // indirect
 	github.com/hashicorp/go-rootcerts v1.1.0 // indirect
 	github.com/hashicorp/go-secure-stdlib/parseutil v0.2.0 // indirect

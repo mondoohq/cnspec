@@ -1337,8 +1337,28 @@ func (s *LocalScanner) runMotorizedAsset(job *AssetJob) (*AssetReport, error) {
 			ProgressReporter: job.ProgressReporter,
 			exceptions:       s.exceptions,
 		}
+		// Findings providers stream go into this scan file from now on. Their
+		// verdicts are recorded once the scan is over, whatever its outcome,
+		// and before the file is finalized and uploaded.
+		if job.findings != nil {
+			if store, ok := services.DataLake.(policy.FindingsStore); ok {
+				job.findings.bind(store, job.Asset.Mrn)
+			}
+		}
+
 		log.Debug().Str("asset", job.Asset.Name).Msg("run scan")
 		res, policyErr = scanner.run()
+
+		if job.findings != nil {
+			scanErr := policyErr
+			if scanErr == nil {
+				scanErr = ctx.Err()
+			}
+			if err := job.findings.finish(context.WithoutCancel(ctx), job.runtime, scanErr); err != nil {
+				log.Warn().Err(err).Str("asset", job.Asset.Mrn).Msg("could not record the sources of streamed findings")
+			}
+		}
+
 		if policyErr != nil {
 			reportAssetScanFailed(ctx, services, job.Asset.Mrn, policyErr)
 		}
