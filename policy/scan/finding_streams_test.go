@@ -420,20 +420,31 @@ func TestFindingStreams_EndToEnd(t *testing.T) {
 		assert.Positive(t, rows, "the writes did overlap the stream")
 	})
 
-	t.Run("a provider connected before the sink cannot stream", func(t *testing.T) {
-		// This is how the asset's main provider is connected today: the
-		// explorer connects it before cnspec can install the sink.
+	t.Run("a provider connected before the sink streams into it", func(t *testing.T) {
+		// This is how the asset's main provider is connected: the explorer
+		// connects it before scanSingleAsset installs the sink.
 		runtime := providers.Coordinator.NewRuntime()
 		conn := connectStreaming(t, runtime, plug)
 		sink := installFindingsSink(ctx, runtime)
+		require.NotNil(t, sink)
 		file := newScanFile(t, runtime)
 		sink.bind(file.db, file.mrn)
 
-		out := runStream(t, plug, conn, 10, "complete")
-		assert.True(t, out.Unsupported)
+		out := runStream(t, plug, conn, 300, "complete")
+		assert.Equal(t, streamOutcome{Counts: plugin.FindingStreamCounts{Emitted: 300, Accepted: 300}}, out)
 		require.NoError(t, sink.finish(ctx, runtime, nil))
-		assert.Empty(t, file.findings(t))
-		assert.Empty(t, file.sources(t), "a source that never streamed is absent: not observed")
+		assert.Len(t, file.findings(t), 300)
+		assert.Equal(t, []policy.FindingSource{{Source: "yara", Complete: true}}, file.sources(t))
+	})
+
+	t.Run("a scan without a sink refuses the stream and records nothing", func(t *testing.T) {
+		runtime := providers.Coordinator.NewRuntime()
+		conn := connectStreaming(t, runtime, plug)
+		require.Nil(t, installFindingsSink(context.Background(), runtime), "no scan file, no sink")
+
+		out := runStream(t, plug, conn, 10, "complete")
+		assert.Equal(t, streamOutcome{Unsupported: true}, out)
+		assert.Empty(t, runtime.FinishFindings(), "a source that never streamed is absent: not observed")
 	})
 
 	t.Run("a cancelled scan keeps what arrived and records the source incomplete", func(t *testing.T) {

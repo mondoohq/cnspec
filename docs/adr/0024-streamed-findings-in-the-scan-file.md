@@ -18,8 +18,9 @@ query runs, and closes the stream. The runtime (`providers.Runtime`) validates e
 hands it to a sink the host application installs with `SetFindingsSink`. After the asset's
 scan the host calls `FinishFindings`, which returns one verdict per source that had a stream:
 complete only if every stream was closed complete, no batch failed and no document was
-rejected. The sink must be installed before the provider connects, because whether a host
-accepts streams travels in the connect request (`ConnectReq.finding_streams`).
+rejected. The runtime tells every provider it connects that it implements the stream calls
+(`ConnectReq.finding_streams`) and decides whether a sink exists when a provider opens a stream,
+so a sink installed after the providers connected takes every stream opened afterwards.
 
 The scan file must take these findings too, in the same tables, with the same shape and the
 same rule for completeness, so the importer does not need to know which route a finding took.
@@ -32,7 +33,8 @@ same rule for completeness, so the importer does not need to know which route a 
 per asset runtime.
 
 - **Installed** in `scanDispatcher.scanSingleAsset`, as its first step, when the scan writes a
-  scan file. That is decided by the same switch `WithServices` takes the SQLite datalake on
+  scan file. The asset's main provider was connected by mql's asset explorer before that, and
+  streams into the sink all the same (see "Which providers can stream"). That is decided by the same switch `WithServices` takes the SQLite datalake on
   (`UploadResultsV2`), read from the scan's context, because the datalake does not exist yet.
 - **Bound** to the asset's data store inside `WithServices`, right before the asset's policies
   run, when the store keeps findings for the asset (`FindingsStore.KeepsFindings`). Until it
@@ -124,26 +126,23 @@ scores and 1,200 source verdicts from eight goroutines and checks that every wri
 every row is there. mql's runtime already serialises the sink calls of one runtime; the store
 serialises everything else.
 
-### Which providers can stream today
+### Which providers can stream
 
-| Provider | Connected | Told it may stream |
+| Provider | Connected | Streams into the sink |
 |---|---|---|
-| The asset's main provider, a plugin process | by mql's `discovery.AssetExplorer`, before `scanSingleAsset` (roots in `NewAssetExplorer`, discovered children in `AssetExplorer.Connect`) | **no** |
-| The same, reconnected after a crash | replays the original connect request | **no** |
+| The asset's main provider, a plugin process | by mql's `discovery.AssetExplorer`, before `scanSingleAsset` (roots in `NewAssetExplorer`, discovered children in `AssetExplorer.Connect`) | yes, for streams opened once the sink is installed |
+| The same, reconnected after a crash | replays the original connect request, which advertises streams | yes |
 | The main provider of a delayed-discovery asset (container registry images) | again by `HandleDelayedDiscovery`, after the sink is installed | yes |
 | A peer provider a query starts for a cross-provider resource or field | during the scan, after the sink is installed | yes |
-| A builtin or in-process provider | gets the runtime's callback object directly | yes, once the sink is installed |
+| A builtin or in-process provider | gets the runtime's callback object directly | yes |
 
-The first row is the common case, and cnspec cannot fix it: mql's asset explorer creates each
-asset runtime and connects it in one call (`createRuntimeForAsset`), with no point at which the
-caller can act between the two. This needs an mql change, for example a field on
-`discovery.AssetExplorerConfig` that the explorer calls with each new runtime after
-`Coordinator.RuntimeFor` and before `Runtime.Connect`, plus a way to get the sink back from the
-runtime later (a `Runtime.FindingsSink()` getter, or cnspec keeping the mapping). With it,
-cnspec installs the sink there instead of in `scanSingleAsset`; binding and finishing stay as
-they are. A batch a provider streams while it connects (during discovery) then arrives before
-the sink is bound and is refused, which makes its source incomplete. No streaming provider has
-shipped yet, so nothing is lost today.
+Every provider can stream because mql advertises streams on every connect that runs queries and
+answers `OpenFindings` for the sink installed at that moment (mql ADR-202612141344). A stream
+opened before `scanSingleAsset` installs the sink, which only a provider streaming during
+discovery would do, is refused with `FailedPrecondition` and the provider reports "no stream";
+nothing is recorded for it. A stream opened after the sink is installed but before it is bound
+to the scan file is refused batch by batch (`errNoScanFile`), which makes its source
+incomplete.
 
 ## Security implications
 
@@ -196,7 +195,8 @@ Sharing one SQLite connection serialises writers. They were serialised already b
 lock, when they did not fail on it, so no throughput is lost; a writer now waits in
 `database/sql` instead of in SQLite's busy handler.
 
-A scan that writes no scan file installs no sink, and providers are not told they may stream.
+A scan that writes no scan file installs no sink. A provider that tries to stream there gets
+one refused `OpenFindings` per stream and reports that it did not stream.
 
 ## Consequences
 
@@ -210,8 +210,6 @@ A scan that writes no scan file installs no sink, and providers are not told the
 
 **Negative**
 
-- The asset's main provider, the common case, cannot stream until mql lets cnspec install the
-  sink before the explorer connects it.
 - Fields a streamed finding carries beyond `finding.exchange`'s (affected components, line
   numbers in evidence, remediations, sub-findings) are dropped until the scan file stores them
   for both routes.
@@ -223,8 +221,6 @@ A scan that writes no scan file installs no sink, and providers are not told the
 
 **Follow-up**
 
-- mql: a hook in `discovery.AssetExplorerConfig` to prepare a runtime before it connects (see
-  "Which providers can stream today").
 - Importer: nothing new; the tables and their meaning are ADR 0023's.
 
 ## Alternatives considered
@@ -239,6 +235,10 @@ A scan that writes no scan file installs no sink, and providers are not told the
 - **Buffer batches that arrive before the sink is bound.** Memory would grow with whatever a
   provider streams during discovery, before there is a file. Refusing them makes the source
   incomplete instead, which is correct and costs nothing.
+- **Install the sink before the explorer connects the asset.** It would need a hook in mql's
+  `discovery.AssetExplorerConfig` called between creating an asset's runtime and connecting it,
+  and a way to find the sink again in `scanSingleAsset`. With mql deciding about the sink per
+  stream, installing it at the start of `scanSingleAsset` reaches the same providers without it.
 - **Reconnect the main provider after installing the sink.** It would repeat platform
   detection and discovery on every asset and could change the asset; the explorer owns that
   connection.

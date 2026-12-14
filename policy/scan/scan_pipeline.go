@@ -246,10 +246,11 @@ func (d *scanDispatcher) scanSingleAsset(ctx context.Context, tracked *discovery
 	asset := tracked.Asset
 	runtime := tracked.Runtime
 
-	// The findings sink goes on the runtime before anything else connects a
-	// provider for this asset: delayed discovery below, and the peers queries
-	// start. The asset's main provider was connected by the explorer before
-	// this point and is not told it may stream (see ADR 0024).
+	// The findings sink goes on the runtime before the asset's queries run.
+	// mql's runtime tells every provider it connects that it implements
+	// finding streams and checks for a sink when a stream is opened, so the
+	// main provider the explorer connected before this point streams into it
+	// as well as the providers connected later (see ADR 0024).
 	findings := installFindingsSink(ctx, runtime)
 
 	if err := runtime.EnsureProvidersConnected(); err != nil {
