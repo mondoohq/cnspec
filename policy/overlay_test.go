@@ -505,3 +505,135 @@ policies:
 	}
 	assert.Equal(t, 1, n, "the check should be reported once, not once per policy")
 }
+
+// An overlay usually names only a few checks of the policy it imports. The
+// other checks of the imported policy run as they are. Each check that runs is
+// a child of a policy job: a consumer of the resolved policy uses that link to
+// tell a check that belongs to a policy from a query that only feeds one.
+func TestOverlay_ImportedChecksWithAndWithoutOverride(t *testing.T) {
+	ctx := context.Background()
+	srv := overlayServices(t)
+
+	_, err := srv.SetBundle(ctx, parseBundle(t, `
+owner_mrn: //policy.api.mondoo.app
+policies:
+- uid: base
+  name: Base
+  version: 1.0.0
+  groups:
+  - title: checks
+    filters: "true"
+    checks:
+    - uid: base-untouched
+      title: untouched
+      mql: 1 == 1
+    - uid: base-modified
+      title: modified
+      mql: 2 == 2
+    - uid: base-deactivated
+      title: deactivated
+      mql: 3 == 3
+    - uid: base-preview
+      title: preview
+      mql: 4 == 4
+`))
+	require.NoError(t, err)
+
+	_, err = srv.SetBundle(ctx, parseBundle(t, `
+owner_mrn: //captain.api.mondoo.app/spaces/acme
+policies:
+- uid: overlay
+  name: Overlay
+  version: 1.0.0
+  groups:
+  - type: import
+    policies:
+    - mrn: //policy.api.mondoo.app/policies/base
+  - type: override
+    title: adjusted checks
+    filters: "true"
+    checks:
+    - uid: base-modified
+      action: modify
+      mql: 20 == 20
+    - uid: base-deactivated
+      action: deactivate
+    - uid: base-preview
+      action: preview
+  - title: own checks
+    filters: "true"
+    checks:
+    - uid: own-check
+      title: own
+      mql: 5 == 5
+`))
+	require.NoError(t, err)
+
+	baseMrn := "//policy.api.mondoo.app/policies/base"
+	overlayMrn := "//captain.api.mondoo.app/spaces/acme/policies/overlay"
+	_, err = srv.Assign(ctx, &policy.PolicyAssignment{
+		AssetMrn:   "asset1",
+		PolicyMrns: []string{overlayMrn},
+	})
+	require.NoError(t, err)
+
+	rp, err := srv.Resolve(ctx, &policy.ResolveReq{
+		PolicyMrn:    "asset1",
+		AssetFilters: []*policy.Mquery{{Mql: "true"}},
+	})
+	require.NoError(t, err)
+
+	queries := []string{}
+	for _, q := range rp.ExecutionJob.Queries {
+		queries = append(queries, q.Query)
+	}
+	assert.Contains(t, queries, "1 == 1", "the untouched check of the imported policy does not run")
+	assert.Contains(t, queries, "20 == 20", "the modified check does not run the MQL of the override")
+	assert.NotContains(t, queries, "2 == 2", "the modified check runs the MQL of the imported policy")
+	assert.Contains(t, queries, "4 == 4", "the preview check does not run")
+	assert.Contains(t, queries, "5 == 5", "the overlay's own check does not run")
+	assert.NotContains(t, queries, "3 == 3", "the deactivated check runs")
+
+	jobs := map[string]*policy.ReportingJob{}
+	for _, rj := range rp.CollectorJob.ReportingJobs {
+		jobs[rj.QrId] = rj
+	}
+	require.Contains(t, jobs, baseMrn)
+	require.Contains(t, jobs, overlayMrn)
+	assert.Equal(t, policy.ReportingJob_POLICY, jobs[baseMrn].Type)
+	assert.Equal(t, policy.ReportingJob_POLICY, jobs[overlayMrn].Type)
+	assert.Equal(t, []string{jobs[overlayMrn].Uuid}, jobs[baseMrn].Notify, "the imported policy reports to the overlay")
+
+	untouched := "//policy.api.mondoo.app/queries/base-untouched"
+	require.Contains(t, jobs, untouched)
+	assert.Equal(t, policy.ReportingJob_CHECK, jobs[untouched].Type)
+	assert.Equal(t, []string{jobs[baseMrn].Uuid}, jobs[untouched].Notify)
+
+	modified := "//policy.api.mondoo.app/queries/base-modified"
+	require.Contains(t, jobs, modified)
+	assert.Equal(t, policy.ReportingJob_CHECK, jobs[modified].Type)
+	assert.Equal(t, []string{jobs[baseMrn].Uuid}, jobs[modified].Notify)
+
+	preview := "//policy.api.mondoo.app/queries/base-preview"
+	require.Contains(t, jobs, preview)
+	assert.Equal(t, policy.ReportingJob_CHECK, jobs[preview].Type)
+	assert.Equal(t, []string{jobs[baseMrn].Uuid}, jobs[preview].Notify)
+	assert.Equal(t, policy.ScoringSystem_IGNORE_SCORE, jobs[baseMrn].ChildJobs[jobs[preview].Uuid].GetScoring(),
+		"a preview check does not count for the score of its policy")
+
+	own := "//captain.api.mondoo.app/spaces/acme/queries/own-check"
+	require.Contains(t, jobs, own)
+	assert.Equal(t, policy.ReportingJob_CHECK, jobs[own].Type)
+	assert.Equal(t, []string{jobs[overlayMrn].Uuid}, jobs[own].Notify)
+
+	// A deactivated check keeps its reporting job. The job does not run the
+	// MQL of the check: its only child is a placeholder query, and the edge
+	// marks the score as disabled.
+	deactivated := "//policy.api.mondoo.app/queries/base-deactivated"
+	require.Contains(t, jobs, deactivated)
+	assert.Equal(t, []string{jobs[baseMrn].Uuid}, jobs[deactivated].Notify)
+	require.Len(t, jobs[deactivated].ChildJobs, 1)
+	for _, impact := range jobs[deactivated].ChildJobs {
+		assert.Equal(t, policy.ScoringSystem_DISABLED, impact.GetScoring())
+	}
+}
