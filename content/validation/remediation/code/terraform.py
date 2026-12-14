@@ -61,6 +61,7 @@ TARGETS = {
     "exoscale": [CONTENT_DIR / "mondoo-exoscale-security.mql.yaml"],
     "hcp": [CONTENT_DIR / "mondoo-hcp-security.mql.yaml"],
     "hetzner": [CONTENT_DIR / "mondoo-hetzner-security.mql.yaml"],
+    "meraki": [CONTENT_DIR / "mondoo-meraki-security.mql.yaml"],
     "neon": [CONTENT_DIR / "mondoo-neon-security.mql.yaml"],
     "netlify": [CONTENT_DIR / "mondoo-netlify-security.mql.yaml"],
     "openstack": [CONTENT_DIR / "mondoo-openstack-security.mql.yaml"],
@@ -117,6 +118,7 @@ PROVIDER_MAP = {
     # Neon has no official provider. kislerdm/neon is the one Neon's own docs
     # point at, and the only one of the two community providers that carries
     # `block_public_connections`; terraform-community-providers/neon does not.
+    "meraki": ("ciscodevnet/meraki", "~> 1.17"),
     "neon": ("kislerdm/neon", "~> 0.15"),
     "netlify": ("netlify/netlify", "~> 0.4"),
     "openstack": ("terraform-provider-openstack/openstack", "~> 3.0"),
