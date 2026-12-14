@@ -32,6 +32,17 @@ func (q *Queries) GetData(ctx context.Context, codeID string) ([]byte, error) {
 	return data, err
 }
 
+const getFindingSourceComplete = `-- name: GetFindingSourceComplete :one
+SELECT complete FROM finding_sources WHERE source = ?
+`
+
+func (q *Queries) GetFindingSourceComplete(ctx context.Context, source string) (bool, error) {
+	row := q.queryRow(ctx, q.getFindingSourceCompleteStmt, getFindingSourceComplete, source)
+	var complete bool
+	err := row.Scan(&complete)
+	return complete, err
+}
+
 const getMetadata = `-- name: GetMetadata :many
 SELECT key, value FROM metadata
 `
@@ -177,6 +188,29 @@ type InsertDataParams struct {
 // Data operations
 func (q *Queries) InsertData(ctx context.Context, arg InsertDataParams) error {
 	_, err := q.exec(ctx, q.insertDataStmt, insertData, arg.CodeID, arg.Data, arg.Checksum)
+	return err
+}
+
+const insertFinding = `-- name: InsertFinding :exec
+INSERT OR IGNORE INTO findings (source, id, data, checksum) VALUES (?, ?, ?, ?)
+`
+
+type InsertFindingParams struct {
+	Source   string `json:"source"`
+	ID       string `json:"id"`
+	Data     []byte `json:"data"`
+	Checksum int64  `json:"checksum"`
+}
+
+// Finding operations (optional tables, announced by their presence;
+// schema_version stays 1.0 - see SchemaVersion)
+func (q *Queries) InsertFinding(ctx context.Context, arg InsertFindingParams) error {
+	_, err := q.exec(ctx, q.insertFindingStmt, insertFinding,
+		arg.Source,
+		arg.ID,
+		arg.Data,
+		arg.Checksum,
+	)
 	return err
 }
 
@@ -338,6 +372,38 @@ func (q *Queries) StreamData(ctx context.Context) ([]StreamDataRow, error) {
 	return items, nil
 }
 
+const streamFindingSources = `-- name: StreamFindingSources :many
+SELECT source, complete FROM finding_sources ORDER BY source
+`
+
+type StreamFindingSourcesRow struct {
+	Source   string `json:"source"`
+	Complete bool   `json:"complete"`
+}
+
+func (q *Queries) StreamFindingSources(ctx context.Context) ([]StreamFindingSourcesRow, error) {
+	rows, err := q.query(ctx, q.streamFindingSourcesStmt, streamFindingSources)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []StreamFindingSourcesRow
+	for rows.Next() {
+		var i StreamFindingSourcesRow
+		if err := rows.Scan(&i.Source, &i.Complete); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const streamResources = `-- name: StreamResources :many
 SELECT name, id, data FROM resources ORDER BY name, id
 `
@@ -457,4 +523,30 @@ func (q *Queries) StreamScores(ctx context.Context) ([]StreamScoresRow, error) {
 		return nil, err
 	}
 	return items, nil
+}
+
+const upsertFindingSource = `-- name: UpsertFindingSource :exec
+
+INSERT INTO finding_sources (source, complete, checksum) VALUES (?, ?, ?)
+ON CONFLICT(source) DO UPDATE SET
+    complete = finding_sources.complete AND excluded.complete,
+    checksum = excluded.checksum
+`
+
+type UpsertFindingSourceParams struct {
+	Source   string `json:"source"`
+	Complete bool   `json:"complete"`
+	Checksum int64  `json:"checksum"`
+}
+
+// Findings are read with a row cursor (StreamFindings in
+// scan_data_store.go), not a generated :many query, which would load every
+// document of the scan into one slice.
+// A source written twice in one scan stays complete only if every write
+// said complete: an earlier "incomplete" is never overwritten. The caller
+// passes the checksum of the merged value (it reads the row first with
+// GetFindingSourceComplete in the same transaction).
+func (q *Queries) UpsertFindingSource(ctx context.Context, arg UpsertFindingSourceParams) error {
+	_, err := q.exec(ctx, q.upsertFindingSourceStmt, upsertFindingSource, arg.Source, arg.Complete, arg.Checksum)
+	return err
 }

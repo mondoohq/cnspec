@@ -253,3 +253,28 @@ func TestReaderIsReadOnlyAtTheDatabase(t *testing.T) {
 	_, statErr := os.Stat(missing)
 	assert.True(t, os.IsNotExist(statErr), "a reader must never fabricate the file")
 }
+
+// TestComputeChecksumsFileWithoutFindingTables: a file with checksum columns
+// but written before the findings and finding_sources tables existed is
+// backfilled as before; the optional tables count zero rows.
+func TestComputeChecksumsFileWithoutFindingTables(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "old.db")
+	w, err := NewSqliteScanDataStore(path, "//assets/a1")
+	require.NoError(t, err)
+	require.NoError(t, w.WriteScores(ctx, []*policy.Score{{QrId: "q1", Value: 100}}))
+	require.NoError(t, w.Close())
+
+	db, err := sql.Open("sqlite", path)
+	require.NoError(t, err)
+	_, err = db.Exec(`DROP TABLE findings; DROP TABLE finding_sources`)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	cw, err := OpenForChecksums(path)
+	require.NoError(t, err)
+	defer cw.Close() //nolint:errcheck
+	counts, err := cw.ComputeChecksums(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, ChecksumCounts{Scores: 1}, counts)
+}

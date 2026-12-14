@@ -4,10 +4,17 @@
 package executor
 
 import (
+	"context"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.mondoo.com/cnspec/internal/datalakes/inmemory"
 	"go.mondoo.com/cnspec/policy"
+	mql "go.mondoo.com/mql"
+	"go.mondoo.com/mql/llx"
+	"go.mondoo.com/mql/providers-sdk/v1/testutils"
 )
 
 func filterScore(qrID string, value uint32) *policy.Score {
@@ -97,4 +104,63 @@ func TestFilterScoreTracker_Passing(t *testing.T) {
 		tracker.record(nil)
 		assert.Empty(t, tracker.passing())
 	})
+}
+
+type rawRecorder struct {
+	mu      sync.Mutex
+	results map[string]*llx.RawResult
+}
+
+func (r *rawRecorder) SinkData(results []*llx.RawResult) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, res := range results {
+		r.results[res.CodeID] = res
+	}
+}
+
+// TestExecuteResolvedPolicy_WithDatapointCollector: an added collector sees
+// the raw datapoint results of the run, the value as the query produced it.
+func TestExecuteResolvedPolicy_WithDatapointCollector(t *testing.T) {
+	ctx := context.Background()
+	runtime := testutils.LinuxMock()
+	_, srv, err := inmemory.NewServices(runtime)
+	require.NoError(t, err)
+
+	bundle, err := policy.BundleFromYAML([]byte(`
+owner_mrn: //test.sth
+policies:
+  - uid: collector-policy
+    name: collector-policy
+    groups:
+    - filters: asset.name == "asset1"
+      queries:
+      - uid: asset-name
+queries:
+  - uid: asset-name
+    title: asset-name
+    mql: asset.name
+`))
+	require.NoError(t, err)
+	_, err = srv.SetBundle(ctx, bundle)
+	require.NoError(t, err)
+	_, err = srv.Assign(ctx, &policy.PolicyAssignment{AssetMrn: "asset1", PolicyMrns: []string{"//test.sth/policies/collector-policy"}})
+	require.NoError(t, err)
+	rp, err := srv.ResolveAndUpdateJobs(ctx, &policy.UpdateAssetJobsReq{
+		AssetMrn:     "asset1",
+		AssetFilters: []*policy.Mquery{{Mql: `asset.name == "asset1"`}},
+	})
+	require.NoError(t, err)
+
+	rec := &rawRecorder{results: map[string]*llx.RawResult{}}
+	require.NoError(t, ExecuteResolvedPolicy(ctx, runtime, srv, "asset1", rp, mql.DefaultFeatures, nil, WithDatapointCollector(rec)))
+
+	var codeID string
+	for _, eq := range rp.ExecutionJob.Queries {
+		code := eq.Code.CodeV2
+		codeID = code.Checksums[code.Entrypoints()[0]]
+	}
+	require.Contains(t, rec.results, codeID)
+	// Measured: the LinuxMock asset is named "arch".
+	assert.Equal(t, "arch", rec.results[codeID].Data.Value)
 }

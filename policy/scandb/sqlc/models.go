@@ -23,6 +23,19 @@ type Datum struct {
 	Checksum int64  `json:"checksum"`
 }
 
+type Finding struct {
+	Source   string `json:"source"`
+	ID       string `json:"id"`
+	Data     []byte `json:"data"`
+	Checksum int64  `json:"checksum"`
+}
+
+type FindingSource struct {
+	Source   string `json:"source"`
+	Complete bool   `json:"complete"`
+	Checksum int64  `json:"checksum"`
+}
+
 type Metadata struct {
 	Key   string `json:"key"`
 	Value string `json:"value"`

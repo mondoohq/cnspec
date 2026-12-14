@@ -15,6 +15,7 @@ import (
 	"go.mondoo.com/cnspec/policy/checksum"
 	"go.mondoo.com/mql/llx"
 	llxchecksum "go.mondoo.com/mql/llx/checksum"
+	"go.mondoo.com/mql/providers-sdk/v1/upstream/fex"
 )
 
 // buildManifest extracts a manifest from a scan database — the projection
@@ -35,6 +36,8 @@ func buildManifest(t *testing.T, scanPath, manifestPath, assetMrn string) {
 		`INSERT INTO scores SELECT qr_id, checksum FROM scan.scores`,
 		`INSERT INTO scored_risk_factors SELECT mrn, checksum FROM scan.scored_risk_factors`,
 		`INSERT INTO resources SELECT name, id, checksum FROM scan.resources`,
+		`INSERT INTO findings SELECT source, id, checksum FROM scan.findings`,
+		`INSERT INTO finding_sources SELECT source, checksum FROM scan.finding_sources`,
 	} {
 		_, err = db.Exec(q)
 		require.NoError(t, err)
@@ -91,6 +94,12 @@ func diffAgainstManifest(t *testing.T, scanPath, manifestPath string) manifestDi
 		collect(&d.added, `SELECT '`+kind.prefix+`' || `+kind.key+` FROM (SELECT `+kind.key+` FROM `+kind.table+` EXCEPT SELECT `+kind.key+` FROM m.`+kind.table+`)`)
 		collect(&d.removed, `SELECT '`+kind.prefix+`' || `+kind.key+` FROM (SELECT `+kind.key+` FROM m.`+kind.table+` EXCEPT SELECT `+kind.key+` FROM `+kind.table+`)`)
 	}
+	collect(&d.changed, `SELECT 'finding:' || s.source || '/' || s.id FROM findings s JOIN m.findings mm USING(source, id) WHERE s.checksum != mm.checksum`)
+	collect(&d.added, `SELECT 'finding:' || source || '/' || id FROM (SELECT source, id FROM findings EXCEPT SELECT source, id FROM m.findings)`)
+	collect(&d.removed, `SELECT 'finding:' || source || '/' || id FROM (SELECT source, id FROM m.findings EXCEPT SELECT source, id FROM findings)`)
+	collect(&d.changed, `SELECT 'fsource:' || s.source FROM finding_sources s JOIN m.finding_sources mm USING(source) WHERE s.checksum != mm.checksum`)
+	collect(&d.added, `SELECT 'fsource:' || source FROM (SELECT source FROM finding_sources EXCEPT SELECT source FROM m.finding_sources)`)
+	collect(&d.removed, `SELECT 'fsource:' || source FROM (SELECT source FROM m.finding_sources EXCEPT SELECT source FROM finding_sources)`)
 	collect(&d.changed, `SELECT 'res:' || s.name || '/' || s.id FROM resources s JOIN m.resources mm USING(name, id) WHERE s.checksum != mm.checksum`)
 	collect(&d.added, `SELECT 'res:' || name || '/' || id FROM (SELECT name, id FROM resources EXCEPT SELECT name, id FROM m.resources)`)
 	collect(&d.removed, `SELECT 'res:' || name || '/' || id FROM (SELECT name, id FROM m.resources EXCEPT SELECT name, id FROM resources)`)
@@ -165,4 +174,48 @@ func TestManifestMinimalDiffAssertion(t *testing.T) {
 	assert.ElementsMatch(t, []string{"score:unicode"}, diff.changed)
 	assert.ElementsMatch(t, []string{"data:d-new"}, diff.added)
 	assert.ElementsMatch(t, []string{"risk://r/2"}, diff.removed)
+}
+
+// TestManifestDiffSeesFindingChanges: a scan whose only differences are in
+// its findings — one finding's content, a new finding, a gone one, a source
+// that turned incomplete — must not diff clean, or an importer that skips
+// row-identical scans would never import the change.
+func TestManifestDiffSeesFindingChanges(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+
+	write := func(name string, mutate func(w *SqliteScanDataStore)) string {
+		path := filepath.Join(dir, name)
+		w, err := NewSqliteScanDataStore(path, "//assets/a1", WithWriteTimeChecksums())
+		require.NoError(t, err)
+		writeParityCorpus(t, ctx, w)
+		mutate(w)
+		w.StampChecksums()
+		_, err = w.Finalize()
+		require.NoError(t, err)
+		require.NoError(t, w.Close())
+		return path
+	}
+
+	base := write("a.db", func(w *SqliteScanDataStore) {
+		require.NoError(t, w.WriteFindings(ctx, []*fex.FindingDocument{testFinding("trivy", "gone", "old")}))
+	})
+	manifestPath := filepath.Join(dir, "a.manifest.db")
+	buildManifest(t, base, manifestPath, "//assets/a1")
+
+	same := write("b.db", func(w *SqliteScanDataStore) {
+		require.NoError(t, w.WriteFindings(ctx, []*fex.FindingDocument{testFinding("trivy", "gone", "old")}))
+	})
+	assert.True(t, diffAgainstManifest(t, same, manifestPath).unchanged())
+
+	changed := write("c.db", func(w *SqliteScanDataStore) {
+		// f2 of the corpus is already written; a new id appears, "gone" is
+		// not written, and trivy turns incomplete.
+		require.NoError(t, w.WriteFindings(ctx, []*fex.FindingDocument{testFinding("yara", "new", "s")}))
+		require.NoError(t, w.WriteFindingSources(ctx, []policy.FindingSource{{Source: "trivy", Complete: false}}))
+	})
+	diff := diffAgainstManifest(t, changed, manifestPath)
+	assert.ElementsMatch(t, []string{"fsource:trivy"}, diff.changed)
+	assert.ElementsMatch(t, []string{"finding:yara/new"}, diff.added)
+	assert.ElementsMatch(t, []string{"finding:trivy/gone"}, diff.removed)
 }

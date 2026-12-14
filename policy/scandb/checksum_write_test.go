@@ -16,8 +16,19 @@ import (
 	"go.mondoo.com/cnspec/policy/checksum"
 	"go.mondoo.com/mql/llx"
 	llxchecksum "go.mondoo.com/mql/llx/checksum"
+	"go.mondoo.com/mql/providers-sdk/v1/upstream/fex"
 	"go.mondoo.com/mql/types"
+	"google.golang.org/protobuf/proto"
 )
+
+// testFinding builds a minimal valid finding document.
+func testFinding(source, id, summary string) *fex.FindingDocument {
+	return &fex.FindingDocument{Finding: &fex.FindingDocument_Fex{Fex: &fex.FindingExchange{
+		Id: id, Ref: "rule", Summary: summary, Status: fex.Status_STATUS_AFFECTED,
+		Source:  &fex.Source{Name: source},
+		Details: &fex.FindingDetail{Category: fex.FindingDetail_CATEGORY_MALWARE},
+	}}}
+}
 
 // parityCorpus is the divergence-prone write sequence shared by the parity
 // tests: empty containers, an upsert, unicode+NUL, error rows,
@@ -28,6 +39,11 @@ type parityCorpus struct {
 	data        []*llx.Result
 	risks       []*policy.ScoredRiskFactor
 	resources   []*llx.ResourceRecording
+	// findings and findingSources are the stored rows: the duplicate-key
+	// finding written after them is ignored, and a source written twice is
+	// complete only if both writes said so.
+	findings       []*fex.FindingDocument
+	findingSources []policy.FindingSource
 }
 
 // writeParityCorpus performs the identical write sequence against any store.
@@ -81,11 +97,30 @@ func writeParityCorpus(t *testing.T, ctx context.Context, w *SqliteScanDataStore
 		require.NoError(t, w.WriteResource(ctx, rec))
 	}
 
+	findings := []*fex.FindingDocument{
+		testFinding("yara", "f1", "EICAR"),
+		// map field: deterministic marshaling keeps the bytes stable
+		{Finding: &fex.FindingDocument_Fex{Fex: &fex.FindingExchange{
+			Id: "f2", Summary: "žluťoučký \x00", Status: fex.Status_STATUS_AFFECTED,
+			Source:  &fex.Source{Name: "yara"},
+			Details: &fex.FindingDetail{Category: fex.FindingDetail_CATEGORY_MALWARE, Properties: map[string]string{"b": "2", "a": "1", "c": "3"}},
+		}}},
+	}
+	require.NoError(t, w.WriteFindings(ctx, findings))
+	// Same key, other content: ignored, the first row and checksum stay.
+	require.NoError(t, w.WriteFindings(ctx, []*fex.FindingDocument{testFinding("yara", "f1", "changed")}))
+
+	require.NoError(t, w.WriteFindingSources(ctx, []policy.FindingSource{{Source: "yara", Complete: false}, {Source: "trivy", Complete: true}}))
+	require.NoError(t, w.WriteFindingSources(ctx, []policy.FindingSource{{Source: "yara", Complete: true}}))
+
 	return parityCorpus{
 		finalScores: append([]*policy.Score{upserted}, scores[1:]...),
 		data:        data,
 		risks:       risks,
 		resources:   resources,
+		findings:    findings,
+		// yara was written incomplete, then complete: it stays incomplete.
+		findingSources: []policy.FindingSource{{Source: "yara", Complete: false}, {Source: "trivy", Complete: true}},
 	}
 }
 
@@ -102,6 +137,8 @@ func collectChecksumColumns(t *testing.T, path string) map[string]uint64 {
 		`SELECT 'score:' || qr_id, checksum FROM scores`,
 		`SELECT 'risk:' || mrn, checksum FROM scored_risk_factors`,
 		`SELECT 'res:' || name || '/' || id, checksum FROM resources`,
+		`SELECT 'finding:' || source || '/' || id, checksum FROM findings`,
+		`SELECT 'finding_source:' || source, checksum FROM finding_sources`,
 	} {
 		rows, err := db.Query(q)
 		require.NoError(t, err)
@@ -146,8 +183,8 @@ func TestWriteTimeChecksumParity(t *testing.T) {
 	corpus := writeParityCorpus(t, ctx, w)
 
 	cs := w.WriteChecksumStats()
-	assert.Equal(t, ChecksumCounts{Data: 3, Scores: 5, Risks: 2, Resources: 2}, cs.Counts,
-		"counts are hash operations: the upsert hashes twice for one final row")
+	assert.Equal(t, ChecksumCounts{Data: 3, Scores: 5, Risks: 2, Resources: 2, Findings: 3, FindingSources: 3}, cs.Counts,
+		"counts are hash operations: the upsert hashes twice for one final row, the ignored finding and the replaced source are hashed too")
 	assert.Zero(t, cs.Errors)
 	assert.Positive(t, cs.Duration)
 
@@ -181,6 +218,21 @@ func TestWriteTimeChecksumParity(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, want,
 			readChecksum(t, path, `SELECT checksum FROM resources WHERE name = ? AND id = ?`, rec.Resource, rec.Id), rec.Resource)
+	}
+
+	for _, doc := range corpus.findings {
+		f := doc.GetFex()
+		blob, err := proto.MarshalOptions{Deterministic: true}.Marshal(doc)
+		require.NoError(t, err)
+		want, err := checksum.HashFindingRow(f.GetSource().GetName(), f.GetId(), blob)
+		require.NoError(t, err)
+		assert.Equal(t, want,
+			readChecksum(t, path, `SELECT checksum FROM findings WHERE source = ? AND id = ?`, f.GetSource().GetName(), f.GetId()), f.GetId())
+	}
+	for _, src := range corpus.findingSources {
+		want, err := checksum.HashFindingSourceRow(src.Source, src.Complete)
+		require.NoError(t, err)
+		assert.Equal(t, want, readChecksum(t, path, `SELECT checksum FROM finding_sources WHERE source = ?`, src.Source), src.Source)
 	}
 
 	// The file is stamped: every hash succeeded.
@@ -235,8 +287,8 @@ func TestComputeChecksumsMatchesWriteTimePath(t *testing.T) {
 	counts, err := cw.ComputeChecksums(ctx)
 	require.NoError(t, err)
 	require.NoError(t, cw.Close())
-	assert.Equal(t, ChecksumCounts{Data: 3, Scores: 4, Risks: 2, Resources: 2}, counts,
-		"the post-pass hashes final rows: four scores remain after the upsert")
+	assert.Equal(t, ChecksumCounts{Data: 3, Scores: 4, Risks: 2, Resources: 2, Findings: 2, FindingSources: 2}, counts,
+		"the post-pass hashes final rows: four scores remain after the upsert, two findings and two sources are stored")
 
 	assert.Equal(t,
 		collectChecksumColumns(t, writePath),

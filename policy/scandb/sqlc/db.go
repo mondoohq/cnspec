@@ -30,6 +30,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.getDataStmt, err = db.PrepareContext(ctx, getData); err != nil {
 		return nil, fmt.Errorf("error preparing query GetData: %w", err)
 	}
+	if q.getFindingSourceCompleteStmt, err = db.PrepareContext(ctx, getFindingSourceComplete); err != nil {
+		return nil, fmt.Errorf("error preparing query GetFindingSourceComplete: %w", err)
+	}
 	if q.getMetadataStmt, err = db.PrepareContext(ctx, getMetadata); err != nil {
 		return nil, fmt.Errorf("error preparing query GetMetadata: %w", err)
 	}
@@ -54,6 +57,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.insertDataStmt, err = db.PrepareContext(ctx, insertData); err != nil {
 		return nil, fmt.Errorf("error preparing query InsertData: %w", err)
 	}
+	if q.insertFindingStmt, err = db.PrepareContext(ctx, insertFinding); err != nil {
+		return nil, fmt.Errorf("error preparing query InsertFinding: %w", err)
+	}
 	if q.insertMetadataStmt, err = db.PrepareContext(ctx, insertMetadata); err != nil {
 		return nil, fmt.Errorf("error preparing query InsertMetadata: %w", err)
 	}
@@ -72,6 +78,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.streamDataStmt, err = db.PrepareContext(ctx, streamData); err != nil {
 		return nil, fmt.Errorf("error preparing query StreamData: %w", err)
 	}
+	if q.streamFindingSourcesStmt, err = db.PrepareContext(ctx, streamFindingSources); err != nil {
+		return nil, fmt.Errorf("error preparing query StreamFindingSources: %w", err)
+	}
 	if q.streamResourcesStmt, err = db.PrepareContext(ctx, streamResources); err != nil {
 		return nil, fmt.Errorf("error preparing query StreamResources: %w", err)
 	}
@@ -80,6 +89,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	}
 	if q.streamScoresStmt, err = db.PrepareContext(ctx, streamScores); err != nil {
 		return nil, fmt.Errorf("error preparing query StreamScores: %w", err)
+	}
+	if q.upsertFindingSourceStmt, err = db.PrepareContext(ctx, upsertFindingSource); err != nil {
+		return nil, fmt.Errorf("error preparing query UpsertFindingSource: %w", err)
 	}
 	return &q, nil
 }
@@ -94,6 +106,11 @@ func (q *Queries) Close() error {
 	if q.getDataStmt != nil {
 		if cerr := q.getDataStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing getDataStmt: %w", cerr)
+		}
+	}
+	if q.getFindingSourceCompleteStmt != nil {
+		if cerr := q.getFindingSourceCompleteStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getFindingSourceCompleteStmt: %w", cerr)
 		}
 	}
 	if q.getMetadataStmt != nil {
@@ -136,6 +153,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing insertDataStmt: %w", cerr)
 		}
 	}
+	if q.insertFindingStmt != nil {
+		if cerr := q.insertFindingStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing insertFindingStmt: %w", cerr)
+		}
+	}
 	if q.insertMetadataStmt != nil {
 		if cerr := q.insertMetadataStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing insertMetadataStmt: %w", cerr)
@@ -166,6 +188,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing streamDataStmt: %w", cerr)
 		}
 	}
+	if q.streamFindingSourcesStmt != nil {
+		if cerr := q.streamFindingSourcesStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing streamFindingSourcesStmt: %w", cerr)
+		}
+	}
 	if q.streamResourcesStmt != nil {
 		if cerr := q.streamResourcesStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing streamResourcesStmt: %w", cerr)
@@ -179,6 +206,11 @@ func (q *Queries) Close() error {
 	if q.streamScoresStmt != nil {
 		if cerr := q.streamScoresStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing streamScoresStmt: %w", cerr)
+		}
+	}
+	if q.upsertFindingSourceStmt != nil {
+		if cerr := q.upsertFindingSourceStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing upsertFindingSourceStmt: %w", cerr)
 		}
 	}
 	return err
@@ -218,51 +250,59 @@ func (q *Queries) queryRow(ctx context.Context, stmt *sql.Stmt, query string, ar
 }
 
 type Queries struct {
-	db                     DBTX
-	tx                     *sql.Tx
-	getAssetStmt           *sql.Stmt
-	getDataStmt            *sql.Stmt
-	getMetadataStmt        *sql.Stmt
-	getMetadataByKeyStmt   *sql.Stmt
-	getResourceStmt        *sql.Stmt
-	getRiskFactorStmt      *sql.Stmt
-	getScoreStmt           *sql.Stmt
-	insertAssetStmt        *sql.Stmt
-	insertAssetFilterStmt  *sql.Stmt
-	insertDataStmt         *sql.Stmt
-	insertMetadataStmt     *sql.Stmt
-	insertResourceStmt     *sql.Stmt
-	insertRiskFactorStmt   *sql.Stmt
-	insertScoreStmt        *sql.Stmt
-	streamAssetFiltersStmt *sql.Stmt
-	streamDataStmt         *sql.Stmt
-	streamResourcesStmt    *sql.Stmt
-	streamRiskFactorsStmt  *sql.Stmt
-	streamScoresStmt       *sql.Stmt
+	db                           DBTX
+	tx                           *sql.Tx
+	getAssetStmt                 *sql.Stmt
+	getDataStmt                  *sql.Stmt
+	getFindingSourceCompleteStmt *sql.Stmt
+	getMetadataStmt              *sql.Stmt
+	getMetadataByKeyStmt         *sql.Stmt
+	getResourceStmt              *sql.Stmt
+	getRiskFactorStmt            *sql.Stmt
+	getScoreStmt                 *sql.Stmt
+	insertAssetStmt              *sql.Stmt
+	insertAssetFilterStmt        *sql.Stmt
+	insertDataStmt               *sql.Stmt
+	insertFindingStmt            *sql.Stmt
+	insertMetadataStmt           *sql.Stmt
+	insertResourceStmt           *sql.Stmt
+	insertRiskFactorStmt         *sql.Stmt
+	insertScoreStmt              *sql.Stmt
+	streamAssetFiltersStmt       *sql.Stmt
+	streamDataStmt               *sql.Stmt
+	streamFindingSourcesStmt     *sql.Stmt
+	streamResourcesStmt          *sql.Stmt
+	streamRiskFactorsStmt        *sql.Stmt
+	streamScoresStmt             *sql.Stmt
+	upsertFindingSourceStmt      *sql.Stmt
 }
 
 func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 	return &Queries{
-		db:                     tx,
-		tx:                     tx,
-		getAssetStmt:           q.getAssetStmt,
-		getDataStmt:            q.getDataStmt,
-		getMetadataStmt:        q.getMetadataStmt,
-		getMetadataByKeyStmt:   q.getMetadataByKeyStmt,
-		getResourceStmt:        q.getResourceStmt,
-		getRiskFactorStmt:      q.getRiskFactorStmt,
-		getScoreStmt:           q.getScoreStmt,
-		insertAssetStmt:        q.insertAssetStmt,
-		insertAssetFilterStmt:  q.insertAssetFilterStmt,
-		insertDataStmt:         q.insertDataStmt,
-		insertMetadataStmt:     q.insertMetadataStmt,
-		insertResourceStmt:     q.insertResourceStmt,
-		insertRiskFactorStmt:   q.insertRiskFactorStmt,
-		insertScoreStmt:        q.insertScoreStmt,
-		streamAssetFiltersStmt: q.streamAssetFiltersStmt,
-		streamDataStmt:         q.streamDataStmt,
-		streamResourcesStmt:    q.streamResourcesStmt,
-		streamRiskFactorsStmt:  q.streamRiskFactorsStmt,
-		streamScoresStmt:       q.streamScoresStmt,
+		db:                           tx,
+		tx:                           tx,
+		getAssetStmt:                 q.getAssetStmt,
+		getDataStmt:                  q.getDataStmt,
+		getFindingSourceCompleteStmt: q.getFindingSourceCompleteStmt,
+		getMetadataStmt:              q.getMetadataStmt,
+		getMetadataByKeyStmt:         q.getMetadataByKeyStmt,
+		getResourceStmt:              q.getResourceStmt,
+		getRiskFactorStmt:            q.getRiskFactorStmt,
+		getScoreStmt:                 q.getScoreStmt,
+		insertAssetStmt:              q.insertAssetStmt,
+		insertAssetFilterStmt:        q.insertAssetFilterStmt,
+		insertDataStmt:               q.insertDataStmt,
+		insertFindingStmt:            q.insertFindingStmt,
+		insertMetadataStmt:           q.insertMetadataStmt,
+		insertResourceStmt:           q.insertResourceStmt,
+		insertRiskFactorStmt:         q.insertRiskFactorStmt,
+		insertScoreStmt:              q.insertScoreStmt,
+		streamAssetFiltersStmt:       q.streamAssetFiltersStmt,
+		streamDataStmt:               q.streamDataStmt,
+		streamFindingSourcesStmt:     q.streamFindingSourcesStmt,
+		streamResourcesStmt:          q.streamResourcesStmt,
+		streamRiskFactorsStmt:        q.streamRiskFactorsStmt,
+		streamScoresStmt:             q.streamScoresStmt,
+		upsertFindingSourceStmt:      q.upsertFindingSourceStmt,
 	}
 }

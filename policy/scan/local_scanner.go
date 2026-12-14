@@ -1936,10 +1936,30 @@ func (s *localAssetScanner) runPolicy() (*policy.ResolvedPolicy, error) {
 		return nil, err
 	}
 
+	// Findings stated by queries (finding.exchange) are converted only when
+	// the datalake keeps them, i.e. when the scan writes a scan database.
+	var findings *findingsCollector
+	var execOpts []executor.ExecuteOption
+	findingsStore, keepsFindings := s.services.DataLake.(policy.FindingsStore)
+	if keepsFindings && findingsStore.KeepsFindings(s.job.Asset.Mrn) {
+		if findings = newFindingsCollector(resolvedPolicy); findings != nil {
+			execOpts = append(execOpts, executor.WithDatapointCollector(findings))
+		}
+	}
+
 	features := mql.GetFeatures(s.job.Ctx)
-	err = executor.ExecuteResolvedPolicy(s.job.Ctx, s.Runtime, resolver, s.job.Asset.Mrn, resolvedPolicy, features, s.ProgressReporter)
+	err = executor.ExecuteResolvedPolicy(s.job.Ctx, s.Runtime, resolver, s.job.Asset.Mrn, resolvedPolicy, features, s.ProgressReporter, execOpts...)
 	if err != nil {
 		return nil, err
+	}
+
+	// After the run, while the runtime still holds the finding resources.
+	// A failure here never fails the scan: the file then lists no observed
+	// source, so nothing is closed by absence.
+	if findings != nil {
+		if err := findings.write(s.job.Ctx, findingsStore, s.job.Asset.Mrn, runtimeFindingReader(s.Runtime)); err != nil {
+			log.Warn().Err(err).Str("asset", s.job.Asset.Mrn).Msg("could not store findings stated by queries")
+		}
 	}
 
 	return resolvedPolicy, nil

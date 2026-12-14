@@ -124,3 +124,31 @@ func HashRiskRow(r *policy.ScoredRiskFactor) (uint64, error) {
 	}
 	return h.Sum64(), nil
 }
+
+// HashFindingRow computes the row checksum for a findings row: its key
+// columns and the stored document bytes. The writer marshals the document
+// deterministically, so the same finding written twice by one build gives
+// the same bytes; the bytes are what every reader decodes, so hashing them
+// at write time and hashing the stored column agree by construction. Bytes
+// from two protobuf library versions may differ for the same finding; that
+// reads as a change, which costs an import, never a missed one.
+func HashFindingRow(source string, id string, data []byte) (uint64, error) {
+	h := llxchecksum.NewHasher("row:finding")
+	h.Str(source).Str(id).Bytes(data)
+	if err := h.Err(); err != nil {
+		return 0, err
+	}
+	return h.Sum64(), nil
+}
+
+// HashFindingSourceRow computes the row checksum for a finding_sources row.
+// The complete flag is content: a source whose scan turns from complete to
+// incomplete changes what an importer may close, so it must read as changed.
+func HashFindingSourceRow(source string, complete bool) (uint64, error) {
+	h := llxchecksum.NewHasher("row:finding_source")
+	h.Str(source).Bool(complete)
+	if err := h.Err(); err != nil {
+		return 0, err
+	}
+	return h.Sum64(), nil
+}
