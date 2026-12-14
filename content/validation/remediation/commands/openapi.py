@@ -57,6 +57,7 @@ CLOUDFLARE_OPENAPI_SHA = "4f22ea7c0d279a3b0e4903c04b851d383fc10771"
 SLACK_OPENAPI_SHA = "bc08db49625630e3585bf2f1322128ea04f2a7f3"
 GRAFANA_OPENAPI_SHA = "d177870e8338c062ea4e2600b94bb0f263c3e461"
 MONGODBATLAS_OPENAPI_SHA = "8013bb625c1b776d9b76196493a1f32e4ade895d"
+MERAKI_OPENAPI_SHA = "fb8015cc0f90d2c687af9ff0a7b2d13a672a4db6"
 
 
 def _spec_cache_path(name: str, pin: str) -> Path:
@@ -130,7 +131,13 @@ def _spec_mount(spec: dict) -> str:
         return spec["basePath"].rstrip("/")
     servers = spec.get("servers") or []
     if servers and servers[0].get("url"):
-        return urlparse(servers[0]["url"]).path.rstrip("/")
+        url = servers[0]["url"]
+        # Server variables such as Meraki's `https://api.meraki.com/{basePath}`
+        # resolve to their defaults, the URL a client calls.
+        for name, var in (servers[0].get("variables") or {}).items():
+            if "default" in var:
+                url = url.replace("{" + name + "}", str(var["default"]))
+        return urlparse(url).path.rstrip("/")
     return ""
 
 
@@ -819,6 +826,25 @@ API_PROVIDERS = {
                 f"{MONGODBATLAS_OPENAPI_SHA}/openapi/v2.json"
             ),
             "pin": MONGODBATLAS_OPENAPI_SHA,
+        }],
+        "remediation_ids": ("api",),
+    },
+    "meraki": {
+        # Meraki has no CLI for Dashboard settings, so the policy documents its
+        # non-console fixes and its audit steps as `curl` calls against the
+        # Dashboard API. The spec is published in the meraki/openapi git repo
+        # and downloaded from a raw URL pinned to a commit SHA. Its
+        # `servers[0].url` is `https://api.meraki.com/{basePath}` with
+        # `basePath` defaulting to `api/v1`, which _spec_mount resolves.
+        "policies": ["mondoo-meraki-security.mql.yaml"],
+        "host": "https://api.meraki.com",
+        "specs": [{
+            "name": "meraki",
+            "url": (
+                "https://raw.githubusercontent.com/meraki/openapi/"
+                f"{MERAKI_OPENAPI_SHA}/openapi/spec3.json"
+            ),
+            "pin": MERAKI_OPENAPI_SHA,
         }],
         "remediation_ids": ("api",),
     },

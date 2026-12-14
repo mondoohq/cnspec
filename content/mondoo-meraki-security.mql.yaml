@@ -1,0 +1,2876 @@
+# Copyright Mondoo, Inc. 2026
+# SPDX-License-Identifier: BUSL-1.1
+policies:
+  - uid: mondoo-meraki-security
+    name: Mondoo Cisco Meraki Security
+    version: 1.0.0
+    license: BUSL-1.1
+    tags:
+      mondoo.com/category: security
+      mondoo.com/platform: meraki-organization
+      mondoo.com/icon: cisco
+    require:
+      - provider: meraki
+    authors:
+      - name: Mondoo, Inc.
+        email: hello@mondoo.com
+    summary: Secure Cisco Meraki Dashboard access, wireless networks, security appliances, switches, and firmware
+    docs:
+      desc: |
+        The Mondoo Cisco Meraki Security policy identifies misconfigurations in cloud-managed Cisco Meraki organizations that could leave your network exposed to attackers. It reads each organization's configuration through the Meraki Dashboard API, so it covers every network and device the Dashboard manages without connecting to the devices themselves.
+
+        This policy provides security checks across key Meraki areas:
+
+        - Dashboard administrator sign-in: two-factor authentication, password strength and reuse, account lockout, idle timeout, and session binding
+        - Dashboard API key source address restrictions
+        - SNMP access to the Dashboard and to network devices
+        - Wireless network encryption, authentication, and management frame protection
+        - MX security appliance exposure to the internet, intrusion prevention, malware protection, port forwarding, and 1:1 NAT
+        - Security event logging to syslog
+        - Switch spanning tree, device local status pages, and firmware release channels
+
+        Learn more about scanning Cisco Meraki in the [cnspec documentation](https://mondoo.com/docs/cnspec/network/meraki).
+
+        Have suggestions for new checks in this policy? Visit our [cnspec repository](https://github.com/mondoohq/cnspec).
+    groups:
+      - title: Administrator Access
+        filters: asset.platform == "meraki-organization"
+        checks:
+          - uid: mondoo-meraki-security-organization-two-factor-enforced
+          - uid: mondoo-meraki-security-admins-two-factor-enabled
+          - uid: mondoo-meraki-security-organization-strong-passwords
+          - uid: mondoo-meraki-security-organization-account-lockout
+          - uid: mondoo-meraki-security-organization-idle-timeout
+          - uid: mondoo-meraki-security-organization-password-reuse
+          - uid: mondoo-meraki-security-organization-locked-ip-sessions
+      - title: Dashboard API
+        filters: asset.platform == "meraki-organization"
+        checks:
+          - uid: mondoo-meraki-security-organization-api-key-ip-restrictions
+      - title: SNMP
+        filters: asset.platform == "meraki-organization"
+        checks:
+          - uid: mondoo-meraki-security-dashboard-snmp-v2c-disabled
+          - uid: mondoo-meraki-security-dashboard-snmp-v3-strong-crypto
+          - uid: mondoo-meraki-security-dashboard-snmp-peers-restricted
+          - uid: mondoo-meraki-security-network-snmp-v2c-disabled
+      - title: Wireless
+        filters: asset.platform == "meraki-organization"
+        checks:
+          - uid: mondoo-meraki-security-ssid-wep-disabled
+          - uid: mondoo-meraki-security-ssid-open-auth-disabled
+          - uid: mondoo-meraki-security-ssid-wpa1-disabled
+          - uid: mondoo-meraki-security-ssid-protected-management-frames
+          - uid: mondoo-meraki-security-ssid-admin-access-disabled
+      - title: Security Appliance
+        filters: asset.platform == "meraki-organization"
+        checks:
+          - uid: mondoo-meraki-security-appliance-web-not-internet-exposed
+          - uid: mondoo-meraki-security-appliance-snmp-not-internet-exposed
+          - uid: mondoo-meraki-security-appliance-intrusion-prevention
+          - uid: mondoo-meraki-security-appliance-malware-protection
+          - uid: mondoo-meraki-security-appliance-port-forwarding-restricted
+          - uid: mondoo-meraki-security-appliance-one-to-one-nat-restricted
+      - title: Logging
+        filters: asset.platform == "meraki-organization"
+        checks:
+          - uid: mondoo-meraki-security-appliance-syslog-security-events
+      - title: Switching
+        filters: asset.platform == "meraki-organization"
+        checks:
+          - uid: mondoo-meraki-security-switch-rstp-enabled
+      - title: Device Management
+        filters: asset.platform == "meraki-organization"
+        checks:
+          - uid: mondoo-meraki-security-network-local-status-page-auth
+      - title: Firmware
+        filters: asset.platform == "meraki-organization"
+        checks:
+          - uid: mondoo-meraki-security-firmware-production-release
+    scoring_system: average
+queries:
+  # ==========================================
+  # Administrator Access
+  # ==========================================
+  - uid: mondoo-meraki-security-organization-two-factor-enforced
+    title: Ensure two-factor authentication is required for Dashboard administrators
+    impact: 85
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-14
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-d-person-or-entity-authentication
+      compliance/iso-27001-2022: iso-27001-2022-a-8-5
+      compliance/nis-2: nis-2-21-2-j
+      compliance/nist-csf-1: nist-csf-1-pr-ac-7
+      compliance/nist-csf-2: nist-csf-2-pr-aa-03
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-3
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-2
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-8-4-1
+      compliance/soc2-2017: soc2-control-cc6-6-3
+      compliance/vda-isa-5: vda-isa-5-4-1-2
+    mql: |
+      meraki.organization.loginSecurity.enforceTwoFactorAuth == true
+    docs:
+      desc: |
+        This check verifies that every administrator must complete a second authentication factor to sign in to the Meraki Dashboard.
+
+        The Dashboard calls this setting **Two-factor authentication**, under **Organization > Settings** in the **Security** section. When it is set to require two-factor authentication, every administrator who signs in with a Dashboard password must also enter a one-time code from an authenticator app or a text message. The check requires the organization-wide requirement to be on.
+
+        **Why this matters**
+
+        A Dashboard administrator account controls every network in the organization from the internet. With a password alone, an attacker who obtains it through phishing, a reused password from another breach, or a password-spraying run against the Dashboard sign-in page can rewrite firewall rules, open port forwards to internal hosts, change the pre-shared keys of every SSID, and push configuration to every appliance, switch, and access point at once.
+
+        Because the Dashboard is a cloud service, there is no network boundary in front of it. The sign-in page is reachable from anywhere, so the only thing standing between a stolen password and the organization is a second factor.
+
+        Leaving two-factor authentication up to each administrator means the weakest account decides the security of the organization. Requiring it at the organization level closes that gap for every current and future administrator.
+
+        Administrators who sign in through SAML single sign-on authenticate at the identity provider and are not affected by this setting. Enforce multi-factor authentication there as well.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in to the Meraki Dashboard and select the organization.
+        2. Navigate to **Organization > Settings**.
+        3. In the **Security** section, review **Two-factor authentication**.
+
+        If two-factor authentication is required for all administrators, the check passes. If it is optional, the check fails.
+
+        ### Audit via API
+
+        1. Read the organization's login security settings:
+
+           ```bash
+           curl -s -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+             "https://api.meraki.com/api/v1/organizations/$ORGANIZATION_ID/loginSecurity"
+           ```
+
+        2. Inspect the `enforceTwoFactorAuth` field.
+
+        If `enforceTwoFactorAuth` is `true`, the check passes. If it is `false`, the check fails.
+      remediation:
+        - id: console
+          desc: |
+            To require two-factor authentication for every administrator using the Meraki Dashboard:
+
+            1. Confirm that you have set up two-factor authentication on your own account under **My profile**, so you are not locked out.
+            2. Navigate to **Organization > Settings**.
+            3. In the **Security** section, set **Two-factor authentication** to require it for all administrators.
+            4. Select **Save changes**.
+
+            Administrators without a second factor are asked to set one up the next time they sign in.
+        - id: api
+          desc: |
+            To require two-factor authentication for every administrator using the Meraki Dashboard API:
+
+            1. Use an API key of an organization administrator with full access.
+            2. Update the organization's login security settings:
+
+            ```bash
+            curl -s -X PUT \
+              -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+              -H "Content-Type: application/json" \
+              -d '{"enforceTwoFactorAuth": true}' \
+              "https://api.meraki.com/api/v1/organizations/$ORGANIZATION_ID/loginSecurity"
+            ```
+        - id: terraform
+          desc: |
+            To require two-factor authentication for every administrator using Terraform:
+
+            1. Manage the organization's login security settings with the `meraki_organization_login_security` resource.
+            2. Set `enforce_two_factor_auth` to `true`.
+            3. Run `terraform apply`.
+
+            ```hcl
+            resource "meraki_organization_login_security" "this" {
+              organization_id         = var.organization_id
+              enforce_two_factor_auth = true
+            }
+            ```
+    refs:
+      - url: https://documentation.meraki.com/General_Administration/Organizations_and_Networks/Organization_Menu/Organization_Settings
+        title: Cisco Meraki Organization Settings
+      - url: https://developer.cisco.com/meraki/api-v1/update-organization-login-security/
+        title: Meraki Dashboard API, Update Organization Login Security
+
+  - uid: mondoo-meraki-security-admins-two-factor-enabled
+    title: Ensure every password-based administrator uses two-factor authentication
+    impact: 85
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-14
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-d-person-or-entity-authentication
+      compliance/iso-27001-2022: iso-27001-2022-a-8-5
+      compliance/nis-2: nis-2-21-2-j
+      compliance/nist-csf-1: nist-csf-1-pr-ac-7
+      compliance/nist-csf-2: nist-csf-2-pr-aa-03
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-3
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-2
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-8-4-1
+      compliance/soc2-2017: soc2-control-cc6-6-3
+      compliance/vda-isa-5: vda-isa-5-4-1-2
+    mql: |
+      meraki.organization.admins.where(authenticationMethod == "Email").all(twoFactorAuthEnabled == true)
+    docs:
+      desc: |
+        This check verifies that every Dashboard administrator who signs in with an email address and password has a second authentication factor set up.
+
+        Each administrator listed under **Organization > Administrators** signs in either with a Dashboard password or with Cisco SecureX sign-on. An administrator with a Dashboard password sets up a second factor under **My profile**, in the **Two-factor authentication** section. The check requires every password-based administrator, at any access level, to have done so. Cisco SecureX sign-on accounts get their second factor from Cisco and are not evaluated.
+
+        **Why this matters**
+
+        The organization-wide requirement only takes effect at the next sign-in, and organizations that never turned it on rely on each administrator to opt in. Either way, accounts without a second factor can exist, and each one is a Dashboard sign-in that falls to a single stolen password.
+
+        The accounts that keep a password-only sign-in are often the ones least watched: a former contractor, a shared account created for a managed service provider, or an administrator who has not signed in for months. Attackers who spray common passwords or replay credentials from other breaches against the Dashboard look for exactly these.
+
+        Read-only and network-scoped administrators matter too. A read-only account exposes the full topology, the public IP addresses, and the firewall and VPN configuration of every site, which is a map for the next stage of an attack. A network administrator can change the configuration of every device in the networks it holds.
+
+        Pair this check with the organization-wide two-factor requirement, which stops new password-only accounts from appearing.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in to the Meraki Dashboard and select the organization.
+        2. Navigate to **Organization > Administrators**.
+        3. Review the two-factor authentication status shown for each administrator who signs in with an email address and password.
+
+        If every such administrator has two-factor authentication set up, the check passes. If any of them does not, the check fails.
+
+        ### Audit via API
+
+        1. List the organization's administrators:
+
+           ```bash
+           curl -s -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+             "https://api.meraki.com/api/v1/organizations/$ORGANIZATION_ID/admins"
+           ```
+
+        2. For each administrator whose `authenticationMethod` is `Email`, inspect `twoFactorAuthEnabled`.
+
+        If every such administrator has `twoFactorAuthEnabled` set to `true`, the check passes. If any has `false`, the check fails.
+      remediation:
+        - id: console
+          desc: |
+            To give every password-based administrator a second factor using the Meraki Dashboard:
+
+            1. Ask each administrator without two-factor authentication to sign in, open **My profile**, and set up two-factor authentication in the **Two-factor authentication** section.
+            2. For accounts that are no longer needed, navigate to **Organization > Administrators**, select the account, and delete it.
+            3. To make the second factor mandatory for everyone, navigate to **Organization > Settings** and, in the **Security** section, set **Two-factor authentication** to require it for all administrators. Select **Save changes**.
+
+            An administrator can only set up a second factor on their own account. Another administrator cannot do it for them.
+        - id: api
+          desc: |
+            To require a second factor for every administrator using the Meraki Dashboard API:
+
+            The API cannot set up two-factor authentication on another administrator's account, because enrolling a second factor needs that person's authenticator app or phone. Require it organization-wide instead, so every administrator without a second factor must set one up at the next sign-in:
+
+            ```bash
+            curl -s -X PUT \
+              -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+              -H "Content-Type: application/json" \
+              -d '{"enforceTwoFactorAuth": true}' \
+              "https://api.meraki.com/api/v1/organizations/$ORGANIZATION_ID/loginSecurity"
+            ```
+
+            Remove administrators that are no longer needed with `DELETE /organizations/$ORGANIZATION_ID/admins/$ADMIN_ID`:
+
+            ```bash
+            curl -s -X DELETE \
+              -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+              "https://api.meraki.com/api/v1/organizations/$ORGANIZATION_ID/admins/$ADMIN_ID"
+            ```
+        - id: terraform
+          desc: |
+            To require a second factor for every administrator using Terraform:
+
+            Terraform cannot enroll a second factor on an administrator's account. Require two-factor authentication organization-wide with the `meraki_organization_login_security` resource, so each administrator without a second factor must set one up at the next sign-in:
+
+            ```hcl
+            resource "meraki_organization_login_security" "this" {
+              organization_id         = var.organization_id
+              enforce_two_factor_auth = true
+            }
+            ```
+    refs:
+      - url: https://documentation.meraki.com/General_Administration/Managing_Dashboard_Access/Managing_Dashboard_Administrators_and_Permissions
+        title: Cisco Meraki Managing Dashboard Administrators and Permissions
+      - url: https://developer.cisco.com/meraki/api-v1/get-organization-admins/
+        title: Meraki Dashboard API, Get Organization Admins
+
+  - uid: mondoo-meraki-security-organization-strong-passwords
+    title: Ensure Dashboard administrators must use strong passwords
+    impact: 65
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-02
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-308-a-5-ii-d-security-awareness-training-and-tools-password-management
+      compliance/iso-27001-2022: iso-27001-2022-a-8-5
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-1
+      compliance/nist-csf-2: nist-csf-2-pr-aa-01
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-7
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-5
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-8-3-6
+      compliance/soc2-2017: soc2-control-cc6-1-8
+      compliance/vda-isa-5: vda-isa-5-4-1-3
+    mql: |
+      meraki.organization.loginSecurity.enforceStrongPasswords == true
+    docs:
+      desc: |
+        This check verifies that the Meraki Dashboard rejects weak passwords for administrator accounts.
+
+        The Dashboard calls this setting **Strong passwords**, under **Organization > Settings** in the **Security** section. When it is on, a new Dashboard password must have at least 8 characters, mix upper and lower case letters, digits, and symbols, and must not be a commonly used password. The check requires the setting to be on.
+
+        **Why this matters**
+
+        The Dashboard sign-in page faces the internet. Attackers run password-spraying campaigns against it, trying a short list of common passwords such as season and year combinations across many accounts, which stays under per-account lockout thresholds. Without a strength requirement, an administrator is free to choose exactly the password those lists contain.
+
+        A weak password also falls quickly to offline guessing if it leaks in hashed form from another service where the administrator reused it. Requiring length and character variety raises the cost of every guessing attack against the account.
+
+        Two-factor authentication remains the stronger control. Treat this check as the floor beneath it, for the moments when a second factor is not yet enrolled. Administrators who sign in through SAML single sign-on use the identity provider's password rules instead.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in to the Meraki Dashboard and select the organization.
+        2. Navigate to **Organization > Settings**.
+        3. In the **Security** section, review **Strong passwords**.
+
+        If strong passwords are required, the check passes. If they are not, the check fails.
+
+        ### Audit via API
+
+        1. Read the organization's login security settings:
+
+           ```bash
+           curl -s -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+             "https://api.meraki.com/api/v1/organizations/$ORGANIZATION_ID/loginSecurity"
+           ```
+
+        2. Inspect the `enforceStrongPasswords` field.
+
+        If `enforceStrongPasswords` is `true`, the check passes. If it is `false`, the check fails.
+      remediation:
+        - id: console
+          desc: |
+            To require strong passwords using the Meraki Dashboard:
+
+            1. Navigate to **Organization > Settings**.
+            2. In the **Security** section, turn on **Strong passwords**.
+            3. Select **Save changes**.
+
+            Existing passwords are not checked until each administrator next changes their password.
+        - id: api
+          desc: |
+            To require strong passwords using the Meraki Dashboard API:
+
+            ```bash
+            curl -s -X PUT \
+              -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+              -H "Content-Type: application/json" \
+              -d '{"enforceStrongPasswords": true}' \
+              "https://api.meraki.com/api/v1/organizations/$ORGANIZATION_ID/loginSecurity"
+            ```
+        - id: terraform
+          desc: |
+            To require strong passwords using Terraform:
+
+            1. Set `enforce_strong_passwords` to `true` on the `meraki_organization_login_security` resource.
+            2. Run `terraform apply`.
+
+            ```hcl
+            resource "meraki_organization_login_security" "this" {
+              organization_id          = var.organization_id
+              enforce_strong_passwords = true
+            }
+            ```
+    refs:
+      - url: https://documentation.meraki.com/General_Administration/Organizations_and_Networks/Organization_Menu/Organization_Settings
+        title: Cisco Meraki Organization Settings
+      - url: https://developer.cisco.com/meraki/api-v1/update-organization-login-security/
+        title: Meraki Dashboard API, Update Organization Login Security
+
+  - uid: mondoo-meraki-security-organization-account-lockout
+    title: Ensure administrator accounts lock after at most 10 failed sign-in attempts
+    impact: 75
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-14
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-d-person-or-entity-authentication
+      compliance/iso-27001-2022: iso-27001-2022-a-8-5
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-7
+      compliance/nist-csf-2: nist-csf-2-pr-aa-03
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-8
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-7
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-8-3-4
+      compliance/soc2-2017: soc2-control-cc6-1-4
+      compliance/vda-isa-5: vda-isa-5-4-1-2
+    mql: |
+      meraki.organization.loginSecurity.enforceAccountLockout == true && meraki.organization.loginSecurity.accountLockoutAttempts > 0 && meraki.organization.loginSecurity.accountLockoutAttempts <= 10
+    docs:
+      desc: |
+        This check verifies that the Meraki Dashboard locks an administrator account after repeated failed sign-in attempts.
+
+        The Dashboard calls this setting **Account lockout**, under **Organization > Settings** in the **Security** section, with the number of failed attempts after which the account locks. The check requires account lockout to be on with a threshold of 10 attempts or fewer. A locked account stays locked until another administrator with full organization access unlocks it.
+
+        **Why this matters**
+
+        Without a lockout, the Dashboard sign-in page lets an attacker try passwords against an administrator account for as long as they like. Automated guessing against a known administrator email address, which is often easy to find from public sources, then only has to get lucky once.
+
+        A lockout caps the number of guesses per account. With a threshold of 10, an attacker gets 10 tries before the account is frozen and an administrator has to act, which also makes the attack visible instead of silent.
+
+        The trade-off is that an attacker who knows administrator email addresses can deliberately lock them out. Keep at least one administrator who signs in through SAML single sign-on or holds a second full-access account, so a locked account can always be unlocked. Requirement 8.3.4 of PCI DSS v4.0 sets the same limit of 10 attempts.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in to the Meraki Dashboard and select the organization.
+        2. Navigate to **Organization > Settings**.
+        3. In the **Security** section, review **Account lockout** and its number of failed attempts.
+
+        If account lockout is on with 10 or fewer failed attempts, the check passes. If it is off, or the threshold is higher than 10, the check fails.
+
+        ### Audit via API
+
+        1. Read the organization's login security settings:
+
+           ```bash
+           curl -s -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+             "https://api.meraki.com/api/v1/organizations/$ORGANIZATION_ID/loginSecurity"
+           ```
+
+        2. Inspect the `enforceAccountLockout` and `accountLockoutAttempts` fields.
+
+        If `enforceAccountLockout` is `true` and `accountLockoutAttempts` is between 1 and 10, the check passes. Otherwise, the check fails.
+      remediation:
+        - id: console
+          desc: |
+            To lock administrator accounts after repeated failed sign-ins using the Meraki Dashboard:
+
+            1. Navigate to **Organization > Settings**.
+            2. In the **Security** section, turn on **Account lockout**.
+            3. Set the number of failed sign-in attempts to 10 or fewer, such as 5.
+            4. Select **Save changes**.
+        - id: api
+          desc: |
+            To lock administrator accounts after repeated failed sign-ins using the Meraki Dashboard API:
+
+            ```bash
+            curl -s -X PUT \
+              -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+              -H "Content-Type: application/json" \
+              -d '{"enforceAccountLockout": true, "accountLockoutAttempts": 5}' \
+              "https://api.meraki.com/api/v1/organizations/$ORGANIZATION_ID/loginSecurity"
+            ```
+        - id: terraform
+          desc: |
+            To lock administrator accounts after repeated failed sign-ins using Terraform:
+
+            1. Set `enforce_account_lockout` to `true` and `account_lockout_attempts` to 10 or fewer on the `meraki_organization_login_security` resource.
+            2. Run `terraform apply`.
+
+            ```hcl
+            resource "meraki_organization_login_security" "this" {
+              organization_id          = var.organization_id
+              enforce_account_lockout  = true
+              account_lockout_attempts = 5
+            }
+            ```
+    refs:
+      - url: https://documentation.meraki.com/General_Administration/Organizations_and_Networks/Organization_Menu/Organization_Settings
+        title: Cisco Meraki Organization Settings
+      - url: https://developer.cisco.com/meraki/api-v1/update-organization-login-security/
+        title: Meraki Dashboard API, Update Organization Login Security
+
+  - uid: mondoo-meraki-security-organization-idle-timeout
+    title: Ensure idle Dashboard sessions sign out after at most 15 minutes
+    impact: 65
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: false
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-2-iii-access-control-automatic-logoff
+      compliance/iso-27001-2022: iso-27001-2022-a-8-5
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-7
+      compliance/nist-csf-2: nist-csf-2-pr-aa-03
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-11
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-12
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-8-2-8
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-1-2
+    mql: |
+      meraki.organization.loginSecurity.enforceIdleTimeout == true && meraki.organization.loginSecurity.idleTimeoutMinutes > 0 && meraki.organization.loginSecurity.idleTimeoutMinutes <= 15
+    docs:
+      desc: |
+        This check verifies that an unattended Meraki Dashboard session signs out on its own.
+
+        The Dashboard calls this setting **Idle timeout**, under **Organization > Settings** in the **Security** section, with the number of minutes of inactivity after which an administrator is signed out. The check requires the idle timeout to be on with a limit of 15 minutes or less.
+
+        **Why this matters**
+
+        A Dashboard session left open in a browser carries the full privileges of the administrator who opened it, second factor included. Anyone who reaches the unlocked workstation, a shared jump host, or a borrowed laptop can change firewall rules or SSID keys without knowing a password, and the changes are logged under the legitimate administrator's name.
+
+        Long-lived sessions also widen the window for session theft. A session cookie stolen by malware or a malicious browser extension stays useful for as long as the session lives, and an idle timeout ends it once the administrator stops working.
+
+        Requirement 8.2.8 of PCI DSS v4.0 sets the same 15-minute limit for idle sessions. Administrators who watch dashboards on a wall display should use a read-only account for that screen rather than a longer timeout for everyone.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in to the Meraki Dashboard and select the organization.
+        2. Navigate to **Organization > Settings**.
+        3. In the **Security** section, review **Idle timeout** and its number of minutes.
+
+        If the idle timeout is on with 15 minutes or less, the check passes. If it is off, or the limit is longer than 15 minutes, the check fails.
+
+        ### Audit via API
+
+        1. Read the organization's login security settings:
+
+           ```bash
+           curl -s -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+             "https://api.meraki.com/api/v1/organizations/$ORGANIZATION_ID/loginSecurity"
+           ```
+
+        2. Inspect the `enforceIdleTimeout` and `idleTimeoutMinutes` fields.
+
+        If `enforceIdleTimeout` is `true` and `idleTimeoutMinutes` is between 1 and 15, the check passes. Otherwise, the check fails.
+      remediation:
+        - id: console
+          desc: |
+            To sign out idle Dashboard sessions using the Meraki Dashboard:
+
+            1. Navigate to **Organization > Settings**.
+            2. In the **Security** section, turn on **Idle timeout**.
+            3. Set the timeout to 15 minutes or less.
+            4. Select **Save changes**.
+        - id: api
+          desc: |
+            To sign out idle Dashboard sessions using the Meraki Dashboard API:
+
+            ```bash
+            curl -s -X PUT \
+              -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+              -H "Content-Type: application/json" \
+              -d '{"enforceIdleTimeout": true, "idleTimeoutMinutes": 15}' \
+              "https://api.meraki.com/api/v1/organizations/$ORGANIZATION_ID/loginSecurity"
+            ```
+        - id: terraform
+          desc: |
+            To sign out idle Dashboard sessions using Terraform:
+
+            1. Set `enforce_idle_timeout` to `true` and `idle_timeout_minutes` to 15 or less on the `meraki_organization_login_security` resource.
+            2. Run `terraform apply`.
+
+            ```hcl
+            resource "meraki_organization_login_security" "this" {
+              organization_id      = var.organization_id
+              enforce_idle_timeout = true
+              idle_timeout_minutes = 15
+            }
+            ```
+    refs:
+      - url: https://documentation.meraki.com/General_Administration/Organizations_and_Networks/Organization_Menu/Organization_Settings
+        title: Cisco Meraki Organization Settings
+      - url: https://developer.cisco.com/meraki/api-v1/update-organization-login-security/
+        title: Meraki Dashboard API, Update Organization Login Security
+
+  - uid: mondoo-meraki-security-organization-password-reuse
+    title: Ensure a new Dashboard password must differ from at least the last 4
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-02
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-308-a-5-ii-d-security-awareness-training-and-tools-password-management
+      compliance/iso-27001-2022: iso-27001-2022-a-8-5
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-1
+      compliance/nist-csf-2: nist-csf-2-pr-aa-01
+      compliance/nist-sp-800-171: false
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-5
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-8-3-7
+      compliance/soc2-2017: soc2-control-cc6-1-8
+      compliance/vda-isa-5: vda-isa-5-4-1-3
+    mql: |
+      meraki.organization.loginSecurity.enforceDifferentPasswords == true && meraki.organization.loginSecurity.numDifferentPasswords >= 4
+    docs:
+      desc: |
+        This check verifies that Meraki Dashboard administrators cannot cycle back to a recently used password.
+
+        The Dashboard calls this setting **Used passwords**, under **Organization > Settings** in the **Security** section, with the number of previous passwords a new one must differ from. The check requires the setting to be on with at least 4 previous passwords remembered.
+
+        **Why this matters**
+
+        A password change is how an administrator recovers from a suspected compromise. If the Dashboard accepts the previous password again, the administrator who is asked to change a leaked password can set it straight back, and the attacker who holds it keeps access.
+
+        Password reuse also defeats expiration and post-incident resets in a quieter way. Administrators who alternate between two familiar passwords keep using credentials that may already sit in breach collections or in a phishing kit's logs.
+
+        Requirement 8.3.7 of PCI DSS v4.0 sets the same minimum of the last 4 passwords. Two-factor authentication limits what a reused password is worth, so pair this check with the two-factor requirement rather than relying on it alone.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in to the Meraki Dashboard and select the organization.
+        2. Navigate to **Organization > Settings**.
+        3. In the **Security** section, review **Used passwords** and the number of previous passwords it remembers.
+
+        If the setting is on and remembers 4 or more passwords, the check passes. If it is off, or remembers fewer than 4, the check fails.
+
+        ### Audit via API
+
+        1. Read the organization's login security settings:
+
+           ```bash
+           curl -s -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+             "https://api.meraki.com/api/v1/organizations/$ORGANIZATION_ID/loginSecurity"
+           ```
+
+        2. Inspect the `enforceDifferentPasswords` and `numDifferentPasswords` fields.
+
+        If `enforceDifferentPasswords` is `true` and `numDifferentPasswords` is 4 or higher, the check passes. Otherwise, the check fails.
+      remediation:
+        - id: console
+          desc: |
+            To stop administrators from reusing recent passwords using the Meraki Dashboard:
+
+            1. Navigate to **Organization > Settings**.
+            2. In the **Security** section, turn on **Used passwords**.
+            3. Set the number of previous passwords to 4 or more.
+            4. Select **Save changes**.
+        - id: api
+          desc: |
+            To stop administrators from reusing recent passwords using the Meraki Dashboard API:
+
+            ```bash
+            curl -s -X PUT \
+              -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+              -H "Content-Type: application/json" \
+              -d '{"enforceDifferentPasswords": true, "numDifferentPasswords": 4}' \
+              "https://api.meraki.com/api/v1/organizations/$ORGANIZATION_ID/loginSecurity"
+            ```
+        - id: terraform
+          desc: |
+            To stop administrators from reusing recent passwords using Terraform:
+
+            1. Set `enforce_different_passwords` to `true` and `num_different_passwords` to 4 or more on the `meraki_organization_login_security` resource.
+            2. Run `terraform apply`.
+
+            ```hcl
+            resource "meraki_organization_login_security" "this" {
+              organization_id             = var.organization_id
+              enforce_different_passwords = true
+              num_different_passwords     = 4
+            }
+            ```
+    refs:
+      - url: https://documentation.meraki.com/General_Administration/Organizations_and_Networks/Organization_Menu/Organization_Settings
+        title: Cisco Meraki Organization Settings
+      - url: https://developer.cisco.com/meraki/api-v1/update-organization-login-security/
+        title: Meraki Dashboard API, Update Organization Login Security
+
+  - uid: mondoo-meraki-security-organization-locked-ip-sessions
+    title: Ensure Dashboard sessions end when the administrator's IP address changes
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: false
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-d-person-or-entity-authentication
+      compliance/iso-27001-2022: iso-27001-2022-a-8-5
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-7
+      compliance/nist-csf-2: nist-csf-2-pr-aa-04
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-15
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-23
+      compliance/owasp-top-10-2025: false
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: false
+      compliance/vda-isa-5: vda-isa-5-4-1-2
+    mql: |
+      meraki.organization.loginSecurity.enforceLockedIpSessions == true
+    docs:
+      desc: |
+        This check verifies that a Meraki Dashboard session only works from the IP address it was signed in from.
+
+        Under **Organization > Settings**, in the **Security** section, the Dashboard can tie each administrator session to the IP address it started from. When that setting is on, a request from a different address ends the session and the administrator must sign in again. The check requires the setting to be on.
+
+        **Why this matters**
+
+        After sign-in, a Dashboard session is carried by a browser cookie. Infostealer malware, a malicious browser extension, or an adversary-in-the-middle phishing proxy can copy that cookie, and replaying it from the attacker's own machine skips both the password and the second factor. Kits such as Evilginx exist to steal session cookies for exactly this purpose.
+
+        Binding the session to its original address turns a stolen cookie into a cookie that only works from the victim's own network. The attacker would have to route requests through the compromised host, which is slower and far more visible.
+
+        Administrators whose public address changes during a session, such as on mobile networks or behind load-balanced egress proxies, will have to sign in again more often. Weigh that against the protection, and consider routing Dashboard access through a stable egress address.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in to the Meraki Dashboard and select the organization.
+        2. Navigate to **Organization > Settings**.
+        3. In the **Security** section, review the setting that ends a session when the administrator's IP address changes.
+
+        If the setting is on, the check passes. If it is off, the check fails.
+
+        ### Audit via API
+
+        1. Read the organization's login security settings:
+
+           ```bash
+           curl -s -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+             "https://api.meraki.com/api/v1/organizations/$ORGANIZATION_ID/loginSecurity"
+           ```
+
+        2. Inspect the `enforceLockedIpSessions` field.
+
+        If `enforceLockedIpSessions` is `true`, the check passes. If it is `false`, the check fails.
+      remediation:
+        - id: console
+          desc: |
+            To tie Dashboard sessions to the administrator's IP address using the Meraki Dashboard:
+
+            1. Navigate to **Organization > Settings**.
+            2. In the **Security** section, turn on the setting that ends a session when the administrator's IP address changes.
+            3. Select **Save changes**.
+        - id: api
+          desc: |
+            To tie Dashboard sessions to the administrator's IP address using the Meraki Dashboard API:
+
+            ```bash
+            curl -s -X PUT \
+              -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+              -H "Content-Type: application/json" \
+              -d '{"enforceLockedIpSessions": true}' \
+              "https://api.meraki.com/api/v1/organizations/$ORGANIZATION_ID/loginSecurity"
+            ```
+        # No Terraform remediation: the meraki_organization_login_security resource of the CiscoDevNet/meraki provider has no attribute for locked IP sessions. Revisit when the provider adds one.
+    refs:
+      - url: https://documentation.meraki.com/General_Administration/Organizations_and_Networks/Organization_Menu/Organization_Settings
+        title: Cisco Meraki Organization Settings
+      - url: https://developer.cisco.com/meraki/api-v1/update-organization-login-security/
+        title: Meraki Dashboard API, Update Organization Login Security
+
+  # ==========================================
+  # Dashboard API
+  # ==========================================
+  - uid: mondoo-meraki-security-organization-api-key-ip-restrictions
+    title: Ensure Dashboard API keys only work from approved IP address ranges
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-8-3
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-3
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-12
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-17
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-5
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    mql: |
+      meraki.organization.loginSecurity.apiKeyIpRestrictionsEnabled == true && meraki.organization.loginSecurity.apiKeyIpRanges != empty
+    docs:
+      desc: |
+        This check verifies that a Meraki Dashboard API key is refused when it is used from outside the organization's approved address ranges.
+
+        Under **Organization > Settings**, **Login IP ranges** offers an option that applies its address list to API access only. When that option is on, the Dashboard API rejects every request for the organization that does not come from one of those addresses. The check requires the restriction to be on with at least one range listed.
+
+        **Why this matters**
+
+        A Dashboard API key carries the full privileges of the administrator who created it and does not expire. It is not covered by two-factor authentication, so whoever holds the key has the administrator's access. Keys end up in scripts, CI variables, configuration management repositories, and integration settings, and every one of those places is a way for a key to leak.
+
+        With an unrestricted key, an attacker who finds it can reconfigure the organization from anywhere on the internet: open firewall rules, change SSID keys, add a new administrator for persistence, or read the full configuration of every site. Leaked API keys are a well-known path into cloud-managed infrastructure because they need no further exploitation.
+
+        Restricting keys to the addresses of the hosts that legitimately call the API makes a leaked key useless from anywhere else. Before turning the restriction on, list the egress addresses of every automation, monitoring tool, and integration that uses the API, so they keep working. OAuth 2.0 integrations authorized under **Organization > Integrations** are not bound by the restriction, so review those grants separately.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in to the Meraki Dashboard and select the organization.
+        2. Navigate to **Organization > Settings**.
+        3. Under **Login IP ranges**, review the option that restricts API access and its list of ranges.
+
+        If the restriction is on and lists at least one range, the check passes. If it is off, or on with no ranges, the check fails.
+
+        ### Audit via API
+
+        1. Read the organization's login security settings:
+
+           ```bash
+           curl -s -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+             "https://api.meraki.com/api/v1/organizations/$ORGANIZATION_ID/loginSecurity"
+           ```
+
+        2. Inspect `apiAuthentication.ipRestrictionsForKeys.enabled` and `apiAuthentication.ipRestrictionsForKeys.ranges`.
+
+        If `enabled` is `true` and `ranges` is not empty, the check passes. Otherwise, the check fails.
+      remediation:
+        - id: console
+          desc: |
+            To restrict Dashboard API keys to approved addresses using the Meraki Dashboard:
+
+            1. Collect the public egress addresses of every host and service that calls the Dashboard API.
+            2. Navigate to **Organization > Settings**.
+            3. Under **Login IP ranges**, select the option that restricts API access, and add each address or range.
+            4. Select **Save changes**.
+            5. Confirm that each integration still reaches the API.
+        - id: api
+          desc: |
+            To restrict Dashboard API keys to approved addresses using the Meraki Dashboard API:
+
+            1. Collect the public egress addresses of every host and service that calls the Dashboard API, including the host you run this command from.
+            2. Update the login security settings. Replace `203.0.113.0/24` with your own ranges:
+
+            ```bash
+            curl -s -X PUT \
+              -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+              -H "Content-Type: application/json" \
+              -d '{"apiAuthentication": {"ipRestrictionsForKeys": {"enabled": true, "ranges": ["203.0.113.0/24"]}}}' \
+              "https://api.meraki.com/api/v1/organizations/$ORGANIZATION_ID/loginSecurity"
+            ```
+
+            If the host you run the command from is not in the list, its own key stops working for the organization.
+        - id: terraform
+          desc: |
+            To restrict Dashboard API keys to approved addresses using Terraform:
+
+            1. Set `api_authentication_ip_restrictions_for_keys_enabled` to `true` on the `meraki_organization_login_security` resource.
+            2. List the allowed ranges in `api_authentication_ip_restrictions_for_keys_ranges`, including the address Terraform runs from.
+            3. Run `terraform apply`.
+
+            ```hcl
+            resource "meraki_organization_login_security" "this" {
+              organization_id                                     = var.organization_id
+              api_authentication_ip_restrictions_for_keys_enabled = true
+              api_authentication_ip_restrictions_for_keys_ranges  = ["203.0.113.0/24"]
+            }
+            ```
+    refs:
+      - url: https://documentation.meraki.com/General_Administration/Other_Topics/Cisco_Meraki_Dashboard_API
+        title: Cisco Meraki Dashboard API
+      - url: https://developer.cisco.com/meraki/api-v1/update-organization-login-security/
+        title: Meraki Dashboard API, Update Organization Login Security
+
+  # ==========================================
+  # SNMP
+  # ==========================================
+  - uid: mondoo-meraki-security-dashboard-snmp-v2c-disabled
+    title: Ensure the Dashboard SNMP service does not accept SNMP v2c
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
+      compliance/iso-27001-2022: iso-27001-2022-a-8-21
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-2
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-8
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-8
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-2-2-7
+      compliance/soc2-2017: soc2-control-cc6-6-2
+      compliance/vda-isa-5: vda-isa-5-5-1-2
+    mql: |
+      meraki.organization.snmp.v2cEnabled == false
+    docs:
+      desc: |
+        This check verifies that the Meraki Dashboard does not answer SNMP v2c queries about the organization's devices.
+
+        The Dashboard runs its own SNMP service, separate from the devices, that monitoring systems can poll for the status and statistics of every device in the organization. It is configured under **Organization > Settings**, in the **SNMP** section, where **Version 2c** can be enabled next to **Version 3**. The check requires SNMP v2c to be turned off.
+
+        **Why this matters**
+
+        SNMP v2c authenticates every request with a community string that travels in clear text. Anyone who captures one polling request between the monitoring server and the Dashboard learns the string and can then query the service from anywhere the Dashboard accepts queries from.
+
+        The Dashboard's SNMP service describes the whole organization at once. An attacker who holds the community string can enumerate every device, its model, serial number, LAN address, and uplink state, which maps the network for a later intrusion and shows which sites and devices are offline or degraded.
+
+        SNMP v2c also offers no privacy for the answers, so the device inventory is readable to every system on the path even without the community string.
+
+        If a monitoring tool still polls the Dashboard over SNMP v2c, move it to SNMP v3 with authentication and privacy before turning v2c off, so monitoring does not go dark.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in to the Meraki Dashboard and select the organization.
+        2. Go to **Organization > Settings**.
+        3. In the **SNMP** section, look at **Version 2c**.
+
+        If **Version 2c** is disabled, the check passes. If it is enabled, the check fails.
+
+        ### Audit via API
+
+        1. Read the organization's SNMP settings:
+
+           ```bash
+           curl -s -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+             "https://api.meraki.com/api/v1/organizations/$ORGANIZATION_ID/snmp"
+           ```
+
+        2. Inspect the `v2cEnabled` value.
+
+        If `v2cEnabled` is `false`, the check passes. If it is `true`, the check fails.
+      remediation:
+        - id: console
+          desc: |
+            To turn off SNMP v2c for the Dashboard using the Meraki Dashboard:
+
+            1. Sign in to the Meraki Dashboard and select the organization.
+            2. Go to **Organization > Settings**.
+            3. In the **SNMP** section, disable **Version 2c**.
+            4. If monitoring needs SNMP, enable **Version 3** and set an authentication and privacy password.
+            5. Select **Save changes**.
+        - id: api
+          desc: |
+            To turn off SNMP v2c for the Dashboard using the Meraki Dashboard API:
+
+            1. Set the organization's SNMP settings with `v2cEnabled` set to `false`:
+
+            ```bash
+            curl -s -X PUT \
+              -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+              -H "Content-Type: application/json" \
+              -d '{"v2cEnabled": false}' \
+              "https://api.meraki.com/api/v1/organizations/$ORGANIZATION_ID/snmp"
+            ```
+        - id: terraform
+          desc: |
+            To turn off SNMP v2c for the Dashboard using Terraform:
+
+            1. Set `v2c_enabled` to `false` on the organization's SNMP settings.
+            2. Apply the configuration.
+
+            ```hcl
+            resource "meraki_organization_snmp" "this" {
+              organization_id = var.organization_id
+              v2c_enabled     = false
+            }
+            ```
+    refs:
+      - url: https://documentation.meraki.com/General_Administration/Monitoring_and_Reporting/SNMP_Overview_and_Configuration
+        title: Cisco Meraki SNMP Overview and Configuration
+      - url: https://developer.cisco.com/meraki/api-v1/update-organization-snmp/
+        title: Cisco Meraki Dashboard API, Update Organization SNMP
+
+  - uid: mondoo-meraki-security-dashboard-snmp-v3-strong-crypto
+    title: Ensure Dashboard SNMP v3 uses SHA authentication and AES privacy
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-04
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-2-ii-transmission-security-encryption
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-2
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-11
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-13
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-2-2-7
+      compliance/soc2-2017: soc2-control-cc6-7-2
+      compliance/vda-isa-5: vda-isa-5-5-1-1
+    mql: |
+      meraki.organization.snmp.v3Enabled == false || ["SHA", "SHA256", "SHA384", "SHA512"].contains(meraki.organization.snmp.v3AuthMode) && meraki.organization.snmp.v3PrivMode == "AES128"
+    docs:
+      desc: |
+        This check verifies that the Dashboard's SNMP v3 service, when enabled, protects queries with SHA authentication and AES encryption.
+
+        SNMP v3 lets a monitoring system authenticate to the Dashboard's SNMP service and encrypt what it reads. Under **Organization > Settings**, in the **SNMP** section, **Version 3** offers an **Authentication mode** of MD5 or a SHA mode and a **Privacy mode** of DES or AES128. The check requires a SHA authentication mode, such as **SHA** or **SHA256**, and **AES128** whenever SNMP v3 is enabled, and passes when SNMP v3 is off.
+
+        **Why this matters**
+
+        DES uses a 56-bit key that commodity hardware recovers by exhaustive search, so an attacker who records the SNMP v3 traffic between the monitoring server and the Dashboard can decrypt the organization's device inventory after the fact.
+
+        MD5 is a weak basis for message authentication. Choosing it gives up the margin that SHA keeps against forged or replayed requests, and it is the setting that auditors and scanners flag first.
+
+        Both weak modes exist only for compatibility with old management stations. A monitoring system that supports SNMP v3 at all almost always supports SHA and AES, so the stronger settings cost nothing.
+
+        Change the modes on the monitoring system and the Dashboard together. A mismatch stops polling until both sides agree.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in to the Meraki Dashboard and select the organization.
+        2. Go to **Organization > Settings**.
+        3. In the **SNMP** section, look at **Version 3**, its **Authentication mode**, and its **Privacy mode**.
+
+        If **Version 3** is disabled, or it is enabled with a SHA authentication mode and **AES128** privacy, the check passes. If it uses **MD5** or **DES**, the check fails.
+
+        ### Audit via API
+
+        1. Read the organization's SNMP settings:
+
+           ```bash
+           curl -s -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+             "https://api.meraki.com/api/v1/organizations/$ORGANIZATION_ID/snmp"
+           ```
+
+        2. Inspect `v3Enabled`, `v3AuthMode`, and `v3PrivMode`.
+
+        If `v3Enabled` is `false`, or `v3AuthMode` is `SHA`, `SHA256`, `SHA384`, or `SHA512` and `v3PrivMode` is `AES128`, the check passes. Otherwise it fails.
+      remediation:
+        - id: console
+          desc: |
+            To set strong SNMP v3 cryptography for the Dashboard using the Meraki Dashboard:
+
+            1. Sign in to the Meraki Dashboard and select the organization.
+            2. Go to **Organization > Settings**.
+            3. In the **SNMP** section, under **Version 3**, set **Authentication mode** to **SHA** and **Privacy mode** to **AES128**.
+            4. Enter a new authentication password and privacy password.
+            5. Select **Save changes**, then update the monitoring system with the same modes and passwords.
+        - id: api
+          desc: |
+            To set strong SNMP v3 cryptography for the Dashboard using the Meraki Dashboard API:
+
+            1. Store the new passwords in `SNMP_AUTH_PASS` and `SNMP_PRIV_PASS`, at least 8 characters each.
+            2. Set the organization's SNMP v3 modes and passwords:
+
+            ```bash
+            curl -s -X PUT \
+              -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+              -H "Content-Type: application/json" \
+              -d "{\"v3Enabled\": true, \"v3AuthMode\": \"SHA\", \"v3AuthPass\": \"$SNMP_AUTH_PASS\", \"v3PrivMode\": \"AES128\", \"v3PrivPass\": \"$SNMP_PRIV_PASS\"}" \
+              "https://api.meraki.com/api/v1/organizations/$ORGANIZATION_ID/snmp"
+            ```
+        - id: terraform
+          desc: |
+            To set strong SNMP v3 cryptography for the Dashboard using Terraform:
+
+            1. Set `v3_auth_mode` to `SHA` and `v3_priv_mode` to `AES128`, with passwords from sensitive variables.
+            2. Apply the configuration.
+
+            ```hcl
+            resource "meraki_organization_snmp" "this" {
+              organization_id = var.organization_id
+              v3_enabled      = true
+              v3_auth_mode    = "SHA"
+              v3_auth_pass    = var.snmp_auth_pass
+              v3_priv_mode    = "AES128"
+              v3_priv_pass    = var.snmp_priv_pass
+            }
+            ```
+    refs:
+      - url: https://documentation.meraki.com/General_Administration/Monitoring_and_Reporting/SNMP_Overview_and_Configuration
+        title: Cisco Meraki SNMP Overview and Configuration
+      - url: https://developer.cisco.com/meraki/api-v1/update-organization-snmp/
+        title: Cisco Meraki Dashboard API, Update Organization SNMP
+
+  - uid: mondoo-meraki-security-dashboard-snmp-peers-restricted
+    title: Ensure only approved addresses can query the Dashboard SNMP service
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-8-21
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-3
+      compliance/nist-csf-2: nist-csf-2-pr-ir-01
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-12
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-17
+      compliance/owasp-top-10-2025: false
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-6-1
+      compliance/vda-isa-5: vda-isa-5-5-2-7
+    mql: |
+      meraki.organization.snmp.v2cEnabled == false && meraki.organization.snmp.v3Enabled == false || meraki.organization.snmp.peerIps != empty
+    docs:
+      desc: |
+        This check verifies that the Dashboard's SNMP service only answers the monitoring systems it is meant to serve.
+
+        When SNMP is enabled for the organization under **Organization > Settings**, the **SNMP** section has an **Allowed IPs** list. An empty list lets any address on the internet send queries to the Dashboard's SNMP host and port. The check requires at least one allowed address whenever SNMP v2c or v3 is enabled, and passes when both are off.
+
+        **Why this matters**
+
+        The Dashboard's SNMP endpoint is a public host name that anyone can resolve. With no address list, an attacker can send guesses at the community string or SNMP v3 credentials from anywhere, and nothing but the secret stands between them and the organization's device inventory.
+
+        A leaked community string or SNMP v3 password stays useful for as long as it remains valid. An address list makes a stolen secret worthless outside the networks the monitoring system runs in.
+
+        The address list also keeps a forgotten monitoring setup from becoming a quiet exposure: when the monitoring system moves, polling from the old address simply stops instead of continuing from somewhere no one is watching.
+
+        List the public addresses the monitoring system uses to reach the Dashboard, which for an on-premises poller is usually the site's NAT address.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in to the Meraki Dashboard and select the organization.
+        2. Go to **Organization > Settings**.
+        3. In the **SNMP** section, check whether **Version 2c** or **Version 3** is enabled, and look at **Allowed IPs**.
+
+        If neither version is enabled, or **Allowed IPs** lists at least one address, the check passes. If SNMP is enabled and **Allowed IPs** is empty, the check fails.
+
+        ### Audit via API
+
+        1. Read the organization's SNMP settings:
+
+           ```bash
+           curl -s -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+             "https://api.meraki.com/api/v1/organizations/$ORGANIZATION_ID/snmp"
+           ```
+
+        2. Inspect `v2cEnabled`, `v3Enabled`, and `peerIps`.
+
+        If both `v2cEnabled` and `v3Enabled` are `false`, or `peerIps` is not empty, the check passes. Otherwise it fails.
+      remediation:
+        - id: console
+          desc: |
+            To restrict which addresses can query the Dashboard SNMP service using the Meraki Dashboard:
+
+            1. Sign in to the Meraki Dashboard and select the organization.
+            2. Go to **Organization > Settings**.
+            3. In the **SNMP** section, enter the public addresses of the monitoring systems in **Allowed IPs**.
+            4. Select **Save changes**.
+        - id: api
+          desc: |
+            To restrict which addresses can query the Dashboard SNMP service using the Meraki Dashboard API:
+
+            1. Set `peerIps` to the public addresses of the monitoring systems:
+
+            ```bash
+            curl -s -X PUT \
+              -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+              -H "Content-Type: application/json" \
+              -d '{"peerIps": ["198.51.100.10", "198.51.100.11"]}' \
+              "https://api.meraki.com/api/v1/organizations/$ORGANIZATION_ID/snmp"
+            ```
+        - id: terraform
+          desc: |
+            To restrict which addresses can query the Dashboard SNMP service using Terraform:
+
+            1. Set `peer_ips` to the public addresses of the monitoring systems.
+            2. Apply the configuration.
+
+            ```hcl
+            resource "meraki_organization_snmp" "this" {
+              organization_id = var.organization_id
+              peer_ips        = ["198.51.100.10", "198.51.100.11"]
+            }
+            ```
+    refs:
+      - url: https://documentation.meraki.com/General_Administration/Monitoring_and_Reporting/SNMP_Overview_and_Configuration
+        title: Cisco Meraki SNMP Overview and Configuration
+      - url: https://developer.cisco.com/meraki/api-v1/update-organization-snmp/
+        title: Cisco Meraki Dashboard API, Update Organization SNMP
+
+  - uid: mondoo-meraki-security-network-snmp-v2c-disabled
+    title: Ensure no network allows SNMP v2c community access to its devices
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
+      compliance/iso-27001-2022: iso-27001-2022-a-8-20
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-2
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-8
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-8
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-2-2-7
+      compliance/soc2-2017: soc2-control-cc6-7-2
+      compliance/vda-isa-5: vda-isa-5-5-1-2
+    mql: |
+      meraki.organization.networks.all(snmp.access != "community")
+    docs:
+      desc: |
+        This check verifies that no network lets monitoring systems poll its devices directly with an SNMP v2c community string.
+
+        Each network has its own SNMP setting, under **Network-wide > General**, in the **Reporting** section. **SNMP access** offers **SNMP disabled**, **SNMP V1/V2c (community string)**, and **SNMP V3 (username/password)**. The check fails on any network set to the community string option.
+
+        **Why this matters**
+
+        With community access enabled, the network's devices answer SNMP on their LAN addresses to anyone who presents the community string, and that string crosses the network in clear text in every poll. A host on the same segment, or anywhere on the path to the monitoring server, can capture it.
+
+        Once captured, the string lets an attacker on the LAN read interface tables, routing information, ARP and MAC tables, and neighbor details from every device in the network. That is a ready-made map for lateral movement, collected without logging in to anything.
+
+        Community strings are rarely rotated and are often shared across sites, so one captured string tends to open SNMP on many networks at once.
+
+        If devices must be polled directly, use SNMP v3 with a username and passphrase. If the Dashboard's own SNMP service or API already covers the monitoring need, turn device SNMP off entirely.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in to the Meraki Dashboard and select a network.
+        2. Go to **Network-wide > General**.
+        3. In the **Reporting** section, look at **SNMP access**.
+        4. Repeat for every network in the organization.
+
+        If no network uses **SNMP V1/V2c (community string)**, the check passes. If any network does, the check fails.
+
+        ### Audit via API
+
+        1. List the organization's networks:
+
+           ```bash
+           curl -s -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+             "https://api.meraki.com/api/v1/organizations/$ORGANIZATION_ID/networks"
+           ```
+
+        2. For each network ID, read its SNMP settings:
+
+           ```bash
+           curl -s -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+             "https://api.meraki.com/api/v1/networks/$NETWORK_ID/snmp"
+           ```
+
+        3. Inspect the `access` value.
+
+        If no network returns `community`, the check passes. If any network returns `community`, the check fails.
+      remediation:
+        - id: console
+          desc: |
+            To remove SNMP v2c community access from a network using the Meraki Dashboard:
+
+            1. Sign in to the Meraki Dashboard and select the network.
+            2. Go to **Network-wide > General**.
+            3. In the **Reporting** section, set **SNMP access** to **SNMP disabled**, or to **SNMP V3 (username/password)** and add a user with a passphrase.
+            4. Select **Save changes**.
+            5. Repeat for every network that uses community access.
+        - id: api
+          desc: |
+            To remove SNMP v2c community access from a network using the Meraki Dashboard API:
+
+            1. Set the network's SNMP access to `none`, or to `users` with an SNMP v3 user:
+
+            ```bash
+            curl -s -X PUT \
+              -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+              -H "Content-Type: application/json" \
+              -d '{"access": "none"}' \
+              "https://api.meraki.com/api/v1/networks/$NETWORK_ID/snmp"
+            ```
+
+            2. Repeat for every network that uses community access.
+        - id: terraform
+          desc: |
+            To remove SNMP v2c community access from a network using Terraform:
+
+            1. Set `access` to `none`, or to `users` with an SNMP v3 user.
+            2. Apply the configuration for every network.
+
+            ```hcl
+            resource "meraki_network_snmp" "this" {
+              network_id = var.network_id
+              access     = "none"
+            }
+            ```
+    refs:
+      - url: https://documentation.meraki.com/General_Administration/Monitoring_and_Reporting/SNMP_Overview_and_Configuration
+        title: Cisco Meraki SNMP Overview and Configuration
+      - url: https://developer.cisco.com/meraki/api-v1/update-network-snmp/
+        title: Cisco Meraki Dashboard API, Update Network SNMP
+
+  # ==========================================
+  # Wireless
+  # ==========================================
+  - uid: mondoo-meraki-security-ssid-wep-disabled
+    title: Ensure no enabled SSID uses WEP encryption
+    impact: 90
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-04
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-2-ii-transmission-security-encryption
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-2
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-16
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-13
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1-2
+      compliance/soc2-2017: soc2-control-cc6-7-2
+      compliance/vda-isa-5: vda-isa-5-5-1-1
+    filters: asset.platform == "meraki-organization" && meraki.organization.networks.any(productTypes.contains("wireless"))
+    mql: |
+      meraki.organization.networks.where(productTypes.contains("wireless")).all(ssids.where(enabled == true).all(encryptionMode != "wep"))
+    docs:
+      desc: |
+        This check verifies that no broadcast wireless network in the organization protects its traffic with WEP.
+
+        A Meraki SSID that uses a shared password can encrypt with WPA or with the legacy WEP cipher. In the Dashboard, the choice appears under **Wireless > Configure > Access control** for each SSID, in the **Security** section, where **Pre-shared key with WEP** is still offered for old clients. Every enabled SSID must use a WPA mode or an enterprise mode instead.
+
+        **Why this matters**
+
+        WEP has been broken since 2001. Its RC4 key schedule leaks key material through the initialization vectors of ordinary frames, so freely available tools recover the key from a few minutes of captured traffic, and faster still when the attacker replays ARP requests to generate more frames. Nothing about the password's strength changes this.
+
+        Once the key is recovered, the attacker is a full member of the wireless network. They decrypt every client's traffic, past captures included, and join the network to reach the LAN behind the access point, including file shares, printers, and management interfaces that assume a wireless client is trusted.
+
+        Because WEP provides no real integrity protection either, an attacker within radio range can also inject forged frames into the network without knowing the key at all.
+
+        If a device on the network only supports WEP, isolate it on its own SSID with layer 3 firewall rules that limit it to the one service it needs, and plan its replacement. Do not leave a WEP SSID enabled for convenience.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in to the Meraki Dashboard and select the network.
+        2. Navigate to **Wireless > Configure > Access control**.
+        3. For each enabled SSID in the **SSID** list, look at the **Security** section.
+
+        If no enabled SSID uses **Pre-shared key with WEP**, the check passes. If any enabled SSID uses it, the check fails.
+
+        ### Audit via API
+
+        1. List the networks of the organization:
+
+           ```bash
+           curl -s -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+             "https://api.meraki.com/api/v1/organizations/$ORGANIZATION_ID/networks"
+           ```
+
+        2. For each network with the `wireless` product type, list its SSIDs:
+
+           ```bash
+           curl -s -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+             "https://api.meraki.com/api/v1/networks/$NETWORK_ID/wireless/ssids"
+           ```
+
+        3. Inspect `encryptionMode` on every SSID whose `enabled` is `true`.
+
+        If no enabled SSID has `encryptionMode` set to `wep`, the check passes. If any does, the check fails.
+      remediation:
+        - id: console
+          desc: |
+            To move an SSID from WEP to WPA using the Meraki Dashboard:
+
+            1. Sign in to the Meraki Dashboard and select the network.
+            2. Navigate to **Wireless > Configure > Access control**.
+            3. Select the SSID that uses WEP from the **SSID** list.
+            4. In the **Security** section, select **Password** with WPA2 or WPA3 and set a new pre-shared key. Do not reuse the WEP key, which must be treated as known.
+            5. Select **Save Changes**.
+            6. Update the clients with the new password.
+        - id: api
+          desc: |
+            To move an SSID from WEP to WPA using the Meraki Dashboard API:
+
+            1. Find the network ID and the SSID number with the audit calls.
+            2. Set the SSID to WPA2 with a new pre-shared key. Replace `$NEW_PSK` with a new password; do not reuse the WEP key.
+
+            ```bash
+            curl -s -X PUT \
+              -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+              -H "Content-Type: application/json" \
+              -d "{\"authMode\": \"psk\", \"encryptionMode\": \"wpa\", \"wpaEncryptionMode\": \"WPA2 only\", \"psk\": \"$NEW_PSK\"}" \
+              "https://api.meraki.com/api/v1/networks/$NETWORK_ID/wireless/ssids/$SSID_NUMBER"
+            ```
+        - id: terraform
+          desc: |
+            To configure an SSID with WPA2 using Terraform:
+
+            1. Declare the SSID with the `meraki_wireless_ssid` resource and set `encryption_mode` to `wpa`.
+            2. Run `terraform plan` and `terraform apply`.
+
+            ```hcl
+            resource "meraki_wireless_ssid" "corporate" {
+              network_id          = var.network_id
+              number              = "0"
+              name                = "Corporate"
+              enabled             = true
+              auth_mode           = "psk"
+              encryption_mode     = "wpa"
+              wpa_encryption_mode = "WPA2 only"
+              psk                 = var.ssid_psk
+            }
+            ```
+    refs:
+      - url: https://documentation.meraki.com/MR/Access_Control
+        title: Cisco Meraki MR Access Control
+      - url: https://developer.cisco.com/meraki/api-v1/update-network-wireless-ssid/
+        title: Cisco Meraki Dashboard API, Update Network Wireless SSID
+
+  - uid: mondoo-meraki-security-ssid-open-auth-disabled
+    title: Ensure no enabled SSID allows unencrypted open association
+    impact: 75
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
+      compliance/iso-27001-2022: iso-27001-2022-a-8-20
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ds-2
+      compliance/nist-csf-2: nist-csf-2-pr-ir-01
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-16
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-18
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1-2
+      compliance/soc2-2017: soc2-control-cc6-7-2
+      compliance/vda-isa-5: vda-isa-5-5-1-2
+    filters: asset.platform == "meraki-organization" && meraki.organization.networks.any(productTypes.contains("wireless"))
+    mql: |
+      meraki.organization.networks.where(productTypes.contains("wireless")).all(ssids.where(enabled == true).all(authMode != "open" && authMode != "open-with-radius" && authMode != "open-with-nac"))
+    docs:
+      desc: |
+        This check verifies that every broadcast wireless network in the organization encrypts the traffic of its clients.
+
+        An SSID whose association mode is **Open** in the **Security** section under **Wireless > Configure > Access control** admits any client without a key and sends every frame over the air in clear text. The same holds when an open SSID adds MAC-based access control through RADIUS or a Cisco ISE NAC check: those decide which clients may join, and the traffic stays unencrypted. A splash page shown after association does not change that: it gates access, it does not encrypt. Every enabled SSID must use a password, an enterprise mode, or **Opportunistic Wireless Encryption**.
+
+        **Why this matters**
+
+        Anyone within radio range of an open SSID can record all of its traffic with a laptop in monitor mode, without associating and without leaving a trace in the Dashboard's client list. Any protocol that is not itself encrypted, such as internal web applications over HTTP, DNS queries, or legacy mail and file protocols, is readable to them, including session cookies and credentials.
+
+        An open SSID is also the easiest network to impersonate. An attacker broadcasts the same name from their own access point, and clients that remember the network join it automatically, because there is no key for the fake access point to fail to know. From there the attacker sits in the middle of every connection those clients make.
+
+        Guest networks are the usual reason an SSID stays open. Opportunistic Wireless Encryption keeps the guest experience password-free while giving each client its own encryption key, so neighbors on the same SSID can no longer read each other's traffic. Pair it with a splash page and with a firewall rule that denies access to the local LAN.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in to the Meraki Dashboard and select the network.
+        2. Navigate to **Wireless > Configure > Access control**.
+        3. For each enabled SSID in the **SSID** list, look at the **Security** section.
+
+        If no enabled SSID uses **Open**, the check passes. If any enabled SSID uses **Open**, with or without MAC-based access control or a NAC check, the check fails. **Opportunistic Wireless Encryption** passes.
+
+        ### Audit via API
+
+        1. List the networks of the organization:
+
+           ```bash
+           curl -s -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+             "https://api.meraki.com/api/v1/organizations/$ORGANIZATION_ID/networks"
+           ```
+
+        2. For each network with the `wireless` product type, list its SSIDs:
+
+           ```bash
+           curl -s -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+             "https://api.meraki.com/api/v1/networks/$NETWORK_ID/wireless/ssids"
+           ```
+
+        3. Inspect `authMode` on every SSID whose `enabled` is `true`.
+
+        If no enabled SSID has `authMode` set to `open`, `open-with-radius`, or `open-with-nac`, the check passes. If any does, the check fails.
+      remediation:
+        - id: console
+          desc: |
+            To encrypt an open SSID using the Meraki Dashboard:
+
+            1. Sign in to the Meraki Dashboard and select the network.
+            2. Navigate to **Wireless > Configure > Access control**.
+            3. Select the open SSID from the **SSID** list.
+            4. In the **Security** section, select **Opportunistic Wireless Encryption** for a guest network that must stay password-free, or **Password** with WPA2 or WPA3 for every other network.
+            5. Select **Save Changes**.
+        - id: api
+          desc: |
+            To encrypt an open SSID using the Meraki Dashboard API:
+
+            1. Find the network ID and the SSID number with the audit calls.
+            2. Switch the SSID to Opportunistic Wireless Encryption:
+
+            ```bash
+            curl -s -X PUT \
+              -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+              -H "Content-Type: application/json" \
+              -d '{"authMode": "open-enhanced"}' \
+              "https://api.meraki.com/api/v1/networks/$NETWORK_ID/wireless/ssids/$SSID_NUMBER"
+            ```
+
+            For a network that needs a password, send `{"authMode": "psk", "encryptionMode": "wpa", "wpaEncryptionMode": "WPA2 only", "psk": "<password>"}` instead.
+        - id: terraform
+          desc: |
+            To configure a guest SSID with Opportunistic Wireless Encryption using Terraform:
+
+            1. Declare the SSID with the `meraki_wireless_ssid` resource and set `auth_mode` to `open-enhanced`.
+            2. Run `terraform plan` and `terraform apply`.
+
+            ```hcl
+            resource "meraki_wireless_ssid" "guest" {
+              network_id = var.network_id
+              number     = "1"
+              name       = "Guest"
+              enabled    = true
+              auth_mode  = "open-enhanced"
+            }
+            ```
+    refs:
+      - url: https://documentation.meraki.com/MR/Access_Control
+        title: Cisco Meraki MR Access Control
+      - url: https://developer.cisco.com/meraki/api-v1/update-network-wireless-ssid/
+        title: Cisco Meraki Dashboard API, Update Network Wireless SSID
+
+  - uid: mondoo-meraki-security-ssid-wpa1-disabled
+    title: Ensure no enabled SSID accepts WPA1
+    impact: 75
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-04
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-2-ii-transmission-security-encryption
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-2
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-16
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-13
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1-2
+      compliance/soc2-2017: soc2-control-cc6-7-2
+      compliance/vda-isa-5: vda-isa-5-5-1-1
+    filters: asset.platform == "meraki-organization" && meraki.organization.networks.any(productTypes.contains("wireless"))
+    mql: |
+      meraki.organization.networks.where(productTypes.contains("wireless")).all(ssids.where(enabled == true).all(wpaEncryptionMode != "WPA1 only" && wpaEncryptionMode != "WPA1 and WPA2"))
+    docs:
+      desc: |
+        This check verifies that no broadcast wireless network accepts clients over the original WPA protocol.
+
+        For SSIDs that use WPA, the Dashboard offers a **WPA encryption mode** in the **Security** section under **Wireless > Configure > Access control**. **WPA1 only** and **WPA1 and WPA2** both keep the first WPA generation available. Every enabled SSID must use **WPA2 only**, **WPA3 Transition Mode**, or a WPA3 mode.
+
+        **Why this matters**
+
+        WPA1 encrypts with TKIP, a stopgap built on the same RC4 cipher as WEP so that WEP hardware could run it after a firmware update. TKIP has known weaknesses: the Beck-Tews and Ohigashi-Morii attacks decrypt and forge short packets, and the Wi-Fi Alliance and IEEE have deprecated it. Modern standards such as 802.11n and newer refuse to use it at high data rates at all.
+
+        A mixed **WPA1 and WPA2** network is only as strong as its weakest member. The group key that protects broadcast and multicast frames must be readable by every client, so it falls back to TKIP, and an attacker within range can then inject traffic into the shared channel. Supporting the old protocol also invites downgrade attempts against clients that would otherwise negotiate WPA2.
+
+        WPA2 has been mandatory for Wi-Fi certified devices since 2006, so very few clients still need WPA1. If one does, move it to a separate, firewalled SSID rather than lowering the protocol for everyone.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in to the Meraki Dashboard and select the network.
+        2. Navigate to **Wireless > Configure > Access control**.
+        3. For each enabled SSID that uses a password or an enterprise mode, look at **WPA encryption mode** in the **Security** section.
+
+        If no enabled SSID uses **WPA1 only** or **WPA1 and WPA2**, the check passes. Otherwise, the check fails.
+
+        ### Audit via API
+
+        1. List the networks of the organization:
+
+           ```bash
+           curl -s -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+             "https://api.meraki.com/api/v1/organizations/$ORGANIZATION_ID/networks"
+           ```
+
+        2. For each network with the `wireless` product type, list its SSIDs:
+
+           ```bash
+           curl -s -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+             "https://api.meraki.com/api/v1/networks/$NETWORK_ID/wireless/ssids"
+           ```
+
+        3. Inspect `wpaEncryptionMode` on every SSID whose `enabled` is `true`.
+
+        If no enabled SSID has `wpaEncryptionMode` set to `WPA1 only` or `WPA1 and WPA2`, the check passes. If any does, the check fails.
+      remediation:
+        - id: console
+          desc: |
+            To stop an SSID from accepting WPA1 using the Meraki Dashboard:
+
+            1. Sign in to the Meraki Dashboard and select the network.
+            2. Navigate to **Wireless > Configure > Access control**.
+            3. Select the SSID from the **SSID** list.
+            4. In the **Security** section, set **WPA encryption mode** to **WPA2 only**, or to **WPA3 Transition Mode** to also offer WPA3 to clients that support it.
+            5. Select **Save Changes**.
+        - id: api
+          desc: |
+            To stop an SSID from accepting WPA1 using the Meraki Dashboard API:
+
+            1. Find the network ID and the SSID number with the audit calls.
+            2. Set the WPA encryption mode:
+
+            ```bash
+            curl -s -X PUT \
+              -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+              -H "Content-Type: application/json" \
+              -d '{"wpaEncryptionMode": "WPA2 only"}' \
+              "https://api.meraki.com/api/v1/networks/$NETWORK_ID/wireless/ssids/$SSID_NUMBER"
+            ```
+        - id: terraform
+          desc: |
+            To set the WPA encryption mode of an SSID using Terraform:
+
+            1. Set `wpa_encryption_mode` on the `meraki_wireless_ssid` resource to `WPA2 only`, `WPA3 Transition Mode`, or a WPA3 mode.
+            2. Run `terraform plan` and `terraform apply`.
+
+            ```hcl
+            resource "meraki_wireless_ssid" "corporate" {
+              network_id          = var.network_id
+              number              = "0"
+              name                = "Corporate"
+              enabled             = true
+              auth_mode           = "psk"
+              encryption_mode     = "wpa"
+              wpa_encryption_mode = "WPA3 Transition Mode"
+              psk                 = var.ssid_psk
+            }
+            ```
+    refs:
+      - url: https://documentation.meraki.com/MR/Access_Control
+        title: Cisco Meraki MR Access Control
+      - url: https://developer.cisco.com/meraki/api-v1/update-network-wireless-ssid/
+        title: Cisco Meraki Dashboard API, Update Network Wireless SSID
+
+  - uid: mondoo-meraki-security-ssid-protected-management-frames
+    title: Ensure 802.11w protected management frames are enabled on encrypted SSIDs
+    impact: 65
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-09
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-20
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-pt-4
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-16
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-8
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1-2
+      compliance/soc2-2017: soc2-control-cc6-7-2
+      compliance/vda-isa-5: vda-isa-5-5-1-2
+    filters: asset.platform == "meraki-organization" && meraki.organization.networks.any(productTypes.contains("wireless"))
+    mql: |
+      meraki.organization.networks.where(productTypes.contains("wireless")).all(ssids.where(enabled == true && authMode != "open" && authMode != "open-with-radius" && authMode != "open-with-nac").all(dot11wEnabled == true))
+    docs:
+      desc: |
+        This check verifies that encrypted wireless networks protect their management frames against forgery.
+
+        802.11w, called Protected Management Frames, signs the deauthentication and disassociation frames that access points and clients exchange. In the Dashboard it is the **Management frame protection (802.11w)** setting in the **Security** section under **Wireless > Configure > Access control**, with the values **Disabled**, **Enabled**, and **Required**. Every enabled SSID other than an open one must use **Enabled** or **Required**.
+
+        **Why this matters**
+
+        Without 802.11w, management frames carry no authentication, so anyone within radio range can send a deauthentication frame that appears to come from the access point. Clients obey it and drop off the network. Repeated, this is a cheap denial of service that needs no knowledge of the network's key and works against every client at once.
+
+        Forced disconnection is also the first step of other attacks. It makes clients reassociate on demand, which lets an attacker capture the WPA2 four-way handshake for an offline guess of the pre-shared key, and it pushes clients toward an evil twin access point broadcasting the same name.
+
+        **Enabled** protects every client that supports 802.11w and still admits older ones, so it is the safe starting point. WPA3 requires 802.11w, and the Dashboard sets it to **Required** for WPA3-only SSIDs. Test older barcode scanners, printers, and embedded devices before moving a mixed SSID to **Required**.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in to the Meraki Dashboard and select the network.
+        2. Navigate to **Wireless > Configure > Access control**.
+        3. For each enabled SSID that is not **Open**, look at **Management frame protection (802.11w)** in the **Security** section.
+
+        If every such SSID shows **Enabled** or **Required**, the check passes. If any shows **Disabled**, the check fails.
+
+        ### Audit via API
+
+        1. List the networks of the organization:
+
+           ```bash
+           curl -s -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+             "https://api.meraki.com/api/v1/organizations/$ORGANIZATION_ID/networks"
+           ```
+
+        2. For each network with the `wireless` product type, list its SSIDs:
+
+           ```bash
+           curl -s -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+             "https://api.meraki.com/api/v1/networks/$NETWORK_ID/wireless/ssids"
+           ```
+
+        3. Inspect `dot11w.enabled` on every SSID whose `enabled` is `true` and whose `authMode` is not `open`, `open-with-radius`, or `open-with-nac`.
+
+        If `dot11w.enabled` is `true` on every such SSID, the check passes. If it is `false` on any, the check fails.
+      remediation:
+        - id: console
+          desc: |
+            To enable protected management frames using the Meraki Dashboard:
+
+            1. Sign in to the Meraki Dashboard and select the network.
+            2. Navigate to **Wireless > Configure > Access control**.
+            3. Select the SSID from the **SSID** list.
+            4. In the **Security** section, set **Management frame protection (802.11w)** to **Enabled**, or to **Required** once every client supports it.
+            5. Select **Save Changes**.
+        - id: api
+          desc: |
+            To enable protected management frames using the Meraki Dashboard API:
+
+            1. Find the network ID and the SSID number with the audit calls.
+            2. Enable 802.11w on the SSID. Set `required` to `true` once every client supports it.
+
+            ```bash
+            curl -s -X PUT \
+              -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+              -H "Content-Type: application/json" \
+              -d '{"dot11w": {"enabled": true, "required": false}}' \
+              "https://api.meraki.com/api/v1/networks/$NETWORK_ID/wireless/ssids/$SSID_NUMBER"
+            ```
+        - id: terraform
+          desc: |
+            To enable protected management frames using Terraform:
+
+            1. Set `dot11w_enabled` to `true` on the `meraki_wireless_ssid` resource, and `dot11w_required` to `true` once every client supports it.
+            2. Run `terraform plan` and `terraform apply`.
+
+            ```hcl
+            resource "meraki_wireless_ssid" "corporate" {
+              network_id          = var.network_id
+              number              = "0"
+              name                = "Corporate"
+              enabled             = true
+              auth_mode           = "psk"
+              encryption_mode     = "wpa"
+              wpa_encryption_mode = "WPA2 only"
+              psk                 = var.ssid_psk
+              dot11w_enabled      = true
+              dot11w_required     = false
+            }
+            ```
+    refs:
+      - url: https://documentation.meraki.com/MR/Access_Control
+        title: Cisco Meraki MR Access Control
+      - url: https://developer.cisco.com/meraki/api-v1/update-network-wireless-ssid/
+        title: Cisco Meraki Dashboard API, Update Network Wireless SSID
+
+  - uid: mondoo-meraki-security-ssid-admin-access-disabled
+    title: Ensure wireless clients cannot reach the access point management interface
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-8-22
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-5
+      compliance/nist-csf-2: nist-csf-2-pr-ir-01
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-1
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-7
+      compliance/owasp-top-10-2025: false
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-6-1
+      compliance/vda-isa-5: vda-isa-5-5-2-7
+    filters: asset.platform == "meraki-organization" && meraki.organization.networks.any(productTypes.contains("wireless"))
+    mql: |
+      meraki.organization.networks.where(productTypes.contains("wireless")).all(ssids.where(enabled == true).all(ssidAdminAccessible == false))
+    docs:
+      desc: |
+        This check verifies that clients on a wireless network cannot open the management interface of the access point they are connected to.
+
+        Each SSID has an administrator access setting that lets its clients reach the access point's local management interface over the wireless connection. It is set per SSID in the Dashboard and through the Dashboard API. Every enabled SSID must have it turned off.
+
+        **Why this matters**
+
+        Wireless clients are the least trusted devices on most networks: visitors, personal phones, and anything that knows a shared password. Letting them reach the access point's management interface gives every one of them a path to the device that controls the radio, and a target for password guessing or for any flaw in that interface.
+
+        On a guest or open SSID this exposes the access point to anyone in range. Even on a corporate SSID, a compromised laptop can use the interface to learn the access point's configuration, uplink, and neighbors, which is useful reconnaissance for the next step of an attack.
+
+        Administrators manage Meraki access points through the Dashboard, so local access from wireless clients is rarely needed. Turn it on only temporarily for on-site troubleshooting of an access point that cannot reach the Dashboard, and turn it off again afterward.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in to the Meraki Dashboard and select the network.
+        2. Navigate to **Wireless > Configure > Access control**.
+        3. For each enabled SSID in the **SSID** list, find the setting that allows administrator access to the access point from the SSID.
+
+        If administrator access is off for every enabled SSID, the check passes. If it is on for any, the check fails.
+
+        ### Audit via API
+
+        1. List the networks of the organization:
+
+           ```bash
+           curl -s -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+             "https://api.meraki.com/api/v1/organizations/$ORGANIZATION_ID/networks"
+           ```
+
+        2. For each network with the `wireless` product type, list its SSIDs:
+
+           ```bash
+           curl -s -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+             "https://api.meraki.com/api/v1/networks/$NETWORK_ID/wireless/ssids"
+           ```
+
+        3. Inspect `ssidAdminAccessible` on every SSID whose `enabled` is `true`.
+
+        If `ssidAdminAccessible` is `false` on every enabled SSID, the check passes. If it is `true` on any, the check fails.
+      remediation:
+        - id: console
+          desc: |
+            To block wireless clients from the access point's management interface using the Meraki Dashboard:
+
+            1. Sign in to the Meraki Dashboard and select the network.
+            2. Navigate to **Wireless > Configure > Access control**.
+            3. Select the SSID from the **SSID** list.
+            4. Turn off administrator access to the access point from the SSID.
+            5. Select **Save Changes**.
+        - id: api
+          desc: |
+            To block wireless clients from the access point's management interface using the Meraki Dashboard API:
+
+            1. Find the network ID and the SSID number with the audit calls.
+            2. Turn off SSID admin access:
+
+            ```bash
+            curl -s -X PUT \
+              -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+              -H "Content-Type: application/json" \
+              -d '{"ssidAdminAccessible": false}' \
+              "https://api.meraki.com/api/v1/networks/$NETWORK_ID/wireless/ssids/$SSID_NUMBER"
+            ```
+        # No Terraform remediation: the meraki_wireless_ssid resource of the CiscoDevNet/meraki provider has no argument for SSID admin access. Revisit when the provider adds one.
+    refs:
+      - url: https://developer.cisco.com/meraki/api-v1/update-network-wireless-ssid/
+        title: Cisco Meraki Dashboard API, Update Network Wireless SSID
+
+  # ==========================================
+  # Security Appliance
+  # ==========================================
+  - uid: mondoo-meraki-security-appliance-web-not-internet-exposed
+    title: Ensure security appliance web interfaces are not exposed to the internet
+    impact: 90
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-8-20
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-3
+      compliance/nist-csf-2: nist-csf-2-pr-ir-01
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-1
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-7
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-1-4-2
+      compliance/soc2-2017: soc2-control-cc6-6-1
+      compliance/vda-isa-5: vda-isa-5-5-2-7
+    filters: asset.platform == "meraki-organization" && meraki.organization.networks.any(productTypes.contains("appliance"))
+    mql: |
+      meraki.organization.networks.where(productTypes.contains("appliance")).all(firewalledServices.where(service == "web").all(access != "unrestricted"))
+    docs:
+      desc: |
+        This check verifies that no MX security appliance accepts connections to its local web interface from every address on the internet.
+
+        Each MX serves a local status and configuration page on its WAN interfaces as well as on the LAN. The Dashboard controls who can reach it from the internet in **Security & SD-WAN > Firewall**, under **Appliance services**, in the **Allowed remote IPs** field of the **Web (local status & configuration)** row. The field takes **None**, a list of addresses, or **Any**. The check fails for every network whose appliance is set to **Any**.
+
+        **Why this matters**
+
+        The local web interface lets a person change uplink settings, run diagnostics and read device details without signing in to the Dashboard. With **Any** set, anyone who scans the appliance's public address finds a login page, and internet-wide scanners index these pages within hours of a device going online. From there an attacker can guess or reuse the local credentials and take the appliance's WAN connection down by changing its uplink configuration.
+
+        A management page on the internet is also exposed to every flaw found in the web server that serves it. Each such flaw becomes remotely reachable on every appliance where the page is open to everyone, and the window between disclosure and a firmware upgrade is exactly when attackers sweep for it.
+
+        Remote support rarely needs the local page, because the Dashboard already manages the appliance from the cloud. Where a provider does need it, list that provider's addresses in **Allowed remote IPs** rather than choosing **Any**.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in to the Meraki Dashboard and select a network that has a security appliance.
+        2. Navigate to **Security & SD-WAN > Firewall**.
+        3. Under **Appliance services**, read the **Allowed remote IPs** value of **Web (local status & configuration)**.
+        4. Repeat for every network with a security appliance.
+
+        If no network shows **Any**, the check passes. If any network shows **Any**, the check fails.
+
+        ### Audit via API
+
+        1. Set `MERAKI_DASHBOARD_API_KEY` to an API key with read access and `NETWORK_ID` to the network.
+        2. Read the setting of the web service:
+
+           ```bash
+           curl -s -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+             "https://api.meraki.com/api/v1/networks/$NETWORK_ID/appliance/firewall/firewalledServices/web"
+           ```
+
+        3. Repeat for every network with a security appliance.
+
+        If `access` is `blocked` or `restricted` in every network, the check passes. If `access` is `unrestricted` in any network, the check fails.
+      remediation:
+        - id: console
+          desc: |
+            To limit access to the appliance web interface using the Meraki Dashboard:
+
+            1. Sign in to the Meraki Dashboard and select the network.
+            2. Navigate to **Security & SD-WAN > Firewall**.
+            3. Under **Appliance services**, set **Allowed remote IPs** of **Web (local status & configuration)** to **None**, or to the addresses that need access.
+            4. Select **Save**.
+        - id: api
+          desc: |
+            To limit access to the appliance web interface using the Meraki Dashboard API:
+
+            1. Set `MERAKI_DASHBOARD_API_KEY` to an API key with write access and `NETWORK_ID` to the network.
+            2. Block the service, or set `access` to `restricted` and list the allowed addresses in `allowedIps`:
+
+            ```bash
+            curl -s -X PUT \
+              -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+              -H "Content-Type: application/json" \
+              -d '{"access": "blocked"}' \
+              "https://api.meraki.com/api/v1/networks/$NETWORK_ID/appliance/firewall/firewalledServices/web"
+            ```
+        - id: terraform
+          desc: |
+            To limit access to the appliance web interface using Terraform:
+
+            1. Add a `meraki_appliance_firewalled_service` resource for the `web` service of the network.
+            2. Set `access` to `blocked`, or to `restricted` with the allowed addresses in `allowed_ips`.
+            3. Run `terraform apply`.
+
+            ```hcl
+            resource "meraki_appliance_firewalled_service" "web" {
+              network_id = var.network_id
+              service    = "web"
+              access     = "blocked"
+            }
+            ```
+    refs:
+      - url: https://documentation.meraki.com/MX/Firewall_and_Traffic_Shaping/MX_Firewall_Settings
+        title: Cisco Meraki MX Firewall Settings
+      - url: https://developer.cisco.com/meraki/api-v1/update-network-appliance-firewall-firewalled-service/
+        title: Meraki Dashboard API, Update Network Appliance Firewall Firewalled Service
+
+  - uid: mondoo-meraki-security-appliance-snmp-not-internet-exposed
+    title: Ensure security appliances do not answer SNMP from the whole internet
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-8-20
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-3
+      compliance/nist-csf-2: nist-csf-2-pr-ir-01
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-1
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-7
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-1-4-2
+      compliance/soc2-2017: soc2-control-cc6-6-1
+      compliance/vda-isa-5: vda-isa-5-5-2-7
+    filters: asset.platform == "meraki-organization" && meraki.organization.networks.any(productTypes.contains("appliance"))
+    mql: |
+      meraki.organization.networks.where(productTypes.contains("appliance")).all(firewalledServices.where(service == "SNMP").all(access != "unrestricted"))
+    docs:
+      desc: |
+        This check verifies that no MX security appliance answers SNMP queries arriving on its WAN interfaces from every address on the internet.
+
+        An MX can answer SNMP on its internet uplinks. The Dashboard controls who may query it in **Security & SD-WAN > Firewall**, under **Appliance services**, in the **Allowed remote IPs** field of the **SNMP** row. The field takes **None**, a list of addresses, or **Any**. The check fails for every network whose appliance is set to **Any**.
+
+        **Why this matters**
+
+        SNMP v1 and v2c authenticate with a community string that crosses the network in clear text, and common community strings such as `public` are the first thing an attacker tries. A device that answers SNMP from anywhere gives every scanner on the internet the chance to guess the string and then read the appliance's interfaces, routing table, ARP cache and neighboring devices, which maps the inside of the network without any other foothold.
+
+        SNMP runs over UDP, so the appliance also replies to queries with forged source addresses. Open SNMP responders are a long-standing source of reflection and amplification traffic in denial of service attacks, and an exposed appliance can be drawn into attacks on third parties.
+
+        Monitoring from a cloud service or a central site still works with SNMP restricted: list the addresses of the monitoring systems in **Allowed remote IPs**, or block SNMP on the WAN and monitor the appliance through the Dashboard SNMP service or its API.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in to the Meraki Dashboard and select a network that has a security appliance.
+        2. Navigate to **Security & SD-WAN > Firewall**.
+        3. Under **Appliance services**, read the **Allowed remote IPs** value of **SNMP**.
+        4. Repeat for every network with a security appliance.
+
+        If no network shows **Any**, the check passes. If any network shows **Any**, the check fails.
+
+        ### Audit via API
+
+        1. Set `MERAKI_DASHBOARD_API_KEY` to an API key with read access and `NETWORK_ID` to the network.
+        2. Read the setting of the SNMP service:
+
+           ```bash
+           curl -s -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+             "https://api.meraki.com/api/v1/networks/$NETWORK_ID/appliance/firewall/firewalledServices/SNMP"
+           ```
+
+        3. Repeat for every network with a security appliance.
+
+        If `access` is `blocked` or `restricted` in every network, the check passes. If `access` is `unrestricted` in any network, the check fails.
+      remediation:
+        - id: console
+          desc: |
+            To limit SNMP access to the appliance using the Meraki Dashboard:
+
+            1. Sign in to the Meraki Dashboard and select the network.
+            2. Navigate to **Security & SD-WAN > Firewall**.
+            3. Under **Appliance services**, set **Allowed remote IPs** of **SNMP** to **None**, or to the addresses of your monitoring systems.
+            4. Select **Save**.
+        - id: api
+          desc: |
+            To limit SNMP access to the appliance using the Meraki Dashboard API:
+
+            1. Set `MERAKI_DASHBOARD_API_KEY` to an API key with write access and `NETWORK_ID` to the network.
+            2. Restrict the service to the monitoring systems, or set `access` to `blocked`:
+
+            ```bash
+            curl -s -X PUT \
+              -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+              -H "Content-Type: application/json" \
+              -d '{"access": "restricted", "allowedIps": ["192.0.2.10"]}' \
+              "https://api.meraki.com/api/v1/networks/$NETWORK_ID/appliance/firewall/firewalledServices/SNMP"
+            ```
+
+            Replace `192.0.2.10` with the addresses of your monitoring systems.
+        - id: terraform
+          desc: |
+            To limit SNMP access to the appliance using Terraform:
+
+            1. Add a `meraki_appliance_firewalled_service` resource for the `SNMP` service of the network.
+            2. Set `access` to `blocked`, or to `restricted` with the monitoring systems in `allowed_ips`.
+            3. Run `terraform apply`.
+
+            ```hcl
+            resource "meraki_appliance_firewalled_service" "snmp" {
+              network_id  = var.network_id
+              service     = "SNMP"
+              access      = "restricted"
+              allowed_ips = ["192.0.2.10"]
+            }
+            ```
+    refs:
+      - url: https://documentation.meraki.com/MX/Firewall_and_Traffic_Shaping/MX_Firewall_Settings
+        title: Cisco Meraki MX Firewall Settings
+      - url: https://developer.cisco.com/meraki/api-v1/update-network-appliance-firewall-firewalled-service/
+        title: Meraki Dashboard API, Update Network Appliance Firewall Firewalled Service
+
+  - uid: mondoo-meraki-security-appliance-intrusion-prevention
+    title: Ensure intrusion prevention blocks malicious traffic on security appliances
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-09
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-16
+      compliance/nis-2: nis-2-21-2-b
+      compliance/nist-csf-1: nist-csf-1-de-cm-1
+      compliance/nist-csf-2: nist-csf-2-de-cm-01
+      compliance/nist-sp-800-171: nist-sp-800-171--3-14-6
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-si-4
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a09
+      compliance/pci-dss-4: pcidss-requirement-11-5-1
+      compliance/soc2-2017: soc2-control-cc6-6-4
+      compliance/vda-isa-5: vda-isa-5-5-2-7
+    filters: asset.platform == "meraki-organization" && meraki.organization.networks.any(productTypes.contains("appliance"))
+    mql: |
+      meraki.organization.networks.where(productTypes.contains("appliance")).all(intrusionPrevention.mode == "prevention")
+    docs:
+      desc: |
+        This check verifies that the intrusion engine of every MX security appliance blocks traffic that matches its signatures, rather than only reporting it or being turned off.
+
+        The MX inspects traffic with a Snort-based intrusion engine. The Dashboard sets it in **Security & SD-WAN > Threat protection**, under **Intrusion detection and prevention**, where **Mode** is **Disabled**, **Detection** or **Prevention**. The check requires **Prevention** in every network with an appliance. The feature needs the Advanced Security license; on an appliance without it, the Dashboard API refuses the setting and the check fails.
+
+        **Why this matters**
+
+        In **Detection** mode the engine sees an exploit attempt, writes an event, and lets the packets through. The attack succeeds and the alert arrives afterwards, often in a log nobody reviews until the incident is already under investigation. Exploit kits, command and control callbacks and scans for known vulnerable services all match published signatures, and only **Prevention** stops them at the edge.
+
+        Branch networks are where this matters most: they hold printers, cameras, point of sale terminals and other devices that are rarely patched and cannot run an endpoint agent. The appliance is often the only control between those devices and the internet, so an engine that only watches leaves them defended by nothing.
+
+        Start with the **Balanced** ruleset, which Cisco tunes to block with few false positives, and review the security events after enabling prevention. Where a specific signature blocks legitimate traffic, allow that signature rather than dropping the whole engine to **Detection**.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in to the Meraki Dashboard and select a network that has a security appliance.
+        2. Navigate to **Security & SD-WAN > Threat protection**.
+        3. Under **Intrusion detection and prevention**, read the **Mode**.
+        4. Repeat for every network with a security appliance.
+
+        If every network shows **Prevention**, the check passes. If any network shows **Detection** or **Disabled**, or the page shows that the appliance is not licensed for the feature, the check fails.
+
+        ### Audit via API
+
+        1. Set `MERAKI_DASHBOARD_API_KEY` to an API key with read access and `NETWORK_ID` to the network.
+        2. Read the intrusion settings:
+
+           ```bash
+           curl -s -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+             "https://api.meraki.com/api/v1/networks/$NETWORK_ID/appliance/security/intrusion"
+           ```
+
+        3. Repeat for every network with a security appliance.
+
+        If `mode` is `prevention` in every network, the check passes. If `mode` is `detection` or `disabled`, or the request returns an error because the appliance is not licensed, the check fails.
+      remediation:
+        - id: console
+          desc: |
+            To enable intrusion prevention using the Meraki Dashboard:
+
+            1. Make sure the organization holds the Advanced Security license for the appliance.
+            2. Sign in to the Meraki Dashboard and select the network.
+            3. Navigate to **Security & SD-WAN > Threat protection**.
+            4. Under **Intrusion detection and prevention**, set **Mode** to **Prevention** and **Ruleset** to **Balanced** or **Security**.
+            5. Select **Save**.
+        - id: api
+          desc: |
+            To enable intrusion prevention using the Meraki Dashboard API:
+
+            1. Set `MERAKI_DASHBOARD_API_KEY` to an API key with write access and `NETWORK_ID` to the network.
+            2. Set the mode to `prevention`:
+
+            ```bash
+            curl -s -X PUT \
+              -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+              -H "Content-Type: application/json" \
+              -d '{"mode": "prevention", "idsRulesets": "balanced"}' \
+              "https://api.meraki.com/api/v1/networks/$NETWORK_ID/appliance/security/intrusion"
+            ```
+        - id: terraform
+          desc: |
+            To enable intrusion prevention using Terraform:
+
+            1. Add a `meraki_appliance_network_security_intrusion` resource for the network.
+            2. Set `mode` to `prevention`.
+            3. Run `terraform apply`.
+
+            ```hcl
+            resource "meraki_appliance_network_security_intrusion" "ips" {
+              network_id   = var.network_id
+              mode         = "prevention"
+              ids_rulesets = "balanced"
+            }
+            ```
+    refs:
+      - url: https://documentation.meraki.com/MX/Content_Filtering_and_Threat_Protection/Threat_Protection
+        title: Cisco Meraki MX Threat Protection
+      - url: https://developer.cisco.com/meraki/api-v1/update-network-appliance-security-intrusion/
+        title: Meraki Dashboard API, Update Network Appliance Security Intrusion
+
+  - uid: mondoo-meraki-security-appliance-malware-protection
+    title: Ensure malware protection is enabled on every security appliance
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-tvm-02
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-308-a-5-ii-b-security-awareness-training-and-tools-protection-from-malicious-software
+      compliance/iso-27001-2022: iso-27001-2022-a-8-7
+      compliance/nis-2: false
+      compliance/nist-csf-1: nist-csf-1-de-cm-4
+      compliance/nist-csf-2: nist-csf-2-de-cm-01
+      compliance/nist-sp-800-171: nist-sp-800-171--3-14-2
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-si-3
+      compliance/owasp-top-10-2025: false
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-8-4
+      compliance/vda-isa-5: vda-isa-5-5-2-3
+    filters: asset.platform == "meraki-organization" && meraki.organization.networks.any(productTypes.contains("appliance"))
+    mql: |
+      meraki.organization.networks.where(productTypes.contains("appliance")).all(malwareProtection.mode == "enabled")
+    docs:
+      desc: |
+        This check verifies that every MX security appliance inspects downloads for malware and blocks known malicious files.
+
+        The MX integrates Cisco Secure Endpoint, formerly Advanced Malware Protection, which checks the reputation of files downloaded over HTTP and blocks those known to be malicious. The Dashboard sets it in **Security & SD-WAN > Threat protection**, under **Advanced Malware Protection (AMP)**, where **Mode** is **Enabled** or **Disabled**. The check requires **Enabled** in every network with an appliance. The feature needs the Advanced Security license; on an appliance without it, the Dashboard API refuses the setting and the check fails.
+
+        **Why this matters**
+
+        Most malware still arrives as a download: a fake installer, a document with a macro, a second stage pulled by a script that ran from an email. When the appliance checks each file's hash against Cisco's threat intelligence, a known sample is stopped before it lands on the client, including on devices that run no endpoint protection of their own.
+
+        File inspection also works retrospectively. When a file that passed is later classified as malicious, the Dashboard reports which clients downloaded it, which turns a vague suspicion into a list of hosts to clean.
+
+        Exempt a specific file or URL in the allow lists of the same page when the engine blocks something legitimate, instead of turning the feature off for the network.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in to the Meraki Dashboard and select a network that has a security appliance.
+        2. Navigate to **Security & SD-WAN > Threat protection**.
+        3. Under **Advanced Malware Protection (AMP)**, read the **Mode**.
+        4. Repeat for every network with a security appliance.
+
+        If every network shows **Enabled**, the check passes. If any network shows **Disabled**, or the page shows that the appliance is not licensed for the feature, the check fails.
+
+        ### Audit via API
+
+        1. Set `MERAKI_DASHBOARD_API_KEY` to an API key with read access and `NETWORK_ID` to the network.
+        2. Read the malware settings:
+
+           ```bash
+           curl -s -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+             "https://api.meraki.com/api/v1/networks/$NETWORK_ID/appliance/security/malware"
+           ```
+
+        3. Repeat for every network with a security appliance.
+
+        If `mode` is `enabled` in every network, the check passes. If `mode` is `disabled`, or the request returns an error because the appliance is not licensed, the check fails.
+      remediation:
+        - id: console
+          desc: |
+            To enable malware protection using the Meraki Dashboard:
+
+            1. Make sure the organization holds the Advanced Security license for the appliance.
+            2. Sign in to the Meraki Dashboard and select the network.
+            3. Navigate to **Security & SD-WAN > Threat protection**.
+            4. Under **Advanced Malware Protection (AMP)**, set **Mode** to **Enabled**.
+            5. Select **Save**.
+        - id: api
+          desc: |
+            To enable malware protection using the Meraki Dashboard API:
+
+            1. Set `MERAKI_DASHBOARD_API_KEY` to an API key with write access and `NETWORK_ID` to the network.
+            2. Set the mode to `enabled`:
+
+            ```bash
+            curl -s -X PUT \
+              -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+              -H "Content-Type: application/json" \
+              -d '{"mode": "enabled"}' \
+              "https://api.meraki.com/api/v1/networks/$NETWORK_ID/appliance/security/malware"
+            ```
+        - id: terraform
+          desc: |
+            To enable malware protection using Terraform:
+
+            1. Add a `meraki_appliance_security_malware` resource for the network.
+            2. Set `mode` to `enabled`.
+            3. Run `terraform apply`.
+
+            ```hcl
+            resource "meraki_appliance_security_malware" "amp" {
+              network_id = var.network_id
+              mode       = "enabled"
+            }
+            ```
+    refs:
+      - url: https://documentation.meraki.com/MX/Content_Filtering_and_Threat_Protection/Threat_Protection
+        title: Cisco Meraki MX Threat Protection
+      - url: https://developer.cisco.com/meraki/api-v1/update-network-appliance-security-malware/
+        title: Meraki Dashboard API, Update Network Appliance Security Malware
+
+  - uid: mondoo-meraki-security-appliance-port-forwarding-restricted
+    title: Ensure port forwarding rules do not accept connections from any address
+    impact: 85
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-8-20
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-pt-4
+      compliance/nist-csf-2: nist-csf-2-pr-ir-01
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-1
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-7
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-1-4-2
+      compliance/soc2-2017: soc2-control-cc6-6-4
+      compliance/vda-isa-5: vda-isa-5-5-2-7
+    filters: asset.platform == "meraki-organization" && meraki.organization.networks.any(productTypes.contains("appliance"))
+    mql: |
+      meraki.organization.networks.where(productTypes.contains("appliance")).all(portForwardingRules == empty || portForwardingRules.all(allowedIps.contains("any") == false))
+    docs:
+      desc: |
+        This check verifies that every port forwarding rule on an MX security appliance limits which internet addresses can reach the forwarded LAN host.
+
+        A port forwarding rule publishes a port of a LAN host on the appliance's public address. The Dashboard lists the rules in **Security & SD-WAN > Firewall**, under **Forwarding rules**, in the **Port forwarding** table, and each rule has an **Allowed remote IPs** field. The check fails for every network that has a rule whose allowed remote IPs include **Any**. Networks without port forwarding rules pass.
+
+        **Why this matters**
+
+        A rule open to **Any** puts the LAN host on the internet. Ports forwarded for remote desktop, SSH, a camera recorder or an internal web application are found by internet-wide scanners within hours, and password spraying and exploitation of the exposed service follow. Remote desktop exposed this way is one of the most common ways ransomware operators get their first foothold.
+
+        Forwarded hosts are usually internal servers that were never hardened for direct exposure. Once one is compromised, the attacker is inside the LAN behind the appliance, past the firewall that was supposed to protect it.
+
+        When a service must be reachable from outside, restrict the rule to the addresses of the partners or sites that use it, or publish it through the client VPN instead. Rules for services that are genuinely public, such as a web server, belong on a host in a separate VLAN that the firewall rules isolate from the rest of the LAN.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in to the Meraki Dashboard and select a network that has a security appliance.
+        2. Navigate to **Security & SD-WAN > Firewall**.
+        3. Under **Forwarding rules**, read the **Allowed remote IPs** column of the **Port forwarding** table.
+        4. Repeat for every network with a security appliance.
+
+        If no rule in any network lists **Any**, the check passes. If any rule lists **Any**, the check fails.
+
+        ### Audit via API
+
+        1. Set `MERAKI_DASHBOARD_API_KEY` to an API key with read access and `NETWORK_ID` to the network.
+        2. Read the port forwarding rules:
+
+           ```bash
+           curl -s -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+             "https://api.meraki.com/api/v1/networks/$NETWORK_ID/appliance/firewall/portForwardingRules"
+           ```
+
+        3. Repeat for every network with a security appliance.
+
+        If no rule's `allowedIps` contains `any`, the check passes. If any rule's `allowedIps` contains `any`, the check fails.
+      remediation:
+        - id: console
+          desc: |
+            To restrict port forwarding rules using the Meraki Dashboard:
+
+            1. Sign in to the Meraki Dashboard and select the network.
+            2. Navigate to **Security & SD-WAN > Firewall**.
+            3. Under **Forwarding rules**, for each **Port forwarding** rule whose **Allowed remote IPs** is **Any**, replace **Any** with the addresses that need access, or delete the rule.
+            4. Select **Save**.
+        - id: api
+          desc: |
+            To restrict port forwarding rules using the Meraki Dashboard API:
+
+            1. Set `MERAKI_DASHBOARD_API_KEY` to an API key with write access and `NETWORK_ID` to the network.
+            2. Read the current rules with a GET request to the same URL.
+            3. Send the complete list back with each rule's `allowedIps` narrowed to the addresses that need access. The request replaces every port forwarding rule of the network, so include every rule you want to keep:
+
+            ```bash
+            curl -s -X PUT \
+              -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+              -H "Content-Type: application/json" \
+              -d '{"rules": [{"name": "Partner SFTP", "lanIp": "10.0.10.5", "uplink": "both", "publicPort": "2222", "localPort": "22", "protocol": "tcp", "allowedIps": ["198.51.100.0/24"]}]}' \
+              "https://api.meraki.com/api/v1/networks/$NETWORK_ID/appliance/firewall/portForwardingRules"
+            ```
+        - id: terraform
+          desc: |
+            To restrict port forwarding rules using Terraform:
+
+            1. Manage the network's rules with a `meraki_appliance_port_forwarding_rules` resource. It holds every rule of the network.
+            2. Set `allowed_ips` of each rule to the addresses that need access, never `any`.
+            3. Run `terraform apply`.
+
+            ```hcl
+            resource "meraki_appliance_port_forwarding_rules" "rules" {
+              network_id = var.network_id
+              rules = [
+                {
+                  name        = "Partner SFTP"
+                  lan_ip      = "10.0.10.5"
+                  uplink      = "both"
+                  public_port = "2222"
+                  local_port  = "22"
+                  protocol    = "tcp"
+                  allowed_ips = ["198.51.100.0/24"]
+                }
+              ]
+            }
+            ```
+    refs:
+      - url: https://documentation.meraki.com/MX/Firewall_and_Traffic_Shaping/MX_Firewall_Settings
+        title: Cisco Meraki MX Firewall Settings
+      - url: https://developer.cisco.com/meraki/api-v1/update-network-appliance-firewall-port-forwarding-rules/
+        title: Meraki Dashboard API, Update Network Appliance Firewall Port Forwarding Rules
+
+  - uid: mondoo-meraki-security-appliance-one-to-one-nat-restricted
+    title: Ensure 1:1 NAT rules do not accept connections from any internet address
+    impact: 85
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-8-20
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-pt-4
+      compliance/nist-csf-2: nist-csf-2-pr-ir-01
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-1
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-7
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-1-4-2
+      compliance/soc2-2017: soc2-control-cc6-6-4
+      compliance/vda-isa-5: vda-isa-5-5-2-7
+    filters: asset.platform == "meraki-organization" && meraki.organization.networks.any(productTypes.contains("appliance"))
+    mql: |
+      meraki.organization.networks.where(productTypes.contains("appliance")).all(oneToOneNatRules == empty || oneToOneNatRules.all(allowedInbound.all(_["allowedIps"].contains("any") == false)))
+    docs:
+      desc: |
+        This check verifies that every 1:1 NAT rule on an MX security appliance limits which internet addresses can open connections to the mapped LAN host.
+
+        A 1:1 NAT rule maps a public IP address to a LAN host and opens the listed protocols and ports to it. The Dashboard lists the rules in **Security & SD-WAN > Firewall**, under **Forwarding rules**, in the **1:1 NAT** table. Each allowed inbound connection of a rule has a **Remote IPs** field. The check fails for every network that has an allowed inbound connection whose remote IPs include **Any**. Networks without 1:1 NAT rules pass.
+
+        **Why this matters**
+
+        A 1:1 NAT mapping gives a LAN host its own public address. An inbound connection open to **Any** exposes the listed ports of that host to every scanner and attacker on the internet, and a mapping whose protocol is **Any** exposes every port it runs. Hosts behind 1:1 NAT are often servers moved from a data center or an older firewall, carrying services such as remote desktop, database listeners or management consoles that were never meant to face the internet.
+
+        Once such a host is compromised, the attacker holds a machine inside the LAN. The appliance no longer stands between them and the rest of the network.
+
+        Limit each allowed inbound connection to the addresses that need it and to the specific ports the service uses. A host that must serve the public belongs in a separate VLAN that the firewall rules isolate from the internal network.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in to the Meraki Dashboard and select a network that has a security appliance.
+        2. Navigate to **Security & SD-WAN > Firewall**.
+        3. Under **Forwarding rules**, open each rule in the **1:1 NAT** table and read the **Remote IPs** of every allowed inbound connection.
+        4. Repeat for every network with a security appliance.
+
+        If no allowed inbound connection in any network lists **Any**, the check passes. If any connection lists **Any**, the check fails.
+
+        ### Audit via API
+
+        1. Set `MERAKI_DASHBOARD_API_KEY` to an API key with read access and `NETWORK_ID` to the network.
+        2. Read the 1:1 NAT rules:
+
+           ```bash
+           curl -s -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+             "https://api.meraki.com/api/v1/networks/$NETWORK_ID/appliance/firewall/oneToOneNatRules"
+           ```
+
+        3. Repeat for every network with a security appliance.
+
+        If no `allowedIps` of any `allowedInbound` entry contains `any`, the check passes. If any of them contains `any`, the check fails.
+      remediation:
+        - id: console
+          desc: |
+            To restrict 1:1 NAT rules using the Meraki Dashboard:
+
+            1. Sign in to the Meraki Dashboard and select the network.
+            2. Navigate to **Security & SD-WAN > Firewall**.
+            3. Under **Forwarding rules**, open each **1:1 NAT** rule and replace **Any** in the **Remote IPs** of each allowed inbound connection with the addresses that need access.
+            4. Select **Save**.
+        - id: api
+          desc: |
+            To restrict 1:1 NAT rules using the Meraki Dashboard API:
+
+            1. Set `MERAKI_DASHBOARD_API_KEY` to an API key with write access and `NETWORK_ID` to the network.
+            2. Read the current rules with a GET request to the same URL.
+            3. Send the complete list back with each `allowedIps` narrowed to the addresses that need access. The request replaces every 1:1 NAT rule of the network, so include every rule you want to keep:
+
+            ```bash
+            curl -s -X PUT \
+              -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+              -H "Content-Type: application/json" \
+              -d '{"rules": [{"name": "Partner portal", "publicIp": "203.0.113.10", "lanIp": "10.0.20.10", "uplink": "internet1", "allowedInbound": [{"protocol": "tcp", "destinationPorts": ["443"], "allowedIps": ["198.51.100.0/24"]}]}]}' \
+              "https://api.meraki.com/api/v1/networks/$NETWORK_ID/appliance/firewall/oneToOneNatRules"
+            ```
+        - id: terraform
+          desc: |
+            To restrict 1:1 NAT rules using Terraform:
+
+            1. Manage the network's rules with a `meraki_appliance_one_to_one_nat_rules` resource. It holds every rule of the network.
+            2. Set `allowed_ips` of each allowed inbound connection to the addresses that need access, never `any`.
+            3. Run `terraform apply`.
+
+            ```hcl
+            resource "meraki_appliance_one_to_one_nat_rules" "rules" {
+              network_id = var.network_id
+              rules = [
+                {
+                  name      = "Partner portal"
+                  public_ip = "203.0.113.10"
+                  lan_ip    = "10.0.20.10"
+                  uplink    = "internet1"
+                  allowed_inbound = [
+                    {
+                      protocol          = "tcp"
+                      destination_ports = ["443"]
+                      allowed_ips       = ["198.51.100.0/24"]
+                    }
+                  ]
+                }
+              ]
+            }
+            ```
+    refs:
+      - url: https://documentation.meraki.com/MX/Firewall_and_Traffic_Shaping/MX_Firewall_Settings
+        title: Cisco Meraki MX Firewall Settings
+      - url: https://developer.cisco.com/meraki/api-v1/update-network-appliance-firewall-one-to-one-nat-rules/
+        title: Meraki Dashboard API, Update Network Appliance Firewall One To One Nat Rules
+
+  # ==========================================
+  # Logging
+  # ==========================================
+  - uid: mondoo-meraki-security-appliance-syslog-security-events
+    title: Ensure security appliances send security events to a syslog server
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-log-03
+      compliance/dora: dora-art-10
+      compliance/hipaa: hipaa-security-ss164-312-b-audit-controls
+      compliance/iso-27001-2022: iso-27001-2022-a-8-15
+      compliance/nis-2: nis-2-21-2-b
+      compliance/nist-csf-1: nist-csf-1-pr-pt-1
+      compliance/nist-csf-2: nist-csf-2-pr-ps-04
+      compliance/nist-sp-800-171: nist-sp-800-171--3-3-8
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-au-9
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a09
+      compliance/pci-dss-4: pcidss-requirement-10-3-3
+      compliance/soc2-2017: soc2-control-cc7-2-1
+      compliance/vda-isa-5: vda-isa-5-5-2-4
+    filters: asset.platform == "meraki-organization" && meraki.organization.networks.any(productTypes.contains("appliance"))
+    mql: |
+      meraki.organization.networks.where(productTypes.contains("appliance")).all(syslogServers.any(roles.contains("Security events")))
+    docs:
+      desc: |
+        This check verifies that every network with an MX security appliance forwards its security events to a syslog server that the organization controls.
+
+        The appliance records intrusion and malware events in the Dashboard, which keeps them for a limited time. The Dashboard sends a copy to external collectors from **Network-wide > General**, under **Reporting**, in the **Syslog servers** list, where each server has one or more **Roles**. The check requires at least one server with the **Security events** role in every network with an appliance.
+
+        **Why this matters**
+
+        Security events are the record of what the appliance blocked or detected: exploit attempts, malware downloads and connections to known malicious hosts. Kept only in the Dashboard, they are retained for a short window, cannot be correlated with endpoint, identity or server logs, and are seen only by someone who goes looking. An attacker who triggers alerts during reconnaissance can count on nobody noticing.
+
+        Forwarding the events to a SIEM or log platform puts them where alerting rules run and where they outlast the Dashboard's retention, which incident responders need to reconstruct how an intrusion started. Many regulations and audit frameworks also expect security events to be kept centrally for months.
+
+        Syslog from the appliance travels over UDP without encryption, so place the collector on the LAN or reach it over the site-to-site VPN rather than across the internet.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in to the Meraki Dashboard and select a network that has a security appliance.
+        2. Navigate to **Network-wide > General**.
+        3. Under **Reporting**, read the **Roles** of each entry in **Syslog servers**.
+        4. Repeat for every network with a security appliance.
+
+        If every network has a syslog server with the **Security events** role, the check passes. If any network has none, the check fails.
+
+        ### Audit via API
+
+        1. Set `MERAKI_DASHBOARD_API_KEY` to an API key with read access and `NETWORK_ID` to the network.
+        2. Read the syslog servers:
+
+           ```bash
+           curl -s -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+             "https://api.meraki.com/api/v1/networks/$NETWORK_ID/syslogServers"
+           ```
+
+        3. Repeat for every network with a security appliance.
+
+        If a server's `roles` contains `Security events` in every network, the check passes. If any network has no such server, the check fails.
+      remediation:
+        - id: console
+          desc: |
+            To send security events to a syslog server using the Meraki Dashboard:
+
+            1. Sign in to the Meraki Dashboard and select the network.
+            2. Navigate to **Network-wide > General**.
+            3. Under **Reporting**, select **Add a syslog server**.
+            4. Enter the **Server IP** and **Port** of the collector and add **Security events** to its **Roles**.
+            5. Select **Save**.
+        - id: api
+          desc: |
+            To send security events to a syslog server using the Meraki Dashboard API:
+
+            1. Set `MERAKI_DASHBOARD_API_KEY` to an API key with write access and `NETWORK_ID` to the network.
+            2. Read the current servers with a GET request to the same URL.
+            3. Send the complete list back with a server that has the `Security events` role. The request replaces every syslog server of the network, so include every server you want to keep:
+
+            ```bash
+            curl -s -X PUT \
+              -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+              -H "Content-Type: application/json" \
+              -d '{"servers": [{"host": "10.0.0.50", "port": 514, "roles": ["Security events", "Appliance event log"]}]}' \
+              "https://api.meraki.com/api/v1/networks/$NETWORK_ID/syslogServers"
+            ```
+        - id: terraform
+          desc: |
+            To send security events to a syslog server using Terraform:
+
+            1. Manage the network's syslog servers with a `meraki_network_syslog_servers` resource. It holds every server of the network.
+            2. Add a server whose `roles` include `Security events`.
+            3. Run `terraform apply`.
+
+            ```hcl
+            resource "meraki_network_syslog_servers" "syslog" {
+              network_id = var.network_id
+              servers = [
+                {
+                  host  = "10.0.0.50"
+                  port  = 514
+                  roles = ["Security events", "Appliance event log"]
+                }
+              ]
+            }
+            ```
+    refs:
+      - url: https://documentation.meraki.com/General_Administration/Monitoring_and_Reporting/Syslog_Server_Overview_and_Configuration
+        title: Cisco Meraki Syslog Server Overview and Configuration
+      - url: https://developer.cisco.com/meraki/api-v1/update-network-syslog-servers/
+        title: Meraki Dashboard API, Update Network Syslog Servers
+
+  # ==========================================
+  # Switching
+  # ==========================================
+  - uid: mondoo-meraki-security-switch-rstp-enabled
+    title: Ensure Rapid Spanning Tree is enabled on every switch network
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: false
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-20
+      compliance/nis-2: false
+      compliance/nist-csf-1: nist-csf-1-pr-pt-5
+      compliance/nist-csf-2: nist-csf-2-pr-ir-03
+      compliance/nist-sp-800-171: false
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-5
+      compliance/owasp-top-10-2025: false
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: false
+      compliance/vda-isa-5: vda-isa-5-5-2-7
+    filters: asset.platform == "meraki-organization" && meraki.organization.networks.any(productTypes.contains("switch"))
+    mql: |
+      meraki.organization.networks.where(productTypes.contains("switch")).all(switchStp.rstpEnabled == true)
+    docs:
+      desc: |
+        This check verifies that the switches in every network run Rapid Spanning Tree Protocol to break Layer 2 loops.
+
+        Rapid Spanning Tree detects redundant paths between switches and blocks all but one of them, so a frame cannot circle the network forever. In the Dashboard it is set per network under **Switching > Switch settings**, where **Spanning tree protocol** can be enabled or disabled. The check requires it enabled on every network with switches.
+
+        **Why this matters**
+
+        Without spanning tree, one patch cable plugged into two wall ports, or a small unmanaged switch connected twice, creates a loop. Broadcast and multicast frames then multiply without limit, saturate every link, and take the whole network down within seconds. That outage is the same whether it comes from a mistake or from someone on the LAN who does it on purpose.
+
+        Spanning tree is also what the switch port protections build on. BPDU guard and root guard, which stop a device on an edge port from taking over as root bridge and steering traffic through itself, only act on spanning tree frames. Turning spanning tree off removes that whole layer of defense.
+
+        Rapid Spanning Tree is the Meraki default. A network where it is off was changed deliberately, usually during troubleshooting, and the change was never reverted.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in to the Meraki Dashboard and select a network with switches.
+        2. Go to **Switching > Switch settings**.
+        3. Look at **Spanning tree protocol**.
+        4. Repeat for every network with switches.
+
+        If **Spanning tree protocol** is enabled on every network, the check passes. If it is disabled on any network, the check fails.
+
+        ### Audit via API
+
+        1. For each network with switches, read its spanning tree settings:
+
+           ```bash
+           curl -s -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+             "https://api.meraki.com/api/v1/networks/$NETWORK_ID/switch/stp"
+           ```
+
+        2. Inspect the `rstpEnabled` value.
+
+        If `rstpEnabled` is `true` on every network, the check passes. If it is `false` on any network, the check fails.
+      remediation:
+        - id: console
+          desc: |
+            To enable Rapid Spanning Tree using the Meraki Dashboard:
+
+            1. Sign in to the Meraki Dashboard and select the network.
+            2. Go to **Switching > Switch settings**.
+            3. Set **Spanning tree protocol** to **Enable RSTP**.
+            4. Select **Save changes**.
+            5. Repeat for every network with switches.
+        - id: api
+          desc: |
+            To enable Rapid Spanning Tree using the Meraki Dashboard API:
+
+            1. Set `rstpEnabled` to `true` on the network's spanning tree settings:
+
+            ```bash
+            curl -s -X PUT \
+              -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+              -H "Content-Type: application/json" \
+              -d '{"rstpEnabled": true}' \
+              "https://api.meraki.com/api/v1/networks/$NETWORK_ID/switch/stp"
+            ```
+
+            2. Repeat for every network with switches.
+        - id: terraform
+          desc: |
+            To enable Rapid Spanning Tree using Terraform:
+
+            1. Set `rstp_enabled` to `true` on the network's spanning tree settings.
+            2. Apply the configuration for every network with switches.
+
+            ```hcl
+            resource "meraki_switch_stp" "this" {
+              network_id   = var.network_id
+              rstp_enabled = true
+            }
+            ```
+    refs:
+      - url: https://documentation.meraki.com/MS/Port_and_VLAN_Configuration/Configuring_Spanning_Tree_on_Meraki_Switches_(MS)
+        title: Configuring Spanning Tree on Meraki Switches
+      - url: https://developer.cisco.com/meraki/api-v1/update-network-switch-stp/
+        title: Cisco Meraki Dashboard API, Update Network Switch STP
+
+  # ==========================================
+  # Device Management
+  # ==========================================
+  - uid: mondoo-meraki-security-network-local-status-page-auth
+    title: Ensure the devices' local status page requires a username and password
+    impact: 65
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-16
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-d-person-or-entity-authentication
+      compliance/iso-27001-2022: iso-27001-2022-a-8-5
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-7
+      compliance/nist-csf-2: nist-csf-2-pr-aa-03
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-1
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-2
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-8-3-1
+      compliance/soc2-2017: soc2-control-cc6-1-4
+      compliance/vda-isa-5: vda-isa-5-4-1-2
+    mql: |
+      meraki.organization.networks.all(settings.localStatusPageEnabled == false || settings.localStatusPageAuthenticationEnabled == true)
+    docs:
+      desc: |
+        This check verifies that anyone opening a Meraki device's local status page must sign in first.
+
+        Every Meraki device serves a local status page from its LAN, reachable at a fixed address such as `ap.meraki.com` or `setup.meraki.com`, that shows device details and lets the user change uplink and IP settings. Under **Network-wide > General**, the **Device configuration** section has **Local device status pages** and, for the credentials, **Local status page authentication**. The check passes when the local status page is disabled, or when it is enabled with authentication on.
+
+        **Why this matters**
+
+        Without authentication, any client on the LAN or on a wireless network can open the status page. It shows the device's serial number, firmware, uplink addresses, and neighbors, which tells an attacker exactly what they are looking at.
+
+        The page is not read-only. It lets the user change the device's uplink IP configuration, VLAN, and DNS servers. A guest or a compromised laptop can take a device off the network, or point its management traffic at a resolver the attacker controls, without touching the Dashboard and without leaving a Dashboard change log entry.
+
+        The page exists to recover a device that cannot reach the Dashboard, so turning it off entirely makes that recovery harder. Keeping it on with authentication preserves the recovery path while closing it to everyone else.
+
+        Set a strong password when turning authentication on. The username defaults to `admin`, so the password is the only secret.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in to the Meraki Dashboard and select a network.
+        2. Go to **Network-wide > General**.
+        3. In the **Device configuration** section, look at **Local device status pages** and **Local status page authentication**.
+        4. Repeat for every network in the organization.
+
+        If the local status page is disabled, or authentication is enabled, on every network, the check passes. If any network serves the page without authentication, the check fails.
+
+        ### Audit via API
+
+        1. For each network, read its general settings:
+
+           ```bash
+           curl -s -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+             "https://api.meraki.com/api/v1/networks/$NETWORK_ID/settings"
+           ```
+
+        2. Inspect `localStatusPageEnabled` and `localStatusPage.authentication.enabled`.
+
+        If `localStatusPageEnabled` is `false`, or `localStatusPage.authentication.enabled` is `true`, on every network, the check passes. Otherwise it fails.
+      remediation:
+        - id: console
+          desc: |
+            To require authentication on the local status page using the Meraki Dashboard:
+
+            1. Sign in to the Meraki Dashboard and select the network.
+            2. Go to **Network-wide > General**.
+            3. In the **Device configuration** section, set **Local status page authentication** to **Enabled** and enter a strong password.
+            4. Select **Save changes**.
+            5. Repeat for every network that serves the page without authentication.
+        - id: api
+          desc: |
+            To require authentication on the local status page using the Meraki Dashboard API:
+
+            1. Store a strong password in `LSP_PASSWORD`.
+            2. Turn on local status page authentication:
+
+            ```bash
+            curl -s -X PUT \
+              -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+              -H "Content-Type: application/json" \
+              -d "{\"localStatusPage\": {\"authentication\": {\"enabled\": true, \"password\": \"$LSP_PASSWORD\"}}}" \
+              "https://api.meraki.com/api/v1/networks/$NETWORK_ID/settings"
+            ```
+
+            3. Repeat for every network that serves the page without authentication.
+        - id: terraform
+          desc: |
+            To require authentication on the local status page using Terraform:
+
+            1. Set `local_status_page_authentication_enabled` to `true` with a password from a sensitive variable.
+            2. Apply the configuration for every network.
+
+            ```hcl
+            resource "meraki_network_settings" "this" {
+              network_id                                = var.network_id
+              local_status_page_enabled                 = true
+              local_status_page_authentication_enabled  = true
+              local_status_page_authentication_password = var.local_status_page_password
+            }
+            ```
+    refs:
+      - url: https://documentation.meraki.com/General_Administration/Tools_and_Troubleshooting/Using_the_Cisco_Meraki_Device_Local_Status_Page
+        title: Using the Cisco Meraki Device Local Status Page
+      - url: https://developer.cisco.com/meraki/api-v1/update-network-settings/
+        title: Cisco Meraki Dashboard API, Update Network Settings
+
+  # ==========================================
+  # Firmware
+  # ==========================================
+  - uid: mondoo-meraki-security-firmware-production-release
+    title: Ensure no network runs beta firmware
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ccc-02
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-19
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: false
+      compliance/nist-csf-2: nist-csf-2-pr-ps-02
+      compliance/nist-sp-800-171: false
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-si-2
+      compliance/owasp-top-10-2025: false
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc8-1-7
+      compliance/vda-isa-5: vda-isa-5-5-2-1
+    mql: |
+      meraki.organization.networks.all(firmware == empty || firmware.all(currentReleaseType == "stable" || currentReleaseType == "candidate"))
+    docs:
+      desc: |
+        This check verifies that every product in every network runs a stable or release candidate firmware, not a beta.
+
+        Meraki publishes firmware for each product type in three release types: beta, release candidate, and stable. The running version of each product, and whether the network joins upcoming betas, is shown under **Organization > Firmware upgrades** and set per network, where **Try beta firmware** opts the network into new beta releases. The check fails when any product in any network runs a beta release, or a release type it does not recognize.
+
+        **Why this matters**
+
+        Beta firmware has not finished testing. It can carry regressions in the security functions a network depends on, such as firewall rule handling, VPN tunnels, or 802.1X, and those regressions show up as quiet gaps rather than as outages that someone notices.
+
+        Beta builds are also replaced quickly. A network that stays on one after the next release ships misses the security fixes that went into it, and Cisco's security advisories name fixed stable and candidate versions, not betas, so it is hard to tell whether a beta is affected.
+
+        A network usually ends up on beta because **Try beta firmware** was turned on to get one fix and never turned off, so every later beta installed itself as well.
+
+        Test betas in a lab or a single non-production network, and keep production networks on stable or release candidate firmware.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in to the Meraki Dashboard and select the organization.
+        2. Go to **Organization > Firmware upgrades**.
+        3. On the **Overview** tab, look at the current version and its release type for each network and product.
+
+        If every product runs a **Stable** or **Release candidate** version, the check passes. If any product runs a **Beta** version, the check fails.
+
+        ### Audit via API
+
+        1. For each network, read its firmware upgrade settings:
+
+           ```bash
+           curl -s -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+             "https://api.meraki.com/api/v1/networks/$NETWORK_ID/firmwareUpgrades"
+           ```
+
+        2. For each product under `products`, inspect `currentVersion.releaseType`.
+
+        If every product's `releaseType` is `stable` or `candidate`, the check passes. If any is `beta`, the check fails.
+      remediation:
+        - id: console
+          desc: |
+            To move a network off beta firmware using the Meraki Dashboard:
+
+            1. Sign in to the Meraki Dashboard and select the organization.
+            2. Go to **Organization > Firmware upgrades** and select the **Schedule upgrades** tab.
+            3. Select the network and the product that runs beta firmware.
+            4. Choose a **Stable** or **Release candidate** target version and schedule the upgrade or rollback.
+            5. Go to **Network-wide > General** for that network and turn off **Try beta firmware** for every product.
+            6. Select **Save changes**.
+        - id: api
+          desc: |
+            To move a network off beta firmware using the Meraki Dashboard API:
+
+            1. Read the network's firmware upgrade settings and pick the `id` of a `stable` version from `availableVersions` for the product.
+            2. Schedule an upgrade to that version and stop joining new betas:
+
+            ```bash
+            curl -s -X PUT \
+              -H "Authorization: Bearer $MERAKI_DASHBOARD_API_KEY" \
+              -H "Content-Type: application/json" \
+              -d "{\"products\": {\"appliance\": {\"nextUpgrade\": {\"toVersion\": {\"id\": \"$STABLE_VERSION_ID\"}}, \"participateInNextBetaRelease\": false}}}" \
+              "https://api.meraki.com/api/v1/networks/$NETWORK_ID/firmwareUpgrades"
+            ```
+
+            3. Replace `appliance` with the product that runs beta firmware, such as `switch` or `wireless`, and repeat for every affected product and network.
+        - id: terraform
+          desc: |
+            To move a network off beta firmware using Terraform:
+
+            1. Set the product's next upgrade to a stable version ID and its beta participation to `false`.
+            2. Apply the configuration for every affected network.
+
+            ```hcl
+            resource "meraki_network_firmware_upgrades" "this" {
+              network_id                                           = var.network_id
+              products_appliance_next_upgrade_to_version_id        = var.appliance_stable_version_id
+              products_appliance_participate_in_next_beta_release  = false
+              products_switch_participate_in_next_beta_release     = false
+              products_wireless_participate_in_next_beta_release   = false
+            }
+            ```
+    refs:
+      - url: https://documentation.meraki.com/General_Administration/Firmware_Upgrades/Managing_Firmware_Upgrades
+        title: Cisco Meraki Firmware Upgrade Process
+      - url: https://developer.cisco.com/meraki/api-v1/update-network-firmware-upgrades/
+        title: Cisco Meraki Dashboard API, Update Network Firmware Upgrades

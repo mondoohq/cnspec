@@ -78,6 +78,7 @@ Our comprehensive collection of security policies covers major platforms and ser
 - **Cisco APIC** - `mondoo-cisco-apic-security.mql.yaml` - Cisco ACI fabric security configuration through the APIC controllers
 - **Cisco IOS-XE** - `mondoo-cisco-iosxe-security.mql.yaml` - Cisco IOS-XE security configuration and hardening
 - **Cisco IOS-XR** - `mondoo-cisco-iosxr-security.mql.yaml` - Cisco IOS-XR security configuration and hardening
+- **Cisco Meraki** - `mondoo-meraki-security.mql.yaml` - Secure Cisco Meraki Dashboard access, wireless networks, security appliances, and switches
 - **Cisco NX-OS** - `mondoo-cisco-nxos-security.mql.yaml` - Cisco NX-OS security configuration and hardening
 - **F5 BIG-IP** - `mondoo-bigip-security.mql.yaml` - F5 BIG-IP security configuration assessment
 - **Fortinet FortiOS** - `mondoo-fortios-security.mql.yaml` - Fortinet FortiOS firewall and FortiGate appliance security
