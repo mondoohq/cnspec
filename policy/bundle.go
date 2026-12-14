@@ -1256,6 +1256,82 @@ func importedPolicyScopes(policy *Policy) []string {
 	return res
 }
 
+// defineReplacedChecks turns each override entry of the group that replaces the
+// query of a check of another policy into a check that this policy defines.
+//
+// A check with another query is another check. If it kept the MRN of the check
+// it replaces, one MRN would have two contents: the stored query shows the
+// original MQL while the scan runs the replacement, and compliance mappings
+// and exceptions of the original check keep matching a check they were not
+// written for.
+//
+// The new check gets the fields that the entry does not state from the check
+// it replaces, once, here. Its uid has the uid of the policy and the uid of the
+// replaced check, so two policies that replace the same check define two
+// checks. The replaced check is deactivated in its place.
+//
+// Entries that only adjust a check (impact, title, preview, deactivate) and
+// entries whose target this bundle defines are not changed.
+func (cache *bundleCache) defineReplacedChecks(ctx context.Context, policy *Policy, group *PolicyGroup) error {
+	if cache.conf.Library == nil {
+		return nil
+	}
+
+	var deactivated []*Mquery
+	for i, entry := range group.Checks {
+		if _, isRef := cache.overrideRefs[entry]; !isRef {
+			continue
+		}
+		if entry.Action != Action_MODIFY || entry.Mrn == "" {
+			continue
+		}
+		if entry.Mql == "" && entry.Query == "" {
+			continue
+		}
+
+		// A target that does not exist is reported by resolveOverrideRefs.
+		exists, err := cache.conf.Library.QueryExists(ctx, entry.Mrn)
+		if err != nil {
+			return fmt.Errorf("failed to look up check %s, which policy %s replaces: %w", entry.Mrn, policy.Mrn, err)
+		}
+		if !exists {
+			continue
+		}
+		base, err := cache.conf.Library.GetQuery(ctx, entry.Mrn)
+		if err != nil {
+			return fmt.Errorf("failed to read check %s, which policy %s replaces: %w", entry.Mrn, policy.Mrn, err)
+		}
+
+		policyUid, err := mrn.GetResource(policy.Mrn, MRN_RESOURCE_POLICY)
+		if err != nil {
+			return fmt.Errorf("failed to read the uid of policy %s: %w", policy.Mrn, err)
+		}
+		baseUid, err := mrn.GetResource(entry.Mrn, MRN_RESOURCE_QUERY)
+		if err != nil {
+			return fmt.Errorf("failed to read the uid of check %s: %w", entry.Mrn, err)
+		}
+		checkMrn, err := mrn.NewChildMRN(cache.ownerMrn, MRN_RESOURCE_QUERY, policyUid+"-"+baseUid)
+		if err != nil {
+			return fmt.Errorf("failed to name the check that replaces %s in policy %s: %w", entry.Mrn, policy.Mrn, err)
+		}
+
+		check := entry.Merge(base)
+		check.Mrn = checkMrn.String()
+		check.Uid = ""
+		check.Action = Action_UNSPECIFIED
+		// The entry states an implementation, so the variants of the replaced
+		// check are not inherited.
+		check.Variants = nil
+		group.Checks[i] = check
+
+		replaced := &Mquery{Mrn: entry.Mrn, Action: Action_DEACTIVATE}
+		cache.overrideRefs[replaced] = struct{}{}
+		deactivated = append(deactivated, replaced)
+	}
+	group.Checks = append(group.Checks, deactivated...)
+	return nil
+}
+
 // prepareMRNs is responsible for turning UIDs into MRNs. It also does the
 // lifting of properties to the policy level
 func (cache *bundleCache) prepareMRNs(ctx context.Context) error {
@@ -1523,6 +1599,9 @@ func (cache *bundleCache) prepareMRNs(ctx context.Context) error {
 			fillOutLookupQuery(group.Queries, policy)
 
 			resolveOverrideRefs(policy, group, group.Checks, importedScopes)
+			if err := cache.defineReplacedChecks(ctx, policy, group); err != nil {
+				return err
+			}
 			if err := refreshQueryMrns(group.Checks, cache.ownerMrn); err != nil {
 				return fmt.Errorf("failed to refresh MRNs for checks in group %s: %w", group.Title, err)
 			}

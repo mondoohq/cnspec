@@ -44,6 +44,10 @@ func overlayServices(t *testing.T) *policy.LocalServices {
 // pointing at exactly this, or it adjusts nothing.
 const baseCheckMrn = "//policy.api.mondoo.app/queries/kms-key-no-public-access"
 
+// replacementCheckMrn is the MRN of the check that the policy overlay-test
+// defines when it replaces the query of the check with baseCheckMrn.
+const replacementCheckMrn = "//captain.api.mondoo.app/spaces/acme/queries/overlay-test-kms-key-no-public-access"
+
 func TestOverlay_CrossScopeMqlOverride(t *testing.T) {
 	ctx := context.Background()
 	srv := overlayServices(t)
@@ -83,10 +87,20 @@ policies:
 	assert.Equal(t, "KMS keys must not be publicly accessible", base.Title)
 	assert.Nil(t, base.Impact.GetValue(), "the imported policy's own impact was rewritten")
 
-	// Nor may it have created a query of its own in the uploader's scope: that
-	// orphan is what used to make the overlay resolve to nothing.
+	// The entry replaces the query, so it is a check that the overlay defines.
+	// Its uid has the uid of the policy and the uid of the check it replaces.
+	// What the entry does not state comes from the replaced check.
+	replacement, err := srv.DataLake.GetQuery(ctx, replacementCheckMrn)
+	require.NoError(t, err)
+	assert.Equal(t, "true", replacement.Mql)
+	assert.Equal(t, "KMS keys must not be publicly accessible", replacement.Title)
+	assert.Equal(t, int32(10), replacement.Impact.GetValue().GetValue())
+
+	// It must not take the uid of the replaced check in the uploader's scope:
+	// another overlay of the same owner that replaces the same check would
+	// then share the query.
 	_, err = srv.DataLake.GetQuery(ctx, "//captain.api.mondoo.app/spaces/acme/queries/kms-key-no-public-access")
-	assert.Error(t, err, "the override was published as a new query in the uploader's scope")
+	assert.Error(t, err, "the replacement took the uid of the replaced check")
 
 	overlayMrn := "//captain.api.mondoo.app/spaces/acme/policies/overlay-test"
 	_, err = srv.Assign(ctx, &policy.PolicyAssignment{
@@ -101,21 +115,31 @@ policies:
 	})
 	require.NoError(t, err)
 
-	// The overlay resolves to the imported policy's check, running the
-	// override's MQL, under the imported check's MRN.
-	require.Len(t, rp.ExecutionJob.Queries, 1)
+	// The replacement runs. The replaced check does not: it is deactivated,
+	// and a deactivated check keeps a job with a placeholder query.
+	queries := []string{}
 	for _, q := range rp.ExecutionJob.Queries {
-		assert.Equal(t, "true", q.Query, "the override's MQL did not reach the execution job")
+		queries = append(queries, q.Query)
 	}
+	assert.ElementsMatch(t, []string{"true", "// Disabled\n\t\tif(false) { return false }"}, queries)
 
 	qrIds := map[string]*policy.ReportingJob{}
 	for _, rj := range rp.CollectorJob.ReportingJobs {
 		qrIds[rj.QrId] = rj
 	}
-	require.Contains(t, qrIds, baseCheckMrn, "the imported check is missing from the resolved policy")
+	require.Contains(t, qrIds, replacementCheckMrn, "the replacement is missing from the resolved policy")
+	require.Contains(t, qrIds, baseCheckMrn)
 	require.Contains(t, qrIds, "//policy.api.mondoo.app/policies/mondoo-aws-security")
 	require.Contains(t, qrIds, overlayMrn)
-	assert.Equal(t, policy.ReportingJob_CHECK, qrIds[baseCheckMrn].Type)
+
+	// The replacement is a check of the overlay.
+	assert.Equal(t, policy.ReportingJob_CHECK, qrIds[replacementCheckMrn].Type)
+	assert.Equal(t, []string{qrIds[overlayMrn].Uuid}, qrIds[replacementCheckMrn].Notify)
+
+	require.Len(t, qrIds[baseCheckMrn].ChildJobs, 1)
+	for _, impact := range qrIds[baseCheckMrn].ChildJobs {
+		assert.Equal(t, policy.ScoringSystem_DISABLED, impact.GetScoring(), "the replaced check still runs")
+	}
 }
 
 func TestOverlay_CrossScopeAdjustmentOnlyOverride(t *testing.T) {
@@ -330,20 +354,30 @@ policies:
 	})
 	require.NoError(t, err)
 
-	require.Len(t, rp.ExecutionJob.Queries, 1)
+	queries := []string{}
 	for _, q := range rp.ExecutionJob.Queries {
-		assert.Equal(t, "true", q.Query, "the override's MQL did not replace the variant")
+		queries = append(queries, q.Query)
 	}
+	assert.ElementsMatch(t, []string{"true", "// Disabled\n\t\tif(false) { return false }"}, queries)
 
-	qrIds := map[string]bool{}
+	qrIds := map[string]*policy.ReportingJob{}
 	for _, rj := range rp.CollectorJob.ReportingJobs {
-		qrIds[rj.QrId] = true
+		qrIds[rj.QrId] = rj
 	}
-	// both the parent check and the overridden variant keep their own MRNs
-	assert.True(t, qrIds["//policy.api.mondoo.app/queries/kms-key-no-public-access"],
-		"the parent check is missing: %v", qrIds)
-	assert.True(t, qrIds["//policy.api.mondoo.app/queries/kms-key-no-public-access-terraform"],
-		"the overridden variant is missing: %v", qrIds)
+	// The replacement is a check of the overlay, next to the parent check. The
+	// parent check keeps its MRN, and its variant for this platform is
+	// deactivated.
+	replacementMrn := "//captain.api.mondoo.app/spaces/acme/queries/overlay-variant-kms-key-no-public-access-terraform"
+	variantMrn := "//policy.api.mondoo.app/queries/kms-key-no-public-access-terraform"
+	require.Contains(t, qrIds, replacementMrn)
+	require.Contains(t, qrIds, "//policy.api.mondoo.app/queries/kms-key-no-public-access")
+	require.Contains(t, qrIds, variantMrn)
+	assert.Equal(t, []string{qrIds[overlayMrn].Uuid}, qrIds[replacementMrn].Notify)
+
+	require.Len(t, qrIds[variantMrn].ChildJobs, 1)
+	for _, impact := range qrIds[variantMrn].ChildJobs {
+		assert.Equal(t, policy.ScoringSystem_DISABLED, impact.GetScoring(), "the replaced variant still runs")
+	}
 }
 
 // The docs tell authors to reference content that lives outside the bundle by
@@ -448,9 +482,10 @@ policies:
 	assert.Contains(t, err.Error(), "override targets check 'raal-check'")
 }
 
-// An applied override is keyed by the check's MRN for the whole resolved
-// policy, so enabling the base policy alongside the overlay does not produce a
-// second, un-overridden copy of the check - both policies report the same one.
+// A replacement deactivates the check it replaces for the whole resolved
+// policy. With the base policy assigned next to the overlay, the asset still
+// runs the replacement only: the base policy does not bring the replaced check
+// back.
 func TestOverlay_BasePolicyAlsoAssigned(t *testing.T) {
 	ctx := context.Background()
 	srv := overlayServices(t)
@@ -491,19 +526,22 @@ policies:
 	})
 	require.NoError(t, err)
 
-	// one execution query, running the override - not one per policy
-	require.Len(t, rp.ExecutionJob.Queries, 1)
+	queries := []string{}
 	for _, q := range rp.ExecutionJob.Queries {
-		assert.Equal(t, "true", q.Query)
+		queries = append(queries, q.Query)
 	}
-	// and exactly one reporting job for the check
-	var n int
+	assert.ElementsMatch(t, []string{"true", "// Disabled\n\t\tif(false) { return false }"}, queries)
+
+	qrIds := map[string]*policy.ReportingJob{}
 	for _, rj := range rp.CollectorJob.ReportingJobs {
-		if rj.QrId == baseCheckMrn {
-			n++
-		}
+		qrIds[rj.QrId] = rj
 	}
-	assert.Equal(t, 1, n, "the check should be reported once, not once per policy")
+	require.Contains(t, qrIds, "//captain.api.mondoo.app/spaces/acme/queries/overlay-both-kms-key-no-public-access")
+	require.Contains(t, qrIds, baseCheckMrn)
+	require.Len(t, qrIds[baseCheckMrn].ChildJobs, 1)
+	for _, impact := range qrIds[baseCheckMrn].ChildJobs {
+		assert.Equal(t, policy.ScoringSystem_DISABLED, impact.GetScoring(), "the base policy brought the replaced check back")
+	}
 }
 
 // An overlay usually names only a few checks of the policy it imports. The
@@ -636,4 +674,77 @@ policies:
 	for _, impact := range jobs[deactivated].ChildJobs {
 		assert.Equal(t, policy.ScoringSystem_DISABLED, impact.GetScoring())
 	}
+}
+
+// Two policies of one owner that replace the query of the same check define two
+// checks. Each one runs its own query, and neither overwrites the other.
+func TestOverlay_TwoOverlaysReplaceTheSameCheck(t *testing.T) {
+	ctx := context.Background()
+	srv := overlayServices(t)
+
+	_, err := srv.SetBundle(ctx, parseBundle(t, overlayBasePolicy))
+	require.NoError(t, err)
+	_, err = srv.SetBundle(ctx, parseBundle(t, `
+owner_mrn: //captain.api.mondoo.app/spaces/acme
+policies:
+- uid: overlay-one
+  name: Overlay one
+  version: 1.0.0
+  groups:
+  - type: import
+    policies:
+    - mrn: //policy.api.mondoo.app/policies/mondoo-aws-security
+  - type: override
+    filters: "true"
+    checks:
+    - uid: kms-key-no-public-access
+      action: modify
+      mql: 1 == 1
+`))
+	require.NoError(t, err)
+	_, err = srv.SetBundle(ctx, parseBundle(t, `
+owner_mrn: //captain.api.mondoo.app/spaces/acme
+policies:
+- uid: overlay-two
+  name: Overlay two
+  version: 1.0.0
+  groups:
+  - type: import
+    policies:
+    - mrn: //policy.api.mondoo.app/policies/mondoo-aws-security
+  - type: override
+    filters: "true"
+    checks:
+    - uid: kms-key-no-public-access
+      action: modify
+      mql: 2 == 2
+`))
+	require.NoError(t, err)
+
+	one, err := srv.DataLake.GetQuery(ctx, "//captain.api.mondoo.app/spaces/acme/queries/overlay-one-kms-key-no-public-access")
+	require.NoError(t, err)
+	assert.Equal(t, "1 == 1", one.Mql)
+	two, err := srv.DataLake.GetQuery(ctx, "//captain.api.mondoo.app/spaces/acme/queries/overlay-two-kms-key-no-public-access")
+	require.NoError(t, err)
+	assert.Equal(t, "2 == 2", two.Mql)
+
+	_, err = srv.Assign(ctx, &policy.PolicyAssignment{
+		AssetMrn: "asset-two-overlays",
+		PolicyMrns: []string{
+			"//captain.api.mondoo.app/spaces/acme/policies/overlay-one",
+			"//captain.api.mondoo.app/spaces/acme/policies/overlay-two",
+		},
+	})
+	require.NoError(t, err)
+
+	rp, err := srv.Resolve(ctx, &policy.ResolveReq{
+		PolicyMrn: "asset-two-overlays", AssetFilters: []*policy.Mquery{{Mql: "true"}},
+	})
+	require.NoError(t, err)
+
+	queries := []string{}
+	for _, q := range rp.ExecutionJob.Queries {
+		queries = append(queries, q.Query)
+	}
+	assert.ElementsMatch(t, []string{"1 == 1", "2 == 2", "// Disabled\n\t\tif(false) { return false }"}, queries)
 }
