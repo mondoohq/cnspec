@@ -642,6 +642,7 @@ SPEC_PINS = [
     ("slack spec", "SLACK_OPENAPI_SHA", "slackapi/slack-api-specs", "web-api/slack_web_openapi_v2.json"),
     ("grafana spec", "GRAFANA_OPENAPI_SHA", "grafana/grafana", "public/openapi3.json"),
     ("mongodbatlas spec", "MONGODBATLAS_OPENAPI_SHA", "mongodb/openapi", "openapi/v2.json"),
+    ("meraki spec", "MERAKI_OPENAPI_SHA", "meraki/openapi", "openapi/spec3.json"),
 ]
 
 

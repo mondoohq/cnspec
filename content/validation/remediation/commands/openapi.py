@@ -57,6 +57,7 @@ CLOUDFLARE_OPENAPI_SHA = "4f22ea7c0d279a3b0e4903c04b851d383fc10771"
 SLACK_OPENAPI_SHA = "bc08db49625630e3585bf2f1322128ea04f2a7f3"
 GRAFANA_OPENAPI_SHA = "d177870e8338c062ea4e2600b94bb0f263c3e461"
 MONGODBATLAS_OPENAPI_SHA = "8013bb625c1b776d9b76196493a1f32e4ade895d"
+MERAKI_OPENAPI_SHA = "fb8015cc0f90d2c687af9ff0a7b2d13a672a4db6"
 
 
 def _spec_cache_path(name: str, pin: str) -> Path:
@@ -130,7 +131,13 @@ def _spec_mount(spec: dict) -> str:
         return spec["basePath"].rstrip("/")
     servers = spec.get("servers") or []
     if servers and servers[0].get("url"):
-        return urlparse(servers[0]["url"]).path.rstrip("/")
+        # A server URL may be templated, such as Meraki's
+        # `https://api.meraki.com/{basePath}`; OpenAPI resolves each
+        # variable to its `default` unless the client picks another value.
+        url = servers[0]["url"]
+        for name, var in (servers[0].get("variables") or {}).items():
+            url = url.replace("{" + name + "}", str(var.get("default", "")))
+        return urlparse(url).path.rstrip("/")
     return ""
 
 
@@ -819,6 +826,27 @@ API_PROVIDERS = {
                 f"{MONGODBATLAS_OPENAPI_SHA}/openapi/v2.json"
             ),
             "pin": MONGODBATLAS_OPENAPI_SHA,
+        }],
+        "remediation_ids": ("api",),
+    },
+    "meraki": {
+        # The Meraki policy documents its non-console fixes as `curl` calls
+        # against the Dashboard API under `- id: api`, and its audit steps
+        # use the same API, so both are validated (remediation_ids + the
+        # default include_audit). Meraki publishes the Dashboard API spec in
+        # the meraki/openapi git repo, so it is downloaded at validation time
+        # from a raw URL pinned to a commit SHA. Its servers[0].url is the
+        # templated `https://api.meraki.com/{basePath}`, whose `basePath`
+        # defaults to `api/v1`, the prefix the policy's curl URLs carry.
+        "policies": ["mondoo-meraki-security.mql.yaml"],
+        "host": "https://api.meraki.com",
+        "specs": [{
+            "name": "meraki",
+            "url": (
+                "https://raw.githubusercontent.com/meraki/openapi/"
+                f"{MERAKI_OPENAPI_SHA}/openapi/spec3.json"
+            ),
+            "pin": MERAKI_OPENAPI_SHA,
         }],
         "remediation_ids": ("api",),
     },
