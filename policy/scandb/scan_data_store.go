@@ -261,6 +261,17 @@ func NewSqliteScanDataStore(filePath string, assetMrn string, opts ...StoreOptio
 	if err != nil {
 		return nil, fmt.Errorf("failed to open sqlite file: %w", err)
 	}
+	// One connection, shared by every writer. The schema sets
+	// locking_mode=EXCLUSIVE, so the first connection that writes keeps the
+	// file locked until it closes, and a second pooled connection opened for a
+	// concurrent caller waits on that lock until it reports the database
+	// busy. The writers of one scan run concurrently (the policy executor's
+	// results, findings a provider streams while queries run), so they share
+	// the one connection and database/sql queues them. The PRAGMAs of the
+	// schema are per connection, so they also hold for every write only this
+	// way. A caller must not use the store from inside StreamFindings'
+	// callback: the cursor holds the connection.
+	sqlDB.SetMaxOpenConns(1)
 
 	queries, err := sqlc.Prepare(context.Background(), sqlDB)
 	if err != nil {
