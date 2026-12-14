@@ -36,4 +36,8 @@ type AssetJob struct {
 	// vulnerability result before the scan. UNSUPPORTED skips the
 	// GetUploadVulnResult call after the upload.
 	vulnResult policy.VulnResultState
+
+	// BundleCompileCache reuses the compiled bundle across the assets of one
+	// scan. It is optional. When it is nil the bundle is compiled per asset.
+	BundleCompileCache *bundleCompileCache
 }
