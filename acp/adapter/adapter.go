@@ -180,6 +180,29 @@ func (o Options) exec(argv []string, dir string) *exec.Cmd {
 	return cmd
 }
 
+// messageText is an agent message chunk of the message id. Every chunk of one
+// message carries its id, and the next message a new one, so a client can
+// tell where one message ends: the text before a tool call from the answer
+// after it. An empty id sends the chunk without one.
+func messageText(id, text string) acp.SessionUpdate {
+	u := acp.UpdateAgentMessageText(text)
+	if id != "" {
+		mid := acp.MessageId(id)
+		u.AgentMessageChunk.MessageId = &mid
+	}
+	return u
+}
+
+// thoughtText is an agent thought chunk of the message id.
+func thoughtText(id, text string) acp.SessionUpdate {
+	u := acp.UpdateAgentThoughtText(text)
+	if id != "" {
+		mid := acp.MessageId(id)
+		u.AgentThoughtChunk.MessageId = &mid
+	}
+	return u
+}
+
 // Client is what an adapter sends to the ACP client: session updates and
 // permission requests. *acp.AgentSideConnection is one.
 type Client interface {

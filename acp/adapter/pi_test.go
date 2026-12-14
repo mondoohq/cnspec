@@ -444,6 +444,7 @@ func TestPiTranscripts(t *testing.T) {
 	s, resp = run("pi-tool.jsonl", false)
 	assert.Equal(t, acp.StopReasonEndTurn, resp.StopReason)
 	assert.NotEmpty(t, s.client.text())
+	assert.Equal(t, "ok", strings.TrimSpace(s.client.lastMessage(t)))
 	status, starts := s.client.statuses()
 	require.Len(t, starts, 1)
 	assert.Equal(t, "cnspec: search", starts[0].Title)

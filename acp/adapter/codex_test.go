@@ -285,6 +285,7 @@ func TestCodexTranscripts(t *testing.T) {
 	s, resp = run("codex-tool.jsonl", false)
 	assert.Equal(t, acp.StopReasonEndTurn, resp.StopReason)
 	assert.Contains(t, s.client.text(), "ok")
+	assert.Equal(t, "ok", strings.TrimSpace(s.client.lastMessage(t)), "the answer, apart from the commentary before the tool call")
 	status, starts := s.client.statuses()
 	require.Len(t, starts, 1)
 	assert.Equal(t, "cnspec: search", starts[0].Title)
