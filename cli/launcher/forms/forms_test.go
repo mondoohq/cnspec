@@ -78,7 +78,7 @@ func TestSpecNamesRealFlags(t *testing.T) {
 
 	// Providers newer than the snapshot, categorized ahead so an installed
 	// one lands in the right place.
-	unreleased := map[string]bool{"fastly": true}
+	unreleased := map[string]bool{"fastly": true, "meraki": true}
 	for old := range Specs().Renamed {
 		unreleased[old] = true // older than the snapshot: installed ones only
 	}

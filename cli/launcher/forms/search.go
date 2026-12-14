@@ -29,7 +29,7 @@ var titles = map[string]string{
 	"vsphere": "VMware vSphere", "proxmox": "Proxmox VE", "nutanix": "Nutanix",
 	"hcp": "HashiCorp Cloud", "vault": "HashiCorp Vault", "panos": "PAN-OS",
 	"junos": "Junos OS", "fortios": "FortiOS", "arista": "Arista EOS",
-	"mikrotik": "MikroTik", "unifi": "UniFi", "opcua": "OPC UA", "jamf": "Jamf Pro",
+	"mikrotik": "MikroTik", "unifi": "UniFi", "meraki": "Cisco Meraki", "opcua": "OPC UA", "jamf": "Jamf Pro",
 	"cloudformation": "CloudFormation", "docker": "Docker", "vllm": "vLLM", "dropbox": "Dropbox", "bicep": "Bicep", "alicloud": "Alibaba Cloud",
 	"equinix": "Equinix Metal", "google-workspace": "Google Workspace",
 }
