@@ -44,6 +44,9 @@ func TestQueryPack(t *testing.T) {
 		"mondoo-sbom-npm-packages",
 		"mondoo-sbom-windows-printer-drivers",
 		"mondoo-sbom-kernel-installed",
+		"mondoo-sbom-kernel-livepatch",
+		"mondoo-sbom-windows-hotpatch",
+		"mondoo-sbom-windows-hotpatch-updates",
 	}
 	for _, uid := range expectedQueries {
 		assert.True(t, queryUIDs[uid], "expected query %s to be present", uid)
