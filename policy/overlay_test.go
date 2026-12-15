@@ -851,6 +851,13 @@ queries:
 	assert.Equal(t, "12 >= 12", imported.Mql)
 	assert.Equal(t, int32(70), imported.Impact.GetValue().GetValue())
 
+	// The entries that state only an action define no check: the overlay
+	// previews and deactivates the imported checks themselves.
+	_, err = srv.DataLake.GetQuery(ctx, "//captain.api.mondoo.app/spaces/acme/queries/acme-web-baseline-web-server-security-server-tokens-are-hidden")
+	assert.Error(t, err, "the preview entry defined a check")
+	_, err = srv.DataLake.GetQuery(ctx, "//captain.api.mondoo.app/spaces/acme/queries/acme-web-baseline-web-server-security-access-log-is-enabled")
+	assert.Error(t, err, "the deactivate entry defined a check")
+
 	_, err = srv.Assign(ctx, &policy.PolicyAssignment{
 		AssetMrn:   "asset-house-standard",
 		PolicyMrns: []string{overlayMrn},
