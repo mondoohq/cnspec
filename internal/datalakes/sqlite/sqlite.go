@@ -258,33 +258,33 @@ func sendUploadReport(msg string, tags map[string]string) {
 }
 
 func uploadScanDataStore(ctx context.Context, services *policy.Services, assetMrn string, scanDataPath string, stats *scanstats.Collector) error {
-	out, err := doScanUpload(ctx, services, scanDataPath, assetMrn, stats)
+	out, err := upload.UploadScanDatabaseWith(ctx, services, scanDataPath, assetMrn, stats)
 	if err != nil {
 		// Every attempt is spent; this scan is lost. One report, carrying how
 		// many attempts it took to get here, so an upload-failure report keeps
 		// meaning "a scan was lost" rather than "an attempt failed".
-		sendUploadReport(out.lastErrMsg, uploadOutcomeTags(uploadReportKindFailure, out, assetMrn))
+		sendUploadReport(out.LastErrMsg, uploadOutcomeTags(uploadReportKindFailure, out, assetMrn))
 		return err
 	}
 
 	// Succeeded, but not on the first try: this is a scan that would have been
 	// discarded before the retry existed. Reported separately so it does not
 	// inflate the failure counts.
-	if out.recovered() {
+	if out.Recovered() {
 		sendUploadReport(
-			fmt.Sprintf("upload recovered after %d attempts: %s", out.attempts, out.lastErrMsg),
+			fmt.Sprintf("upload recovered after %d attempts: %s", out.Attempts, out.LastErrMsg),
 			uploadOutcomeTags(uploadReportKindRecovered, out, assetMrn))
 	}
 
 	if receipt := uploadReceiptFromCtx(ctx); receipt != nil {
-		receipt.SessionID = out.sessionID
+		receipt.SessionID = out.SessionID
 	}
 
 	log.Debug().
-		Str("session", out.sessionID).
-		Int64("bytes", out.okRes.BytesSent).
-		Dur("duration", out.okRes.Duration).
-		Int("attempts", out.attempts).
+		Str("session", out.SessionID).
+		Int64("bytes", out.Result.BytesSent).
+		Dur("duration", out.Result.Duration).
+		Int("attempts", out.Attempts).
 		Msg("uploaded scan data store")
 
 	return nil
