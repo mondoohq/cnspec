@@ -436,6 +436,7 @@ func TestClaudeTranscripts(t *testing.T) {
 	s, resp = run("claude-tool.jsonl", "search", false)
 	assert.Equal(t, acp.StopReasonEndTurn, resp.StopReason)
 	assert.Contains(t, s.client.text(), "ok")
+	assert.Equal(t, "ok", s.client.lastMessage(t))
 	status, starts := s.client.statuses()
 	require.Len(t, starts, 1)
 	assert.Equal(t, "cnspec: search", starts[0].Title)
@@ -460,6 +461,8 @@ func TestDescribeClaudeTool(t *testing.T) {
 		{"Edit", `{"file_path":"a.go"}`, acp.ToolKindEdit, abs("a.go"), "Edit a.go"},
 		{"Write", `{"file_path":` + q(abs("b.go")) + `}`, acp.ToolKindEdit, abs("b.go"), "Write " + abs("b.go")},
 		{"Grep", `{"pattern":"x","path":"src"}`, acp.ToolKindSearch, abs("src"), "Grep x"},
+		{"Grep", `{"pattern":"x"}`, acp.ToolKindSearch, cwd, "Grep x"},
+		{"Glob", `{"pattern":"**/*.go"}`, acp.ToolKindSearch, cwd, "Glob **/*.go"},
 		{"WebFetch", `{"url":"https://x"}`, acp.ToolKindFetch, "", "Fetch https://x"},
 		{"mcp__scanner__lookup", `{"q":1}`, acp.ToolKindOther, "", "scanner: lookup"},
 		{"Read", ``, acp.ToolKindRead, "", "Read"},
@@ -473,5 +476,36 @@ func TestDescribeClaudeTool(t *testing.T) {
 			path = info.locations[0].Path
 		}
 		assert.Equal(t, tc.path, path, tc.tool)
+	}
+}
+
+// A search names every directory it reaches: the working directory when it
+// names none, and the directory of a Glob pattern that leaves it.
+func TestSearchLocations(t *testing.T) {
+	cwd := t.TempDir()
+	other := t.TempDir()
+	paths := func(locs []acp.ToolCallLocation) []string {
+		var out []string
+		for _, l := range locs {
+			out = append(out, l.Path)
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		tool, path, pattern string
+		want                []string
+	}{
+		{"Grep", "", "secret", []string{cwd}},
+		{"Grep", "src", "secret", []string{filepath.Join(cwd, "src")}},
+		{"Grep", other, "secret", []string{other}},
+		{"Glob", "", "**/*.go", []string{cwd}},
+		{"Glob", "", "../*.go", []string{cwd, filepath.Dir(cwd)}},
+		{"Glob", "", "../..", []string{cwd, filepath.Dir(filepath.Dir(cwd))}},
+		{"Glob", "", filepath.Join(other, "**", "*.go"), []string{cwd, other}},
+		{"Glob", "", filepath.Join(other, "a", "*.go"), []string{cwd, filepath.Join(other, "a")}},
+		{"Glob", "src", "../../*", []string{filepath.Join(cwd, "src"), filepath.Dir(cwd)}},
+		{"Glob", "", "..foo/*.go", []string{cwd}},
+	} {
+		assert.Equal(t, tc.want, paths(searchLocations(tc.tool, tc.path, tc.pattern, cwd)), tc.tool+" "+tc.path+" "+tc.pattern)
 	}
 }

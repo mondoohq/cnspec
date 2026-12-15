@@ -657,7 +657,7 @@ func (s *claudeSession) interrupt() {
 
 // claudeTurn is what a running turn has seen so far.
 type claudeTurn struct {
-	message  string          // the id of the message being streamed
+	message  string          // the id of the message being streamed, or the last one
 	streamed map[string]bool // messages whose text and thinking were streamed
 	tools    map[string]bool // tool calls reported
 }
@@ -705,7 +705,7 @@ func (s *claudeSession) prompt(ctx context.Context, text string) (acp.PromptResp
 			case "user":
 				s.reportToolResults(ctx, t, ev.Message)
 			case "result":
-				return s.result(ctx, ev)
+				return s.result(ctx, t, ev)
 			}
 		case <-p.exited:
 			if s.cancelled.Load() {
@@ -716,8 +716,9 @@ func (s *claudeSession) prompt(ctx context.Context, text string) (acp.PromptResp
 	}
 }
 
-// result ends the turn with the CLI's result event.
-func (s *claudeSession) result(ctx context.Context, ev claudeEvent) (acp.PromptResponse, error) {
+// result ends the turn with the CLI's result event. A structured answer is
+// a message of its own, after the turn's last one.
+func (s *claudeSession) result(ctx context.Context, t *claudeTurn, ev claudeEvent) (acp.PromptResponse, error) {
 	if ev.CostUSD > 0 {
 		s.update(ctx, acp.SessionUpdate{UsageUpdate: &acp.SessionUsageUpdate{
 			Cost: &acp.Cost{Amount: ev.CostUSD, Currency: "USD"},
@@ -728,7 +729,7 @@ func (s *claudeSession) result(ctx context.Context, ev claudeEvent) (acp.PromptR
 		return resp, err
 	}
 	if len(ev.Structured) > 0 && string(ev.Structured) != "null" && ev.Result != "" {
-		s.update(ctx, acp.UpdateAgentMessageText(ev.Result))
+		s.update(ctx, messageText("answer-"+t.message, ev.Result))
 	}
 	resp.Usage = ev.Usage.acp()
 	resp.Meta = runMeta(ev.DurationMs, ev.DurationAPIMs, ev.NumTurns)
@@ -803,10 +804,10 @@ func (s *claudeSession) reportStream(ctx context.Context, t *claudeTurn, raw jso
 			switch {
 			case d.Type == "text_delta" && d.Text != "":
 				t.streamed[t.message] = true
-				s.update(ctx, acp.UpdateAgentMessageText(d.Text))
+				s.update(ctx, messageText(t.message, d.Text))
 			case d.Type == "thinking_delta" && d.Thinking != "":
 				t.streamed[t.message] = true
-				s.update(ctx, acp.UpdateAgentThoughtText(d.Thinking))
+				s.update(ctx, thoughtText(t.message, d.Thinking))
 			}
 		}
 	}
@@ -848,15 +849,18 @@ func decodeMessage(message json.RawMessage) (string, []claudeBlock) {
 // they were streamed, and each tool call with its complete input.
 func (s *claudeSession) reportAssistant(ctx context.Context, t *claudeTurn, message json.RawMessage) {
 	id, blocks := decodeMessage(message)
+	if id != "" {
+		t.message = id
+	}
 	for _, b := range blocks {
 		switch b.Type {
 		case "text":
 			if b.Text != "" && !t.streamed[id] {
-				s.update(ctx, acp.UpdateAgentMessageText(b.Text))
+				s.update(ctx, messageText(id, b.Text))
 			}
 		case "thinking":
 			if b.Thinking != "" && !t.streamed[id] {
-				s.update(ctx, acp.UpdateAgentThoughtText(b.Thinking))
+				s.update(ctx, thoughtText(id, b.Thinking))
 			}
 		case "tool_use":
 			if b.Name == claudeStructuredOutput {
@@ -900,6 +904,42 @@ func (s *claudeSession) reportToolResults(ctx context.Context, t *claudeTurn, me
 		}
 		s.update(ctx, acp.UpdateToolCall(acp.ToolCallId(b.ToolUseID), opts...))
 	}
+}
+
+// searchLocations are the directories a Grep or Glob searches: its path, or
+// the working directory when it names none, and for a Glob whose pattern is
+// absolute or climbs out of that directory, the pattern's directory before
+// its first wildcard. A client that decides on locations sees every place
+// the search reaches without parsing the tool's input.
+func searchLocations(tool, path, pattern, cwd string) []acp.ToolCallLocation {
+	abs := func(p string) string {
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(cwd, p)
+		}
+		return filepath.Clean(p)
+	}
+	base := cwd
+	if path != "" {
+		base = abs(path)
+	}
+	locs := []acp.ToolCallLocation{{Path: base}}
+	if tool != "Glob" || pattern == "" {
+		return locs
+	}
+	dir := pattern
+	if i := strings.IndexAny(dir, "*?[{"); i >= 0 {
+		dir = filepath.Dir(dir[:i] + "x")
+	}
+	if rel := filepath.ToSlash(filepath.Clean(dir)); !filepath.IsAbs(dir) && rel != ".." && !strings.HasPrefix(rel, "../") {
+		return locs
+	}
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(base, dir)
+	}
+	if dir = filepath.Clean(dir); dir != base {
+		locs = append(locs, acp.ToolCallLocation{Path: dir})
+	}
+	return locs
 }
 
 // describeClaudeTool maps a Claude Code tool call to ACP: its kind, which the
@@ -955,7 +995,7 @@ func describeClaudeTool(tool string, input json.RawMessage, cwd string) toolInfo
 	case "NotebookEdit":
 		return toolInfo{title: withArg("Edit", in.NotebookPath), kind: acp.ToolKindEdit, locations: loc(in.NotebookPath)}
 	case "Grep", "Glob":
-		return toolInfo{title: withArg(tool, in.Pattern), kind: acp.ToolKindSearch, locations: loc(in.Path)}
+		return toolInfo{title: withArg(tool, in.Pattern), kind: acp.ToolKindSearch, locations: searchLocations(tool, in.Path, in.Pattern, cwd)}
 	case "WebFetch":
 		return toolInfo{title: withArg("Fetch", in.URL), kind: acp.ToolKindFetch}
 	case "WebSearch":

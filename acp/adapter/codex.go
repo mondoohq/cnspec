@@ -541,12 +541,12 @@ func (s *codexSession) handleNotification(m codexMessage) {
 	case "item/agentMessage/delta":
 		if p.Delta != "" {
 			if prefix, ok := s.messageDelta(p.ItemID); ok {
-				s.update(acp.UpdateAgentMessageText(prefix + p.Delta))
+				s.update(messageText(p.ItemID, prefix+p.Delta))
 			}
 		}
 	case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
 		if p.Delta != "" && s.markStreamed(p.ItemID) {
-			s.update(acp.UpdateAgentThoughtText(p.Delta))
+			s.update(thoughtText(p.ItemID, p.Delta))
 		}
 	case "item/started", "item/completed":
 		var it codexItem
@@ -578,7 +578,7 @@ func (s *codexSession) handleNotification(m codexMessage) {
 		s.endTurn(end)
 	case "error":
 		if p.Error != nil && p.Error.Message != "" && !p.WillRetry {
-			s.update(acp.UpdateAgentMessageText("\n\n" + p.Error.Message + "\n"))
+			s.update(messageText("error-"+p.TurnID, "\n\n"+p.Error.Message+"\n"))
 		}
 	}
 }
@@ -876,11 +876,11 @@ func (s *codexSession) reportItem(it codexItem, completed bool) {
 		if sep {
 			text = "\n\n" + text
 		}
-		s.update(acp.UpdateAgentMessageText(text))
+		s.update(messageText(it.ID, text))
 		return
 	case "reasoning":
 		if completed && !streamed && len(it.Summary) > 0 {
-			s.update(acp.UpdateAgentThoughtText(strings.Join(it.Summary, "\n")))
+			s.update(thoughtText(it.ID, strings.Join(it.Summary, "\n")))
 		}
 		return
 	}

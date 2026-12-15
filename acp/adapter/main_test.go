@@ -215,6 +215,30 @@ func (c *testClient) text() string {
 	return b.String()
 }
 
+// lastMessage is the text of the last agent message the client got, told
+// apart from earlier ones by its message id. It fails the test if a chunk
+// came without one.
+func (c *testClient) lastMessage(t *testing.T) string {
+	t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var id acp.MessageId
+	var b strings.Builder
+	for _, u := range c.updates {
+		m := u.AgentMessageChunk
+		if m == nil || m.Content.Text == nil {
+			continue
+		}
+		require.NotNil(t, m.MessageId, "a message chunk without a message id")
+		if *m.MessageId != id {
+			id = *m.MessageId
+			b.Reset()
+		}
+		b.WriteString(m.Content.Text.Text)
+	}
+	return b.String()
+}
+
 // statuses are the last status of each tool call the client was told about,
 // and the tool calls in the order they started.
 func (c *testClient) statuses() (map[acp.ToolCallId]acp.ToolCallStatus, []*acp.SessionUpdateToolCall) {

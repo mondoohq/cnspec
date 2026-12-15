@@ -342,6 +342,7 @@ type piSession struct {
 
 	cancelled atomic.Bool
 	reqSeq    atomic.Int64
+	msgSeq    atomic.Int64 // numbers the session's messages: pi's have no id
 }
 
 func (s *piSession) dir() string { return s.cwd }
@@ -823,6 +824,7 @@ func (s *piSession) update(u acp.SessionUpdate) {
 
 // piTurn is what a running turn has seen so far.
 type piTurn struct {
+	message    string // the id of the assistant message being reported
 	usage      *piUsage
 	turns      int
 	apiTime    time.Duration
@@ -932,6 +934,7 @@ func (s *piSession) report(t *piTurn, rec piRecord) {
 		}
 	case "message_start":
 		t.streamed, t.textDelta = false, false
+		t.message = ""
 	case "message_update":
 		u := rec.Update
 		if u == nil {
@@ -942,17 +945,17 @@ func (s *piSession) report(t *piTurn, rec piRecord) {
 			if u.Delta != "" {
 				if !t.textDelta {
 					if t.messages > 0 {
-						s.update(acp.UpdateAgentMessageText("\n\n"))
+						s.update(messageText(s.messageID(t), "\n\n"))
 					}
 					t.messages++
 				}
 				t.streamed, t.textDelta = true, true
-				s.update(acp.UpdateAgentMessageText(u.Delta))
+				s.update(messageText(s.messageID(t), u.Delta))
 			}
 		case "thinking_delta":
 			if u.Delta != "" {
 				t.streamed = true
-				s.update(acp.UpdateAgentThoughtText(u.Delta))
+				s.update(thoughtText(s.messageID(t), u.Delta))
 			}
 		case "toolcall_start":
 			s.startTool(t, u.ID, u.ToolName, nil)
@@ -979,6 +982,7 @@ func (s *piSession) report(t *piTurn, rec piRecord) {
 		}
 		s.reportAssistant(t, m)
 		t.streamed, t.textDelta = false, false
+		t.message = ""
 	case "tool_execution_start":
 		s.startTool(t, rec.ToolCallID, rec.ToolName, rec.Args)
 	case "tool_execution_end":
@@ -999,6 +1003,16 @@ func (s *piSession) report(t *piTurn, rec piRecord) {
 	}
 }
 
+// messageID is the id of the assistant message being reported, numbered when
+// its first chunk is sent: pi's messages have no id, and its stream need not
+// announce a message before its first delta.
+func (s *piSession) messageID(t *piTurn) string {
+	if t.message == "" {
+		t.message = fmt.Sprintf("message-%d", s.msgSeq.Add(1))
+	}
+	return t.message
+}
+
 // reportAssistant reports an assistant message: its text and thinking unless
 // they were streamed, and each tool call it makes.
 func (s *piSession) reportAssistant(t *piTurn, m piMessage) {
@@ -1013,10 +1027,10 @@ func (s *piSession) reportAssistant(t *piTurn, m piMessage) {
 				text = "\n\n" + text
 			}
 			t.messages++
-			s.update(acp.UpdateAgentMessageText(text))
+			s.update(messageText(s.messageID(t), text))
 		case "thinking":
 			if !t.streamed && strings.TrimSpace(b.Thinking) != "" {
-				s.update(acp.UpdateAgentThoughtText(b.Thinking))
+				s.update(thoughtText(s.messageID(t), b.Thinking))
 			}
 		case "toolCall":
 			s.startTool(t, b.ID, b.Name, b.Arguments)
