@@ -1256,6 +1256,126 @@ func importedPolicyScopes(policy *Policy) []string {
 	return res
 }
 
+// defineCustomChecks turns each override entry of the group that modifies a
+// check of another policy into a custom check: a check that this policy
+// defines.
+//
+// A check with another query, impact or title is another check. If it kept the
+// MRN of the check it modifies, one MRN would have two contents: the stored
+// check shows the original while the scan runs and scores the modified one,
+// and compliance mappings and exceptions of the original check keep matching
+// a check they were not written for.
+//
+// The new check gets the fields that the entry does not state from the check
+// it modifies, once, here. Its uid has the uid of the policy and the uid of the
+// modified check, so two policies that modify the same check define two
+// checks. The modified check is deactivated in its place.
+//
+// Entries that only preview or deactivate a check, and entries whose target
+// this bundle defines, are not changed.
+func (cache *bundleCache) defineCustomChecks(ctx context.Context, policy *Policy, group *PolicyGroup) error {
+	if cache.conf.Library == nil {
+		return nil
+	}
+
+	var deactivated []*Mquery
+	for i, entry := range group.Checks {
+		if _, isRef := cache.overrideRefs[entry]; !isRef {
+			continue
+		}
+		if entry.Action != Action_MODIFY || entry.Mrn == "" {
+			continue
+		}
+
+		// A target that does not exist is reported by resolveOverrideRefs.
+		exists, err := cache.conf.Library.QueryExists(ctx, entry.Mrn)
+		if err != nil {
+			return fmt.Errorf("failed to look up check %s, which policy %s modifies: %w", entry.Mrn, policy.Mrn, err)
+		}
+		if !exists {
+			continue
+		}
+		base, err := cache.conf.Library.GetQuery(ctx, entry.Mrn)
+		if err != nil {
+			return fmt.Errorf("failed to read check %s, which policy %s modifies: %w", entry.Mrn, policy.Mrn, err)
+		}
+
+		policyUid, err := mrn.GetResource(policy.Mrn, MRN_RESOURCE_POLICY)
+		if err != nil {
+			return fmt.Errorf("failed to read the uid of policy %s: %w", policy.Mrn, err)
+		}
+		baseUid, err := mrn.GetResource(entry.Mrn, MRN_RESOURCE_QUERY)
+		if err != nil {
+			return fmt.Errorf("failed to read the uid of check %s: %w", entry.Mrn, err)
+		}
+		// The scope of the policy, not the owner of the bundle: a caller may
+		// have named the policy in another form of the owner's scope, and the
+		// check has to be in the scope that the policy is in.
+		scope, ok := policyOwnerScope(policy.Mrn)
+		if !ok {
+			return fmt.Errorf("failed to read the scope of policy %s", policy.Mrn)
+		}
+		checkMrn, err := mrn.NewChildMRN(scope, MRN_RESOURCE_QUERY, policyUid+"-"+baseUid)
+		if err != nil {
+			return fmt.Errorf("failed to name the custom check for %s in policy %s: %w", entry.Mrn, policy.Mrn, err)
+		}
+
+		check := entry.Merge(base)
+		check.Mrn = checkMrn.String()
+		check.Uid = ""
+		check.Action = Action_UNSPECIFIED
+		// An entry that states an implementation does not inherit the variants
+		// of the modified check. Another entry keeps them, as checks of this
+		// policy too.
+		if entry.Mql != "" || entry.Query != "" {
+			check.Variants = nil
+		} else if err := cache.copyVariants(ctx, check, scope, policyUid); err != nil {
+			return fmt.Errorf("failed to copy the variants of check %s to policy %s: %w", entry.Mrn, policy.Mrn, err)
+		}
+		group.Checks[i] = check
+
+		modified := &Mquery{Mrn: entry.Mrn, Action: Action_DEACTIVATE}
+		cache.overrideRefs[modified] = struct{}{}
+		deactivated = append(deactivated, modified)
+	}
+	group.Checks = append(group.Checks, deactivated...)
+	return nil
+}
+
+// copyVariants swaps each variant of the check for a copy that is in the
+// given scope, and adds the copies to the queries of the bundle. The variants
+// of a check of another policy are not in this bundle, and a check can only
+// have variants that are compiled with it.
+func (cache *bundleCache) copyVariants(ctx context.Context, check *Mquery, scope string, policyUid string) error {
+	variants := make([]*ObjectRef, len(check.Variants))
+	for i, ref := range check.Variants {
+		base, err := cache.conf.Library.GetQuery(ctx, ref.Mrn)
+		if err != nil {
+			return fmt.Errorf("failed to read variant %s: %w", ref.Mrn, err)
+		}
+		baseUid, err := mrn.GetResource(ref.Mrn, MRN_RESOURCE_QUERY)
+		if err != nil {
+			return fmt.Errorf("failed to read the uid of variant %s: %w", ref.Mrn, err)
+		}
+		variantMrn, err := mrn.NewChildMRN(scope, MRN_RESOURCE_QUERY, policyUid+"-"+baseUid)
+		if err != nil {
+			return fmt.Errorf("failed to name the copy of variant %s: %w", ref.Mrn, err)
+		}
+
+		variant := base.CloneVT()
+		variant.Mrn = variantMrn.String()
+		variant.Uid = ""
+		if err := cache.copyVariants(ctx, variant, scope, policyUid); err != nil {
+			return err
+		}
+		cache.bundle.Queries = append(cache.bundle.Queries, variant)
+		cache.lookupQuery[variant.Mrn] = variant
+		variants[i] = &ObjectRef{Mrn: variant.Mrn}
+	}
+	check.Variants = variants
+	return nil
+}
+
 // prepareMRNs is responsible for turning UIDs into MRNs. It also does the
 // lifting of properties to the policy level
 func (cache *bundleCache) prepareMRNs(ctx context.Context) error {
@@ -1523,6 +1643,9 @@ func (cache *bundleCache) prepareMRNs(ctx context.Context) error {
 			fillOutLookupQuery(group.Queries, policy)
 
 			resolveOverrideRefs(policy, group, group.Checks, importedScopes)
+			if err := cache.defineCustomChecks(ctx, policy, group); err != nil {
+				return err
+			}
 			if err := refreshQueryMrns(group.Checks, cache.ownerMrn); err != nil {
 				return fmt.Errorf("failed to refresh MRNs for checks in group %s: %w", group.Title, err)
 			}

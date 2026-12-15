@@ -30,6 +30,8 @@ type Library interface {
 	QueryExists(ctx context.Context, mrn string) (bool, error)
 	// PolicyExists checks if the given MRN exists
 	PolicyExists(ctx context.Context, mrn string) (bool, error)
+	// GetQuery returns the query with the given MRN
+	GetQuery(ctx context.Context, mrn string) (*Mquery, error)
 }
 
 type Services struct {
