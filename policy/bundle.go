@@ -1256,8 +1256,9 @@ func importedPolicyScopes(policy *Policy) []string {
 	return res
 }
 
-// defineReplacedChecks turns each override entry of the group that modifies a
-// check of another policy into a check that this policy defines.
+// defineCustomChecks turns each override entry of the group that modifies a
+// check of another policy into a custom check: a check that this policy
+// defines.
 //
 // A check with another query, impact or title is another check. If it kept the
 // MRN of the check it modifies, one MRN would have two contents: the stored
@@ -1272,7 +1273,7 @@ func importedPolicyScopes(policy *Policy) []string {
 //
 // Entries that only preview or deactivate a check, and entries whose target
 // this bundle defines, are not changed.
-func (cache *bundleCache) defineReplacedChecks(ctx context.Context, policy *Policy, group *PolicyGroup) error {
+func (cache *bundleCache) defineCustomChecks(ctx context.Context, policy *Policy, group *PolicyGroup) error {
 	if cache.conf.Library == nil {
 		return nil
 	}
@@ -1289,14 +1290,14 @@ func (cache *bundleCache) defineReplacedChecks(ctx context.Context, policy *Poli
 		// A target that does not exist is reported by resolveOverrideRefs.
 		exists, err := cache.conf.Library.QueryExists(ctx, entry.Mrn)
 		if err != nil {
-			return fmt.Errorf("failed to look up check %s, which policy %s replaces: %w", entry.Mrn, policy.Mrn, err)
+			return fmt.Errorf("failed to look up check %s, which policy %s modifies: %w", entry.Mrn, policy.Mrn, err)
 		}
 		if !exists {
 			continue
 		}
 		base, err := cache.conf.Library.GetQuery(ctx, entry.Mrn)
 		if err != nil {
-			return fmt.Errorf("failed to read check %s, which policy %s replaces: %w", entry.Mrn, policy.Mrn, err)
+			return fmt.Errorf("failed to read check %s, which policy %s modifies: %w", entry.Mrn, policy.Mrn, err)
 		}
 
 		policyUid, err := mrn.GetResource(policy.Mrn, MRN_RESOURCE_POLICY)
@@ -1316,7 +1317,7 @@ func (cache *bundleCache) defineReplacedChecks(ctx context.Context, policy *Poli
 		}
 		checkMrn, err := mrn.NewChildMRN(scope, MRN_RESOURCE_QUERY, policyUid+"-"+baseUid)
 		if err != nil {
-			return fmt.Errorf("failed to name the check that replaces %s in policy %s: %w", entry.Mrn, policy.Mrn, err)
+			return fmt.Errorf("failed to name the custom check for %s in policy %s: %w", entry.Mrn, policy.Mrn, err)
 		}
 
 		check := entry.Merge(base)
@@ -1333,15 +1334,15 @@ func (cache *bundleCache) defineReplacedChecks(ctx context.Context, policy *Poli
 		}
 		group.Checks[i] = check
 
-		replaced := &Mquery{Mrn: entry.Mrn, Action: Action_DEACTIVATE}
-		cache.overrideRefs[replaced] = struct{}{}
-		deactivated = append(deactivated, replaced)
+		modified := &Mquery{Mrn: entry.Mrn, Action: Action_DEACTIVATE}
+		cache.overrideRefs[modified] = struct{}{}
+		deactivated = append(deactivated, modified)
 	}
 	group.Checks = append(group.Checks, deactivated...)
 	return nil
 }
 
-// copyVariants replaces each variant of the check with a copy that is in the
+// copyVariants swaps each variant of the check for a copy that is in the
 // given scope, and adds the copies to the queries of the bundle. The variants
 // of a check of another policy are not in this bundle, and a check can only
 // have variants that are compiled with it.
@@ -1642,7 +1643,7 @@ func (cache *bundleCache) prepareMRNs(ctx context.Context) error {
 			fillOutLookupQuery(group.Queries, policy)
 
 			resolveOverrideRefs(policy, group, group.Checks, importedScopes)
-			if err := cache.defineReplacedChecks(ctx, policy, group); err != nil {
+			if err := cache.defineCustomChecks(ctx, policy, group); err != nil {
 				return err
 			}
 			if err := refreshQueryMrns(group.Checks, cache.ownerMrn); err != nil {
