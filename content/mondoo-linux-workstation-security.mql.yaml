@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-linux-workstation-security
     name: Mondoo Linux Workstation Security
-    version: 1.2.1
+    version: 1.2.2
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -364,13 +364,16 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-10
       compliance/vda-isa-5: vda-isa-5-5-1-1
     mql: |-
-      mount.point(path: "/").blockDevice.encrypted == true
-      mount.list.where(path == "/home").all(blockDevice.encrypted == true)
+      mount.list.where(path == /^\/(sysroot)?$/ && device != "composefs") != empty
+      mount.list.where(path == /^\/(sysroot)?$/ && device != "composefs").all(blockDevice.encrypted == true)
+      mount.list.where(path == /^\/(var\/)?home$/).all(blockDevice.encrypted == true)
     docs:
       desc: |
         This check verifies that the filesystems holding the operating system and the users' data sit on encrypted block devices.
 
         It resolves the block devices backing `/` and, where it is mounted separately, `/home`, then walks each device stack down to physical storage and requires every path through it to pass a `crypt` layer, the device-mapper target that an unlocked LUKS volume presents. An LVM volume on a LUKS mapping passes, however many layers sit between them. An LVM volume that spans an encrypted and an unencrypted physical volume fails, because part of its data is written in plaintext. A filesystem that no block device backs, such as a ZFS dataset or a network mount, also fails, because its encryption cannot be confirmed from the device stack. Where `/home` is part of the root filesystem rather than a separate mount, encrypting the root volume covers both.
+
+        Image-based systems such as Fedora Silverblue, Fedora CoreOS, and RHEL image mode can mount a composefs overlay at `/`. That overlay holds only file metadata, and the file contents are read from the physical root filesystem, which these systems mount at `/sysroot`. On such a system the check resolves the block device backing `/sysroot` in place of `/`. Home directories live under `/var/home` there, so a separate `/var/home` mount is held to the same requirement as `/home`.
 
         **Why this matters**
 
@@ -385,10 +388,14 @@ queries:
         Run these commands to identify the devices serving `/` and `/home` and confirm they are encrypted:
 
         ```bash
-        findmnt -n -o SOURCE /
-        findmnt -n -o SOURCE /home
-        lsblk -s -o NAME,TYPE,MOUNTPOINTS "$(findmnt -n -o SOURCE /)"
+        findmnt -n -v -o SOURCE /
+        findmnt -n -v -o SOURCE /home
+        lsblk -s -o NAME,TYPE,MOUNTPOINTS "$(findmnt -n -v -o SOURCE /)"
         ```
+
+        The `-v` option prints the bare device. Without it, `findmnt` appends the btrfs subvolume to the source, such as `/dev/nvme0n1p3[/root]`, and `lsblk` rejects that as not a block device.
+
+        On an image-based system, `findmnt` reports the source of `/` as `composefs`. Run the commands against `/sysroot` in place of `/`, and against `/var/home` in place of `/home`.
 
         The `-s` option prints the device stack upside down, from the mounted device down to the disk. Repeat the last command with the `/home` source when `/home` is a separate mount. A passing result shows a `crypt` device on every branch of each stack. A failing result shows a branch that reaches a disk, partition, or loop device without passing through a `crypt` device.
       remediation:
