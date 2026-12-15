@@ -190,27 +190,36 @@ policies:
 	})
 	require.NoError(t, err)
 
-	// The base check still runs its own MQL...
-	require.Len(t, rp.ExecutionJob.Queries, 1)
-	for _, q := range rp.ExecutionJob.Queries {
-		assert.Equal(t, "false", q.Query)
-	}
+	// A check with another impact is a check that the overlay defines. It has
+	// the query of the imported check and the impact of the entry.
+	checkMrn := "//captain.api.mondoo.app/spaces/acme/queries/overlay-impact-kms-key-no-public-access"
+	check, err := srv.DataLake.GetQuery(ctx, checkMrn)
+	require.NoError(t, err)
+	assert.Equal(t, "false", check.Mql)
+	assert.Equal(t, "KMS keys must not be publicly accessible", check.Title)
+	assert.Equal(t, int32(20), check.Impact.GetValue().GetValue())
 
-	// ...and the impact the override asked for reaches the check's edge.
-	var checkJob *policy.ReportingJob
+	// The query of the imported check runs once, for the check of the overlay.
+	// The imported check is deactivated.
+	queries := []string{}
+	for _, q := range rp.ExecutionJob.Queries {
+		queries = append(queries, q.Query)
+	}
+	assert.ElementsMatch(t, []string{"false", "// Disabled\n\t\tif(false) { return false }"}, queries)
+
+	jobs := map[string]*policy.ReportingJob{}
 	for _, rj := range rp.CollectorJob.ReportingJobs {
-		if rj.QrId == baseCheckMrn {
-			checkJob = rj
-		}
+		jobs[rj.QrId] = rj
 	}
-	require.NotNil(t, checkJob, "the imported check is missing from the resolved policy")
-	var found bool
-	for _, impact := range checkJob.ChildJobs {
-		if impact.GetValue().GetValue() == 20 {
-			found = true
-		}
+	require.Contains(t, jobs, checkMrn)
+	require.Contains(t, jobs, overlayMrn)
+	require.Contains(t, jobs, baseCheckMrn)
+	assert.Equal(t, []string{jobs[overlayMrn].Uuid}, jobs[checkMrn].Notify)
+	assert.Equal(t, int32(20), jobs[overlayMrn].ChildJobs[jobs[checkMrn].Uuid].GetValue().GetValue())
+	require.Len(t, jobs[baseCheckMrn].ChildJobs, 1)
+	for _, impact := range jobs[baseCheckMrn].ChildJobs {
+		assert.Equal(t, policy.ScoringSystem_DISABLED, impact.GetScoring())
 	}
-	assert.True(t, found, "the override's impact did not reach the check: %v", checkJob.ChildJobs)
 }
 
 func TestOverlay_OverrideTargetingUnknownCheckFails(t *testing.T) {
@@ -427,20 +436,14 @@ policies:
 	})
 	require.NoError(t, err)
 
-	var checkJob *policy.ReportingJob
+	checkMrn := "//captain.api.mondoo.app/spaces/acme/queries/overlay-mrn-kms-key-no-public-access"
+	jobs := map[string]*policy.ReportingJob{}
 	for _, rj := range rp.CollectorJob.ReportingJobs {
-		if rj.QrId == baseCheckMrn {
-			checkJob = rj
-		}
+		jobs[rj.QrId] = rj
 	}
-	require.NotNil(t, checkJob, "the imported check is missing from the resolved policy")
-	var found bool
-	for _, impact := range checkJob.ChildJobs {
-		if impact.GetValue().GetValue() == 15 {
-			found = true
-		}
-	}
-	assert.True(t, found, "the override's impact did not reach the check: %v", checkJob.ChildJobs)
+	require.Contains(t, jobs, checkMrn, "the check of the overlay is missing from the resolved policy")
+	require.Contains(t, jobs, overlayMrn)
+	assert.Equal(t, int32(15), jobs[overlayMrn].ChildJobs[jobs[checkMrn].Uuid].GetValue().GetValue())
 }
 
 // A self-contained bundle has no other scope that could own the check, so a
@@ -751,8 +754,8 @@ policies:
 
 // A house standard on top of a policy of another owner, with every kind of
 // entry in one policy: a check made stricter (title, query and impact), a
-// check set to preview, a check deactivated, and a check of its own that is
-// defined in the queries of the bundle. The imported policy is not assigned.
+// check with only another impact, a check set to preview, a check deactivated,
+// and a check of its own that is defined in the queries of the bundle. The imported policy is not assigned.
 func TestOverlay_HouseStandard(t *testing.T) {
 	ctx := context.Background()
 	srv := overlayServices(t)
@@ -788,6 +791,10 @@ policies:
       title: Ensure the HSTS header is set
       mql: 50 == 50
       impact: 100
+    - uid: web-server-security-error-pages-are-custom
+      title: Ensure error pages are custom
+      mql: 70 == 71
+      impact: 50
 `))
 	require.NoError(t, err)
 
@@ -815,6 +822,9 @@ policies:
       action: preview
     - uid: web-server-security-access-log-is-enabled
       action: deactivate
+    - uid: web-server-security-error-pages-are-custom
+      action: modify
+      impact: 20
   - title: Additional house requirements
     filters: "true"
     checks:
@@ -836,6 +846,8 @@ queries:
 	listing := "//policy.api.mondoo.app/queries/web-server-security-directory-listing-is-disabled"
 	hsts := "//policy.api.mondoo.app/queries/web-server-security-hsts-header-is-set"
 	defaultSite := "//captain.api.mondoo.app/spaces/acme/queries/acme-web-baseline-no-default-site"
+	errorPagesBase := "//policy.api.mondoo.app/queries/web-server-security-error-pages-are-custom"
+	errorPagesLower := "//captain.api.mondoo.app/spaces/acme/queries/acme-web-baseline-web-server-security-error-pages-are-custom"
 
 	// The stricter check is a check of the overlay with the title, the query
 	// and the impact that the overlay states. The imported check keeps its own.
@@ -850,6 +862,18 @@ queries:
 	assert.Equal(t, "Ensure the minimum TLS version is 1.2 or higher", imported.Title)
 	assert.Equal(t, "12 >= 12", imported.Mql)
 	assert.Equal(t, int32(70), imported.Impact.GetValue().GetValue())
+
+	// The check with only another impact is a check of the overlay too. It has
+	// the title and the query of the imported check.
+	lower, err := srv.DataLake.GetQuery(ctx, errorPagesLower)
+	require.NoError(t, err)
+	assert.Equal(t, "Ensure error pages are custom", lower.Title)
+	assert.Equal(t, "70 == 71", lower.Mql)
+	assert.Equal(t, int32(20), lower.Impact.GetValue().GetValue())
+
+	importedErrorPages, err := srv.DataLake.GetQuery(ctx, errorPagesBase)
+	require.NoError(t, err)
+	assert.Equal(t, int32(50), importedErrorPages.Impact.GetValue().GetValue())
 
 	// The entries that state only an action define no check: the overlay
 	// previews and deactivates the imported checks themselves.
@@ -880,6 +904,7 @@ queries:
 		"40 == 41",
 		"50 == 50",
 		"60 == 60",
+		"70 == 71",
 		"// Disabled\n\t\tif(false) { return false }",
 	}, queries)
 
@@ -896,6 +921,8 @@ queries:
 	require.Contains(t, jobs, listing)
 	require.Contains(t, jobs, hsts)
 	require.Contains(t, jobs, defaultSite)
+	require.Contains(t, jobs, errorPagesLower)
+	require.Contains(t, jobs, errorPagesBase)
 
 	// The stricter check and the check of its own report to the overlay.
 	assert.Equal(t, policy.ReportingJob_CHECK, jobs[tlsStricter].Type)
@@ -904,6 +931,9 @@ queries:
 	assert.Equal(t, policy.ReportingJob_CHECK, jobs[defaultSite].Type)
 	assert.Equal(t, []string{jobs[overlayMrn].Uuid}, jobs[defaultSite].Notify)
 	assert.Equal(t, int32(80), jobs[overlayMrn].ChildJobs[jobs[defaultSite].Uuid].GetValue().GetValue())
+
+	assert.Equal(t, []string{jobs[overlayMrn].Uuid}, jobs[errorPagesLower].Notify)
+	assert.Equal(t, int32(20), jobs[overlayMrn].ChildJobs[jobs[errorPagesLower].Uuid].GetValue().GetValue())
 
 	// The checks that the overlay does not name report to the imported policy.
 	assert.Equal(t, []string{jobs[baseMrn].Uuid}, jobs[listing].Notify)
@@ -914,8 +944,8 @@ queries:
 	assert.Equal(t, []string{jobs[baseMrn].Uuid}, jobs[tokens].Notify)
 	assert.Equal(t, policy.ScoringSystem_IGNORE_SCORE, jobs[baseMrn].ChildJobs[jobs[tokens].Uuid].GetScoring())
 
-	// The deactivated check, and the imported check that the overlay made
-	// stricter, do not run.
+	// The deactivated check, and the imported checks that the overlay
+	// modified, do not run.
 	require.Len(t, jobs[accessLog].ChildJobs, 1)
 	for _, impact := range jobs[accessLog].ChildJobs {
 		assert.Equal(t, policy.ScoringSystem_DISABLED, impact.GetScoring())
@@ -924,4 +954,104 @@ queries:
 	for _, impact := range jobs[tlsBase].ChildJobs {
 		assert.Equal(t, policy.ScoringSystem_DISABLED, impact.GetScoring())
 	}
+	require.Len(t, jobs[errorPagesBase].ChildJobs, 1)
+	for _, impact := range jobs[errorPagesBase].ChildJobs {
+		assert.Equal(t, policy.ScoringSystem_DISABLED, impact.GetScoring())
+	}
+}
+
+// An entry that changes only the impact of a check with variants defines a
+// check of the overlay, and a copy of each variant. The variant for the
+// platform of the asset runs under the check of the overlay.
+func TestOverlay_ImpactOnlyOnACheckWithVariants(t *testing.T) {
+	ctx := context.Background()
+	srv := overlayServices(t)
+
+	_, err := srv.SetBundle(ctx, parseBundle(t, `
+owner_mrn: //policy.api.mondoo.app
+policies:
+- uid: storage-security
+  name: Storage Security
+  version: 1.0.0
+  groups:
+  - title: buckets
+    checks:
+    - uid: bucket-is-private
+queries:
+- uid: bucket-is-private
+  title: Buckets must be private
+  impact: 70
+  variants:
+  - uid: bucket-is-private-terraform
+  - uid: bucket-is-private-aws
+- uid: bucket-is-private-terraform
+  title: Buckets must be private (terraform)
+  filters: asset.platform == "terraform-plan"
+  mql: 1 == 2
+- uid: bucket-is-private-aws
+  title: Buckets must be private (aws)
+  filters: asset.platform == "aws"
+  mql: 3 == 4
+`))
+	require.NoError(t, err)
+
+	_, err = srv.SetBundle(ctx, parseBundle(t, `
+owner_mrn: //captain.api.mondoo.app/spaces/acme
+policies:
+- uid: storage-overlay
+  name: Storage overlay
+  version: 1.0.0
+  groups:
+  - type: import
+    policies:
+    - mrn: //policy.api.mondoo.app/policies/storage-security
+  - type: override
+    filters: asset.platform == "terraform-plan"
+    checks:
+    - uid: bucket-is-private
+      action: modify
+      impact: 95
+`))
+	require.NoError(t, err)
+
+	checkMrn := "//captain.api.mondoo.app/spaces/acme/queries/storage-overlay-bucket-is-private"
+	check, err := srv.DataLake.GetQuery(ctx, checkMrn)
+	require.NoError(t, err)
+	assert.Equal(t, "Buckets must be private", check.Title)
+	assert.Equal(t, int32(95), check.Impact.GetValue().GetValue())
+	require.Len(t, check.Variants, 2)
+	assert.Equal(t, "//captain.api.mondoo.app/spaces/acme/queries/storage-overlay-bucket-is-private-terraform", check.Variants[0].Mrn)
+	assert.Equal(t, "//captain.api.mondoo.app/spaces/acme/queries/storage-overlay-bucket-is-private-aws", check.Variants[1].Mrn)
+
+	overlayMrn := "//captain.api.mondoo.app/spaces/acme/policies/storage-overlay"
+	_, err = srv.Assign(ctx, &policy.PolicyAssignment{
+		AssetMrn:   "asset-impact-variants",
+		PolicyMrns: []string{overlayMrn},
+	})
+	require.NoError(t, err)
+
+	rp, err := srv.Resolve(ctx, &policy.ResolveReq{
+		PolicyMrn:    "asset-impact-variants",
+		AssetFilters: []*policy.Mquery{{Mql: `asset.platform == "terraform-plan"`}},
+	})
+	require.NoError(t, err)
+
+	queries := []string{}
+	for _, q := range rp.ExecutionJob.Queries {
+		queries = append(queries, q.Query)
+	}
+	assert.ElementsMatch(t, []string{"1 == 2", "// Disabled\n\t\tif(false) { return false }"}, queries)
+
+	jobs := map[string]*policy.ReportingJob{}
+	for _, rj := range rp.CollectorJob.ReportingJobs {
+		jobs[rj.QrId] = rj
+	}
+	require.Contains(t, jobs, checkMrn)
+	require.Contains(t, jobs, overlayMrn)
+	assert.Equal(t, []string{jobs[overlayMrn].Uuid}, jobs[checkMrn].Notify)
+	assert.Equal(t, int32(95), jobs[overlayMrn].ChildJobs[jobs[checkMrn].Uuid].GetValue().GetValue())
+
+	variantMrn := "//captain.api.mondoo.app/spaces/acme/queries/storage-overlay-bucket-is-private-terraform"
+	require.Contains(t, jobs, variantMrn)
+	assert.Contains(t, jobs[variantMrn].Notify, jobs[checkMrn].Uuid, "the variant does not report to the check of the overlay")
 }

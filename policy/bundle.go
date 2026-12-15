@@ -1256,22 +1256,22 @@ func importedPolicyScopes(policy *Policy) []string {
 	return res
 }
 
-// defineReplacedChecks turns each override entry of the group that replaces the
-// query of a check of another policy into a check that this policy defines.
+// defineReplacedChecks turns each override entry of the group that modifies a
+// check of another policy into a check that this policy defines.
 //
-// A check with another query is another check. If it kept the MRN of the check
-// it replaces, one MRN would have two contents: the stored query shows the
-// original MQL while the scan runs the replacement, and compliance mappings
-// and exceptions of the original check keep matching a check they were not
-// written for.
+// A check with another query, impact or title is another check. If it kept the
+// MRN of the check it modifies, one MRN would have two contents: the stored
+// check shows the original while the scan runs and scores the modified one,
+// and compliance mappings and exceptions of the original check keep matching
+// a check they were not written for.
 //
 // The new check gets the fields that the entry does not state from the check
-// it replaces, once, here. Its uid has the uid of the policy and the uid of the
-// replaced check, so two policies that replace the same check define two
-// checks. The replaced check is deactivated in its place.
+// it modifies, once, here. Its uid has the uid of the policy and the uid of the
+// modified check, so two policies that modify the same check define two
+// checks. The modified check is deactivated in its place.
 //
-// Entries that only adjust a check (impact, title, preview, deactivate) and
-// entries whose target this bundle defines are not changed.
+// Entries that only preview or deactivate a check, and entries whose target
+// this bundle defines, are not changed.
 func (cache *bundleCache) defineReplacedChecks(ctx context.Context, policy *Policy, group *PolicyGroup) error {
 	if cache.conf.Library == nil {
 		return nil
@@ -1283,9 +1283,6 @@ func (cache *bundleCache) defineReplacedChecks(ctx context.Context, policy *Poli
 			continue
 		}
 		if entry.Action != Action_MODIFY || entry.Mrn == "" {
-			continue
-		}
-		if entry.Mql == "" && entry.Query == "" {
 			continue
 		}
 
@@ -1326,9 +1323,14 @@ func (cache *bundleCache) defineReplacedChecks(ctx context.Context, policy *Poli
 		check.Mrn = checkMrn.String()
 		check.Uid = ""
 		check.Action = Action_UNSPECIFIED
-		// The entry states an implementation, so the variants of the replaced
-		// check are not inherited.
-		check.Variants = nil
+		// An entry that states an implementation does not inherit the variants
+		// of the modified check. Another entry keeps them, as checks of this
+		// policy too.
+		if entry.Mql != "" || entry.Query != "" {
+			check.Variants = nil
+		} else if err := cache.copyVariants(ctx, check, scope, policyUid); err != nil {
+			return fmt.Errorf("failed to copy the variants of check %s to policy %s: %w", entry.Mrn, policy.Mrn, err)
+		}
 		group.Checks[i] = check
 
 		replaced := &Mquery{Mrn: entry.Mrn, Action: Action_DEACTIVATE}
@@ -1336,6 +1338,40 @@ func (cache *bundleCache) defineReplacedChecks(ctx context.Context, policy *Poli
 		deactivated = append(deactivated, replaced)
 	}
 	group.Checks = append(group.Checks, deactivated...)
+	return nil
+}
+
+// copyVariants replaces each variant of the check with a copy that is in the
+// given scope, and adds the copies to the queries of the bundle. The variants
+// of a check of another policy are not in this bundle, and a check can only
+// have variants that are compiled with it.
+func (cache *bundleCache) copyVariants(ctx context.Context, check *Mquery, scope string, policyUid string) error {
+	variants := make([]*ObjectRef, len(check.Variants))
+	for i, ref := range check.Variants {
+		base, err := cache.conf.Library.GetQuery(ctx, ref.Mrn)
+		if err != nil {
+			return fmt.Errorf("failed to read variant %s: %w", ref.Mrn, err)
+		}
+		baseUid, err := mrn.GetResource(ref.Mrn, MRN_RESOURCE_QUERY)
+		if err != nil {
+			return fmt.Errorf("failed to read the uid of variant %s: %w", ref.Mrn, err)
+		}
+		variantMrn, err := mrn.NewChildMRN(scope, MRN_RESOURCE_QUERY, policyUid+"-"+baseUid)
+		if err != nil {
+			return fmt.Errorf("failed to name the copy of variant %s: %w", ref.Mrn, err)
+		}
+
+		variant := base.CloneVT()
+		variant.Mrn = variantMrn.String()
+		variant.Uid = ""
+		if err := cache.copyVariants(ctx, variant, scope, policyUid); err != nil {
+			return err
+		}
+		cache.bundle.Queries = append(cache.bundle.Queries, variant)
+		cache.lookupQuery[variant.Mrn] = variant
+		variants[i] = &ObjectRef{Mrn: variant.Mrn}
+	}
+	check.Variants = variants
 	return nil
 }
 
