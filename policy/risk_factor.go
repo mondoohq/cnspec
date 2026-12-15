@@ -301,8 +301,12 @@ func (r *RiskFactor) DetectionWindowDuration() (time.Duration, error) {
 	if d <= 0 {
 		return 0, errors.Newf("risk factor %s: detection_window must be positive, got %q", r.Mrn, r.GetDetectionWindow())
 	}
-	magnitude := r.GetMagnitude().GetValue()
-	if r.GetMagnitude() == nil {
+	// A factor that was not migrated yet carries its magnitude in the
+	// deprecated field.
+	var magnitude float32
+	if r.GetMagnitude() != nil {
+		magnitude = r.GetMagnitude().GetValue()
+	} else {
 		magnitude = r.GetDeprecatedV11Magnitude()
 	}
 	if magnitude < 0 {
