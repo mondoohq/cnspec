@@ -2784,6 +2784,7 @@ func (m *UpdateAssetJobsReq) CloneVT() *UpdateAssetJobsReq {
 	}
 	r := new(UpdateAssetJobsReq)
 	r.AssetMrn = m.AssetMrn
+	r.ScanSource = m.ScanSource
 	if rhs := m.AssetFilters; rhs != nil {
 		tmpContainer := make([]*Mquery, len(rhs))
 		for k, v := range rhs {
@@ -11644,6 +11645,13 @@ func (m *UpdateAssetJobsReq) MarshalToSizedBufferVT(dAtA []byte) (int, error) {
 		i -= len(m.unknownFields)
 		copy(dAtA[i:], m.unknownFields)
 	}
+	if len(m.ScanSource) > 0 {
+		i -= len(m.ScanSource)
+		copy(dAtA[i:], m.ScanSource)
+		i = protohelpers.EncodeVarint(dAtA, i, uint64(len(m.ScanSource)))
+		i--
+		dAtA[i] = 0x1a
+	}
 	if len(m.AssetFilters) > 0 {
 		for iNdEx := len(m.AssetFilters) - 1; iNdEx >= 0; iNdEx-- {
 			size, err := m.AssetFilters[iNdEx].MarshalToSizedBufferVT(dAtA[:i])
@@ -17616,6 +17624,10 @@ func (m *UpdateAssetJobsReq) SizeVT() (n int) {
 			l = e.SizeVT()
 			n += 1 + l + protohelpers.SizeOfVarint(uint64(l))
 		}
+	}
+	l = len(m.ScanSource)
+	if l > 0 {
+		n += 1 + l + protohelpers.SizeOfVarint(uint64(l))
 	}
 	n += len(m.unknownFields)
 	return n
@@ -41431,6 +41443,38 @@ func (m *UpdateAssetJobsReq) UnmarshalVT(dAtA []byte) error {
 			if err := m.AssetFilters[len(m.AssetFilters)-1].UnmarshalVT(dAtA[iNdEx:postIndex]); err != nil {
 				return err
 			}
+			iNdEx = postIndex
+		case 3:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field ScanSource", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return protohelpers.ErrIntOverflow
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return protohelpers.ErrInvalidLength
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return protohelpers.ErrInvalidLength
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.ScanSource = string(dAtA[iNdEx:postIndex])
 			iNdEx = postIndex
 		default:
 			iNdEx = preIndex
