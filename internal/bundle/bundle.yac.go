@@ -2467,6 +2467,7 @@ type RiskFactor struct {
 	DeprecatedV11Magnitude  float32             `protobuf:"fixed32,71,opt,name=deprecated_v11_magnitude,json=deprecatedV11Magnitude,proto3" json:"deprecated_v11_magnitude,omitempty" yaml:"deprecated_v11_magnitude,omitempty"`
 	DeprecatedV11IsAbsolute bool                `protobuf:"varint,72,opt,name=deprecated_v11_is_absolute,json=deprecatedV11IsAbsolute,proto3" json:"deprecated_v11_is_absolute,omitempty" yaml:"deprecated_v11_is_absolute,omitempty"`
 	Magnitude               *RiskMagnitude      `protobuf:"bytes,76,opt,name=magnitude,proto3" json:"magnitude,omitempty" yaml:"magnitude,omitempty"`
+	DetectionWindow         string              `protobuf:"bytes,80,opt,name=detection_window,json=detectionWindow,proto3" json:"detection_window,omitempty" yaml:"detection_window,omitempty"`
 	Software                []*SoftwareSelector `protobuf:"bytes,73,rep,name=software,proto3" json:"software,omitempty" yaml:"software,omitempty"`
 	Resources               []*ResourceSelector `protobuf:"bytes,74,rep,name=resources,proto3" json:"resources,omitempty" yaml:"resources,omitempty"`
 	Indicator               string              `protobuf:"bytes,75,opt,name=indicator,proto3" json:"indicator,omitempty" yaml:"indicator,omitempty"`

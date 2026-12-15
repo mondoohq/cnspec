@@ -2072,6 +2072,11 @@ func (c *bundleCache) claimStrictMode(query *Mquery) bool {
 }
 
 func (c *bundleCache) compileRisk(risk *RiskFactor, policy *Policy) error {
+	if _, err := risk.DetectionWindowDuration(); err != nil {
+		c.errors = append(c.errors, err)
+		return nil
+	}
+
 	if err := risk.Filters.Compile(c.ownerMrn, c.conf.CompilerConfig); err != nil {
 		c.errors = append(c.errors, errors.New("failed to compile filters for risk factor "+risk.Mrn))
 		return nil

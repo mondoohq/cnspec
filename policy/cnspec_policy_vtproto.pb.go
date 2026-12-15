@@ -1191,6 +1191,7 @@ func (m *RiskFactor) CloneVT() *RiskFactor {
 	r.DeprecatedV11Magnitude = m.DeprecatedV11Magnitude
 	r.DeprecatedV11IsAbsolute = m.DeprecatedV11IsAbsolute
 	r.Magnitude = m.Magnitude.CloneVT()
+	r.DetectionWindow = m.DetectionWindow
 	r.Indicator = m.Indicator
 	r.Action = m.Action
 	if rhs := m.Checks; rhs != nil {
@@ -7129,6 +7130,15 @@ func (m *RiskFactor) MarshalToSizedBufferVT(dAtA []byte) (int, error) {
 	if m.unknownFields != nil {
 		i -= len(m.unknownFields)
 		copy(dAtA[i:], m.unknownFields)
+	}
+	if len(m.DetectionWindow) > 0 {
+		i -= len(m.DetectionWindow)
+		copy(dAtA[i:], m.DetectionWindow)
+		i = protohelpers.EncodeVarint(dAtA, i, uint64(len(m.DetectionWindow)))
+		i--
+		dAtA[i] = 0x5
+		i--
+		dAtA[i] = 0x82
 	}
 	if len(m.Queries) > 0 {
 		for iNdEx := len(m.Queries) - 1; iNdEx >= 0; iNdEx-- {
@@ -15735,6 +15745,10 @@ func (m *RiskFactor) SizeVT() (n int) {
 			l = e.SizeVT()
 			n += 2 + l + protohelpers.SizeOfVarint(uint64(l))
 		}
+	}
+	l = len(m.DetectionWindow)
+	if l > 0 {
+		n += 2 + l + protohelpers.SizeOfVarint(uint64(l))
 	}
 	n += len(m.unknownFields)
 	return n
@@ -28436,6 +28450,38 @@ func (m *RiskFactor) UnmarshalVT(dAtA []byte) error {
 			if err := m.Queries[len(m.Queries)-1].UnmarshalVT(dAtA[iNdEx:postIndex]); err != nil {
 				return err
 			}
+			iNdEx = postIndex
+		case 80:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field DetectionWindow", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return protohelpers.ErrIntOverflow
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return protohelpers.ErrInvalidLength
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return protohelpers.ErrInvalidLength
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.DetectionWindow = string(dAtA[iNdEx:postIndex])
 			iNdEx = postIndex
 		default:
 			iNdEx = preIndex

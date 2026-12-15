@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
@@ -875,4 +876,51 @@ queries:
 		require.Equal(t, policyProp.For[i].Mrn, query.Props[0].Mrn)
 		require.Equal(t, string(llxtypes.String), query.Props[0].Type)
 	}
+}
+
+func TestBundleCompile_RiskFactorDetectionWindow(t *testing.T) {
+	bundleYaml := func(magnitude, window string) string {
+		return `
+policies:
+  - uid: risks
+    name: Risks
+    version: "1.0.0"
+    risk_factors:
+      - uid: remote-connection
+        title: Remote connection
+        indicator: port
+        magnitude: ` + magnitude + `
+        detection_window: ` + window + `
+        checks:
+          - uid: remote-connection-detected
+            mql: 1 == 1
+`
+	}
+	compile := func(t *testing.T, data string) (*policy.Bundle, error) {
+		b, err := policy.BundleFromYAML([]byte(data))
+		require.NoError(t, err)
+		_, err = b.CompileExt(context.Background(), policy.BundleCompileConf{CompilerConfig: conf})
+		return b, err
+	}
+
+	t.Run("a positive magnitude keeps its window", func(t *testing.T) {
+		b, err := compile(t, bundleYaml("0.05", "72h"))
+		require.NoError(t, err)
+		require.Len(t, b.Policies[0].RiskFactors, 1)
+		rf := b.Policies[0].RiskFactors[0]
+		assert.Equal(t, "72h", rf.DetectionWindow)
+		d, err := rf.DetectionWindowDuration()
+		require.NoError(t, err)
+		assert.Equal(t, 72*time.Hour, d)
+	})
+
+	t.Run("a mitigation may not set a window", func(t *testing.T) {
+		_, err := compile(t, bundleYaml("-0.05", "72h"))
+		assert.ErrorContains(t, err, "negative magnitude")
+	})
+
+	t.Run("a window must be a duration", func(t *testing.T) {
+		_, err := compile(t, bundleYaml("0.05", "3d"))
+		assert.ErrorContains(t, err, "is not a duration")
+	})
 }
