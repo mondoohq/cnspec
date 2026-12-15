@@ -748,3 +748,173 @@ policies:
 	}
 	assert.ElementsMatch(t, []string{"1 == 1", "2 == 2", "// Disabled\n\t\tif(false) { return false }"}, queries)
 }
+
+// A house standard on top of a policy of another owner, with every kind of
+// entry in one policy: a check made stricter (title, query and impact), a
+// check set to preview, a check deactivated, and a check of its own that is
+// defined in the queries of the bundle. The imported policy is not assigned.
+func TestOverlay_HouseStandard(t *testing.T) {
+	ctx := context.Background()
+	srv := overlayServices(t)
+
+	_, err := srv.SetBundle(ctx, parseBundle(t, `
+owner_mrn: //policy.api.mondoo.app
+policies:
+- uid: web-server-security
+  name: Web Server Security
+  version: 1.0.0
+  scoring_system: highest impact
+  groups:
+  - title: TLS and hardening
+    filters: "true"
+    checks:
+    - uid: web-server-security-tls-minimum-version-is-1-2-or-higher
+      title: Ensure the minimum TLS version is 1.2 or higher
+      mql: 12 >= 12
+      impact: 70
+    - uid: web-server-security-server-tokens-are-hidden
+      title: Ensure server tokens are hidden
+      mql: 20 == 21
+      impact: 30
+    - uid: web-server-security-access-log-is-enabled
+      title: Ensure the access log is enabled
+      mql: 30 == 31
+      impact: 60
+    - uid: web-server-security-directory-listing-is-disabled
+      title: Ensure directory listing is disabled
+      mql: 40 == 41
+      impact: 100
+    - uid: web-server-security-hsts-header-is-set
+      title: Ensure the HSTS header is set
+      mql: 50 == 50
+      impact: 100
+`))
+	require.NoError(t, err)
+
+	_, err = srv.SetBundle(ctx, parseBundle(t, `
+owner_mrn: //captain.api.mondoo.app/spaces/acme
+policies:
+- uid: acme-web-baseline
+  name: Acme Web Baseline (overlay on Web Server Security)
+  version: 1.0.0
+  scoring_system: highest impact
+  groups:
+  - type: import
+    policies:
+    - mrn: //policy.api.mondoo.app/policies/web-server-security
+  - type: override
+    title: House standard for TLS
+    filters: "true"
+    checks:
+    - uid: web-server-security-tls-minimum-version-is-1-2-or-higher
+      title: Ensure the minimum TLS version is 1.3
+      action: modify
+      mql: 12 >= 13
+      impact: 95
+    - uid: web-server-security-server-tokens-are-hidden
+      action: preview
+    - uid: web-server-security-access-log-is-enabled
+      action: deactivate
+  - title: Additional house requirements
+    filters: "true"
+    checks:
+    - uid: acme-web-baseline-no-default-site
+queries:
+- uid: acme-web-baseline-no-default-site
+  title: Ensure the default site is removed
+  impact: 80
+  mql: 60 == 60
+`))
+	require.NoError(t, err)
+
+	baseMrn := "//policy.api.mondoo.app/policies/web-server-security"
+	overlayMrn := "//captain.api.mondoo.app/spaces/acme/policies/acme-web-baseline"
+	tlsBase := "//policy.api.mondoo.app/queries/web-server-security-tls-minimum-version-is-1-2-or-higher"
+	tlsStricter := "//captain.api.mondoo.app/spaces/acme/queries/acme-web-baseline-web-server-security-tls-minimum-version-is-1-2-or-higher"
+	tokens := "//policy.api.mondoo.app/queries/web-server-security-server-tokens-are-hidden"
+	accessLog := "//policy.api.mondoo.app/queries/web-server-security-access-log-is-enabled"
+	listing := "//policy.api.mondoo.app/queries/web-server-security-directory-listing-is-disabled"
+	hsts := "//policy.api.mondoo.app/queries/web-server-security-hsts-header-is-set"
+	defaultSite := "//captain.api.mondoo.app/spaces/acme/queries/acme-web-baseline-no-default-site"
+
+	// The stricter check is a check of the overlay with the title, the query
+	// and the impact that the overlay states. The imported check keeps its own.
+	stricter, err := srv.DataLake.GetQuery(ctx, tlsStricter)
+	require.NoError(t, err)
+	assert.Equal(t, "Ensure the minimum TLS version is 1.3", stricter.Title)
+	assert.Equal(t, "12 >= 13", stricter.Mql)
+	assert.Equal(t, int32(95), stricter.Impact.GetValue().GetValue())
+
+	imported, err := srv.DataLake.GetQuery(ctx, tlsBase)
+	require.NoError(t, err)
+	assert.Equal(t, "Ensure the minimum TLS version is 1.2 or higher", imported.Title)
+	assert.Equal(t, "12 >= 12", imported.Mql)
+	assert.Equal(t, int32(70), imported.Impact.GetValue().GetValue())
+
+	_, err = srv.Assign(ctx, &policy.PolicyAssignment{
+		AssetMrn:   "asset-house-standard",
+		PolicyMrns: []string{overlayMrn},
+	})
+	require.NoError(t, err)
+
+	rp, err := srv.Resolve(ctx, &policy.ResolveReq{
+		PolicyMrn:    "asset-house-standard",
+		AssetFilters: []*policy.Mquery{{Mql: "true"}},
+	})
+	require.NoError(t, err)
+
+	queries := []string{}
+	for _, q := range rp.ExecutionJob.Queries {
+		queries = append(queries, q.Query)
+	}
+	assert.ElementsMatch(t, []string{
+		"12 >= 13",
+		"20 == 21",
+		"40 == 41",
+		"50 == 50",
+		"60 == 60",
+		"// Disabled\n\t\tif(false) { return false }",
+	}, queries)
+
+	jobs := map[string]*policy.ReportingJob{}
+	for _, rj := range rp.CollectorJob.ReportingJobs {
+		jobs[rj.QrId] = rj
+	}
+	require.Contains(t, jobs, baseMrn)
+	require.Contains(t, jobs, overlayMrn)
+	require.Contains(t, jobs, tlsStricter)
+	require.Contains(t, jobs, tlsBase)
+	require.Contains(t, jobs, tokens)
+	require.Contains(t, jobs, accessLog)
+	require.Contains(t, jobs, listing)
+	require.Contains(t, jobs, hsts)
+	require.Contains(t, jobs, defaultSite)
+
+	// The stricter check and the check of its own report to the overlay.
+	assert.Equal(t, policy.ReportingJob_CHECK, jobs[tlsStricter].Type)
+	assert.Equal(t, []string{jobs[overlayMrn].Uuid}, jobs[tlsStricter].Notify)
+	assert.Equal(t, int32(95), jobs[overlayMrn].ChildJobs[jobs[tlsStricter].Uuid].GetValue().GetValue())
+	assert.Equal(t, policy.ReportingJob_CHECK, jobs[defaultSite].Type)
+	assert.Equal(t, []string{jobs[overlayMrn].Uuid}, jobs[defaultSite].Notify)
+	assert.Equal(t, int32(80), jobs[overlayMrn].ChildJobs[jobs[defaultSite].Uuid].GetValue().GetValue())
+
+	// The checks that the overlay does not name report to the imported policy.
+	assert.Equal(t, []string{jobs[baseMrn].Uuid}, jobs[listing].Notify)
+	assert.Equal(t, int32(100), jobs[baseMrn].ChildJobs[jobs[listing].Uuid].GetValue().GetValue())
+	assert.Equal(t, []string{jobs[baseMrn].Uuid}, jobs[hsts].Notify)
+
+	// The preview check runs and does not count for the score.
+	assert.Equal(t, []string{jobs[baseMrn].Uuid}, jobs[tokens].Notify)
+	assert.Equal(t, policy.ScoringSystem_IGNORE_SCORE, jobs[baseMrn].ChildJobs[jobs[tokens].Uuid].GetScoring())
+
+	// The deactivated check, and the imported check that the overlay made
+	// stricter, do not run.
+	require.Len(t, jobs[accessLog].ChildJobs, 1)
+	for _, impact := range jobs[accessLog].ChildJobs {
+		assert.Equal(t, policy.ScoringSystem_DISABLED, impact.GetScoring())
+	}
+	require.Len(t, jobs[tlsBase].ChildJobs, 1)
+	for _, impact := range jobs[tlsBase].ChildJobs {
+		assert.Equal(t, policy.ScoringSystem_DISABLED, impact.GetScoring())
+	}
+}
