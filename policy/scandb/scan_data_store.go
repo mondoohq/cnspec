@@ -44,6 +44,11 @@ type UploadFileMetadata struct {
 	ResolvedPolicyFiltersChecksum        string `json:"resolved_policy_filters_checksum"`
 	ResolvedPolicyExecutionJobChecksum   string `json:"resolved_policy_execution_job_checksum"`
 	ResolvedPolicyCollectorJobChecksum   string `json:"resolved_policy_collector_job_checksum"`
+	// ScanSource is the scanner that wrote the file; empty means cnspec.
+	ScanSource string `json:"scan_source,omitempty"`
+	// IncompleteResources are the MQL resources the scan could not collect
+	// in full; empty when the scan declared none.
+	IncompleteResources []string `json:"incomplete_resources,omitempty"`
 }
 
 type ScanDataStoreReader interface {
@@ -111,6 +116,19 @@ const (
 	MetaResolvedPolicyCollectorJobChecksum   = "resolved_policy_collector_job_checksum"
 )
 
+// Metadata keys a scanner other than cnspec sets (WithScanSource,
+// WithIncompleteResources). Files written by cnspec carry neither.
+const (
+	// MetaScanSource names the scanner that wrote the file, the value it sends
+	// as UpdateAssetJobsReq.scan_source when it resolves the asset's jobs.
+	// Absent means cnspec.
+	MetaScanSource = "scan_source"
+	// MetaIncompleteResources lists, comma-separated, the MQL resources the
+	// scan could not collect in full. A result that reads one of them says
+	// nothing about what the scan did not see.
+	MetaIncompleteResources = "incomplete_resources"
+)
+
 // readOnlyDSN builds a DSN that SQLite itself enforces as read-only. The
 // file: URI form is required: with a plain-path DSN the driver ignores the
 // query string entirely and opens READWRITE|CREATE — silently creating
@@ -133,7 +151,12 @@ type SqliteScanDataStore struct {
 	// computeChecksums makes every Write* hash its row inline (see
 	// WithWriteTimeChecksums). checksumStats tracks that activity.
 	computeChecksums bool
-	checksumStats    writeChecksumCounters
+	// scanSource and incompleteResources are what a scanner other than
+	// cnspec declares about the file (WithScanSource,
+	// WithIncompleteResources); both empty for cnspec.
+	scanSource          string
+	incompleteResources []string
+	checksumStats       writeChecksumCounters
 }
 
 // writeChecksumCounters accumulates write-time checksum activity. Atomic:
@@ -185,6 +208,18 @@ type StoreOption func(*SqliteScanDataStore)
 // pre-checksum file (full upload), fail-open.
 func WithWriteTimeChecksums() StoreOption {
 	return func(s *SqliteScanDataStore) { s.computeChecksums = true }
+}
+
+// WithScanSource records the scanner that writes the file (MetaScanSource),
+// for a scanner other than cnspec. cnspec itself sets none.
+func WithScanSource(source string) StoreOption {
+	return func(s *SqliteScanDataStore) { s.scanSource = source }
+}
+
+// WithIncompleteResources records the MQL resources the scan could not
+// collect in full (MetaIncompleteResources).
+func WithIncompleteResources(resources ...string) StoreOption {
+	return func(s *SqliteScanDataStore) { s.incompleteResources = resources }
 }
 
 // rowChecksum runs one write-time hash, never failing the write: on error
@@ -317,6 +352,12 @@ func (s *SqliteScanDataStore) insertMetadata() error {
 		MetaCreatedAt:     time.Now().Format(time.RFC3339),
 		MetaClientVersion: cnspec.GetVersion(),
 		MetaClientBuild:   cnspec.GetBuild(),
+	}
+	if s.scanSource != "" {
+		metadata[MetaScanSource] = s.scanSource
+	}
+	if len(s.incompleteResources) > 0 {
+		metadata[MetaIncompleteResources] = strings.Join(s.incompleteResources, ",")
 	}
 
 	for key, value := range metadata {
@@ -592,6 +633,12 @@ func (s *SqliteScanDataStore) GetMetadata() (*UploadFileMetadata, error) {
 		ResolvedPolicyFiltersChecksum:        rawMetadata[MetaResolvedPolicyFiltersChecksum],
 		ResolvedPolicyExecutionJobChecksum:   rawMetadata[MetaResolvedPolicyExecutionJobChecksum],
 		ResolvedPolicyCollectorJobChecksum:   rawMetadata[MetaResolvedPolicyCollectorJobChecksum],
+		ScanSource:                           rawMetadata[MetaScanSource],
+	}
+	for _, r := range strings.Split(rawMetadata[MetaIncompleteResources], ",") {
+		if r = strings.TrimSpace(r); r != "" {
+			metadata.IncompleteResources = append(metadata.IncompleteResources, r)
+		}
 	}
 
 	return metadata, nil
