@@ -147,7 +147,7 @@ func (s *startModel) mouse(msg tea.MouseMsg) tea.Cmd {
 	}
 	if i == s.sel && s.focus == focusCatalog {
 		e := s.entries[s.shown[i]]
-		return openEntry(e)
+		return openEntry(e, s.connect)
 	}
 	s.sel, s.focus = i, focusCatalog
 	return nil

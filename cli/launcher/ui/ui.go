@@ -479,6 +479,7 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 				m.form.mode = msg.mode
 			}
 			m.form.bundles = msg.bundles
+			m.form.connectFirst = msg.connect
 			m.form.focusStart()
 		}
 		m.proposal, m.agentForm = msg.reason, msg.byAgent
@@ -495,7 +496,10 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 		if small(m.frameSize()) {
 			m.agent.expanded, m.dockFocus = false, false // the full-screen chat would hide the form
 		}
-		if msg.connect {
+		// A form opened with values, by an agent or a command, is ready:
+		// it opens on Connect. One picked in the catalog starts where
+		// focusStart put it, on the first field it still needs.
+		if msg.connect && (msg.byAgent || len(msg.values) > 0) {
 			m.form.focus(m.form.connectButton())
 		}
 		return nil

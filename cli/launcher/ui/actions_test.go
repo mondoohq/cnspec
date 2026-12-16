@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.mondoo.com/cnspec/cli/launcher/forms"
 	"go.mondoo.com/cnspec/internal/reportfixture"
 )
 
@@ -230,6 +231,69 @@ func TestFormEnter(t *testing.T) {
 	require.NotNil(t, cmd, "enter through the fields runs ▶ Scan")
 	_, ok := cmd().(startScanMsg)
 	assert.True(t, ok)
+}
+
+// A form opened from + Connect a target… is for connecting: Connect is its
+// primary button and what enter on the last field does. Opened to scan
+// (/scan, or a form given directly), it scans as before.
+func TestFormConnectFirst(t *testing.T) {
+	m := newModel(forms.Catalog(forms.Embedded()), Options{})
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 45})
+
+	// + Connect a target… on home opens the catalog to connect
+	m.homeAct("connect", 0)
+	require.Equal(t, screenPicker, m.screen)
+	assert.True(t, m.start.connect)
+	m.Update(openEntry(entryNamed(t, m, "local"), m.start.connect)())
+	require.Equal(t, screenForm, m.screen)
+	f := m.form
+	assert.True(t, f.connectFirst)
+	assert.Equal(t, f.connectButton(), f.cursor, "local needs nothing: it opens on Connect")
+	assert.Contains(t, ansi.Strip(m.View()), "Connect", "and says so in its title")
+	_, cmd := m.Update(key("enter"))
+	require.NotNil(t, cmd)
+	_, ok := cmd().(connectMsg)
+	assert.True(t, ok, "enter connects, it does not scan")
+
+	// a target that needs a host: enter through the fields connects
+	m = newModel(forms.Catalog(forms.Embedded()), Options{})
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 45})
+	m.homeAct("connect", 0)
+	m.Update(openEntry(entryNamed(t, m, "ssh"), m.start.connect)())
+	f = m.form
+	assert.Less(t, f.cursor, len(f.fields), "ssh needs a host first")
+	m.Update(key("admin@box"))
+	cmd = nil
+	for range len(f.fields) + 1 {
+		if _, cmd = m.Update(key("enter")); cmd != nil {
+			break
+		}
+	}
+	require.NotNil(t, cmd)
+	_, ok = cmd().(connectMsg)
+	assert.True(t, ok, "enter through the fields connects")
+
+	// the catalog opened to scan keeps ▶ Scan
+	m = newModel(forms.Catalog(forms.Embedded()), Options{})
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 45})
+	m.homeAct("connect", 0)
+	m.openPicker()
+	assert.False(t, m.start.connect, "opening the catalog again, to scan, forgets the connect")
+	m.Update(openEntry(entryNamed(t, m, "local"), m.start.connect)())
+	assert.False(t, m.form.connectFirst)
+	assert.Equal(t, m.form.scanButton(), m.form.cursor)
+}
+
+// entryNamed is the catalog's entry of a connector.
+func entryNamed(t *testing.T, m *model, name string) entry {
+	t.Helper()
+	for _, e := range m.start.entries {
+		if e.Name == name {
+			return e
+		}
+	}
+	t.Fatalf("no catalog entry %s", name)
+	return entry{}
 }
 
 // A scan's details have the filters and Export ▾ as buttons, and no other

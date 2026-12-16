@@ -263,6 +263,8 @@ func (f *formModel) render(sw, sh int, subtitle string) formView {
 	title := "Scan"
 	if mi, ok := modes[f.mode]; ok {
 		title = mi.title
+	} else if f.connectFirst {
+		title = "Connect"
 	}
 	v.lines = strings.Split(box(content, w, v.h, title, counter, more, true), "\n")
 	v.x = (sw - w) / 2
@@ -278,13 +280,16 @@ func (f *formModel) buttons(inner int, narrow bool) (string, [3][2]int) {
 		run = mi.button
 	}
 	labels := []string{run, "Connect", "Cancel"} // the primary one first
-	styles := []lipgloss.Style{stylePrimary, styleButton, styleButton}
+	styles := []lipgloss.Style{styleButton, styleButton, styleButton}
 	for i, b := range f.buttonOrder() {
-		if f.cursor == b {
+		primary := b == f.primaryButton()
+		switch {
+		case f.cursor == b && primary:
+			styles[i] = stylePrimaryFocus
+		case f.cursor == b:
 			styles[i] = styleButtonFocus
-			if i == 0 {
-				styles[i] = stylePrimaryFocus
-			}
+		case primary:
+			styles[i] = stylePrimary
 		}
 	}
 	var spans [3][2]int
