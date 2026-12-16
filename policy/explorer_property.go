@@ -15,6 +15,20 @@ import (
 	"go.mondoo.com/mql/utils/multierr"
 )
 
+// propertyCompileError is the error of a property whose MQL does not compile.
+// It reads the same as the compile error it holds.
+type propertyCompileError struct {
+	err error
+}
+
+func (e propertyCompileError) Error() string { return e.err.Error() }
+func (e propertyCompileError) Unwrap() error { return e.err }
+
+func isPropertyCompileError(err error) bool {
+	var target propertyCompileError
+	return errors.As(err, &target)
+}
+
 type PropertyRef struct {
 	*Property
 	Name string
@@ -62,7 +76,9 @@ func (p *Property) RefreshChecksumAndType(conf mqlc.CompilerConfig) (*llx.CodeBu
 		var err error
 		bundle, err = p.Compile(nil, conf)
 		if err != nil {
-			return bundle, multierr.Wrap(err, "failed to compile property '"+p.id()+"', mql: '"+p.Mql+"'")
+			return bundle, multierr.Wrap(
+				propertyCompileError{err: err},
+				"failed to compile property '"+p.id()+"', mql: '"+p.Mql+"'")
 		}
 
 		if bundle.GetCodeV2().GetId() == "" {
@@ -90,6 +106,18 @@ func (p *Property) RefreshChecksumAndType(conf mqlc.CompilerConfig) (*llx.CodeBu
 		}
 	}
 
+	// The prompt is not part of this checksum. It is the one that reaches a
+	// policy's execution checksum, and a prompt never changes what a scan
+	// runs. The prompt is added to the content checksum of the query or
+	// policy that holds the property instead.
+	p.Checksum = p.contentChecksum().String()
+
+	return bundle, nil
+}
+
+// contentChecksum is the checksum of the property as it is right now, without
+// compiling it.
+func (p *Property) contentChecksum() checksums.Fast {
 	c := checksums.New.
 		Add(p.Mql).
 		Add(p.CodeId).
@@ -103,14 +131,15 @@ func (p *Property) RefreshChecksumAndType(conf mqlc.CompilerConfig) (*llx.CodeBu
 		f := p.For[i]
 		c = c.Add(f.Mrn)
 	}
+	return c
+}
 
-	// The prompt is not part of this checksum. It is the one that reaches a
-	// policy's execution checksum, and a prompt never changes what a scan
-	// runs. The prompt is added to the content checksum of the query or
-	// policy that holds the property instead.
-	p.Checksum = c.String()
-
-	return bundle, nil
+// refreshUncompilableChecksum sets the checksum of a stored property whose MQL
+// no longer compiles. The property keeps the code id and type it was stored
+// with. The checksum is not the one the property has when it compiles, so
+// that everything built from it is built again once it compiles again.
+func (p *Property) refreshUncompilableChecksum() {
+	p.Checksum = p.contentChecksum().Add("uncompilable").String()
 }
 
 func (p *Property) Merge(base *Property) {

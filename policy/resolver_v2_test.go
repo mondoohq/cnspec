@@ -19,6 +19,7 @@ import (
 	"go.mondoo.com/mql/mqlc"
 	"go.mondoo.com/mql/providers"
 	"go.mondoo.com/mql/providers-sdk/v1/testutils"
+	"go.mondoo.com/mql/types"
 )
 
 func collectQueriesFromRiskFactors(p *policy.Policy, query map[string]*policy.Mquery) {
@@ -2875,4 +2876,158 @@ func TestResolveV2_UncompilableCheck_OldClient(t *testing.T) {
 	bad := report.Scores[queryMrn("check-bad")]
 	require.NotNil(t, bad)
 	assert.Equal(t, policy.ScoreType_Skip, bad.Type)
+}
+
+// uncompilablePropertyMql fails to compile for the same reason as
+// uncompilableCheckMql.
+const uncompilablePropertyMql = `return "\(.*\.crt\)"`
+
+// setupUncompilableProperty stores a policy with one valid check and one check
+// whose property no longer compiles, and assigns it to the given asset. As in
+// setupUncompilableCheck, the bundle is compiled while everything is valid and
+// the MQL of the property is swapped afterwards.
+func setupUncompilableProperty(t *testing.T, assetMrns ...string) (*policy.LocalServices, llx.Runtime, *policy.PolicyBundleMap) {
+	ctx := context.Background()
+	runtime := testutils.LinuxMock()
+	_, srv, err := inmemory.NewServices(runtime)
+	require.NoError(t, err)
+
+	b := parseBundle(t, `
+owner_mrn: //test.sth
+policies:
+- uid: policy1
+  groups:
+  - filters: "true"
+    checks:
+    - uid: check-good
+      mql: 1 == 1
+    - uid: check-bad
+      mql: props.pattern == "x"
+      props:
+      - uid: pattern
+        mql: return "x"
+`)
+	bundleMap, err := b.Compile(ctx, runtime.Schema(), nil)
+	require.NoError(t, err)
+
+	props := bundleMap.Queries[queryMrn("check-bad")].Props
+	require.Len(t, props, 1)
+	props[0].Mql = uncompilablePropertyMql
+	_, err = props[0].Compile(nil, srv.NewCompilerConfig())
+	require.ErrorContains(t, err, "invalid escape sequence")
+
+	require.NoError(t, srv.SetBundleMap(ctx, bundleMap),
+		"a stored property that no longer compiles must not fail the checksums of the policy")
+	for _, assetMrn := range assetMrns {
+		_, err = srv.Assign(ctx, &policy.PolicyAssignment{
+			AssetMrn:   assetMrn,
+			PolicyMrns: []string{policyMrn("policy1")},
+		})
+		require.NoError(t, err)
+	}
+	return srv, runtime, bundleMap
+}
+
+// TestResolveV2_UncompilableProperty is TestResolveV2_UncompilableCheck for a
+// property: the check that uses it is scored as an error, and everything else
+// runs.
+func TestResolveV2_UncompilableProperty(t *testing.T) {
+	ctx := context.Background()
+	srv, runtime, bundleMap := setupUncompilableProperty(t, "asset1")
+
+	rp, err := srv.ResolveAndUpdateJobs(ctx, &policy.UpdateAssetJobsReq{
+		AssetMrn:     "asset1",
+		AssetFilters: []*policy.Mquery{{Mql: "true"}},
+	})
+	require.NoError(t, err, "one uncompilable property must not fail the whole resolve")
+	require.NotNil(t, rp)
+
+	goodQuery := rp.ExecutionJob.Queries[bundleMap.Queries[queryMrn("check-good")].CodeId]
+	require.NotNil(t, goodQuery)
+	assert.Empty(t, goodQuery.CompileError)
+
+	badQuery := rp.ExecutionJob.Queries[bundleMap.Queries[queryMrn("check-bad")].CodeId]
+	require.NotNil(t, badQuery, "the check with the uncompilable property must stay in the execution job")
+	assert.Contains(t, badQuery.CompileError, "invalid escape sequence")
+
+	err = executor.ExecuteResolvedPolicy(ctx, runtime, srv, "asset1", rp, mql.DefaultFeatures, nil)
+	require.NoError(t, err)
+	_, err = policy.WaitUntilDone(srv, "asset1", "asset1", 1*time.Second)
+	require.NoError(t, err)
+
+	report, err := srv.GetReport(ctx, &policy.EntityScoreReq{EntityMrn: "asset1", ScoreMrn: "asset1"})
+	require.NoError(t, err)
+
+	good := report.Scores[queryMrn("check-good")]
+	require.NotNil(t, good)
+	assert.Equal(t, policy.ScoreType_Result, good.Type)
+	assert.Equal(t, uint32(100), good.Value)
+
+	bad := report.Scores[queryMrn("check-bad")]
+	require.NotNil(t, bad, "the check with the uncompilable property must still be scored")
+	assert.Equal(t, policy.ScoreType_Error, bad.Type)
+	assert.Contains(t, bad.Message, "invalid escape sequence")
+}
+
+// TestUncompilableProperty_Checksum covers the checksum of a stored query whose
+// property no longer compiles: it is computed, and it is not the checksum the
+// query has when the property compiles, so that the policy is resolved again
+// once it does.
+func TestUncompilableProperty_Checksum(t *testing.T) {
+	ctx := context.Background()
+	conf := mqlc.NewConfig(testutils.LinuxMock().Schema(), mql.DefaultFeatures)
+
+	newQuery := func() *policy.Mquery {
+		return &policy.Mquery{
+			Mrn:    queryMrn("check"),
+			Mql:    `props.pattern == "x"`,
+			CodeId: "code-id",
+			Props: []*policy.Property{{
+				Mrn:    queryMrn("check") + "/props/pattern",
+				Mql:    `return "x"`,
+				CodeId: "stored-code-id",
+				Type:   string(types.String),
+			}},
+		}
+	}
+
+	compiles := newQuery()
+	require.NoError(t, compiles.RefreshChecksum(ctx, conf, nil))
+
+	// The same stored property, compiled by a compiler that refuses it.
+	broken := newQuery()
+	broken.Props[0].Mql = uncompilablePropertyMql
+	require.NoError(t, broken.RefreshChecksum(ctx, conf, nil))
+	assert.NotEmpty(t, broken.Checksum)
+	assert.Equal(t, "stored-code-id", broken.Props[0].CodeId, "the property keeps what it was stored with")
+
+	assert.NotEqual(t, compiles.Checksum, broken.Checksum)
+
+	// A property that is empty is still refused: only a compile failure is
+	// tolerated.
+	empty := newQuery()
+	empty.Props[0].Mql = ""
+	empty.Props[0].Type = ""
+	require.Error(t, empty.RefreshChecksum(ctx, conf, nil))
+}
+
+// TestUncompilableProperty_UploadRefused: compiling new content still refuses a
+// property that does not compile, and says why.
+func TestUncompilableProperty_UploadRefused(t *testing.T) {
+	b := parseBundle(t, `
+owner_mrn: //test.sth
+policies:
+- uid: policy1
+  groups:
+  - filters: "true"
+    checks:
+    - uid: check-bad
+      mql: props.pattern == "x"
+      props:
+      - uid: pattern
+        mql: return "\(.*\.crt\)"
+`)
+	_, err := b.Compile(context.Background(), testutils.LinuxMock().Schema(), nil)
+	require.ErrorContains(t, err, "failed to compile property")
+	require.ErrorContains(t, err, "invalid escape sequence")
 }
