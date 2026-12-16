@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestNonCoreResourcesIn(t *testing.T) {
+func TestNonHostResourcesIn(t *testing.T) {
 	conf := newConf(schema)
 
 	cases := []struct {
@@ -23,17 +23,20 @@ func TestNonCoreResourcesIn(t *testing.T) {
 		{"field that the os provider adds to asset", `asset.cpes.length > 0`, nil},
 		{"core resource", `mondoo.version != ""`, nil},
 		{"core resources with an argument", `parse.date("2025-01-01") < time.now`, nil},
-		{"resource of the os provider", `packages.length > 0`, []string{"packages (os provider)"}},
-		{"resource of the os provider with an argument", `file("/etc/passwd").exists`, []string{"file (os provider)"}},
-		{"os resource on one side of an or", `asset.platform == "ubuntu" || package("bash").installed`, []string{"package (os provider)"}},
-		{"os resource in a second statement", "asset.family.contains(\"unix\")\nfile(\"/etc/passwd\").exists", []string{"file (os provider)"}},
-		{"os resource in a block", `["/etc/passwd"].any(file(_).exists)`, []string{"file (os provider)"}},
+		{"resource of the os provider", `packages.length > 0`, nil},
+		{"resource of the os provider with an argument", `file("/etc/passwd").exists`, nil},
+		{"resource of the network provider", `dns.fqdn != empty`, nil},
+		{"resource of another provider", `muser.name != ""`, []string{"muser (mockprovider provider)"}},
+		{"another provider on one side of an or", `asset.platform == "ubuntu" || muser.name != ""`, []string{"muser (mockprovider provider)"}},
+		{"another provider after an os resource", `file("/etc/passwd").exists && muser.name != ""`, []string{"muser (mockprovider provider)"}},
+		{"another provider in a second statement", "asset.family.contains(\"unix\")\nmuser.name != \"\"", []string{"muser (mockprovider provider)"}},
+		{"another provider in a block", `["root"].any(muser.name == _)`, []string{"muser (mockprovider provider)"}},
 		{"does not compile at all", `asset.platform ==`, nil},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, nonCoreResourcesIn(tc.mql, conf))
+			assert.Equal(t, tc.want, nonHostResourcesIn(tc.mql, conf))
 		})
 	}
 }
@@ -43,9 +46,9 @@ func TestLintGroupFilterResources_NamesTheOwnerAndTheLine(t *testing.T) {
 		Policies: []*Policy{{
 			Uid: "example-policy",
 			Groups: []*PolicyGroup{{
-				Title: "Linux",
+				Title: "Users",
 				Filters: &Filters{
-					Items:       map[string]*Mquery{"0": {Mql: `asset.family.contains("linux") && file("/etc/os-release").exists`}},
+					Items:       map[string]*Mquery{"0": {Mql: `asset.family.contains("linux") && muser.name != ""`}},
 					FileContext: FileContext{Line: 7, Column: 9},
 				},
 			}},
@@ -55,37 +58,52 @@ func TestLintGroupFilterResources_NamesTheOwnerAndTheLine(t *testing.T) {
 	entries := lintGroupFilterResources(newConf(schema), "test.mql.yaml", b)
 	require.Len(t, entries, 1)
 	assert.Equal(t, GroupFilterNonCoreResourceRuleID, entries[0].RuleID)
-	assert.Equal(t, LevelWarning, entries[0].Level)
-	assert.Equal(t, "policy 'example-policy' group 'Linux' has a group filter that reads file (os provider). "+
-		"A group filter runs on every asset, so it must use only asset and the other core resources that each client has built in. "+
+	assert.Equal(t, LevelError, entries[0].Level)
+	assert.Equal(t, "policy 'example-policy' group 'Users' has a group filter that reads muser (mockprovider provider). "+
+		"A group filter runs on every asset, so it must use only asset and the resources of the core, os and network providers. "+
 		"Keep the asset conditions in the group filter, and move the other conditions to the filters of the checks and queries. "+
-		`Filter: asset.family.contains("linux") && file("/etc/os-release").exists`, entries[0].Message)
+		`Filter: asset.family.contains("linux") && muser.name != ""`, entries[0].Message)
 	assert.Equal(t, []Location{{File: "test.mql.yaml", Line: 7, Column: 9}}, entries[0].Location)
+}
+
+// A group filter that reads only os and network resources is not reported.
+func TestLintGroupFilterResources_HostProvidersAreAllowed(t *testing.T) {
+	b := &Bundle{
+		Policies: []*Policy{{
+			Uid: "example-policy",
+			Groups: []*PolicyGroup{{
+				Title:   "Linux",
+				Filters: &Filters{Items: map[string]*Mquery{"0": {Mql: `file("/etc/os-release").exists && dns.fqdn != empty`}}},
+			}},
+		}},
+	}
+
+	assert.Empty(t, lintGroupFilterResources(newConf(schema), "test.mql.yaml", b))
 }
 
 // The filters of a query pack and of its groups are group filters too. The
 // filters of checks and queries are not.
 func TestLintGroupFilterResources_OnlyGroupFilters(t *testing.T) {
-	readsFile := &Filters{Items: map[string]*Mquery{"0": {Mql: `file("/etc/passwd").exists`}}}
+	readsMock := &Filters{Items: map[string]*Mquery{"0": {Mql: `muser.name != ""`}}}
 	b := &Bundle{
 		Policies: []*Policy{{
 			Uid: "example-policy",
 			Groups: []*PolicyGroup{{
 				Uid:     "example-group",
 				Filters: &Filters{Items: map[string]*Mquery{"0": {Mql: `asset.family.contains("unix")`}}},
-				Checks:  []*Mquery{{Uid: "example-check", Filters: readsFile}},
+				Checks:  []*Mquery{{Uid: "example-check", Filters: readsMock}},
 			}},
 		}},
 		Packs: []*QueryPack{{
 			Uid:     "example-pack",
-			Filters: readsFile,
-			Queries: []*Mquery{{Uid: "example-query", Filters: readsFile}},
+			Filters: readsMock,
+			Queries: []*Mquery{{Uid: "example-query", Filters: readsMock}},
 			Groups: []*QueryGroup{{
 				Uid:     "example-pack-group",
-				Filters: readsFile,
+				Filters: readsMock,
 			}},
 		}},
-		Queries: []*Mquery{{Uid: "example-global-query", Filters: readsFile}},
+		Queries: []*Mquery{{Uid: "example-global-query", Filters: readsMock}},
 	}
 
 	entries := lintGroupFilterResources(newConf(schema), "test.mql.yaml", b)
@@ -103,7 +121,7 @@ func TestLintGroupFilterResources_Ignore(t *testing.T) {
     groups:
       - title: Example
         # lint:ignore group-filter-non-core-resource the group is split in a later release
-        filters: file("/etc/passwd").exists
+        filters: muser.name != ""
         checks:
           - uid: example-check
 queries:
