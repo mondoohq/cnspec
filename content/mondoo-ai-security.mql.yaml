@@ -4,7 +4,7 @@
 policies:
   - uid: mondoo-ai-security
     name: Mondoo AI Security
-    version: 2.3.0
+    version: 2.3.1
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -662,13 +662,14 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-8-1
       compliance/vda-isa-5: vda-isa-5-1-3-3
     mql: |
-      goose.skills.none()
+      goose.skills.where(source != /[\/\\]\.(agents|claude|config[\/\\]agents)[\/\\]skills[\/\\]/).none()
+      goose.package.installed == false || goose.skills.none()
       goose.extensions.none()
     docs:
       desc: |
         This check verifies that the Goose agent is not configured on this endpoint.
 
-        Goose is an open-source agent from Block that connects to a range of model providers and gains capability through extensions. The check reads its configuration for stored skills and installed extensions.
+        Goose is an open-source agent from Block that connects to a range of model providers and gains capability through extensions. The check reads its configuration for stored skills and installed extensions. Goose also loads skills from directories that belong to other agents: the shared `~/.agents/skills` and `~/.config/agents/skills`, and Claude Code's `~/.claude/skills`. A skill in one of those counts only when Goose itself is installed.
 
         **Why this matters**
 
@@ -681,13 +682,14 @@ queries:
         To verify that Goose is not configured on the endpoint:
 
         1. Open a terminal on the endpoint.
-        2. Check for the Goose configuration directory:
+        2. Check for the Goose configuration directory and the shared skills directories that Goose reads:
 
            ```bash
-           ls -d ~/.config/goose 2>/dev/null
+           ls -d ~/.config/goose ~/.config/goose/skills/* 2>/dev/null
+           ls -d ~/.agents/skills/* ~/.claude/skills/* ~/.config/agents/skills/* 2>/dev/null
            ```
 
-        The endpoint passes when no Goose configuration directory exists. A directory containing skills or extensions is a failing result.
+        The endpoint passes when the Goose configuration has no skills or extensions, and either Goose is not installed or the shared directories contain no skills. A Goose configuration with skills or extensions is a failing result, as is a skill in a shared directory while Goose is installed.
       remediation:
         - id: gui
           desc: |
@@ -840,12 +842,13 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-8-1
       compliance/vda-isa-5: vda-isa-5-1-3-3
     mql: |
-      cline.skills.none()
+      cline.skills.where(source != /[\/\\]\.agents[\/\\]skills[\/\\]/).none()
+      cline.package.installed == false || cline.skills.none()
     docs:
       desc: |
         This check verifies that the Cline agent is not configured on this endpoint.
 
-        Cline is an autonomous coding agent that runs inside a VS Code-compatible editor and can execute terminal commands and modify files. The check reads the agent's own configuration for stored skills. A skill is a saved instruction set the agent loads and acts on, so its presence means the agent was set up on this machine rather than merely downloaded.
+        Cline is an autonomous coding agent that runs inside a VS Code-compatible editor and can execute terminal commands and modify files. The check reads the agent's own configuration for stored skills. A skill is a saved instruction set the agent loads and acts on, so its presence means the agent was set up on this machine rather than merely downloaded. Cline also loads skills from the shared `~/.agents/skills` directory, which other agents read and write too, so a skill there counts only when Cline itself is installed.
 
         **Why this matters**
 
@@ -858,13 +861,14 @@ queries:
         To verify that Cline is not configured on the endpoint:
 
         1. Open a terminal on the endpoint.
-        2. Check for the shared agent skills directory that Cline reads and the Cline configuration directory:
+        2. Check for the Cline extension, the Cline configuration directory, and the skills directories that Cline reads:
 
            ```bash
-           ls -d ~/.agents/skills ~/.cline 2>/dev/null
+           code --list-extensions | grep -i 'saoudrizwan.claude-dev'
+           ls -d ~/.cline ~/.cline/skills/* ~/.agents/skills/* 2>/dev/null
            ```
 
-        The endpoint passes when the shared skills directory contains no skills. A `~/.agents/skills` directory containing skill definitions is a failing result.
+        The endpoint passes when `~/.cline/skills` contains no skills, and either Cline is not installed or `~/.agents/skills` contains no skills. Any skill in `~/.cline/skills` is a failing result, as is a skill in `~/.agents/skills` while the Cline extension or `~/.cline` is present.
       remediation:
         - id: cli
           desc: |
@@ -878,38 +882,35 @@ queries:
             windsurf --uninstall-extension saoudrizwan.claude-dev   # Windsurf
             ```
 
-            Cline reads agent skills from the shared `~/.agents/skills` directory rather than its own configuration folder. Remove the skill definitions there, and remove the Cline configuration directory as well. The shared directory may also be used by other agents that follow the same skills convention; if an approved tool relies on it, delete only the unapproved skill subfolders instead of the whole directory. Removing these directories deletes any saved Cline history and settings, so confirm the contents before deleting.
+            Then remove the Cline configuration directory, which holds Cline's own skills. This deletes any saved Cline history and settings, so confirm the contents before deleting. Skills in the shared `~/.agents/skills` directory count only while Cline is installed, so leave that directory in place: other agents read it too, and an approved tool may rely on it.
 
             macOS and Linux:
 
             ```bash
-            rm -rf ~/.agents/skills
             rm -rf ~/.cline
             ```
 
             Windows:
 
             ```powershell
-            Remove-Item -Recurse -Force "$env:USERPROFILE\.agents\skills"
             Remove-Item -Recurse -Force "$env:USERPROFILE\.cline"
             ```
         - id: ansible
           desc: |
             To remove Cline skills and configuration with Ansible:
 
-            This playbook removes the shared agent skills directory that Cline reads and the Cline configuration directory.
+            This playbook removes the Cline configuration directory. It leaves the shared `~/.agents/skills` directory in place, since other agents read it too.
 
             ```yaml
             ---
             - name: Remove Cline
               hosts: workstations
               tasks:
-                - name: Remove Cline skills and configuration directories
+                - name: Remove Cline configuration directory
                   ansible.builtin.file:
                     path: "{{ item }}"
                     state: absent
                   loop:
-                    - "{{ ansible_env.HOME }}/.agents/skills"
                     - "{{ ansible_env.HOME }}/.cline"
             ```
 
@@ -2023,12 +2024,12 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-8-1
       compliance/vda-isa-5: vda-isa-5-1-3-3
     mql: |
-      warp.skills.none()
+      warp.package.installed == false || warp.skills.none()
     docs:
       desc: |
         This check verifies that the Warp terminal is not configured on this endpoint.
 
-        Warp is a terminal emulator with built-in AI features that send command context to a model provider. The check reads the agent's own configuration for stored skills. A skill is a saved instruction set the agent loads and acts on, so its presence means the agent was set up on this machine rather than merely downloaded.
+        Warp is a terminal emulator with built-in AI features that send command context to a model provider. The check reads the skills Warp loads. A skill is a saved instruction set the agent loads and acts on, so its presence means the agent was set up on this machine rather than merely downloaded. Warp reads its skills from the shared `~/.agents/skills` directory, which other agents read and write too, so a skill there counts only when Warp itself is installed.
 
         **Why this matters**
 
@@ -2041,13 +2042,13 @@ queries:
         To verify that Warp is not configured on the endpoint:
 
         1. Open a terminal on the endpoint.
-        2. Check for the shared agent skills directory that Warp reads and the Warp configuration directory:
+        2. Check for the Warp application, the Warp configuration directory, and the shared agent skills directory that Warp reads:
 
            ```bash
-           ls -d ~/.agents/skills ~/.warp 2>/dev/null
+           ls -d /Applications/Warp.app ~/.warp ~/.agents/skills/* 2>/dev/null
            ```
 
-        The endpoint passes when the shared skills directory contains no skills. A `~/.agents/skills` directory containing skill definitions is a failing result.
+        The endpoint passes when Warp is not installed, or when the shared skills directory contains no skills. Warp installed together with skill definitions in `~/.agents/skills` is a failing result.
       remediation:
         - id: gui
           desc: |
@@ -2055,41 +2056,45 @@ queries:
 
             1. On macOS, quit Warp and drag the application from `/Applications` to the Trash.
             2. On Windows, open **Settings > Apps > Installed apps**, locate Warp, and select **Uninstall**.
-            3. Delete the shared agent skills folder that Warp reads, which is what this check inspects. On macOS, open Finder, choose **Go > Go to Folder**, enter `~/.agents/skills`, and move the folder to the Trash. On Windows, delete the `.agents\skills` folder in your user profile directory using File Explorer.
+            3. Delete the leftover Warp configuration folder. On macOS, open Finder, choose **Go > Go to Folder**, enter `~/.warp`, and move the folder to the Trash. On Windows, delete the `.warp` folder in your user profile directory using File Explorer. Leave the shared `~/.agents/skills` folder in place, since other agents read it too.
         - id: cli
           desc: |
-            Warp reads agent skills from the shared `~/.agents/skills` directory rather than its own configuration folder. Remove the skill definitions there, and remove the Warp configuration directory as well. The shared directory may also be used by other agents that follow the same skills convention; if an approved tool relies on it, delete only the unapproved skill subfolders instead of the whole directory.
+            Warp reads agent skills from the shared `~/.agents/skills` directory rather than its own configuration folder. Skills there count only while Warp is installed, so uninstall Warp and remove its configuration directory. Leave the shared directory in place: other agents read it too, and an approved tool may rely on it.
 
-            macOS and Linux:
+            macOS:
 
             ```bash
-            rm -rf ~/.agents/skills
+            rm -rf /Applications/Warp.app
+            rm -rf ~/.warp
+            ```
+
+            Linux:
+
+            ```bash
             rm -rf ~/.warp
             ```
 
             Windows:
 
             ```powershell
-            Remove-Item -Recurse -Force "$env:USERPROFILE\.agents\skills"
             Remove-Item -Recurse -Force "$env:USERPROFILE\.warp"
             ```
         - id: ansible
           desc: |
             To remove Warp skills and configuration with Ansible:
 
-            This playbook removes the shared agent skills directory that Warp reads and the Warp configuration directory.
+            This playbook removes the Warp configuration directory. It leaves the shared `~/.agents/skills` directory in place, since other agents read it too.
 
             ```yaml
             ---
             - name: Remove Warp
               hosts: workstations
               tasks:
-                - name: Remove Warp skills and configuration directories
+                - name: Remove Warp configuration directory
                   ansible.builtin.file:
                     path: "{{ item }}"
                     state: absent
                   loop:
-                    - "{{ ansible_env.HOME }}/.agents/skills"
                     - "{{ ansible_env.HOME }}/.warp"
             ```
 
@@ -2113,12 +2118,13 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-8-1
       compliance/vda-isa-5: vda-isa-5-1-3-3
     mql: |
-      kilocode.skills.none()
+      kilocode.skills.where(source != /[\/\\]\.agents[\/\\]skills[\/\\]/).none()
+      kilocode.package.installed == false || kilocode.skills.none()
     docs:
       desc: |
         This check verifies that the Kilo Code agent is not configured on this endpoint.
 
-        Kilo Code is an AI coding agent that connects to model providers and can execute commands and modify files. The check reads the agent's own configuration for stored skills. A skill is a saved instruction set the agent loads and acts on, so its presence means the agent was set up on this machine rather than merely downloaded.
+        Kilo Code is an AI coding agent that connects to model providers and can execute commands and modify files. The check reads the agent's own configuration for stored skills. A skill is a saved instruction set the agent loads and acts on, so its presence means the agent was set up on this machine rather than merely downloaded. Kilo Code also loads skills from the shared `~/.agents/skills` directory, which other agents read and write too, so a skill there counts only when Kilo Code itself is installed.
 
         **Why this matters**
 
@@ -2131,13 +2137,14 @@ queries:
         To verify that Kilo Code is not configured on the endpoint:
 
         1. Open a terminal on the endpoint.
-        2. Check for the Kilo Code configuration directory:
+        2. Check for the Kilo Code extension, the Kilo Code configuration directory, and the skills directories that Kilo Code reads:
 
            ```bash
-           ls -d ~/.kilocode 2>/dev/null
+           code --list-extensions | grep -i 'kilocode.kilo-code'
+           ls -d ~/.kilocode ~/.kilocode/skills/* ~/.kilo/skills/* ~/.config/kilo/skills/* ~/.agents/skills/* 2>/dev/null
            ```
 
-        The endpoint passes when no Kilo Code configuration directory exists. A directory containing configured skills is a failing result.
+        The endpoint passes when Kilo Code's own skills directories contain no skills, and either Kilo Code is not installed or `~/.agents/skills` contains no skills. A skill in a Kilo Code directory is a failing result, as is a skill in `~/.agents/skills` while the Kilo Code extension or `~/.kilocode` is present.
       remediation:
         - id: cli
           desc: |
