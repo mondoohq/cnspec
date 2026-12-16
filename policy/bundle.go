@@ -61,12 +61,6 @@ func (l *BundleLoader) getResolver(path string) (BundleResolver, error) {
 	return nil, fmt.Errorf("no resolver found for path '%s'", path)
 }
 
-// Deprecated: Use BundleLoader.BundleFromPaths instead
-func BundleFromPaths(paths ...string) (*Bundle, error) {
-	defaultLoader := DefaultBundleLoader()
-	return defaultLoader.BundleFromPaths(paths...)
-}
-
 // iterates through all the resolvers until it finds an applicable one and then uses that to load the bundle
 // from the provided path
 func (l *BundleLoader) BundleFromPaths(paths ...string) (*Bundle, error) {
