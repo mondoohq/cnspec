@@ -204,6 +204,22 @@ func TestBundles(t *testing.T) {
 			// Highest impact scoring: the impact 80 checks that fail score 20.
 			score: 20,
 		},
+		// cnspec scan fs fixtures/bundles/mondoo-traefik-security-pass -f mondoo-traefik-security.mql.yaml
+		{
+			provider:   "os",
+			bundleFile: "mondoo-traefik-security.mql.yaml",
+			testDir:    "mondoo-traefik-security-pass",
+			policyMrn:  "//policy.api.mondoo.app/policies/mondoo-traefik-security",
+			score:      100,
+		},
+		{
+			provider:   "os",
+			bundleFile: "mondoo-traefik-security.mql.yaml",
+			testDir:    "mondoo-traefik-security-fail",
+			policyMrn:  "//policy.api.mondoo.app/policies/mondoo-traefik-security",
+			// Highest impact scoring: the impact 95 API check fails and scores 5.
+			score: 5,
+		},
 	}
 
 	for i := range tests {
