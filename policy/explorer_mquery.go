@@ -80,10 +80,23 @@ func (m *ObjectRef) RefreshMRN(ownerMRN string) error {
 // RefreshChecksum of a query without re-compiling anything.
 // Note: this will use whatever type and codeID we have in the query and
 // just compute a checksum from the rest.
+//
+// A stored property that no longer compiles does not fail the checksum; the
+// query that uses it is reported as an error at resolve time.
 func (m *Mquery) RefreshChecksum(
 	ctx context.Context,
 	conf mqlc.CompilerConfig,
 	getQuery func(ctx context.Context, mrn string) (*Mquery, error),
+) error {
+	return m.refreshChecksum(ctx, conf, getQuery, false)
+}
+
+// strictProps fails on a property that does not compile (new content).
+func (m *Mquery) refreshChecksum(
+	ctx context.Context,
+	conf mqlc.CompilerConfig,
+	getQuery func(ctx context.Context, mrn string) (*Mquery, error),
+	strictProps bool,
 ) error {
 	c := checksums.New.
 		Add(m.Mql).
@@ -106,7 +119,14 @@ func (m *Mquery) RefreshChecksum(
 	for i := range m.Props {
 		prop := m.Props[i]
 		if _, err := prop.RefreshChecksumAndType(conf); err != nil {
-			return err
+			if strictProps || !isPropertyCompileError(err) {
+				return err
+			}
+			log.Warn().Err(err).
+				Str("query", m.Mrn).
+				Str("property", prop.Mrn).
+				Msg("property failed to compile, the query that uses it will be reported as an error")
+			prop.refreshUncompilableChecksum()
 		}
 		if prop.Checksum == "" {
 			return errors.New("referenced property '" + prop.Mrn + "' checksum is empty")
@@ -118,7 +138,7 @@ func (m *Mquery) RefreshChecksum(
 	for i := range m.Variants {
 		ref := m.Variants[i]
 		if q, err := getQuery(context.Background(), ref.Mrn); err == nil {
-			if err := q.RefreshChecksum(ctx, conf, getQuery); err != nil {
+			if err := q.refreshChecksum(ctx, conf, getQuery, strictProps); err != nil {
 				return err
 			}
 			if q.Checksum == "" {
@@ -197,7 +217,7 @@ func (m *Mquery) refreshChecksumAndType(queries map[string]*Mquery, props mqlc.P
 		if m.Mql != "" {
 			log.Warn().Str("msn", m.Mrn).Msg("a composed query is trying to define an mql snippet, which will be ignored")
 		}
-		return nil, m.RefreshChecksum(context.Background(), conf, QueryMap(queries).GetQuery)
+		return nil, m.refreshChecksum(context.Background(), conf, QueryMap(queries).GetQuery, true)
 	}
 
 	bundle, err := m.Compile(props, conf)
@@ -226,7 +246,7 @@ func (m *Mquery) refreshChecksumAndType(queries map[string]*Mquery, props mqlc.P
 		m.Type = string(types.Any)
 	}
 
-	return bundle, m.RefreshChecksum(context.Background(), conf, QueryMap(queries).GetQuery)
+	return bundle, m.refreshChecksum(context.Background(), conf, QueryMap(queries).GetQuery, true)
 }
 
 // RefreshAsFilter treats this query as an asset filter and sets its Mrn, Title, and Checksum
