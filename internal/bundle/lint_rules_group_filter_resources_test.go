@@ -38,6 +38,48 @@ func TestNonCoreResourcesIn(t *testing.T) {
 	}
 }
 
+func TestNonHostResourcesIn(t *testing.T) {
+	conf := newConf(schema)
+
+	cases := []struct {
+		name string
+		mql  string
+		want []string
+	}{
+		{"asset field", `asset.platform == "ubuntu"`, nil},
+		{"resource of the os provider", `file("/etc/passwd").exists`, nil},
+		{"resource of the network provider", `dns.fqdn != empty`, nil},
+		{"resource of another provider", `muser.name != ""`, []string{"muser (mockprovider provider)"}},
+		{"another provider after an os resource", `file("/etc/passwd").exists && muser.name != ""`, []string{"muser (mockprovider provider)"}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, nonHostResourcesIn(tc.mql, conf))
+		})
+	}
+}
+
+// A group filter that reads a resource of a provider other than os and
+// network is an error, also after an os resource. The finding names the
+// resource of the other provider.
+func TestLintGroupFilterResources_OtherProviderIsAnError(t *testing.T) {
+	b := &Bundle{
+		Policies: []*Policy{{
+			Uid: "example-policy",
+			Groups: []*PolicyGroup{{
+				Title:   "Users",
+				Filters: &Filters{Items: map[string]*Mquery{"0": {Mql: `file("/etc/passwd").exists && muser.name != ""`}}},
+			}},
+		}},
+	}
+
+	entries := lintGroupFilterResources(newConf(schema), "test.mql.yaml", b)
+	require.Len(t, entries, 1)
+	assert.Equal(t, LevelError, entries[0].Level)
+	assert.Contains(t, entries[0].Message, "policy 'example-policy' group 'Users' has a group filter that reads muser (mockprovider provider). ")
+}
+
 func TestLintGroupFilterResources_NamesTheOwnerAndTheLine(t *testing.T) {
 	b := &Bundle{
 		Policies: []*Policy{{
@@ -55,7 +97,7 @@ func TestLintGroupFilterResources_NamesTheOwnerAndTheLine(t *testing.T) {
 	entries := lintGroupFilterResources(newConf(schema), "test.mql.yaml", b)
 	require.Len(t, entries, 1)
 	assert.Equal(t, GroupFilterNonCoreResourceRuleID, entries[0].RuleID)
-	assert.Equal(t, LevelError, entries[0].Level)
+	assert.Equal(t, LevelWarning, entries[0].Level)
 	assert.Equal(t, "policy 'example-policy' group 'Linux' has a group filter that reads file (os provider). "+
 		"A group filter runs on every asset, so it must use only asset and the other core resources that each client has built in. "+
 		"Keep the asset conditions in the group filter, and move the other conditions to the filters of the checks and queries. "+

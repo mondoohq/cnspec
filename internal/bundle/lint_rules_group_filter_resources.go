@@ -18,6 +18,12 @@ import (
 // resource other than asset and the resources of the core provider.
 const GroupFilterNonCoreResourceRuleID = "group-filter-non-core-resource"
 
+// hostProviders are the providers of host assets. A group filter that reads
+// only their resources and core resources is a warning, not an error: content
+// still has many such group filters, for example Windows groups that need the
+// domain membership, which is not on the asset.
+var hostProviders = []string{"go.mondoo.com/mql/providers/os", "go.mondoo.com/mql/providers/network"}
+
 // lintGroupFilterResources reports each group filter that reads a resource
 // other than asset and the resources of the core provider.
 //
@@ -38,6 +44,12 @@ const GroupFilterNonCoreResourceRuleID = "group-filter-non-core-resource"
 // only the allowed resources. A filter that compiles with the full schema and
 // fails with the limited schema reads another resource. The limited schema
 // keeps the resources that it hides, and the finding names them.
+//
+// The finding is an error when the filter reads a resource of a provider
+// other than the hostProviders, and a warning when it reads only resources of
+// the hostProviders. The rule compiles the filter a third time, with a schema
+// that also has the resources of the hostProviders, to find out. An error
+// names the resources that this third compile hid.
 func lintGroupFilterResources(conf mqlc.CompilerConfig, filename string, b *Bundle) []*Entry {
 	var entries []*Entry
 	for _, block := range groupFilterBlocksOf(b) {
@@ -46,9 +58,14 @@ func lintGroupFilterResources(conf mqlc.CompilerConfig, filename string, b *Bund
 			if len(reads) == 0 {
 				continue
 			}
+			level := LevelWarning
+			if other := nonHostResourcesIn(mql, conf); len(other) > 0 {
+				level = LevelError
+				reads = other
+			}
 			entries = append(entries, &Entry{
 				RuleID: GroupFilterNonCoreResourceRuleID,
-				Level:  LevelError,
+				Level:  level,
 				Message: fmt.Sprintf("%s has a group filter that reads %s. "+
 					"A group filter runs on every asset, so it must use only asset and the other core resources that each client has built in. "+
 					"Keep the asset conditions in the group filter, and move the other conditions to the filters of the checks and queries. "+
@@ -67,7 +84,18 @@ func lintGroupFilterResources(conf mqlc.CompilerConfig, filename string, b *Bund
 // filter that does not compile with conf either is left to
 // bundle-compile-error.
 func nonCoreResourcesIn(mql string, conf mqlc.CompilerConfig) []string {
-	schema := &coreSchema{ResourcesSchema: conf.Schema}
+	return hiddenResourcesIn(mql, conf, &coreSchema{ResourcesSchema: conf.Schema})
+}
+
+// nonHostResourcesIn is nonCoreResourcesIn with a schema that also has the
+// resources of the hostProviders: "muser (mockprovider provider)".
+func nonHostResourcesIn(mql string, conf mqlc.CompilerConfig) []string {
+	return hiddenResourcesIn(mql, conf, &coreSchema{ResourcesSchema: conf.Schema, keep: hostProviders})
+}
+
+// hiddenResourcesIn returns the resources that schema hid when the filter
+// compiles with conf and does not compile with schema.
+func hiddenResourcesIn(mql string, conf mqlc.CompilerConfig, schema *coreSchema) []string {
 	limited := conf
 	limited.Schema = schema
 	if _, err := mqlc.Compile(mql, nil, limited); err == nil {
@@ -99,12 +127,14 @@ func groupFilterBlocksOf(b *Bundle) []filterBlock {
 	return blocks
 }
 
-// coreSchema is a schema that has only asset and the resources of the core
-// provider. It looks up each resource in the full schema, and hides each
-// resource that is not allowed. hidden has each resource that a lookup hid,
-// with its provider: "file (os provider)".
+// coreSchema is a schema that has only asset, the resources of the core
+// provider and the resources of the providers in keep. It looks up each
+// resource in the full schema, and hides each resource that is not allowed.
+// hidden has each resource that a lookup hid, with its provider:
+// "file (os provider)".
 type coreSchema struct {
 	resources.ResourcesSchema
+	keep   []string
 	hidden []string
 }
 
@@ -127,7 +157,7 @@ func (s *coreSchema) LookupField(resource string, field string) (*resources.Reso
 func (s *coreSchema) AllResources() map[string]*resources.ResourceInfo {
 	res := map[string]*resources.ResourceInfo{}
 	for name, info := range s.ResourcesSchema.AllResources() {
-		if isCoreResource(info) {
+		if s.keeps(info) {
 			res[name] = info
 		}
 	}
@@ -141,7 +171,7 @@ func (s *coreSchema) allowed(info *resources.ResourceInfo) bool {
 	if info == nil {
 		return false
 	}
-	if isCoreResource(info) {
+	if s.keeps(info) {
 		return true
 	}
 	read := info.Id
@@ -152,6 +182,12 @@ func (s *coreSchema) allowed(info *resources.ResourceInfo) bool {
 		s.hidden = append(s.hidden, read)
 	}
 	return false
+}
+
+// keeps reports if the schema has the resource: a core resource, or a
+// resource of a provider in keep.
+func (s *coreSchema) keeps(info *resources.ResourceInfo) bool {
+	return isCoreResource(info) || info != nil && slices.Contains(s.keep, info.Provider)
 }
 
 // isCoreResource reports if the resource belongs to the core provider. asset
