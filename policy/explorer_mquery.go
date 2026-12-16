@@ -81,12 +81,8 @@ func (m *ObjectRef) RefreshMRN(ownerMRN string) error {
 // Note: this will use whatever type and codeID we have in the query and
 // just compute a checksum from the rest.
 //
-// The properties of the query are compiled. This runs on stored content, which
-// compiled when it was stored but may not compile anymore (the compiler or a
-// provider schema changed since). A property that fails to compile does not
-// fail the checksum: it keeps what it was stored with, and its checksum marks
-// it as uncompilable. The query that uses it is reported as an error when the
-// policy is resolved.
+// A stored property that no longer compiles does not fail the checksum; the
+// query that uses it is reported as an error at resolve time.
 func (m *Mquery) RefreshChecksum(
 	ctx context.Context,
 	conf mqlc.CompilerConfig,
@@ -95,9 +91,7 @@ func (m *Mquery) RefreshChecksum(
 	return m.refreshChecksum(ctx, conf, getQuery, false)
 }
 
-// refreshChecksum computes the checksum of the query. With strictProps a
-// property that fails to compile is an error. That is what compiling new
-// content needs, so that it is refused.
+// strictProps fails on a property that does not compile (new content).
 func (m *Mquery) refreshChecksum(
 	ctx context.Context,
 	conf mqlc.CompilerConfig,

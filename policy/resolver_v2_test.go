@@ -2878,14 +2878,9 @@ func TestResolveV2_UncompilableCheck_OldClient(t *testing.T) {
 	assert.Equal(t, policy.ScoreType_Skip, bad.Type)
 }
 
-// uncompilablePropertyMql fails to compile for the same reason as
-// uncompilableCheckMql.
 const uncompilablePropertyMql = `return "\(.*\.crt\)"`
 
-// setupUncompilableProperty stores a policy with one valid check and one check
-// whose property no longer compiles, and assigns it to the given asset. As in
-// setupUncompilableCheck, the bundle is compiled while everything is valid and
-// the MQL of the property is swapped afterwards.
+// The bundle is compiled while valid; the property's MQL is swapped afterwards.
 func setupUncompilableProperty(t *testing.T, assetMrns ...string) (*policy.LocalServices, llx.Runtime, *policy.PolicyBundleMap) {
 	ctx := context.Background()
 	runtime := testutils.LinuxMock()
@@ -2928,9 +2923,6 @@ policies:
 	return srv, runtime, bundleMap
 }
 
-// TestResolveV2_UncompilableProperty is TestResolveV2_UncompilableCheck for a
-// property: the check that uses it is scored as an error, and everything else
-// runs.
 func TestResolveV2_UncompilableProperty(t *testing.T) {
 	ctx := context.Background()
 	srv, runtime, bundleMap := setupUncompilableProperty(t, "asset1")
@@ -2969,10 +2961,6 @@ func TestResolveV2_UncompilableProperty(t *testing.T) {
 	assert.Contains(t, bad.Message, "invalid escape sequence")
 }
 
-// TestUncompilableProperty_Checksum covers the checksum of a stored query whose
-// property no longer compiles: it is computed, and it is not the checksum the
-// query has when the property compiles, so that the policy is resolved again
-// once it does.
 func TestUncompilableProperty_Checksum(t *testing.T) {
 	ctx := context.Background()
 	conf := mqlc.NewConfig(testutils.LinuxMock().Schema(), mql.DefaultFeatures)
@@ -2994,7 +2982,6 @@ func TestUncompilableProperty_Checksum(t *testing.T) {
 	compiles := newQuery()
 	require.NoError(t, compiles.RefreshChecksum(ctx, conf, nil))
 
-	// The same stored property, compiled by a compiler that refuses it.
 	broken := newQuery()
 	broken.Props[0].Mql = uncompilablePropertyMql
 	require.NoError(t, broken.RefreshChecksum(ctx, conf, nil))
@@ -3003,16 +2990,13 @@ func TestUncompilableProperty_Checksum(t *testing.T) {
 
 	assert.NotEqual(t, compiles.Checksum, broken.Checksum)
 
-	// A property that is empty is still refused: only a compile failure is
-	// tolerated.
+	// only a compile failure is tolerated
 	empty := newQuery()
 	empty.Props[0].Mql = ""
 	empty.Props[0].Type = ""
 	require.Error(t, empty.RefreshChecksum(ctx, conf, nil))
 }
 
-// TestUncompilableProperty_UploadRefused: compiling new content still refuses a
-// property that does not compile, and says why.
 func TestUncompilableProperty_UploadRefused(t *testing.T) {
 	b := parseBundle(t, `
 owner_mrn: //test.sth

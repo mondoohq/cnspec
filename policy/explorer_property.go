@@ -15,8 +15,7 @@ import (
 	"go.mondoo.com/mql/utils/multierr"
 )
 
-// propertyCompileError is the error of a property whose MQL does not compile.
-// It reads the same as the compile error it holds.
+// propertyCompileError marks a property whose MQL does not compile.
 type propertyCompileError struct {
 	err error
 }
@@ -115,8 +114,6 @@ func (p *Property) RefreshChecksumAndType(conf mqlc.CompilerConfig) (*llx.CodeBu
 	return bundle, nil
 }
 
-// contentChecksum is the checksum of the property as it is right now, without
-// compiling it.
 func (p *Property) contentChecksum() checksums.Fast {
 	c := checksums.New.
 		Add(p.Mql).
@@ -134,10 +131,8 @@ func (p *Property) contentChecksum() checksums.Fast {
 	return c
 }
 
-// refreshUncompilableChecksum sets the checksum of a stored property whose MQL
-// no longer compiles. The property keeps the code id and type it was stored
-// with. The checksum is not the one the property has when it compiles, so
-// that everything built from it is built again once it compiles again.
+// The checksum differs from the compiled one, so the policy is rebuilt once
+// the property compiles again.
 func (p *Property) refreshUncompilableChecksum() {
 	p.Checksum = p.contentChecksum().Add("uncompilable").String()
 }
