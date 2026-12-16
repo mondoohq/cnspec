@@ -29,6 +29,7 @@ const ServerInstructions = "cnspec's tools. Answer questions about the live syst
 	"To check another system, find its connector with search, then call scan: it opens the connector's " +
 	"form in cnspec, prefilled, for the user to confirm; nothing runs by itself. Its mode picks a scan, a connection for live queries, " +
 	"vulnerabilities, an SBOM, an AIBOM or asset discovery. findings reads this session's results (history lists the runs), " +
+	"search with searchType check finds policy checks by words, with their MQL: call it before you say whether something is secure or a finding. " +
 	"query_details and policy_details explain a check or policy, and show puts one in the chat as a finding with your reason (never tell the user to tap or click). " +
 	"Prefer query to answer questions about the live system, and explain the MQL you run. " +
 	"The user picks the current target in cnspec's header, and cnspec tells you when it changes: query, and scan without a connector, act on it. " +

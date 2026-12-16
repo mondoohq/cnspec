@@ -85,9 +85,9 @@ func (h *host) Policies(ctx context.Context) ([]agent.PolicyRef, error) {
 	if lookup == nil {
 		lookup = registryDefaults
 	}
-	urls, err := lookup(ctx, req)
+	urls, err := lookup(ctx, defaultsRequest(req))
 	if err != nil {
-		return nil, fmt.Errorf("cnspec could not reach the policy registry: %w", err)
+		return nil, registryError(strings.TrimSpace(req.Platform+" "+req.Version), err)
 	}
 	var refs []agent.PolicyRef
 	for _, u := range urls {
@@ -106,6 +106,27 @@ func (h *host) Policies(ctx context.Context) ([]agent.PolicyRef, error) {
 	h.defaults[key], h.last = refs, refs
 	h.cmu.Unlock()
 	return refs, nil
+}
+
+// defaultsRequest is what to ask the registry for a target. A hostname is
+// scanned as a domain together with its hosts, and the network policies
+// cover both, but the registry lists them under host only: so a domain asks
+// for the host's defaults.
+func defaultsRequest(req *policy.DefaultPoliciesReq) *policy.DefaultPoliciesReq {
+	if req.Platform != "domain" {
+		return req
+	}
+	return &policy.DefaultPoliciesReq{Kind: req.Kind, Platform: "host", Runtime: req.Runtime, Version: req.Version, Family: req.Family}
+}
+
+// registryError says why the defaults of a platform are not known: the
+// registry has none for it, or cnspec could not ask. The agent tells the
+// user which, so the two must not read the same.
+func registryError(platform string, err error) error {
+	if strings.Contains(err.Error(), "cannot find any policy") {
+		return fmt.Errorf("the policy registry has no default policies for %s", platform)
+	}
+	return fmt.Errorf("cnspec could not reach the policy registry: %w", err)
 }
 
 // platformReq reads the asset query's result.

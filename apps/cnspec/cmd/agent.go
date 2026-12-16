@@ -64,7 +64,8 @@ runs as you, with your own login and model. cnspec starts it with its own
 file, shell and web tools, other MCP servers (for pi: their tools) and
 extensions turned off, in an empty working directory, so it acts through
 the tools cnspec gives it, named after Mondoo Platform's MCP tools: it can
-look up connectors, policies and providers, read the MQL schema, run MQL,
+look up connectors, policies, their checks and providers, read the MQL
+schema, run MQL,
 offer a scan, a
 vulnerability check, an SBOM, an AIBOM or a discovery, whose form you
 review and start, and read the results.

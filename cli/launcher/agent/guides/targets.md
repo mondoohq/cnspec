@@ -52,3 +52,15 @@ Rules
   asset; policies narrows the scan to the ones you name.
 - Compliance: the policies map to CIS, SOC 2, ISO 27001, PCI-DSS, NIST and
   others; findings reads the results by framework.
+
+Is it a problem? Ask the policy
+- "Is this secure", "is that a finding", "does it matter": the policies
+  decide, not memory. search with searchType check and words about the
+  setting (certificate key, tls version, ssh root login) lists the checks
+  that fit the active target, each with its impact and its MQL.
+- A check fits: run its MQL with query on the target. The answer names the
+  check, its impact and whether it passed, then how to fix it.
+- No check fits: say that no policy check covers it, then give your view
+  and mark it as yours.
+- The checks are those of the active target. For another system, connect
+  to it first (scan with mode connect), then search.

@@ -271,7 +271,7 @@ func TestDetect(t *testing.T) {
 
 func TestInstructions(t *testing.T) {
 	in := Instructions(true)
-	for _, want := range []string{"run MQL with query", "Never answer from memory", "An empty list means none", "call scan", "search:", "findings, query_details, policy_details", "show: put a check in the chat",
+	for _, want := range []string{"run MQL with query", "Never answer from memory", "An empty list means none", "call scan", "search:", "findings, query_details, policy_details", "show: put a check in the chat", "First search with searchType check", "their checks with impact and MQL (check)",
 		"mql-compiler", "guide:", "version:", "close_cnspec", "Never ask for passwords", "secure-cloud", "no terminal"} {
 		assert.Contains(t, in, want)
 	}
