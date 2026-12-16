@@ -1250,8 +1250,16 @@ func (s *LocalScanner) RunAssetJob(job *AssetJob) {
 
 	results, err := s.runMotorizedAsset(job)
 	if err != nil {
-		log.Debug().Err(err).Str("asset", job.Asset.Name).Msg("could not complete scan for asset")
 		job.Reporter.AddScanError(job.Asset, err)
+		// No policy applies to this asset: it was not scanned, and nothing
+		// went wrong. The reporters keep the reason and decide whether it
+		// fails the scan (it does when nothing else was scanned).
+		if policy.IsNotApplicable(err) {
+			log.Debug().Err(err).Str("asset", job.Asset.Name).Msg("no policy applies to the asset")
+			job.ProgressReporter.NotApplicable()
+			return
+		}
+		log.Debug().Err(err).Str("asset", job.Asset.Name).Msg("could not complete scan for asset")
 		job.ProgressReporter.Score(policy.ScoreRatingTextError)
 		job.ProgressReporter.Errored()
 		return

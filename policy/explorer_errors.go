@@ -4,6 +4,7 @@
 package policy
 
 import (
+	"errors"
 	"sort"
 	"strings"
 
@@ -12,6 +13,10 @@ import (
 	"go.mondoo.com/ranger-rpc/status"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 )
+
+// notApplicablePrefix starts the message of the error for an asset nothing
+// applies to; the object type (policies, querypacks) follows.
+const notApplicablePrefix = "asset doesn't support any "
 
 type ErrorStatusCode uint32
 
@@ -34,7 +39,7 @@ func (e ErrorStatusCode) String() string {
 
 func NewAssetMatchError(mrn string, objectType string, errorReason string, assetFilters []*Mquery, supported *Filters) error {
 	if len(assetFilters) == 0 {
-		msg := "asset doesn't support any " + objectType
+		msg := notApplicablePrefix + objectType
 		st := status.New(codes.InvalidArgument, msg)
 
 		std, err := st.WithDetails(&errdetails.ErrorInfo{
@@ -72,4 +77,30 @@ func NewAssetMatchError(mrn string, objectType string, errorReason string, asset
 		supportedPrefix + supportedSummary + "\n" +
 		foundPrefix + foundSummary + "\n"
 	return status.Error(codes.InvalidArgument, msg)
+}
+
+// IsNotApplicable tells whether err, or an error it wraps, says that nothing
+// applies to an asset: no policy (or query pack) has a filter that matches
+// it. NewAssetMatchError marks that case with the NotApplicable error code.
+// An asset like that was not scanned, but nothing went wrong with it either.
+func IsNotApplicable(err error) bool {
+	for ; err != nil; err = errors.Unwrap(err) {
+		st, ok := status.FromError(err)
+		if !ok {
+			continue
+		}
+		for _, detail := range st.Details() {
+			info, ok := detail.(*errdetails.ErrorInfo)
+			if ok && info.Domain == POLICY_SERVICE_NAME && info.Metadata["errorCode"] == NotApplicable.String() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// IsNotApplicableMessage tells the same from an error's text. Reports keep
+// asset errors as text, so whoever prints one has only that.
+func IsNotApplicableMessage(msg string) bool {
+	return strings.Contains(msg, notApplicablePrefix)
 }

@@ -437,3 +437,35 @@ func TestCompactReporterAssetMrnDebugOnly(t *testing.T) {
 	zerolog.SetGlobalLevel(zerolog.DebugLevel)
 	assert.Contains(t, render(), "Asset MRN: "+assetMrn)
 }
+
+// TestCompactReporterNotApplicableAsset: an asset no policy applies to is
+// reported as such, not as an error. A scan of a hostname has one next to
+// its hosts: the domain.
+func TestCompactReporterNotApplicableAsset(t *testing.T) {
+	domain := "//assets.api.mondoo.app/spaces/test/assets/domain"
+	down := "//assets.api.mondoo.app/spaces/test/assets/down"
+	data := &policy.ReportCollection{
+		Assets: map[string]*inventory.Asset{
+			domain: {Mrn: domain, Name: "example.com", Platform: &inventory.Platform{Name: "domain", Title: "Domain"}},
+			down:   {Mrn: down, Name: "203.0.113.7", Platform: &inventory.Platform{Name: "host", Title: "Network Host"}},
+		},
+		Errors: map[string]string{
+			domain: "ResolveAndUpdateJobs (after 1 attempt(s)): rpc error: code = InvalidArgument desc = asset doesn't support any policies",
+			down:   "connection refused",
+		},
+	}
+
+	buf := bytes.Buffer{}
+	writer := iox.IOWriter{Writer: &buf}
+	rr := &defaultReporter{
+		Reporter: &Reporter{Conf: defaultPrintConfig(), Printer: &printer.DefaultPrinter, Colors: &colors.DefaultColorTheme},
+		output:   &writer,
+		data:     data,
+	}
+	rr.print()
+
+	out := buf.String()
+	assert.Contains(t, out, "No policy applies to this asset, so it was not scanned.")
+	assert.NotContains(t, out, "asset doesn't support any policies", "the resolver's wording stays out of the report")
+	assert.Contains(t, out, "connection refused", "a real failure is still an error")
+}

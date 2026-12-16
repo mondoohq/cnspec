@@ -113,7 +113,11 @@ func (r *AggregateReporter) Reports() *ScanResult {
 	defer r.mu.Unlock()
 	errors := make(map[string]string, len(r.assetErrors))
 	var errorDetails map[string]*llx.ErrorDetail
+	// The maps hold one entry per asset, so an asset counts once however
+	// often it was reported.
+	outcome := scanOutcome{scanned: len(r.assetReports)}
 	for k, v := range r.assetErrors {
+		outcome.addError(v)
 		errors[k] = v.Error()
 		if detail := llx.ErrorDetailOf(v); detail != nil {
 			if errorDetails == nil {
@@ -124,7 +128,7 @@ func (r *AggregateReporter) Reports() *ScanResult {
 	}
 
 	return &ScanResult{
-		Ok:              len(errors) == 0,
+		Ok:              outcome.ok(),
 		WorstScore:      r.worstScore,
 		WorstCheckScore: r.worstCheckScore,
 		Result: &ScanResult_Full{
