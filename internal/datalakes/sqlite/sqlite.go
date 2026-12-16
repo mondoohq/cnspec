@@ -205,6 +205,7 @@ func withSqliteDataStore(ctx context.Context, assetMrn string, enableChecksums b
 	if enableChecksums {
 		opts = append(opts, scandb.WithWriteTimeChecksums())
 	}
+	opts = append(opts, scandb.StoreOptionsFromContext(ctx)...)
 	scanDataStore, err := scandb.NewSqliteScanDataStore(tmpFile.Name(), assetMrn, opts...)
 	if err != nil {
 		log.Error().Err(err).Msg("failed to create scan data store")

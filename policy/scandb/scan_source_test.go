@@ -4,6 +4,7 @@
 package scandb
 
 import (
+	"context"
 	"path/filepath"
 	"testing"
 
@@ -41,4 +42,16 @@ func TestScanSourceAndIncompleteResourcesRoundTrip(t *testing.T) {
 	assert.Equal(t, "EXAMPLE_SOURCE", md.ScanSource)
 	assert.Equal(t, []string{"example.inventory", "example.other"}, md.IncompleteResources)
 	assert.Equal(t, "//assets/a1", md.AssetMrn)
+}
+
+func TestStoreOptionsTravelOnTheContext(t *testing.T) {
+	ctx := context.Background()
+	assert.Empty(t, StoreOptionsFromContext(ctx))
+	assert.Equal(t, ctx, ContextWithStoreOptions(ctx), "no option, no new context")
+
+	ctx = ContextWithStoreOptions(ctx, WithScanSource("EXAMPLE_SOURCE"))
+	ctx = ContextWithStoreOptions(ctx, WithIncompleteResources("example.inventory"))
+	md := scanSourceMetadata(t, StoreOptionsFromContext(ctx)...)
+	assert.Equal(t, "EXAMPLE_SOURCE", md.ScanSource)
+	assert.Equal(t, []string{"example.inventory"}, md.IncompleteResources)
 }

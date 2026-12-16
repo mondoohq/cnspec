@@ -222,6 +222,27 @@ func WithIncompleteResources(resources ...string) StoreOption {
 	return func(s *SqliteScanDataStore) { s.incompleteResources = resources }
 }
 
+type storeOptionsCtxKey struct{}
+
+// ContextWithStoreOptions returns a copy of ctx that makes a scan run with it
+// open its scan database with opts, after the scan's own options. It is how a
+// scanner built on this module names itself (WithScanSource) in the database
+// a scan writes and uploads.
+func ContextWithStoreOptions(ctx context.Context, opts ...StoreOption) context.Context {
+	if len(opts) == 0 {
+		return ctx
+	}
+	all := append(StoreOptionsFromContext(ctx), opts...)
+	return context.WithValue(ctx, storeOptionsCtxKey{}, all)
+}
+
+// StoreOptionsFromContext returns the options ContextWithStoreOptions put on
+// ctx, as a copy.
+func StoreOptionsFromContext(ctx context.Context) []StoreOption {
+	opts, _ := ctx.Value(storeOptionsCtxKey{}).([]StoreOption)
+	return append([]StoreOption(nil), opts...)
+}
+
 // rowChecksum runs one write-time hash, never failing the write: on error
 // it counts, logs, and returns 0 (the schema default, meaning "no
 // checksum"). Timing is accumulated so the true hashing cost is reported
