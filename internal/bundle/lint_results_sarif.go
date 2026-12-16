@@ -111,6 +111,11 @@ func sarifLinterRules() []Rule {
 		Name:        "Filter selects no platform of the required providers",
 		Description: "A filter selects none of the platforms that the providers of the bundle can set on an asset, so it never applies",
 	})
+	rules = append(rules, Rule{
+		ID:          GroupFilterNonCoreResourceRuleID,
+		Name:        "Group filter reads a resource outside the core provider",
+		Description: "A filter on a policy group, query pack or pack group reads a resource other than asset and the resources of the core provider, so each client must install a provider to run it",
+	})
 	rules = append(rules, propertyPromptRules...)
 	rules = append(rules, lintIgnoreRules...)
 
