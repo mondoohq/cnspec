@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-tls-security
     name: Mondoo TLS/SSL Security
-    version: 1.9.1
+    version: 1.10.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -82,6 +82,7 @@ policies:
           - uid: mondoo-tls-security-cert-not-revoked
           - uid: mondoo-tls-security-cert-not-self-signed
           - uid: mondoo-tls-security-cert-chain-verified
+          - uid: mondoo-tls-security-cert-no-p256-ca-in-chain
           - uid: mondoo-tls-security-cert-ocsp-configured
     scoring_system: highest impact
 queries:
@@ -3208,6 +3209,173 @@ queries:
     refs:
       - url: https://docs.openssl.org/1.1.1/man1/verify/
         title: OpenSSL certificate chain verification
+  - uid: mondoo-tls-security-cert-no-p256-ca-in-chain
+    title: Ensure no certificate authority in the chain uses an ECDSA P-256 key
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-04
+      compliance/dora: false
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: false
+      compliance/nist-csf-2: false
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-13
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-15
+      compliance/owasp-asvs-5: false
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1
+      compliance/soc2-2017: false
+      compliance/vda-isa-5: vda-isa-5-5-1-1
+    mql: |
+      tls.certificates.where(isCA).none(publicKeyCurve == "P-256")
+    docs:
+      desc: |
+        This check verifies that no certificate authority certificate in the chain the server presents has an ECDSA key on the P-256 curve, which OpenSSL prints as `prime256v1`.
+
+        The check looks at intermediate and root certificates only. The key of the server certificate itself is not evaluated, and a chain whose certificate authorities use RSA or P-384 keys passes.
+
+        The curve of an issuing key is chosen by the certificate authority, not by the server, so the fix is a certificate from a different issuing hierarchy rather than a configuration change.
+
+        **Why this matters**
+
+        The Chrome security team announced on December 3, 2026 that Chrome intends to stop trusting certificate authority keys that use ECDSA P-256 as of March 15, 2027. From that date a site whose chain contains such a key shows a full-page certificate warning in Chrome instead of loading.
+
+        The warning applies to everything served through the affected chain. An API or a script that a page loads in the background fails without any prompt a user could click through, so parts of an application can break while the main page still looks reachable.
+
+        P-256 is not known to be broken. Chrome made the change to speed up the move away from the smallest elliptic curve in common use for certificate authorities, as part of the wider transition to post-quantum cryptography. For the replacement, Chrome recommends an issuing hierarchy that meets CNSA 1.0, which means P-384 or RSA with at least 3072 bits.
+
+        Several widely used public issuing authorities sign with P-256 intermediates today, and a managed certificate from a CDN or a cloud load balancer can chain through one without the operator ever having chosen it. The chain a client receives is the one presented by whatever terminates TLS, so an endpoint behind a proxy has to be checked at the proxy.
+      audit: |
+        ### Audit via openssl
+
+        Print the subject, the key and the certificate authority flag of every certificate the server presents:
+
+        ```bash
+        openssl s_client -connect example.com:443 -servername example.com -showcerts </dev/null 2>/dev/null \
+          | openssl crl2pkcs7 -nocrl -certfile /dev/stdin \
+          | openssl pkcs7 -print_certs -text -noout \
+          | grep -E "Subject:|ASN1 OID|CA:"
+        ```
+
+        Each certificate produces a `Subject:` line, an `ASN1 OID:` line when its key is an elliptic curve key, and a `CA:` line.
+
+        A failing result shows `ASN1 OID: prime256v1` for a certificate marked `CA:TRUE`. A passing result shows `secp384r1`, `secp521r1` or no `ASN1 OID:` line, which means an RSA key, for every certificate marked `CA:TRUE`. A `prime256v1` key on the certificate marked `CA:FALSE` does not fail this check.
+      remediation:
+        - id: apache
+          desc: |
+            **Using Apache**
+
+            1. List the certificate authorities in the served chain and their keys:
+
+                ```bash
+                openssl s_client -connect yourdomain.com:443 -servername yourdomain.com -showcerts </dev/null 2>/dev/null \
+                  | openssl crl2pkcs7 -nocrl -certfile /dev/stdin \
+                  | openssl pkcs7 -print_certs -text -noout \
+                  | grep -E "Subject:|ASN1 OID|CA:"
+                ```
+
+                Any certificate marked `CA:TRUE` with `ASN1 OID: prime256v1` has to leave the chain.
+
+            2. Request a new certificate from an issuing hierarchy whose intermediate and root keys are P-384 or RSA. Ask the certificate authority which of its hierarchies qualifies, because the curve of the issuing key cannot be set in the certificate signing request. Create the request with a P-384 key so the server key meets the same bar:
+
+                ```bash
+                openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 -sha384 -nodes \
+                  -keyout /etc/ssl/private/yourdomain.com.key \
+                  -out    /etc/ssl/yourdomain.com.csr \
+                  -subj   "/CN=yourdomain.com"
+                ```
+
+            3. Install the new certificate together with the intermediates the certificate authority supplies, then point Apache at them and reload:
+
+                ```apache
+                SSLCertificateFile      /etc/ssl/certs/yourdomain.com.fullchain.pem
+                SSLCertificateKeyFile   /etc/ssl/private/yourdomain.com.key
+                ```
+
+                ```bash
+                apachectl configtest
+                systemctl reload apache2   # Debian/Ubuntu
+                systemctl reload httpd     # RHEL/CentOS
+                ```
+
+            4. Re-run the command from step 1. No certificate marked `CA:TRUE` should show `prime256v1`.
+        - id: nginx
+          desc: |
+            **Using Nginx**
+
+            1. List the certificate authorities in the served chain and their keys:
+
+                ```bash
+                openssl s_client -connect yourdomain.com:443 -servername yourdomain.com -showcerts </dev/null 2>/dev/null \
+                  | openssl crl2pkcs7 -nocrl -certfile /dev/stdin \
+                  | openssl pkcs7 -print_certs -text -noout \
+                  | grep -E "Subject:|ASN1 OID|CA:"
+                ```
+
+                Any certificate marked `CA:TRUE` with `ASN1 OID: prime256v1` has to leave the chain.
+
+            2. Request a new certificate from an issuing hierarchy whose intermediate and root keys are P-384 or RSA. Ask the certificate authority which of its hierarchies qualifies, because the curve of the issuing key cannot be set in the certificate signing request. Create the request with a P-384 key so the server key meets the same bar:
+
+                ```bash
+                openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 -sha384 -nodes \
+                  -keyout /etc/ssl/private/yourdomain.com.key \
+                  -out    /etc/ssl/yourdomain.com.csr \
+                  -subj   "/CN=yourdomain.com"
+                ```
+
+            3. Install the new certificate together with the intermediates the certificate authority supplies, then point Nginx at them and reload:
+
+                ```nginx
+                ssl_certificate     /etc/ssl/certs/yourdomain.com.fullchain.pem;
+                ssl_certificate_key /etc/ssl/private/yourdomain.com.key;
+                ```
+
+                ```bash
+                nginx -t && systemctl reload nginx
+                ```
+
+            4. Re-run the command from step 1. No certificate marked `CA:TRUE` should show `prime256v1`.
+        - id: haproxy
+          desc: |
+            **Using HAProxy**
+
+            1. List the certificate authorities in the served chain and their keys:
+
+                ```bash
+                openssl s_client -connect yourdomain.com:443 -servername yourdomain.com -showcerts </dev/null 2>/dev/null \
+                  | openssl crl2pkcs7 -nocrl -certfile /dev/stdin \
+                  | openssl pkcs7 -print_certs -text -noout \
+                  | grep -E "Subject:|ASN1 OID|CA:"
+                ```
+
+                Any certificate marked `CA:TRUE` with `ASN1 OID: prime256v1` has to leave the chain.
+
+            2. Request a new certificate from an issuing hierarchy whose intermediate and root keys are P-384 or RSA. Ask the certificate authority which of its hierarchies qualifies, because the curve of the issuing key cannot be set in the certificate signing request. Create the request with a P-384 key so the server key meets the same bar:
+
+                ```bash
+                openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 -sha384 -nodes \
+                  -keyout /etc/ssl/private/yourdomain.com.key \
+                  -out    /etc/ssl/yourdomain.com.csr \
+                  -subj   "/CN=yourdomain.com"
+                ```
+
+            3. Rebuild the combined PEM that HAProxy reads from the new certificate, the intermediates the certificate authority supplies and the key, then reload:
+
+                ```bash
+                cat /etc/ssl/certs/yourdomain.com.fullchain.pem \
+                    /etc/ssl/private/yourdomain.com.key \
+                    > /etc/haproxy/certs/yourdomain.com.pem
+                chmod 0600 /etc/haproxy/certs/yourdomain.com.pem
+                haproxy -c -f /etc/haproxy/haproxy.cfg
+                systemctl reload haproxy
+                ```
+
+            4. Re-run the command from step 1. No certificate marked `CA:TRUE` should show `prime256v1`.
+    refs:
+      - url: https://blog.google/security/keeping-https-connections-safe-in-chrome/
+        title: Keeping HTTPS Connections Safe in Chrome
   - uid: mondoo-tls-security-tls13-supported
     title: Ensure TLS 1.3 is supported
     impact: 60
