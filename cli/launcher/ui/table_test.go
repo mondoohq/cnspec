@@ -98,3 +98,29 @@ func TestTableCells(t *testing.T) {
 	// ragged rows are padded
 	assert.Equal(t, []string{"a  b", "─  ─", "c"}, md("| a | b |\n|---|---|\n| c |", 40))
 }
+
+// A word too long for its column breaks where a reader sees a boundary: a
+// dotted field name after the dot, a camel-case name before the capital.
+func TestTableBreaksFieldNamesAtBoundaries(t *testing.T) {
+	assert.Equal(t, "subject.", softCut("subject.commo"))
+	assert.Equal(t, "publicKey", softCut("publicKeyCurv"))
+	assert.Equal(t, "83:03:fd:", softCut("83:03:fd:e"))
+	assert.Equal(t, "abcdefghijklm", softCut("abcdefghijklm"), "no boundary: the cut stays")
+	assert.Equal(t, "a.bcdefghijkl", softCut("a.bcdefghijkl"), "a boundary only in the first half would leave the line mostly empty")
+	assert.Equal(t, "", softCut(""))
+
+	lines := wrapWords(inlineTokens("subject.commonName", 0), 13, "", "")
+	assert.Equal(t, []string{"subject.", "commonName"}, lines)
+	lines = wrapWords(inlineTokens("publicKeyAlgorithm", 0), 13, "", "")
+	assert.Equal(t, []string{"publicKey", "Algorithm"}, lines)
+
+	// in a table: the header cells of a query result
+	out := compactTable([]string{
+		"| subject.commonName | issuer.commonName | publicKeyAlgorithm | publicKeyCurve |",
+		"| --- | --- | --- | --- |",
+		"| example.com | Cloudflare TLS Issuing ECC CA 3 | ECDSA | P-256 |",
+	}, 60)
+	require.GreaterOrEqual(t, len(out), 2)
+	assert.Equal(t, []string{"subject.", "issuer.", "publicKey", "publicKeyCurve"}, strings.Fields(ansi.Strip(out[0])))
+	assert.Equal(t, []string{"commonName", "commonName", "Algorithm"}, strings.Fields(ansi.Strip(out[1])))
+}
