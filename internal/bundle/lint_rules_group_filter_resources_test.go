@@ -55,7 +55,7 @@ func TestLintGroupFilterResources_NamesTheOwnerAndTheLine(t *testing.T) {
 	entries := lintGroupFilterResources(newConf(schema), "test.mql.yaml", b)
 	require.Len(t, entries, 1)
 	assert.Equal(t, GroupFilterNonCoreResourceRuleID, entries[0].RuleID)
-	assert.Equal(t, LevelWarning, entries[0].Level)
+	assert.Equal(t, LevelError, entries[0].Level)
 	assert.Equal(t, "policy 'example-policy' group 'Linux' has a group filter that reads file (os provider). "+
 		"A group filter runs on every asset, so it must use only asset and the other core resources that each client has built in. "+
 		"Keep the asset conditions in the group filter, and move the other conditions to the filters of the checks and queries. "+

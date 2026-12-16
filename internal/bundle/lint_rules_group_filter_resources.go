@@ -48,7 +48,7 @@ func lintGroupFilterResources(conf mqlc.CompilerConfig, filename string, b *Bund
 			}
 			entries = append(entries, &Entry{
 				RuleID: GroupFilterNonCoreResourceRuleID,
-				Level:  LevelWarning,
+				Level:  LevelError,
 				Message: fmt.Sprintf("%s has a group filter that reads %s. "+
 					"A group filter runs on every asset, so it must use only asset and the other core resources that each client has built in. "+
 					"Keep the asset conditions in the group filter, and move the other conditions to the filters of the checks and queries. "+
