@@ -188,7 +188,7 @@ A check that a policy only overrides belongs to the policy that defines it. The 
 `group-filter-non-core-resource` (warning) names a group filter that reads a resource other than `asset` and the resources of the core provider. A client runs the group filters first, on every asset, and it has the core provider built in. So a group filter that reads only core resources needs no provider install. `asset` is allowed with all its fields, also with a field that another provider adds to it, such as `asset.cpes`. Keep the conditions on the asset in the group filter, and move the other conditions to the filters of the checks and queries.
 
 - The group filters are the `filters:` of a policy group, of a query pack and of a query pack group.
-- The rule compiles each group filter again, with a schema that has only the core resources. The finding gives the message of the compiler: `cannot find resource for identifier 'file'`.
+- The rule compiles each group filter again, with a schema that has only the core resources. The finding names the resource that the schema hid, and its provider: `reads file (os provider)`. The compile stops at the first such resource, so a filter that reads more of them names the next one after the first is fixed.
 
 #### Ignore a finding
 

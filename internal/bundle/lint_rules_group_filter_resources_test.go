@@ -10,31 +10,30 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestNonCoreResourceIn(t *testing.T) {
+func TestNonCoreResourcesIn(t *testing.T) {
 	conf := newConf(schema)
-	limited := conf
-	limited.Schema = coreSchema{schema}
 
 	cases := []struct {
 		name string
 		mql  string
-		want string
+		want []string
 	}{
-		{"asset field", `asset.platform == "ubuntu"`, ""},
-		{"asset list field", `asset.family.contains("unix")`, ""},
-		{"field that the os provider adds to asset", `asset.cpes.length > 0`, ""},
-		{"core resource", `mondoo.version != ""`, ""},
-		{"core resources with an argument", `parse.date("2025-01-01") < time.now`, ""},
-		{"resource of the os provider", `packages.length > 0`, "cannot find resource for identifier 'packages'"},
-		{"resource of the os provider with an argument", `file("/etc/passwd").exists`, "cannot find resource for identifier 'file'"},
-		{"os resource on one side of an or", `asset.platform == "ubuntu" || package("bash").installed`, "cannot find resource for identifier 'package'"},
-		{"os resource in a second statement", "asset.family.contains(\"unix\")\nfile(\"/etc/passwd\").exists", "cannot find resource for identifier 'file'"},
-		{"does not compile at all", `asset.platform ==`, ""},
+		{"asset field", `asset.platform == "ubuntu"`, nil},
+		{"asset list field", `asset.family.contains("unix")`, nil},
+		{"field that the os provider adds to asset", `asset.cpes.length > 0`, nil},
+		{"core resource", `mondoo.version != ""`, nil},
+		{"core resources with an argument", `parse.date("2025-01-01") < time.now`, nil},
+		{"resource of the os provider", `packages.length > 0`, []string{"packages (os provider)"}},
+		{"resource of the os provider with an argument", `file("/etc/passwd").exists`, []string{"file (os provider)"}},
+		{"os resource on one side of an or", `asset.platform == "ubuntu" || package("bash").installed`, []string{"package (os provider)"}},
+		{"os resource in a second statement", "asset.family.contains(\"unix\")\nfile(\"/etc/passwd\").exists", []string{"file (os provider)"}},
+		{"os resource in a block", `["/etc/passwd"].any(file(_).exists)`, []string{"file (os provider)"}},
+		{"does not compile at all", `asset.platform ==`, nil},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, nonCoreResourceIn(tc.mql, conf, limited))
+			assert.Equal(t, tc.want, nonCoreResourcesIn(tc.mql, conf))
 		})
 	}
 }
@@ -57,10 +56,10 @@ func TestLintGroupFilterResources_NamesTheOwnerAndTheLine(t *testing.T) {
 	require.Len(t, entries, 1)
 	assert.Equal(t, GroupFilterNonCoreResourceRuleID, entries[0].RuleID)
 	assert.Equal(t, LevelWarning, entries[0].Level)
-	assert.Equal(t, "policy 'example-policy' group 'Linux' has a group filter that reads a resource other than asset and the resources of the core provider: "+
-		`cannot find resource for identifier 'file' (in: asset.family.contains("linux") && file("/etc/os-release").exists). `+
-		"A client runs each group filter on every asset, so a group filter must not need a provider install. "+
-		"Keep the conditions on the asset in the group filter, and move the other conditions to the filters of the checks and queries.", entries[0].Message)
+	assert.Equal(t, "policy 'example-policy' group 'Linux' has a group filter that reads file (os provider). "+
+		"A group filter runs on every asset, so it must use only asset and the other core resources that each client has built in. "+
+		"Keep the asset conditions in the group filter, and move the other conditions to the filters of the checks and queries. "+
+		`Filter: asset.family.contains("linux") && file("/etc/os-release").exists`, entries[0].Message)
 	assert.Equal(t, []Location{{File: "test.mql.yaml", Line: 7, Column: 9}}, entries[0].Location)
 }
 
