@@ -280,6 +280,12 @@ func (r *defaultReporter) printAssetSections(orderedAssets []assetMrnName) {
 		r.assetBodyPrinted = false
 
 		errorMsg, ok := r.data.Errors[assetMrn]
+		if ok && policy.IsNotApplicableMessage(errorMsg) {
+			// Not a failure: the scan has other assets, or it says so itself.
+			r.out("No policy applies to this asset, so it was not scanned.")
+			r.out(NewLineCharacter + NewLineCharacter)
+			continue
+		}
 		if ok {
 			// A classified failure leads with its kind, the way mql prints one.
 			if d := r.data.ErrorDetails[assetMrn]; d != nil {
