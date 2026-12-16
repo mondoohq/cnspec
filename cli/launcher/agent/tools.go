@@ -18,7 +18,8 @@ import (
 // the Mondoo Platform's MCP tools where they do the same. They are the
 // only way it acts:
 //
-//   - search finds targets, policies, frameworks and providers;
+//   - search finds targets, policies, their checks, frameworks and
+//     providers; a question about security is answered from a check;
 //   - scan opens a connector's form prefilled for the user to confirm, to
 //     scan, connect, or look for vulnerabilities, an SBOM, an AIBOM or
 //     assets (scantools.go); nothing runs without the user;
@@ -120,11 +121,12 @@ func Tools(catalog []forms.Connector, host Host) []Tool {
 		tool("search",
 			"Search what cnspec knows. searchType target (default) finds connectors and their scan form's fields; "+
 				"policy lists the policies a scan of the active target runs and those this session's scans ran; "+
+				"check finds their checks by words, with impact and MQL: call it before you judge a setting; "+
 				"framework lists compliance frameworks (from scans, or the signed-in space); provider lists installed providers.",
 			obj(map[string]any{
-				"searchType": enum("what to search", "target", "policy", "framework", "provider"),
+				"searchType": enum("what to search", "target", "policy", "check", "framework", "provider"),
 				"query":      str("words to match, e.g. kubernetes, ssh or linux; empty lists all"),
-				"category":   str("target: only this category, e.g. Databases"),
+				"category":   str("target: only this category, e.g. Databases; check: only this policy"),
 			}),
 			func(ctx context.Context, a struct{ SearchType, Query, Category string }) (string, error) {
 				return searchCall(ctx, catalog, host, a.SearchType, a.Query, a.Category)

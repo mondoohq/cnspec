@@ -144,6 +144,8 @@ func searchCall(ctx context.Context, catalog []forms.Connector, host Host, kind,
 			return "", fmt.Errorf("no policy matches %q", q)
 		}
 		res = map[string]any{"policies": ps, "note": "default policies are what a scan of the active target runs; pass uids to scan's policies to run only some"}
+	case "check":
+		return checksCall(ctx, host, q, category)
 	case "framework":
 		var fs []FrameworkRef
 		for _, s := range slices.Backward(host.Scans()) {
@@ -178,7 +180,168 @@ func searchCall(ctx context.Context, catalog []forms.Connector, host Host, kind,
 		}
 		res = map[string]any{"providers": ps}
 	default:
-		return "", fmt.Errorf("searchType must be target, policy, framework or provider")
+		return "", fmt.Errorf("searchType must be target, policy, check, framework or provider")
+	}
+	return jsonText(res), nil
+}
+
+// CheckRef is a check of a policy, as search lists it (searchType check).
+type CheckRef struct {
+	UID    string `json:"uid"`
+	Title  string `json:"title"`
+	Impact int32  `json:"impact,omitempty"`
+	Policy string `json:"policy"`
+	MQL    string `json:"mql,omitempty"`
+	About  string `json:"about,omitempty"`
+	Source string `json:"source"`
+}
+
+// maxChecks is how many checks search returns at most: enough to
+// pick from, small enough for a local model to read.
+const maxChecks = 8
+
+// checkUID is a check's UID, or the last part of its MRN.
+func checkUID(q *policy.Mquery) string {
+	if q.Uid != "" {
+		return q.Uid
+	}
+	return policyUID(q.Mrn)
+}
+
+// firstParagraph is the first paragraph of a text, cut to max characters.
+func firstParagraph(s string, max int) string {
+	s = strings.TrimSpace(s)
+	if i := strings.Index(s, "\n\n"); i >= 0 {
+		s = s[:i]
+	}
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > max {
+		s = string(r[:max]) + "…"
+	}
+	return s
+}
+
+// bundleChecks are the checks of a bundle's policies matching q, and of the
+// policy named by only when it is set. A group names its checks by UID or
+// MRN; the bundle's queries hold their text.
+func bundleChecks(b *policy.Bundle, source, q, only string, seen map[string]bool) []CheckRef {
+	if b == nil {
+		return nil
+	}
+	full := map[string]*policy.Mquery{}
+	for _, m := range b.Queries {
+		if m.Uid != "" {
+			full[m.Uid] = m
+		}
+		if m.Mrn != "" {
+			full[m.Mrn] = m
+		}
+	}
+	var out []CheckRef
+	for _, p := range b.Policies {
+		uid := p.Uid
+		if uid == "" {
+			uid = policyUID(p.Mrn)
+		}
+		if only != "" && !strings.EqualFold(uid, only) && p.Mrn != only {
+			continue
+		}
+		for _, g := range p.Groups {
+			for _, c := range g.Checks {
+				m := c
+				if ref := full[c.Uid]; ref != nil && c.Mql == "" && c.Title == "" {
+					m = ref
+				} else if ref := full[c.Mrn]; ref != nil && c.Mql == "" && c.Title == "" {
+					m = ref
+				}
+				id := checkUID(m)
+				if id == "" || seen[id] {
+					continue
+				}
+				desc := m.Desc
+				if m.Docs != nil && m.Docs.Desc != "" {
+					desc = m.Docs.Desc
+				}
+				if !matchWords(q, id, m.Title, desc) {
+					continue
+				}
+				seen[id] = true
+				ref := CheckRef{UID: id, Title: m.Title, Policy: uid, MQL: strings.TrimSpace(m.Mql), About: firstParagraph(desc, 400), Source: source}
+				if m.Impact != nil && m.Impact.Value != nil {
+					ref.Impact = m.Impact.Value.Value
+				}
+				out = append(out, ref)
+			}
+		}
+	}
+	return out
+}
+
+// checksCall finds checks by words in the policies of the session's scans
+// and in those a scan of the active target runs, so the agent answers "is
+// this a problem" from a policy, not from memory.
+func checksCall(ctx context.Context, host Host, q, only string) (string, error) {
+	q, only = strings.TrimSpace(q), strings.TrimSpace(only)
+	if q == "" && only == "" {
+		return "", fmt.Errorf("query is required for searchType check: words about the setting, e.g. certificate key or ssh root login")
+	}
+	seen := map[string]bool{}
+	var found []CheckRef
+	var searched []string
+	note := func(uid string) {
+		if uid != "" && !slices.Contains(searched, uid) {
+			searched = append(searched, uid)
+		}
+	}
+	for _, s := range slices.Backward(host.Scans()) {
+		if s.Report == nil || s.Report.Bundle == nil {
+			continue
+		}
+		for _, p := range s.Report.Bundle.Policies {
+			if p.Uid != "" {
+				note(p.Uid)
+			} else {
+				note(policyUID(p.Mrn))
+			}
+		}
+		found = append(found, bundleChecks(s.Report.Bundle, fmt.Sprintf("ran in scan %d", s.ID), q, only, seen)...)
+	}
+	defaults, err := host.Policies(ctx)
+	var failed []string
+	for _, p := range defaults {
+		if only != "" && !strings.EqualFold(p.UID, only) {
+			continue
+		}
+		b, berr := host.PolicyBundle(ctx, p)
+		if berr != nil {
+			failed = append(failed, p.UID)
+			continue
+		}
+		note(p.UID)
+		found = append(found, bundleChecks(b, p.Source, q, only, seen)...)
+	}
+	if len(searched) == 0 {
+		if err != nil {
+			return "", err
+		}
+		if only != "" {
+			return "", fmt.Errorf("no policy %q; search with searchType policy lists them", only)
+		}
+		return "", fmt.Errorf("no policies to search: cnspec could not read %s", strings.Join(failed, ", "))
+	}
+	if len(found) == 0 {
+		return "", fmt.Errorf("no check matches %q in %s. Try fewer or other words; if none fits, tell the user that no policy check covers this before you give your own view", q, strings.Join(searched, ", "))
+	}
+	res := map[string]any{
+		"note": "these checks apply to the active target. Run a check's mql with query for its verdict, then answer with its title and impact",
+	}
+	if len(found) > maxChecks {
+		res["more"] = len(found) - maxChecks
+		found = found[:maxChecks]
+	}
+	res["checks"] = found
+	if len(failed) > 0 {
+		res["unread"] = failed
 	}
 	return jsonText(res), nil
 }

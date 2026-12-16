@@ -6,6 +6,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"testing"
 
@@ -105,6 +106,89 @@ func TestPolicyDetails(t *testing.T) {
 	assert.Contains(t, out, `"version":"1.2.0"`)
 	_, err = callTool(t, host, "policy_details", `{"policy":"nope"}`)
 	assert.ErrorContains(t, err, "no policy")
+}
+
+// tlsBundle is a policy with two checks: one the group holds itself, one it
+// names by UID with the text in the bundle's queries.
+func tlsBundle() *policy.Bundle {
+	return &policy.Bundle{
+		Policies: []*policy.Policy{{
+			Uid: "mondoo-tls-security", Name: "Mondoo TLS/SSL Security",
+			Groups: []*policy.PolicyGroup{{Title: "Valid TLS/SSL certificate", Checks: []*policy.Mquery{
+				{Uid: "tls-no-p256-ca"},
+				{Uid: "tls-cert-not-expired", Title: "Certificate is not expired", Mql: "tls.certificates.first.expiresIn.days > 0"},
+			}}},
+		}},
+		Queries: []*policy.Mquery{{
+			Uid: "tls-no-p256-ca", Title: "Ensure no certificate authority in the chain uses an ECDSA P-256 key",
+			Mql:    "tls.certificates.where(isCA).none(publicKeyCurve == \"P-256\")\n",
+			Impact: &policy.Impact{Value: &policy.ImpactValue{Value: 80}},
+			Docs:   &policy.MqueryDocs{Desc: "This check fails when an intermediate has a P-256 key.\n\n**Why this matters**\n\nChrome stops trusting them."},
+		}},
+	}
+}
+
+func TestChecks(t *testing.T) {
+	host := catalogHost(t)
+	_, err := callTool(t, host, "search", `{"searchType":"check"}`)
+	assert.ErrorContains(t, err, "query is required")
+	_, err = callTool(t, host, "search", `{"searchType":"check","query":"p-256"}`)
+	assert.ErrorContains(t, err, "could not reach the policy registry", "no policies anywhere: the reason")
+
+	host.policies = []PolicyRef{{UID: "mondoo-tls-security", Source: "default for host"}, {UID: "mondoo-http-security", Source: "default for host"}}
+	host.bundles = map[string]*policy.Bundle{"mondoo-tls-security": tlsBundle()}
+
+	out, err := callTool(t, host, "search", `{"searchType":"check","query":"certificate authority P-256"}`)
+	require.NoError(t, err)
+	var res struct {
+		Checks []CheckRef
+		Unread []string
+		More   int
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &res))
+	require.Len(t, res.Checks, 1)
+	c := res.Checks[0]
+	assert.Equal(t, "tls-no-p256-ca", c.UID)
+	assert.Equal(t, int32(80), c.Impact)
+	assert.Equal(t, "mondoo-tls-security", c.Policy)
+	assert.Equal(t, `tls.certificates.where(isCA).none(publicKeyCurve == "P-256")`, c.MQL, "the MQL the agent runs with query")
+	assert.Equal(t, "This check fails when an intermediate has a P-256 key.", c.About, "the first paragraph only")
+	assert.Equal(t, []string{"mondoo-http-security"}, res.Unread, "a bundle that cannot be read is named, not fatal")
+
+	out, err = callTool(t, host, "search", `{"searchType":"check","query":"expired"}`)
+	require.NoError(t, err)
+	assert.Contains(t, out, `"uid":"tls-cert-not-expired"`, "a check the group holds itself")
+
+	_, err = callTool(t, host, "search", `{"searchType":"check","query":"sudoers"}`)
+	assert.ErrorContains(t, err, "no policy check covers this", "the agent is told what to say")
+
+	out, err = callTool(t, host, "search", `{"searchType":"check","category":"mondoo-tls-security"}`)
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal([]byte(out), &res))
+	assert.Len(t, res.Checks, 2, "a policy's checks without words")
+	_, err = callTool(t, host, "search", `{"searchType":"check","category":"nope"}`)
+	assert.ErrorContains(t, err, "no policy")
+
+	// More checks than the tool returns: it says how many it left out.
+	big := &policy.Bundle{Policies: []*policy.Policy{{Uid: "big", Groups: []*policy.PolicyGroup{{}}}}}
+	for i := 0; i < maxChecks+3; i++ {
+		big.Policies[0].Groups[0].Checks = append(big.Policies[0].Groups[0].Checks,
+			&policy.Mquery{Uid: fmt.Sprintf("tls-%d", i), Title: "TLS check", Mql: "true"})
+	}
+	host.policies = []PolicyRef{{UID: "big", Source: "default for host"}}
+	host.bundles = map[string]*policy.Bundle{"big": big}
+	out, err = callTool(t, host, "search", `{"searchType":"check","query":"tls"}`)
+	require.NoError(t, err)
+	res.More, res.Checks = 0, nil
+	require.NoError(t, json.Unmarshal([]byte(out), &res))
+	assert.Len(t, res.Checks, maxChecks)
+	assert.Equal(t, 3, res.More)
+
+	// A scan of the session: its bundle is searched too, and first.
+	host.scans = []Scan{{ID: 1, Report: &policy.ReportCollection{Bundle: tlsBundle()}}}
+	out, err = callTool(t, host, "search", `{"searchType":"check","query":"p-256"}`)
+	require.NoError(t, err)
+	assert.Contains(t, out, `"source":"ran in scan 1"`)
 }
 
 func TestRunOutput(t *testing.T) {
