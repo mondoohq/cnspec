@@ -229,3 +229,32 @@ func TestQuitDisconnects(t *testing.T) {
 	assert.Empty(t, m.shell.conns)
 	assert.Nil(t, m.shell.active)
 }
+
+// /connect with a name that is no open connection connects that target: its
+// form when the words name one connector, the catalog on them otherwise. A
+// number stays a connection's number.
+func TestConnectCommandOpensTarget(t *testing.T) {
+	m, _ := slashModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 45})
+
+	drive(m, m.runLocal("connect", "ssh"))
+	require.Equal(t, screenForm, m.screen, "one connector by name: its form")
+	assert.Equal(t, "ssh", m.form.conn.Name)
+	assert.True(t, m.form.connectFirst, "to connect, not to scan")
+	m.Update(key("esc"))
+
+	m.screen = screenHome
+	drive(m, m.runLocal("connect", "kube"))
+	if m.screen == screenPicker {
+		assert.Equal(t, "kube", m.start.query, "several match: the catalog, searched")
+		assert.True(t, m.start.connect)
+	} else {
+		require.Equal(t, screenForm, m.screen)
+		assert.True(t, m.form.connectFirst)
+	}
+
+	m.screen = screenHome
+	drive(m, m.runLocal("connect", "9"))
+	assert.Equal(t, screenHome, m.screen, "a number is a connection, and there is no ninth")
+	assert.Contains(t, dockText(m), `no connection "9"`)
+}

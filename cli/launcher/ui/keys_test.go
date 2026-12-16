@@ -165,9 +165,9 @@ func TestPaneFocusOwnsKeys(t *testing.T) {
 	}
 }
 
-// Where single letters are keys next to the input, the cursor shows only
-// while the input takes them: the target menu's letters (s, m) are the
-// menu's, and on the results with the dock focused, letters type.
+// Where the input does not take the keys, it shows no cursor: the target
+// menu has them, and there no letter starts anything or reaches the input.
+// On the results with the dock focused, letters type.
 func TestLetterKeysNextToInput(t *testing.T) {
 	coll, err := reportfixture.UbuntuScan()
 	require.NoError(t, err)
@@ -175,8 +175,11 @@ func TestLetterKeysNextToInput(t *testing.T) {
 		m := detailsModel(t, w, 45)
 		m.openConnMenu()
 		assert.False(t, m.inputFocus(), "%d: the menu has the keys, no cursor below it", w)
-		m.Update(key("m"))
-		assert.Empty(t, m.agent.input, "%d: m is the menu's", w)
+		for _, letter := range []string{"s", "m"} {
+			m.Update(key(letter))
+		}
+		assert.Empty(t, m.agent.input, "%d: letters do not reach the input", w)
+		assert.Equal(t, screenConn, m.screen, "%d: and start nothing: the menu stays, no scan from a stray s", w)
 		m.closeConnMenu()
 		assert.True(t, m.inputFocus(), "%d: back home, the input has them", w)
 

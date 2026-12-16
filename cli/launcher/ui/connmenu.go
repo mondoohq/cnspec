@@ -284,7 +284,7 @@ func scopeName(mrn string) string {
 func (m *model) connMenuView() string {
 	w, h := m.frameSize()
 	compact := small(w, h)
-	keys := []keyHelp{{"↑↓", "select", 9}, {"enter", "open", 10}, {"s", "scan", 8}, {"m", "MQL", 7}}
+	keys := []keyHelp{{"↑↓", "select", 9}, {"enter", "open", 10}}
 	keys = append(keys, m.escHelp()...)
 	keys = append(keys, keyHelp{"ctrl+c", "quit", 4}, selectHelp)
 	if compact {
@@ -351,10 +351,6 @@ func (m *model) connMenuKey(k tea.KeyMsg) tea.Cmd {
 			act, i := hit{act: m.cmenu.acts[m.cmenu.sel]}.arg()
 			return m.connAct(act, i)
 		}
-	case "s":
-		return m.connAct("scan", 0)
-	case "m":
-		return m.connAct("mql", 0)
 	case "ctrl+k":
 		m.closeConnMenu()
 	}
@@ -391,7 +387,7 @@ func (m *model) connAct(act string, n int) tea.Cmd {
 	switch act {
 	case "connect":
 		m.closeConnMenu()
-		return m.openPicker()
+		return m.openPickerToConnect()
 	case "retry":
 		if c != nil {
 			return m.connectConn(c)

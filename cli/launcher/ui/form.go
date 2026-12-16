@@ -38,6 +38,10 @@ type formModel struct {
 	// replace is set once the form said a scan runs: ▶ Scan again stops
 	// it.
 	replace bool
+	// connectFirst is a form opened to connect a target, from + Connect a
+	// target… or by an agent that asked to connect: Connect is its primary
+	// button, and what enter on the last field does.
+	connectFirst bool
 }
 
 // dirty reports whether the user changed a value since the form opened.
@@ -200,6 +204,9 @@ func (f *formModel) Update(msg tea.Msg) tea.Cmd {
 		}
 		n := f.next(f.cursor, 1)
 		if n >= len(f.fields) {
+			if f.connectFirst {
+				return f.connect() // enter on the last field connects
+			}
 			return f.submit() // enter on the last field runs ▶ Scan
 		}
 		f.focus(n)
@@ -229,8 +236,8 @@ func (f *formModel) Update(msg tea.Msg) tea.Cmd {
 	return cmd
 }
 
-// focusStart focuses the first required field left empty, or ▶ Scan when
-// there is none: a form that needs nothing runs with one enter.
+// focusStart focuses the first required field left empty, or the primary
+// button when there is none: a form that needs nothing runs with one enter.
 func (f *formModel) focusStart() {
 	for i, fd := range f.fields {
 		if fd.Required && f.visible(i) && strings.TrimSpace(f.values[i]) == "" {
@@ -238,7 +245,16 @@ func (f *formModel) focusStart() {
 			return
 		}
 	}
-	f.focus(f.scanButton())
+	f.focus(f.primaryButton())
+}
+
+// primaryButton is the button the form is for: Connect when it was opened
+// to connect, ▶ Scan otherwise.
+func (f *formModel) primaryButton() int {
+	if f.connectFirst {
+		return f.connectButton()
+	}
+	return f.scanButton()
 }
 
 func (f *formModel) toggle() {

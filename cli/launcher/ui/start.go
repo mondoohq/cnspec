@@ -52,6 +52,9 @@ type openFormMsg struct {
 }
 
 type startModel struct {
+	// connect is a catalog opened from + Connect a target…: the form of the
+	// entry picked there connects, where one opened to scan (/scan) scans.
+	connect bool
 	compact bool      // a small screen: one-line header, short key help
 	tall    bool      // a small screen with height to spare
 	footer  bool      // the key help is shown
@@ -282,7 +285,7 @@ func (s *startModel) updateCatalog(key tea.KeyMsg) tea.Cmd {
 	switch key.String() {
 	case "enter":
 		if e, ok := s.selected(); ok {
-			return openEntry(e)
+			return openEntry(e, s.connect)
 		}
 	case "left", "right":
 		if l.sidebarHidden && !l.cards {
@@ -335,9 +338,9 @@ func (s *startModel) updateSidebar(key tea.KeyMsg) tea.Cmd {
 	return nil
 }
 
-// openEntry opens a connector's form.
-func openEntry(e entry) tea.Cmd {
-	return func() tea.Msg { return openFormMsg{conn: e.Connector} }
+// openEntry opens a connector's form: to connect, or to scan.
+func openEntry(e entry, connect bool) tea.Cmd {
+	return func() tea.Msg { return openFormMsg{conn: e.Connector, connect: connect} }
 }
 
 // clearSearch empties the search, keeping the category and selection.

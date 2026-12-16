@@ -36,7 +36,7 @@ var localCommands = []slashCmd{
 	{name: "scan", args: "[target]", desc: "scan the current target, or find a target to scan and open its form"},
 	{name: "results", args: "[n|name]", desc: "the results of the last scan, or of scan n or a target in this session"},
 	{name: "mql", args: "[query]", desc: "switch to MQL, or run one query"},
-	{name: "connect", args: "[n|name]", desc: "the connection menu: switch the target, or connect another"},
+	{name: "connect", args: "[n|name|target]", desc: "the connection menu: switch the target, or connect another (a target's name opens its form)"},
 	{name: "agent", args: "[name]", desc: "the agents: connect one, or switch"},
 	{name: "new", args: "", desc: "start a new conversation", needsAgent: true},
 	{name: "stop", args: "", desc: "stop the agent's answer, or the scan"},
@@ -302,13 +302,13 @@ func (m *model) runLocal(name, args string) tea.Cmd {
 		s := m.start
 		for _, e := range s.entries {
 			if strings.EqualFold(e.Name, args) || strings.EqualFold(e.title, args) {
-				return openEntry(e)
+				return openEntry(e, false)
 			}
 		}
 		s.query = args
 		s.refresh()
 		if len(s.shown) == 1 {
-			return openEntry(s.entries[s.shown[0]])
+			return openEntry(s.entries[s.shown[0]], false)
 		}
 	case "results":
 		return m.resultsCommand(args)
@@ -321,8 +321,26 @@ func (m *model) runLocal(name, args string) tea.Cmd {
 	case "connect":
 		if args != "" {
 			c := m.findConn(args)
-			if c == nil {
+			if _, err := strconv.Atoi(args); c == nil && err == nil {
 				m.note(fmt.Sprintf("no connection %q; open ones: %s", args, m.connList()))
+				return nil
+			}
+			if c == nil {
+				// Not an open connection: a target to connect. The catalog
+				// opens on it, and its form when the words name one target.
+				leave()
+				m.openPickerToConnect()
+				s := m.start
+				for _, e := range s.entries {
+					if strings.EqualFold(e.Name, args) || strings.EqualFold(e.title, args) {
+						return openEntry(e, true)
+					}
+				}
+				s.query = args
+				s.refresh()
+				if len(s.shown) == 1 {
+					return openEntry(s.entries[s.shown[0]], true)
+				}
 				return nil
 			}
 			m.note("the target is " + c.name())

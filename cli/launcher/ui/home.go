@@ -253,7 +253,7 @@ func (m *model) homeAct(act string, n int) tea.Cmd {
 	case "home-mql":
 		return m.mqlOn(nil)
 	case "connect":
-		return m.openPicker()
+		return m.openPickerToConnect()
 	case "conn-menu":
 		return m.openConnMenu()
 	case "open-scan":
@@ -289,9 +289,18 @@ func (m *model) openPicker() tea.Cmd {
 	}
 	m.pickerFrom = from
 	m.start.home()
+	m.start.connect = false
 	m.start.focus = focusCatalog
 	m.screen, m.dockFocus = screenPicker, false
 	return nil
+}
+
+// openPickerToConnect opens the catalog from + Connect a target…: the form
+// of what is picked there connects.
+func (m *model) openPickerToConnect() tea.Cmd {
+	cmd := m.openPicker()
+	m.start.connect = true
+	return cmd
 }
 
 // homeFocus is where the keys go on home.

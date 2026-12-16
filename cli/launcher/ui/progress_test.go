@@ -167,8 +167,8 @@ func TestScanFromHome(t *testing.T) {
 	require.Equal(t, screenHome, m.screen)
 	openMenu(t, m)
 	assert.Contains(t, ansi.Strip(m.View()), "Scan running ›")
-	m.Update(key("s"))
-	assert.Equal(t, screenScan, m.screen, "s goes back to the running scan")
+	m.Update(key("enter"))
+	assert.Equal(t, screenScan, m.screen, "enter on Scan running › goes back to the running scan")
 	assert.Same(t, c, m.scan.conn)
 }
 

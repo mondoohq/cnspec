@@ -89,17 +89,22 @@ or a tap on the title); the key help names `shift+tab` on home.
 Disconnect, its assets, details (platform, version, architecture,
 hostname, IPs, kernel) and the session's scans of it, then the other open
 connections (one tap switches) and + Connect a target…. `↑↓`/`tab` move,
-`enter` presses, `s` scans, `m` MQL, `esc` or `ctrl+k` closes, and a tap
-beside it closes it. Only the user switches the target: the agent's tools
-never open the menu or change the chip.
+`enter` presses, `esc` or `ctrl+k` closes, and a tap beside it closes it.
+No letter starts anything here (`j` `k` `g` `G` only move), so a scan is
+never one stray key away. Only the user switches the target: the agent's
+tools never open the menu or change the chip.
 
 **Catalog (+ Connect a target…).** The whole screen, over home or the
 menu. Type to search, `↑↓←→` move, `enter` opens the form, `esc` clears
 the search and then goes back; `tab` moves between Browse and the catalog.
+`/connect <target>` opens it searched for that target, or the target's form
+at once when the words name one connector.
 
 **Form.** `↑↓`/`tab` move through the fields and the buttons (▶ Scan ·
-Connect · Cancel). `enter` moves to the next field and runs ▶ Scan on the
-last one. A form that needs nothing more opens on ▶ Scan. `space` toggles,
+Connect · Cancel). `enter` moves to the next field and presses the primary
+button on the last one: ▶ Scan, or Connect in a form opened from + Connect a
+target… or by an agent that asked to connect. A form that needs nothing
+more opens on that button. `space` toggles,
 `←→` pick in a select field. In a text field with suggestions, `←→` move the
 cursor and `↑↓` (or `alt+←→`) cycle the suggestions, which also show as
 chips to tap. `ctrl+r` scans, `ctrl+t` connects. `esc` goes back and keeps
