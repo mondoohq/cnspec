@@ -6,6 +6,7 @@ package ui
 import (
 	"regexp"
 	"strings"
+	"unicode"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
@@ -276,7 +277,8 @@ var mdLinkRe = regexp.MustCompile(`^\[([^\]]+)\]\(([^)\s]*)\)`)
 
 // wrapWords lays tokens out greedily in lines of at most width cells, the
 // first line starting with first and the rest with hang. Tokens with no
-// space between them stay on one line; a word wider than a line is split.
+// space between them stay on one line; a word wider than a line is split,
+// at a boundary in it when there is one (softCut).
 func wrapWords(toks []mdToken, width int, first, hang string) []string {
 	width = max(width, 4)
 	var lines []string
@@ -311,7 +313,7 @@ func wrapWords(toks []mdToken, width int, first, hang string) []string {
 		for _, t := range toks[i:j] {
 			text := t.text
 			for used+lipgloss.Width(text) > width {
-				part := ansi.Truncate(text, width-used, "")
+				part := softCut(ansi.Truncate(text, width-used, ""))
 				if part == "" && used > 0 {
 					newline()
 					continue
@@ -329,6 +331,23 @@ func wrapWords(toks []mdToken, width int, first, hang string) []string {
 		newline()
 	}
 	return lines
+}
+
+// softCut shortens the cut of a word too long for its line so that it ends
+// where a reader sees a boundary: after . / _ - : or before a capital that
+// follows a lower-case letter. subject.commonName breaks into "subject." and
+// "commonName", not "subject.commo" and "nName". Only the second half of the
+// cut is searched, so a line is never left mostly empty; without a boundary
+// there the cut stays as it is.
+func softCut(part string) string {
+	r := []rune(part)
+	for i := len(r) - 1; i > 0 && i >= (len(r)+1)/2; i-- {
+		prev, cur := r[i-1], r[i]
+		if strings.ContainsRune("./_-:", prev) || (unicode.IsLower(prev) && unicode.IsUpper(cur)) {
+			return string(r[:i])
+		}
+	}
+	return part
 }
 
 func mdRender(s string, st mdStyle) string {
