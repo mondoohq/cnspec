@@ -579,7 +579,7 @@ cnspec scan local -f content/your-policy.mql.yaml
 
 Three consequences of how the gates are wired, all invisible while they're wrong:
 
-- **A skipped check is a fixture bug, not a pass.** A variant whose filter never matches anything is indistinguishable from one that passes, in every report, forever. Group filters are evaluated before the check's own filter, so a policy with variants leaves its groups unfiltered. See [Group filters and variants do not mix](validation/README.md#group-filters-and-variants-do-not-mix).
+- **A skipped check is a fixture bug, not a pass.** A variant whose filter never matches anything is indistinguishable from one that passes, in every report, forever. A group filter runs before the filter of a check or variant. So a group that holds variants names each variant platform in its group filter. See [Group filters in a policy with variants](validation/README.md#group-filters-in-a-policy-with-variants).
 - **A new policy is visited by nothing until it's registered.** Most validators are allowlist-driven, so an unregistered `*.mql.yaml` ships with its variants untested and its remediation unverified, every gate green. Wire it up in the same change: [Adding a policy: what to register](validation/README.md#adding-a-policy-what-to-register).
 - **A stale `KNOWN_BUG.md` marker fails the build.** Fixing a check means deleting its markers in the same change.
 

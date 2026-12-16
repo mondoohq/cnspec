@@ -479,11 +479,17 @@ A policy in `PROVIDER_MAP` needs a real provider source and a version constraint
 
 `remediation/code/bash.py` and `remediation/code/powershell.py` are the exceptions on purpose and need no entry — both glob every policy in `content/`, because a `TARGETS` list is a standing invitation to exactly this failure, and the comment on each one's `TARGETS` says so. The compliance suites glob too (`../../mondoo-*.mql.yaml`), so tag coherence is covered from the first commit.
 
-### Group filters and variants do not mix
+### Group filters in a policy with variants
 
-A policy whose groups carry `filters: asset.platform == "<api-platform>"` cannot have IaC variants. The group filter is evaluated before the check's own filter, so a Terraform asset never reaches the variant and every fixture reports as *skipped* rather than pass or fail. Policies with variants leave their groups unfiltered and let each variant's `filters:` select its asset — that is why `mondoo-tailscale-security` and `mondoo-snowflake-security` declare no group filters.
+A group filter runs before the filter of a check or variant. A group that holds IaC variants therefore needs a group filter that matches every platform of the group. Write it as the OR of the asset conditions of all filters in the group, the variant platforms included:
 
-The failure mode is loud once you have fixtures (`check did not run against …`) and invisible before that, so convert the groups in the same change that adds the first variant.
+```yaml
+filters: asset.platform == "datadog" || asset.family.contains("terraform")
+```
+
+A group filter that names only the API platform (`filters: asset.platform == "<api-platform>"`) hides the variants. A Terraform asset never reaches the variant, and every fixture reports as *skipped* rather than pass or fail.
+
+The failure mode is loud once you have fixtures (`check did not run against …`) and invisible before that. When you add the first variant to a group, add the platform of the variant to the group filter in the same change.
 
 ### Registering with the command validators
 
