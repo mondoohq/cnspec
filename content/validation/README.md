@@ -185,6 +185,11 @@ A check that a policy only overrides belongs to the policy that defines it. The 
 - When the value is a family that is used as a platform, or a platform that is used as a family, the finding says so and names the right form.
 - When the value is correct, there are three causes: the provider that sets it is not installed, the installed provider is older than the content, or the provider does not declare the platform in its catalog.
 
+`group-filter-non-core-resource` (warning) names a group filter that reads a resource other than `asset` and the resources of the core provider. A client runs the group filters first, on every asset, and it has the core provider built in. So a group filter that reads only core resources needs no provider install. `asset` is allowed with all its fields, also with a field that another provider adds to it, such as `asset.cpes`. Keep the conditions on the asset in the group filter, and move the other conditions to the filters of the checks and queries.
+
+- The group filters are the `filters:` of a policy group, of a query pack and of a query pack group.
+- The rule compiles each group filter again, with a schema that has only the core resources. The finding names the resource that the schema hid, and its provider: `reads file (os provider)`. The compile stops at the first such resource, so a filter that reads more of them names the next one after the first is fixed.
+
 #### Ignore a finding
 
 A comment `# lint:ignore <rule-id> <reason>` drops the findings of one rule in the YAML node that has the comment, and in the nodes inside it. The node covers its own line and the lines up to the next node at the same level.
