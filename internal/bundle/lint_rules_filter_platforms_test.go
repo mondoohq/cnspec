@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/mql/mqlc"
 	"go.mondoo.com/mql/providers-sdk/v1/plugin"
 )
@@ -83,7 +84,8 @@ func TestMixedUpHint(t *testing.T) {
 func TestLintFilterPlatforms_NamesTheOwnerAndTheLine(t *testing.T) {
 	b := &Bundle{
 		Policies: []*Policy{{
-			Uid: "example-policy",
+			Uid:     "example-policy",
+			Require: []*Requirement{{Provider: "tailscale"}},
 			Groups: []*PolicyGroup{{
 				Title: "Tailscale",
 				Filters: &Filters{
@@ -104,16 +106,70 @@ func TestLintFilterPlatforms_NamesTheOwnerAndTheLine(t *testing.T) {
 		},
 	}
 
-	entries := lintFilterPlatforms(newConf(schema), "test.mql.yaml", b, testCatalog)
+	entries := lintFilterPlatforms(newConf(schema), "test.mql.yaml", b, testCatalog, nil)
 	require.Len(t, entries, 1)
 	assert.Equal(t, FilterMatchesNoPlatformRuleID, entries[0].RuleID)
 	assert.Equal(t, LevelError, entries[0].Level)
 	assert.Equal(t, "policy 'example-policy' group 'Tailscale' has a filter with a comparison that can never pass: "+
 		`"tailscale" is not a value of asset.platform (in: asset.platform == "tailscale" || asset.platform == "tailscale-org"). `+
 		`"tailscale" is a family, not a platform: use asset.family.contains("tailscale"), or one of its platforms: tailscale-org, tailscale-device. `+
-		"The lint knows the platforms that the installed providers declare, in the field `Platforms` of the config file of each provider, for example /providers/os/os.json. "+
+		"The lint knows the platforms that the installed providers declare, in the field `Platforms` of the config file of each provider, for example /providers/tailscale/tailscale.json. "+
 		"If the value is correct, the provider that sets it is not installed, is older than this content, or does not declare it.", entries[0].Message)
 	assert.Equal(t, []Location{{File: "test.mql.yaml", Line: 7, Column: 9}}, entries[0].Location)
+}
+
+// The finding for the filter of a query names the config files of the
+// providers that the MQL of the query reads. A provider without a catalog
+// adds no file.
+func TestLintFilterPlatforms_NamesTheProvidersOfTheQuery(t *testing.T) {
+	b := &Bundle{
+		Queries: []*Mquery{{
+			Uid:     "example-check",
+			Filters: &Filters{Items: map[string]*Mquery{"0": {Mql: `asset.platform == "tailscale"`}}},
+			Mql:     `asset.name != ""`,
+		}},
+	}
+	queryProviders := map[string][]string{"example-check": {"core", "tailscale"}}
+
+	entries := lintFilterPlatforms(newConf(schema), "test.mql.yaml", b, testCatalog, queryProviders)
+	require.Len(t, entries, 1)
+	assert.Contains(t, entries[0].Message, "in the field `Platforms` of the config file of each provider, for example /providers/tailscale/tailscale.json. ")
+}
+
+// When no provider of the filter has a catalog, the finding names no file.
+func TestLintFilterPlatforms_NoProviderWithACatalog(t *testing.T) {
+	b := &Bundle{
+		Queries: []*Mquery{{
+			Uid:     "example-check",
+			Filters: &Filters{Items: map[string]*Mquery{"0": {Mql: `asset.platform == "tailscale"`}}},
+			Mql:     `asset.name != ""`,
+		}},
+	}
+	queryProviders := map[string][]string{"example-check": {"core"}}
+
+	entries := lintFilterPlatforms(newConf(schema), "test.mql.yaml", b, testCatalog, queryProviders)
+	require.Len(t, entries, 1)
+	assert.Contains(t, entries[0].Message, "in the field `Platforms` of the config file of each provider. If the value is correct")
+}
+
+func TestCompiledQueryProviders(t *testing.T) {
+	compiled := &policy.Bundle{Queries: []*policy.Mquery{
+		{Mrn: "//local.cnspec.io/run/local-execution/queries/example-check", Providers: []string{"core", "tailscale"}},
+		{Mrn: "//local.cnspec.io/run/local-execution/queries/example-query"},
+	}}
+
+	assert.Equal(t, map[string][]string{
+		"example-check": {"core", "tailscale"},
+		"example-query": nil,
+	}, compiledQueryProviders(compiled))
+}
+
+func TestRequiredProviders(t *testing.T) {
+	assert.Equal(t, []string{"os", "tailscale"}, requiredProviders([]*Requirement{
+		{Provider: "os"},
+		{Id: "go.mondoo.com/mql/providers/tailscale"},
+		{},
+	}))
 }
 
 // Each item of a filters list is a filter of its own.
@@ -129,7 +185,7 @@ func TestLintFilterPlatforms_OneFindingForEachItem(t *testing.T) {
 		}},
 	}
 
-	entries := lintFilterPlatforms(newConf(schema), "test.mql.yaml", b, testCatalog)
+	entries := lintFilterPlatforms(newConf(schema), "test.mql.yaml", b, testCatalog, nil)
 	require.Len(t, entries, 2)
 	assert.Contains(t, entries[0].Message, `query pack 'example-pack' has a filter`)
 	assert.Contains(t, entries[0].Message, `"okta" is not a value of asset.platform`)
@@ -145,7 +201,7 @@ func TestLintFilterPlatforms_NoCatalog(t *testing.T) {
 		}},
 	}
 
-	assert.Empty(t, lintFilterPlatforms(newConf(schema), "test.mql.yaml", b, nil))
+	assert.Empty(t, lintFilterPlatforms(newConf(schema), "test.mql.yaml", b, nil, nil))
 }
 
 // A lint:ignore comment drops the finding, as for each other rule.
@@ -168,7 +224,7 @@ queries:
 	parsed, err := ParseYaml([]byte(data))
 	require.NoError(t, err)
 
-	entries := lintFilterPlatforms(newConf(schema), "test.mql.yaml", parsed, testCatalog)
+	entries := lintFilterPlatforms(newConf(schema), "test.mql.yaml", parsed, testCatalog, nil)
 	require.Len(t, entries, 1)
 	assert.Empty(t, applyLintIgnores("test.mql.yaml", []byte(data), entries))
 }

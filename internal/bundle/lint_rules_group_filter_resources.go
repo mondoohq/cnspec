@@ -92,15 +92,17 @@ func groupFilterBlocksOf(b *Bundle) []filterBlock {
 	var blocks []filterBlock
 	for _, p := range b.Policies {
 		policy := fmt.Sprintf("policy '%s'", policyDisplayID(p))
+		require := requiredProviders(p.Require)
 		for i, group := range p.Groups {
-			blocks = appendBlock(blocks, fmt.Sprintf("%s %s", policy, groupDisplay(group.Uid, group.Title, i)), group.Filters)
+			blocks = appendBlock(blocks, fmt.Sprintf("%s %s", policy, groupDisplay(group.Uid, group.Title, i)), require, group.Filters)
 		}
 	}
 	for _, pack := range b.Packs {
 		queryPack := fmt.Sprintf("query pack '%s'", queryPackDisplayID(pack))
-		blocks = appendBlock(blocks, queryPack, pack.Filters)
+		require := requiredProviders(pack.Require)
+		blocks = appendBlock(blocks, queryPack, require, pack.Filters)
 		for i, group := range pack.Groups {
-			blocks = appendBlock(blocks, fmt.Sprintf("%s %s", queryPack, groupDisplay(group.Uid, group.Title, i)), group.Filters)
+			blocks = appendBlock(blocks, fmt.Sprintf("%s %s", queryPack, groupDisplay(group.Uid, group.Title, i)), require, group.Filters)
 		}
 	}
 	return blocks
