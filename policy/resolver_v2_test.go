@@ -2481,6 +2481,63 @@ policies:
 	})
 }
 
+// An exception can outlive the check it names, when the check is removed
+// from its policy afterwards.
+func TestResolveV2_PolicyExceptionOnRemovedCheck(t *testing.T) {
+	ctx := context.Background()
+	b := parseBundle(t, `
+owner_mrn: //test.sth
+policies:
+- uid: policy1
+  groups:
+  - type: chapter
+    filters: "true"
+    checks:
+    - uid: check1
+      mql: 1 == 1
+- owner_mrn: //test.sth
+  mrn: //test.sth
+  groups:
+  - policies:
+    - uid: policy1
+`)
+
+	srv := initResolver(t, []*testAsset{
+		{asset: "asset1", policies: []string{policyMrn("policy1")}},
+	}, []*policy.Bundle{b})
+
+	withException := func(checkUID string) *policy.Policy {
+		scope, err := srv.DataLake.GetRawPolicy(ctx, "//test.sth")
+		require.NoError(t, err)
+		scope = scope.CloneVT()
+		scope.Groups = append(scope.Groups, &policy.PolicyGroup{
+			Uid:    "exceptions-1",
+			Type:   policy.GroupType_IGNORED,
+			Checks: []*policy.Mquery{{Mrn: queryMrn(checkUID)}},
+		})
+		scope.InvalidateAllChecksums()
+		return scope
+	}
+	updateChecksums := func(p *policy.Policy) error {
+		_, err := p.UpdateChecksums(ctx, time.Now(),
+			srv.DataLake.GetValidatedPolicy, srv.DataLake.GetQuery, nil, srv.NewCompilerConfig())
+		return err
+	}
+
+	removed := withException("removed-check")
+	require.NoError(t, updateChecksums(removed))
+	require.NotEmpty(t, removed.GraphExecutionChecksum)
+
+	existing := withException("check1")
+	require.NoError(t, updateChecksums(existing))
+	assert.NotEqual(t, existing.GraphExecutionChecksum, removed.GraphExecutionChecksum)
+
+	// a check that is not an override entry must still exist
+	scope := withException("removed-check")
+	scope.Groups[len(scope.Groups)-1].Type = policy.GroupType_CHAPTER
+	require.ErrorContains(t, updateChecksums(scope), "failed to get checksum for check")
+}
+
 func TestResolveV2_PolicyExceptionDisabled(t *testing.T) {
 	ctx := context.Background()
 	b := parseBundle(t, `
