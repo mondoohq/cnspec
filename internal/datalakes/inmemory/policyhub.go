@@ -6,6 +6,7 @@ package inmemory
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -61,7 +62,7 @@ func (db *Db) PolicyExists(ctx context.Context, mrn string) (bool, error) {
 func (db *Db) GetQuery(ctx context.Context, mrn string) (*policy.Mquery, error) {
 	q, ok := db.cache.Get(dbIDQuery + mrn)
 	if !ok {
-		return nil, errors.New("query '" + mrn + "' not found")
+		return nil, fmt.Errorf("%w: '%s'", policy.ErrQueryNotFound, mrn)
 	}
 	return (q.(wrapQuery)).Mquery, nil
 }

@@ -6,6 +6,7 @@ package policy
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"sort"
 	"strings"
@@ -252,7 +253,7 @@ func getPolicyNoop(ctx context.Context, mrn string) (*Policy, error) {
 }
 
 func getQueryNoop(ctx context.Context, mrn string) (*Mquery, error) {
-	return nil, errors.New("query not found: " + mrn)
+	return nil, fmt.Errorf("%w: %s", ErrQueryNotFound, mrn)
 }
 
 func (p *Policy) UpdateChecksums(ctx context.Context,
@@ -526,11 +527,18 @@ func (p *Policy) updateAllChecksums(ctx context.Context,
 				if check.Mrn == "" {
 					return recalculateAt, errors.New("failed to get checksum for check " + check.Uid + ", MRN is empty")
 				}
-				if x, err := getQuery(ctx, check.Mrn); err == nil {
+				x, err := getQuery(ctx, check.Mrn)
+				if err == nil {
 					check = check.Merge(x)
 					if err := check.RefreshChecksum(ctx, conf, getQuery); err != nil {
 						return recalculateAt, err
 					}
+				} else if isMissingOverrideRef(err, check, group) {
+					log.Warn().Str("policy", p.Mrn).Str("check", check.Mrn).
+						Msg("group adjusts a check that no longer exists, ignoring the entry")
+					contentChecksum = contentChecksum.Add(check.Mrn).Add("missing")
+					executionChecksum = executionChecksum.Add(check.Mrn).Add("missing")
+					continue
 				}
 			}
 
@@ -571,11 +579,18 @@ func (p *Policy) updateAllChecksums(ctx context.Context,
 				if query.Mrn == "" {
 					return recalculateAt, errors.New("failed to get checksum for query " + query.Uid + ", MRN is empty")
 				}
-				if x, err := getQuery(ctx, query.Mrn); err == nil {
+				x, err := getQuery(ctx, query.Mrn)
+				if err == nil {
 					query = query.Merge(x)
 					if err := query.RefreshChecksum(ctx, conf, getQuery); err != nil {
 						return recalculateAt, err
 					}
+				} else if isMissingOverrideRef(err, query, group) {
+					log.Warn().Str("policy", p.Mrn).Str("query", query.Mrn).
+						Msg("group adjusts a query that no longer exists, ignoring the entry")
+					contentChecksum = contentChecksum.Add(query.Mrn).Add("missing")
+					executionChecksum = executionChecksum.Add(query.Mrn).Add("missing")
+					continue
 				}
 			}
 
@@ -884,6 +899,12 @@ func (r *Migration_Reason) UnmarshalJSON(data []byte) error {
 	}
 	*r = Migration_Reason(num)
 	return nil
+}
+
+// isMissingOverrideRef reports whether a group entry only adjusts a query
+// (an exception, an override) and that query is no longer stored.
+func isMissingOverrideRef(err error, ref *Mquery, group *PolicyGroup) bool {
+	return errors.Is(err, ErrQueryNotFound) && IsOverrideEntry(ref.Action, group.Type)
 }
 
 func variantsExecutionChecksum(q *Mquery, c checksums.Fast, includeImpact bool, getQuery func(ctx context.Context, mrn string) (*Mquery, error)) (checksums.Fast, error) {

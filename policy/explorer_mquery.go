@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 
@@ -201,12 +202,12 @@ type QueryMap map[string]*Mquery
 
 func (m QueryMap) GetQuery(ctx context.Context, mrn string) (*Mquery, error) {
 	if m == nil {
-		return nil, errors.New("query not found: " + mrn)
+		return nil, fmt.Errorf("%w: %s", ErrQueryNotFound, mrn)
 	}
 
 	res, ok := m[mrn]
 	if !ok {
-		return nil, errors.New("query not found: " + mrn)
+		return nil, fmt.Errorf("%w: %s", ErrQueryNotFound, mrn)
 	}
 	return res, nil
 }
