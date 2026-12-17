@@ -49,8 +49,8 @@ type providerCatalog struct {
 //     that uses another value, and the rule reports the compiler's message.
 //
 // queryProviders has the providers that the MQL of each query reads, by the
-// UID of the query. A finding names the config files of the providers of its
-// filter (see filterBlock.providers).
+// UID of the query. A finding names the config files of the providers that
+// the queries of its filter read (see filterBlock.queries).
 func lintFilterPlatforms(conf mqlc.CompilerConfig, filename string, b *Bundle, catalogs map[string]providerCatalog, queryProviders map[string][]string) []*Entry {
 	if len(catalogs) == 0 {
 		return nil
@@ -59,16 +59,17 @@ func lintFilterPlatforms(conf mqlc.CompilerConfig, filename string, b *Bundle, c
 	limited.FieldValues = catalogFieldValues(catalogs)
 
 	var entries []*Entry
-	for _, block := range filterBlocksOf(b, queryProviders) {
+	for _, block := range filterBlocksOf(b) {
 		for _, mql := range block.mql {
 			problem := unknownValueIn(mql, conf, limited)
 			if problem == "" {
 				continue
 			}
+			files := catalogFiles(catalogs, providersOf(block.queries, queryProviders))
 			entries = append(entries, &Entry{
 				RuleID:   FilterMatchesNoPlatformRuleID,
 				Level:    LevelError,
-				Message:  unknownValueMessage(block.owner, problem, mql, catalogs, catalogFiles(catalogs, block.providers)),
+				Message:  unknownValueMessage(block.owner, problem, mql, catalogs, files),
 				Location: []Location{{File: filename, Line: block.line, Column: block.column}},
 			})
 		}
@@ -153,30 +154,39 @@ func catalogFiles(catalogs map[string]providerCatalog, providers []string) []str
 
 // compiledQueryProviders returns the providers that the MQL of each query
 // of the compiled bundle reads, by the UID of the query. The compile records
-// them on each query. The compiled bundle names a query by MRN, and the last
-// part of that MRN is the UID.
+// them on each query. It records none on a query with variants, so such a
+// query has the providers of its variants. The compiled bundle names a query
+// by MRN, and the last part of that MRN is the UID.
 func compiledQueryProviders(compiled *policy.Bundle) map[string][]string {
+	byMrn := map[string]*policy.Mquery{}
+	for _, q := range compiled.Queries {
+		byMrn[q.Mrn] = q
+	}
+
 	res := map[string][]string{}
 	for _, q := range compiled.Queries {
-		res[path.Base(q.Mrn)] = q.Providers
+		providers := slices.Clone(q.Providers)
+		for _, ref := range q.Variants {
+			if variant := byMrn[ref.Mrn]; variant != nil {
+				providers = append(providers, variant.Providers...)
+			}
+		}
+		res[path.Base(q.Mrn)] = providers
 	}
 	return res
 }
 
-// requiredProviders returns the names of the providers in a `require` list.
-// A requirement names its provider, or it has the ID of the provider.
-func requiredProviders(require []*Requirement) []string {
+// providersOf returns the providers that the queries read, sorted and without
+// duplicates.
+func providersOf(queries []*Mquery, queryProviders map[string][]string) []string {
 	var res []string
-	for _, r := range require {
-		name := r.Provider
-		if name == "" && r.Id != "" {
-			name = path.Base(r.Id)
-		}
-		if name != "" {
-			res = append(res, name)
+	for _, q := range queries {
+		if q != nil {
+			res = append(res, queryProviders[lastPartOf(q.Uid, q.Mrn)]...)
 		}
 	}
-	return res
+	slices.Sort(res)
+	return slices.Compact(res)
 }
 
 // filterBlock is one `filters:` block of a bundle.
@@ -184,11 +194,11 @@ type filterBlock struct {
 	// owner names what has the block, for a message: "query 'x'" or
 	// "policy 'x' group 'y'".
 	owner string
-	// providers are the providers whose platforms the filters select, so a
-	// finding names their config files: the providers that the MQL of a
-	// query reads, or the providers that a policy or a query pack requires
-	// for the filters of its groups and of itself.
-	providers []string
+	// queries are the queries that the filters select assets for: the query
+	// that has the block, or the checks and queries of the group or the
+	// query pack that has it. A finding names the config files of the
+	// providers that they read.
+	queries []*Mquery
 	// mql has the MQL of each item of the block, in the order of the item
 	// keys. Each item is a filter of its own.
 	mql    []string
@@ -199,45 +209,52 @@ type filterBlock struct {
 // filterBlocksOf returns each `filters:` block of the bundle: of the queries,
 // of the policy groups and their checks and queries, and of the query packs,
 // their queries and their groups.
-func filterBlocksOf(b *Bundle, queryProviders map[string][]string) []filterBlock {
+func filterBlocksOf(b *Bundle) []filterBlock {
 	var blocks []filterBlock
-	blocks = appendQueryBlocks(blocks, b.Queries, queryProviders)
+	blocks = appendQueryBlocks(blocks, b.Queries)
 	for _, p := range b.Policies {
 		policy := fmt.Sprintf("policy '%s'", policyDisplayID(p))
-		require := requiredProviders(p.Require)
 		for i, group := range p.Groups {
-			blocks = appendBlock(blocks, fmt.Sprintf("%s %s", policy, groupDisplay(group.Uid, group.Title, i)), require, group.Filters)
-			blocks = appendQueryBlocks(blocks, group.Checks, queryProviders)
-			blocks = appendQueryBlocks(blocks, group.Queries, queryProviders)
+			blocks = appendBlock(blocks, fmt.Sprintf("%s %s", policy, groupDisplay(group.Uid, group.Title, i)), slices.Concat(group.Checks, group.Queries), group.Filters)
+			blocks = appendQueryBlocks(blocks, group.Checks)
+			blocks = appendQueryBlocks(blocks, group.Queries)
 		}
 	}
 	for _, pack := range b.Packs {
 		queryPack := fmt.Sprintf("query pack '%s'", queryPackDisplayID(pack))
-		require := requiredProviders(pack.Require)
-		blocks = appendBlock(blocks, queryPack, require, pack.Filters)
-		blocks = appendQueryBlocks(blocks, pack.Queries, queryProviders)
+		blocks = appendBlock(blocks, queryPack, packQueries(pack), pack.Filters)
+		blocks = appendQueryBlocks(blocks, pack.Queries)
 		for i, group := range pack.Groups {
-			blocks = appendBlock(blocks, fmt.Sprintf("%s %s", queryPack, groupDisplay(group.Uid, group.Title, i)), require, group.Filters)
-			blocks = appendQueryBlocks(blocks, group.Queries, queryProviders)
+			blocks = appendBlock(blocks, fmt.Sprintf("%s %s", queryPack, groupDisplay(group.Uid, group.Title, i)), group.Queries, group.Filters)
+			blocks = appendQueryBlocks(blocks, group.Queries)
 		}
 	}
 	return blocks
 }
 
-func appendQueryBlocks(blocks []filterBlock, queries []*Mquery, queryProviders map[string][]string) []filterBlock {
+// packQueries returns the queries of a query pack and of its groups.
+func packQueries(pack *QueryPack) []*Mquery {
+	queries := slices.Clone(pack.Queries)
+	for _, group := range pack.Groups {
+		queries = append(queries, group.Queries...)
+	}
+	return queries
+}
+
+func appendQueryBlocks(blocks []filterBlock, queries []*Mquery) []filterBlock {
 	for _, q := range queries {
 		if q != nil {
-			blocks = appendBlock(blocks, fmt.Sprintf("query '%s'", queryDisplayID(q)), queryProviders[lastPartOf(q.Uid, q.Mrn)], q.Filters)
+			blocks = appendBlock(blocks, fmt.Sprintf("query '%s'", queryDisplayID(q)), []*Mquery{q}, q.Filters)
 		}
 	}
 	return blocks
 }
 
-func appendBlock(blocks []filterBlock, owner string, providers []string, filters *Filters) []filterBlock {
+func appendBlock(blocks []filterBlock, owner string, queries []*Mquery, filters *Filters) []filterBlock {
 	if filters == nil {
 		return blocks
 	}
-	block := filterBlock{owner: owner, providers: providers, line: filters.FileContext.Line, column: filters.FileContext.Column}
+	block := filterBlock{owner: owner, queries: queries, line: filters.FileContext.Line, column: filters.FileContext.Column}
 	for _, key := range slices.Sorted(maps.Keys(filters.Items)) {
 		if item := filters.Items[key]; item != nil && item.Mql != "" {
 			block.mql = append(block.mql, item.Mql)

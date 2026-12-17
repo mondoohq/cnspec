@@ -84,14 +84,14 @@ func TestMixedUpHint(t *testing.T) {
 func TestLintFilterPlatforms_NamesTheOwnerAndTheLine(t *testing.T) {
 	b := &Bundle{
 		Policies: []*Policy{{
-			Uid:     "example-policy",
-			Require: []*Requirement{{Provider: "tailscale"}},
+			Uid: "example-policy",
 			Groups: []*PolicyGroup{{
 				Title: "Tailscale",
 				Filters: &Filters{
 					Items:       map[string]*Mquery{"0": {Mql: `asset.platform == "tailscale" || asset.platform == "tailscale-org"`}},
 					FileContext: FileContext{Line: 7, Column: 9},
 				},
+				Checks: []*Mquery{{Uid: "known"}},
 			}},
 		}},
 		Queries: []*Mquery{
@@ -106,7 +106,9 @@ func TestLintFilterPlatforms_NamesTheOwnerAndTheLine(t *testing.T) {
 		},
 	}
 
-	entries := lintFilterPlatforms(newConf(schema), "test.mql.yaml", b, testCatalog, nil)
+	queryProviders := map[string][]string{"known": {"tailscale"}}
+
+	entries := lintFilterPlatforms(newConf(schema), "test.mql.yaml", b, testCatalog, queryProviders)
 	require.Len(t, entries, 1)
 	assert.Equal(t, FilterMatchesNoPlatformRuleID, entries[0].RuleID)
 	assert.Equal(t, LevelError, entries[0].Level)
@@ -136,6 +138,23 @@ func TestLintFilterPlatforms_NamesTheProvidersOfTheQuery(t *testing.T) {
 	assert.Contains(t, entries[0].Message, "in the field `Platforms` of the config file of each provider, for example /providers/tailscale/tailscale.json. ")
 }
 
+// The finding for the filter of a query pack names the config files of the
+// providers that the queries of the pack and of its groups read.
+func TestLintFilterPlatforms_NamesTheProvidersOfThePackQueries(t *testing.T) {
+	b := &Bundle{
+		Packs: []*QueryPack{{
+			Uid:     "example-pack",
+			Filters: &Filters{Items: map[string]*Mquery{"0": {Mql: `asset.platform == "ubuntuu"`}}},
+			Groups:  []*QueryGroup{{Queries: []*Mquery{{Uid: "example-query"}}}},
+		}},
+	}
+	queryProviders := map[string][]string{"example-query": {"core", "os"}}
+
+	entries := lintFilterPlatforms(newConf(schema), "test.mql.yaml", b, testCatalog, queryProviders)
+	require.Len(t, entries, 1)
+	assert.Contains(t, entries[0].Message, "in the field `Platforms` of the config file of each provider, for example /providers/os/os.json. ")
+}
+
 // When no provider of the filter has a catalog, the finding names no file.
 func TestLintFilterPlatforms_NoProviderWithACatalog(t *testing.T) {
 	b := &Bundle{
@@ -152,24 +171,24 @@ func TestLintFilterPlatforms_NoProviderWithACatalog(t *testing.T) {
 	assert.Contains(t, entries[0].Message, "in the field `Platforms` of the config file of each provider. If the value is correct")
 }
 
+// A query with variants has the providers of its variants.
 func TestCompiledQueryProviders(t *testing.T) {
 	compiled := &policy.Bundle{Queries: []*policy.Mquery{
 		{Mrn: "//local.cnspec.io/run/local-execution/queries/example-check", Providers: []string{"core", "tailscale"}},
 		{Mrn: "//local.cnspec.io/run/local-execution/queries/example-query"},
+		{Mrn: "//local.cnspec.io/run/local-execution/queries/example-parent", Variants: []*policy.ObjectRef{
+			{Mrn: "//local.cnspec.io/run/local-execution/queries/example-check"},
+			{Mrn: "//local.cnspec.io/run/local-execution/queries/example-os"},
+		}},
+		{Mrn: "//local.cnspec.io/run/local-execution/queries/example-os", Providers: []string{"os"}},
 	}}
 
 	assert.Equal(t, map[string][]string{
-		"example-check": {"core", "tailscale"},
-		"example-query": nil,
+		"example-check":  {"core", "tailscale"},
+		"example-query":  nil,
+		"example-parent": {"core", "tailscale", "os"},
+		"example-os":     {"os"},
 	}, compiledQueryProviders(compiled))
-}
-
-func TestRequiredProviders(t *testing.T) {
-	assert.Equal(t, []string{"os", "tailscale"}, requiredProviders([]*Requirement{
-		{Provider: "os"},
-		{Id: "go.mondoo.com/mql/providers/tailscale"},
-		{},
-	}))
 }
 
 // Each item of a filters list is a filter of its own.
