@@ -44,6 +44,7 @@ TARGETS = {
     "edr": [CONTENT_DIR / "mondoo-edr-policy.mql.yaml"],
     "freebsd": [CONTENT_DIR / "mondoo-freebsd-security.mql.yaml"],
     "haproxy": [CONTENT_DIR / "mondoo-haproxy-security.mql.yaml"],
+    "traefik": [CONTENT_DIR / "mondoo-traefik-security.mql.yaml"],
     "solaris": [CONTENT_DIR / "mondoo-solaris-security.mql.yaml"],
     "mariadb": [CONTENT_DIR / "mondoo-mariadb-security.mql.yaml"],
     "mysql": [CONTENT_DIR / "mondoo-mysql-security.mql.yaml"],

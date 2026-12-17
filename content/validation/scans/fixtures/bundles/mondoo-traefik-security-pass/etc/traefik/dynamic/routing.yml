@@ -1,0 +1,73 @@
+http:
+  routers:
+    dashboard:
+      rule: Host(`traefik.example.com`)
+      service: api@internal
+      middlewares:
+        - dashboard-auth
+        - security-headers
+    app:
+      rule: Host(`app.example.com`)
+      service: app
+      middlewares:
+        - security-headers
+        - internal-only
+
+  middlewares:
+    dashboard-auth:
+      basicAuth:
+        users:
+          - "admin:$2y$10$sqmmqYSEcga0FYFNDGBkY.MJMvJY2qBj0t6CYPHZMYRWXTaINHezq"
+    security-headers:
+      headers:
+        stsSeconds: 31536000
+        stsIncludeSubdomains: true
+        frameDeny: true
+        contentTypeNosniff: true
+    internal-only:
+      ipAllowList:
+        sourceRange:
+          - 10.0.0.0/8
+    sso:
+      forwardAuth:
+        address: https://auth.example.com/verify
+        trustForwardHeader: false
+
+  services:
+    app:
+      loadBalancer:
+        servers:
+          - url: https://10.0.0.11:8443
+        serversTransport: internal-ca
+        sticky:
+          cookie:
+            name: app_session
+            secure: true
+            httpOnly: true
+            sameSite: strict
+
+  serversTransports:
+    internal-ca:
+      serverName: app.internal.example.com
+      rootCAs:
+        - /etc/traefik/certs/internal-ca.crt
+
+tls:
+  options:
+    default:
+      minVersion: VersionTLS12
+      sniStrict: true
+      cipherSuites:
+        - TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384
+        - TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
+        - TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256
+        - TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256
+    mtls:
+      minVersion: VersionTLS13
+      clientAuth:
+        clientAuthType: RequireAndVerifyClientCert
+        caFiles:
+          - /etc/traefik/certs/client-ca.crt
+  certificates:
+    - certFile: /etc/traefik/certs/app.example.com.crt
+      keyFile: /etc/traefik/certs/app.example.com.key

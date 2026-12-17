@@ -127,6 +127,7 @@ Our comprehensive collection of security policies covers major platforms and ser
 - **HAProxy** - `mondoo-haproxy-security.mql.yaml` - Harden HAProxy process isolation, TLS on listeners and backend connections, admin interfaces, connection limits, and logging
 - **HashiCorp Vault** - `mondoo-vault-security.mql.yaml` - Secure HashiCorp Vault listeners, seal, audit logging, secrets engines, auth roles, and PKI certificate authorities
 - **NextDNS** - `mondoo-nextdns-security.mql.yaml` - Secure NextDNS profiles by enforcing threat protection, filtering integrity, and query logging
+- **Traefik** - `mondoo-traefik-security.mql.yaml` - Secure the Traefik API and dashboard, TLS, backend verification, client address trust, plugins, middlewares, and logging
 
 ### Specialized Systems
 
