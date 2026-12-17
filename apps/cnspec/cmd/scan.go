@@ -91,6 +91,7 @@ func init() {
 	_ = scanCmd.Flags().MarkHidden("output-scan-db")
 	_ = scanCmd.Flags().Bool("collect-support-bundle", false, "Collect a support bundle (debug logs, asset bundle, inventory, resolved policy, report, provider versions) for sharing with Mondoo support. By default writes to a timestamped directory in the current working dir; override with --support-bundle-dir.")
 	_ = scanCmd.Flags().String("support-bundle-dir", "", "Directory to write the support bundle into. Only used when --collect-support-bundle is set. Defaults to ./cnspec-support-bundle-<timestamp>/.")
+	_ = scanCmd.Flags().Bool("collect-extended-support-bundle", false, "Collect a support bundle that also holds CPU and heap profiles of cnspec and every provider process and a memory reading after every query. Implies --collect-support-bundle. Profiling slows the scan down, so use it only when Mondoo support asks for it.")
 	_ = scanCmd.Flags().String("exceptions-submit", "auto", "Preview: When to submit exceptions from mondoo.yml files to Mondoo Platform: auto (a CI run on the default branch; set MONDOO_DEFAULT_BRANCH on Jenkins, Azure Pipelines or CircleCI if they cannot tell it), always, or never")
 	_ = scanCmd.Flags().Bool("vuln-results", true, "Wait for Mondoo Platform to analyze each scanned asset's packages and show the vulnerabilities found")
 	_ = scanCmd.Flags().Duration("vuln-results-timeout", defaultVulnResultsTimeout, "How long to wait for each asset's vulnerability results before printing a link to them instead")
@@ -165,6 +166,7 @@ To manually configure a policy, use this:
 		_ = viper.BindPFlag("output-scan-db", cmd.Flags().Lookup("output-scan-db"))
 		_ = viper.BindPFlag("collect-support-bundle", cmd.Flags().Lookup("collect-support-bundle"))
 		_ = viper.BindPFlag("support-bundle-dir", cmd.Flags().Lookup("support-bundle-dir"))
+		_ = viper.BindPFlag("collect-extended-support-bundle", cmd.Flags().Lookup("collect-extended-support-bundle"))
 	},
 	ValidArgsFunction: func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 		if len(args) == 0 {
@@ -182,13 +184,15 @@ var scanCmdRun = func(cmd *cobra.Command, runtime *providers.Runtime, cliRes *pl
 	// Wire up debug dumping: --collect-support-bundle takes precedence over
 	// DEBUG=1, which produces just the dump directory without manifest/log.
 	var support *supportbundle.Bundle
-	if viper.GetBool("collect-support-bundle") {
+	extendedBundle := viper.GetBool("collect-extended-support-bundle")
+	if viper.GetBool("collect-support-bundle") || extendedBundle {
 		var err error
 		support, err = supportbundle.New(viper.GetString("support-bundle-dir"))
 		if err != nil {
 			log.Fatal().Err(err).Msg("failed to prepare support bundle")
 		}
 		support.Args = os.Args
+		support.Extended = extendedBundle
 		ctx, err = support.Activate(ctx)
 		if err != nil {
 			log.Fatal().Err(err).Msg("failed to activate support bundle")
@@ -206,6 +210,9 @@ var scanCmdRun = func(cmd *cobra.Command, runtime *providers.Runtime, cliRes *pl
 	conf, err := getCobraScanConfig(cmd, runtime, cliRes)
 	if err != nil {
 		log.Fatal().Err(err).Msg("failed to prepare config")
+	}
+	if support != nil && len(conf.Features) > 0 {
+		support.Features = strings.Split(conf.Features.String(), ", ")
 	}
 
 	// Build the output handlers before scanning, so a bad --output or two

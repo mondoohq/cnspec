@@ -13,13 +13,23 @@
 //	<bundle>/
 //	  manifest.json           # cnspec/cnquery versions, OS/arch, scan args, host
 //	  providers.json          # installed providers + versions
-//	  debug.log               # zerolog tee with RFC3339Nano timestamps
+//	  debug.log               # cnspec's log with microsecond timestamps, and
+//	                          #   every provider process's, each line prefixed
+//	                          #   [provider <name> <version> pid=<pid>]
+//	  resources.jsonl         # one CPU/memory sample per second (see resources.go)
+//	  resources-summary.json  # the run's CPU and memory, attributed, with findings
+//	  providers-diagnostics.json # per provider process: native calls, fallbacks,
+//	                          #   commands run, and profiles written
+//	  profiles/               # extended bundles only: CPU and heap profiles of
+//	                          #   cnspec and every provider process
 //	  debug/                  # the scandump.Run directory
 //	    mondoo-debug-inventory-unresolved.json   # cnquery side (via logger.DumpLocal)
 //	    report.json                              # run-level cnspec
 //	    assets-resolved.json
 //	    resolved_mql_bundle.mql.yaml
+//	    server-features.json                     # features the server turned on
 //	    <asset>/                                  # one directory per scanned asset
+//	      scan-stats.json                         # the metrics uploaded for this asset
 //	      assetBundle.yaml
 //	      policyFilters.yaml
 //	      assetFilters.yaml
@@ -67,17 +77,30 @@ type Bundle struct {
 	Archive string
 	// Args are the command-line arguments recorded in the manifest.
 	Args []string
+	// Features are the features the scan was configured with, recorded in
+	// the manifest.
+	Features []string
+	// Extended adds the collection that costs the scan something: CPU and
+	// heap profiles of cnspec and every provider process, and a memory
+	// reading after every query. Set before Activate.
+	Extended bool
 
-	started    time.Time
-	debugDir   string
-	logFile    *os.File
-	prevDump   string
-	prevLogger zerolog.Logger
-	prevLevel  zerolog.Level
-	run        *scandump.Run
-	finalizeMu sync.Mutex
-	finalized  bool
-	announced  bool
+	started        time.Time
+	debugDir       string
+	logFile        *debugLog
+	prevDump       string
+	prevLogger     zerolog.Logger
+	prevLevel      zerolog.Level
+	run            *scandump.Run
+	finalizeMu     sync.Mutex
+	finalized      bool
+	announced      bool
+	fatalFinalizes bool
+
+	res *resourceCollection
+	// resourceLine is printed with the bundle path; empty when no summary
+	// was written.
+	resourceLine string
 }
 
 // New creates a bundle directory at the given path. If path is empty, a
@@ -110,7 +133,10 @@ func New(path string) (*Bundle, error) {
 //   - creates a scandump.Run under <bundle>/debug and attaches it to ctx,
 //   - points cnquery's logger.DumpLocal at the same dir so its
 //     inventory-unresolved dump lands in the bundle,
-//   - tees zerolog output to <bundle>/debug.log with RFC3339Nano timestamps.
+//   - tees zerolog output to <bundle>/debug.log with microsecond timestamps,
+//   - copies what provider processes print (their logs, at debug level while
+//     the bundle collects) into debug.log, each line marked with its provider;
+//     the terminal still gets only the provider lines it got before.
 //
 // Returns the augmented context. Must be paired with Finalize.
 func (b *Bundle) Activate(parent context.Context) (context.Context, error) {
@@ -139,37 +165,79 @@ func (b *Bundle) Activate(parent context.Context) (context.Context, error) {
 	if err != nil {
 		return parent, errors.Wrap(err, "failed to create support-bundle debug log")
 	}
-	b.logFile = f
+	b.logFile = newDebugLog(f, b.prevLevel)
+	_, _ = b.logFile.Write([]byte(debugLogHeader))
 
 	consoleSink := zerolog.ConsoleWriter{
 		Out:        logger.LogOutputWriter,
 		NoColor:    false,
 		TimeFormat: time.Kitchen,
 	}
-	fileSink := zerolog.ConsoleWriter{
-		Out:        f,
-		NoColor:    true,
-		TimeFormat: time.RFC3339Nano,
+	fileSink := fatalFlushWriter{
+		w: zerolog.ConsoleWriter{
+			Out:     b.logFile,
+			NoColor: true,
+			// The event's own timestamp is serialized at zerolog's
+			// TimeFieldFormat, whole seconds. Stamping the line when it is
+			// written gives cnspec's lines the same precision as the
+			// provider lines interleaved with them, which are stamped when
+			// cnspec reads them.
+			FormatTimestamp: func(any) string { return b.logFile.now().Format(debugLogTime) },
+		},
+		onFatal: b.finalizeOnFatal,
 	}
 	b.prevLogger = log.Logger
 	log.Logger = zerolog.New(zerolog.MultiLevelWriter(consoleSink, fileSink)).
 		Level(zerolog.GlobalLevel()).
 		With().Timestamp().Logger()
 
-	log.Debug().Str("dir", b.Dir).Msg("support bundle collection started")
+	// Provider output is copied before collection starts, so the providers'
+	// own lines about starting diagnostics are in debug.log too.
+	providers.SetProviderOutput(b.logFile.providerLine)
+	b.res = startResourceCollection(b.Dir, b.Extended)
+
+	log.Debug().Str("dir", b.Dir).Bool("extended", b.Extended).Msg("support bundle collection started")
 	return scandump.WithRun(parent, run), nil
 }
 
-// HookFatal attaches a zerolog hook that finalizes the bundle when a Fatal
-// event fires. zerolog runs hooks before its ExitFunc, so this is our only
-// chance to flush when callers reach log.Fatal().
+// HookFatal makes a Fatal log event finalize the bundle before the process
+// exits. zerolog exits right after writing a Fatal event, so this is the only
+// chance to flush on log.Fatal paths.
+//
+// The bundle is finalized by its own debug.log writer once the Fatal event is
+// written there, not by a zerolog hook: hooks run before the event is
+// written, so finalizing from one would close debug.log first and drop the
+// one line that says why the scan stopped.
 func (b *Bundle) HookFatal() {
-	log.Logger = log.Logger.Hook(zerolog.HookFunc(func(_ *zerolog.Event, level zerolog.Level, _ string) {
-		if level == zerolog.FatalLevel {
-			_ = b.Finalize()
-			fmt.Fprintf(os.Stderr, "support bundle written to: %s\n", b.outputPath())
-		}
-	}))
+	b.finalizeMu.Lock()
+	b.fatalFinalizes = true
+	b.finalizeMu.Unlock()
+}
+
+func (b *Bundle) finalizeOnFatal() {
+	b.finalizeMu.Lock()
+	on := b.fatalFinalizes
+	b.finalizeMu.Unlock()
+	if on {
+		b.FinalizeAndAnnounce(os.Stderr)
+	}
+}
+
+// fatalFlushWriter writes the bundle's debug.log and calls onFatal after it
+// has written a Fatal event.
+type fatalFlushWriter struct {
+	w       io.Writer
+	onFatal func()
+}
+
+func (f fatalFlushWriter) Write(p []byte) (int, error) { return f.w.Write(p) }
+
+func (f fatalFlushWriter) WriteLevel(level zerolog.Level, p []byte) (int, error) {
+	n, err := f.w.Write(p)
+	if level == zerolog.FatalLevel && f.onFatal != nil {
+		f.onFatal()
+	}
+	return n, err
 }
 
 // FinalizeAndAnnounce wraps Finalize with a user-visible note on the bundle
@@ -183,6 +251,9 @@ func (b *Bundle) FinalizeAndAnnounce(w io.Writer) {
 	}
 	if !b.announced {
 		fmt.Fprintf(w, "support bundle written to: %s\n", b.outputPath())
+		if b.resourceLine != "" {
+			fmt.Fprintln(w, b.resourceLine)
+		}
 		b.announced = true
 	}
 }
@@ -208,6 +279,19 @@ func (b *Bundle) Finalize() error {
 	b.finalized = true
 
 	var errs []error
+
+	// Resource collection stops first, while providers are still running:
+	// their diagnostics are read from the live processes.
+	if b.res != nil {
+		line, err := b.res.finish(b.Dir)
+		if err != nil {
+			errs = append(errs, errors.Wrap(err, "resources"))
+		}
+		b.resourceLine = line
+	}
+	// After resource collection, which stops the providers' diagnostics and
+	// with it their debug logging.
+	providers.SetProviderOutput(nil)
 
 	if err := b.writeManifest(); err != nil {
 		errs = append(errs, errors.Wrap(err, "manifest"))
@@ -255,15 +339,19 @@ func (b *Bundle) Finalize() error {
 
 // Manifest is the metadata blob written to manifest.json.
 type Manifest struct {
-	CreatedAt  time.Time         `json:"created_at"`
-	CnspecInfo string            `json:"cnspec"`
-	CnquerySDK string            `json:"cnquery_sdk"`
-	GoVersion  string            `json:"go_version"`
-	OS         string            `json:"os"`
-	Arch       string            `json:"arch"`
-	Hostname   string            `json:"hostname,omitempty"`
-	Args       []string          `json:"args,omitempty"`
-	Env        map[string]string `json:"env"`
+	CreatedAt  time.Time `json:"created_at"`
+	CnspecInfo string    `json:"cnspec"`
+	CnquerySDK string    `json:"cnquery_sdk"`
+	GoVersion  string    `json:"go_version"`
+	OS         string    `json:"os"`
+	Arch       string    `json:"arch"`
+	Hostname   string    `json:"hostname,omitempty"`
+	Args       []string  `json:"args,omitempty"`
+	Features   []string  `json:"features,omitempty"`
+	// Extended records that profiling and per-query memory readings were on,
+	// which makes the scan slower than it would otherwise be.
+	Extended bool              `json:"extended"`
+	Env      map[string]string `json:"env"`
 }
 
 func (b *Bundle) writeManifest() error {
@@ -278,6 +366,8 @@ func (b *Bundle) writeManifest() error {
 		Arch:       runtime.GOARCH,
 		Hostname:   host,
 		Args:       b.Args,
+		Features:   b.Features,
+		Extended:   b.Extended,
 		Env:        collectRelevantEnv(),
 	}
 
@@ -295,6 +385,8 @@ var loggedEnvVars = []string{
 	"DEBUG", "TRACE", "MONDOO_CONFIG_PATH", "MONDOO_CONFIG_HOME",
 	"MONDOO_HOME", "MONDOO_AUTO_UPDATE", "NO_COLOR", "HTTP_PROXY",
 	"HTTPS_PROXY", "NO_PROXY", "MEM_DEBUG", "MONDOO_UPSTREAM_RETRY",
+	// Which implementation of Windows resources ran: native or PowerShell.
+	"MONDOO_WINDOWS_NATIVE", "MONDOO_FEATURES", "GOMAXPROCS", "GOMEMLIMIT",
 }
 
 func collectRelevantEnv() map[string]string {
