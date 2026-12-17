@@ -107,6 +107,11 @@ func newTestSampler(t *testing.T, sc *script, fullCheap bool, tree procstats.Tre
 	}
 	s, err := newResourceSampler(path, cfg, deps)
 	require.NoError(t, err)
+	// Tests that never call stop() would leave resources.jsonl open, and
+	// Windows cannot remove an open file, so the temp dir cleanup fails. This
+	// runs before that cleanup (cleanups run last-registered first); a second
+	// Close after stop() only returns an error, which is ignored.
+	t.Cleanup(func() { _ = s.file.Close() })
 	s.started = time.Now()
 	return s, path
 }
