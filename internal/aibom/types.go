@@ -121,6 +121,24 @@ type AgentComponent struct {
 	Skills       []*AgentSkill      `json:"skills,omitempty"`
 	Dependencies []*AgentDependency `json:"dependencies,omitempty"`
 	Labels       map[string]string  `json:"labels,omitempty"`
+	// ModelEndpoints are the endpoints the agent sends model requests to.
+	ModelEndpoints []*ModelEndpoint `json:"model_endpoints,omitempty"`
+}
+
+// ModelEndpoint is an endpoint an agent sends model requests to: the model
+// vendor's own API, a cloud service, an aggregator, a local runtime, or a
+// custom host such as a corporate gateway.
+type ModelEndpoint struct {
+	Provider   string   `json:"provider,omitempty"`
+	Category   string   `json:"category,omitempty"`
+	Url        string   `json:"url,omitempty"`
+	Host       string   `json:"host,omitempty"`
+	Region     string   `json:"region,omitempty"`
+	Geography  string   `json:"geography,omitempty"`
+	AuthMethod string   `json:"auth_method,omitempty"`
+	Source     string   `json:"source,omitempty"`
+	Models     []string `json:"models,omitempty"`
+	IsDefault  bool     `json:"is_default,omitempty"`
 }
 
 type McpServer struct {
