@@ -463,6 +463,12 @@ func (s *LocalScanner) resolveServerScanParameters(ctx context.Context, upstream
 	}
 
 	ctx = withServerFeatures(ctx, resp.GetEnabledFeatures())
+	// Which features the server turned on decides, among other things,
+	// whether Windows resources are read natively or through PowerShell.
+	scandump.JSON(ctx, "server-features", map[string]any{
+		"enabled_by_server": resp.GetEnabledFeatures(),
+		"effective":         mql.GetFeatures(ctx).String(),
+	})
 	return ctx, services, spaceMrn, resp, nil
 }
 
@@ -1345,14 +1351,12 @@ func (s *LocalScanner) runMotorizedAsset(job *AssetJob) (*AssetReport, error) {
 		}
 	}
 
-	runtimeErr := WithServices(job.Ctx, s.runtime, job.Asset, client, func(ctx context.Context, services *policy.LocalServices) error {
-		// Adopt the ctx returned from WithServices so any values the datalake
-		// stack injected (e.g. sqlite.WithOutputDir for --output-scan-db)
-		// flow into runPolicy via job.Ctx.
-		job.Ctx = ctx
-		// Reserve a per-asset debug dump directory; downstream dump calls
-		// (assetBundle, resolvedPolicy, graph dot files, etc.) write here.
-		// No-op when no scandump.Run is attached.
+	// Reserve a per-asset debug dump directory; downstream dump calls
+	// (assetBundle, resolvedPolicy, graph dot files, the asset's scan
+	// statistics, etc.) write here. Reserved before WithServices so the
+	// datalake, which records the statistics after the scan, writes into
+	// the same directory. No-op when no scandump.Run is attached.
+	{
 		var assetDir string
 		var assetErr error
 		job.Ctx, assetDir, assetErr = scandump.WithAsset(job.Ctx, job.Asset.Name)
@@ -1363,6 +1367,12 @@ func (s *LocalScanner) runMotorizedAsset(job *AssetJob) (*AssetReport, error) {
 			log.Debug().Str("asset", job.Asset.Name).Str("dir", assetDir).
 				Msg("debug dumps for this asset will be written here")
 		}
+	}
+	runtimeErr := WithServices(job.Ctx, s.runtime, job.Asset, client, func(ctx context.Context, services *policy.LocalServices) error {
+		// Adopt the ctx returned from WithServices so any values the datalake
+		// stack injected (e.g. sqlite.WithOutputDir for --output-scan-db)
+		// flow into runPolicy via job.Ctx.
+		job.Ctx = ctx
 		// The datalake builds services without knowing about the CLI, so the
 		// operator's default is applied here, where both are in scope.
 		services.Strict = s.strict

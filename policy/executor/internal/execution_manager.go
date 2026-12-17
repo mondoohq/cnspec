@@ -9,21 +9,33 @@ import (
 	goruntime "runtime"
 	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/cockroachdb/errors"
 	"github.com/rs/zerolog/log"
 	"go.mondoo.com/cnspec"
+	"go.mondoo.com/cnspec/policy/scanstats"
 	"go.mondoo.com/mql/llx"
 	"go.mondoo.com/mql/providers-sdk/v1/upstream/health"
 )
 
 const MEM_DEBUG_ENV = "MEM_DEBUG"
 
-var memDebug = false
+// memDebug logs the process's heap after every query. It calls
+// runtime.ReadMemStats, which stops the world, so it is off unless MEM_DEBUG=1
+// or an extended support bundle turns it on (SetMemDebug).
+var memDebug atomic.Bool
 
 func init() {
-	memDebug = os.Getenv(MEM_DEBUG_ENV) == "1"
+	memDebug.Store(os.Getenv(MEM_DEBUG_ENV) == "1")
+}
+
+// SetMemDebug turns per-query heap logging on or off. The environment
+// variable is read once at startup, so this is how a running process turns
+// it on.
+func SetMemDebug(on bool) {
+	memDebug.Store(on)
 }
 
 type executionManager struct {
@@ -223,10 +235,13 @@ func (em *executionManager) executeCodeBundle(codeBundle *llx.CodeBundle, props 
 	startTime := time.Now()
 	log.Debug().Str("qrid", codeID).Msg("starting query execution")
 	defer func() {
+		d := time.Since(startTime)
 		log.Debug().
 			Str("qrid", codeID).
-			Dur("duration", time.Since(startTime)).
+			Dur("duration", d).
 			Msg("finished query execution")
+		// A no-op unless a support bundle is collecting query timings.
+		scanstats.RecordQuery(codeID, codeBundle.Source, d)
 	}()
 	// TODO(jaym): sendResult may not be correct. We may need to fill in the
 	// checksum
@@ -235,7 +250,7 @@ func (em *executionManager) executeCodeBundle(codeBundle *llx.CodeBundle, props 
 		_ = x.Run()
 	}
 
-	if memDebug {
+	if memDebug.Load() {
 		var m goruntime.MemStats
 		goruntime.ReadMemStats(&m)
 

@@ -320,3 +320,88 @@ func TestActivate_DumpsLandInDebugSubdir(t *testing.T) {
 	_, err = os.Stat(filepath.Join(debugDir, "webserver", "report.json"))
 	assert.NoError(t, err, "per-asset dump should land under <bundle>/debug/<asset>/")
 }
+
+func TestFatal_LandsInDebugLogAndFinalizes(t *testing.T) {
+	resetGlobals(t)
+	exited := false
+	prevExit := zerolog.FatalExitFunc
+	zerolog.FatalExitFunc = func() { exited = true }
+	t.Cleanup(func() { zerolog.FatalExitFunc = prevExit })
+
+	dir := t.TempDir()
+	b, err := New(filepath.Join(dir, "bundle"))
+	require.NoError(t, err)
+	_, err = b.Activate(context.Background())
+	require.NoError(t, err)
+	b.HookFatal()
+
+	log.Fatal().Str("error", "could not load file").Msg("failed to resolve policies")
+	require.True(t, exited)
+
+	require.NotEmpty(t, b.Archive, "a Fatal event finalizes the bundle")
+	entries := readTarGz(t, b.Archive)
+	contents := entries[filepath.Base(b.Dir)+"/debug.log"]
+	assert.Contains(t, contents, "failed to resolve policies")
+	assert.Contains(t, contents, "could not load file")
+	assert.Contains(t, entries, filepath.Base(b.Dir)+"/resources-summary.json")
+}
+
+func TestActivate_WritesResourceFiles(t *testing.T) {
+	resetGlobals(t)
+	dir := t.TempDir()
+	b, err := New(filepath.Join(dir, "bundle"))
+	require.NoError(t, err)
+	_, err = b.Activate(context.Background())
+	require.NoError(t, err)
+
+	var out bytes.Buffer
+	b.FinalizeAndAnnounce(&out)
+	assert.Contains(t, out.String(), "resource usage: cnspec and its processes used")
+
+	entries := readTarGz(t, b.Archive)
+	base := filepath.Base(b.Dir)
+	require.Contains(t, entries, base+"/resources.jsonl")
+	require.Contains(t, entries, base+"/resources-summary.json")
+	require.Contains(t, entries, base+"/providers-diagnostics.json")
+	assert.NotContains(t, entries, base+"/profiles/", "profiles are only written by an extended bundle")
+
+	var sum map[string]any
+	require.NoError(t, json.Unmarshal([]byte(entries[base+"/resources-summary.json"]), &sum))
+	assert.Contains(t, sum, "findings")
+
+	var m Manifest
+	require.NoError(t, json.Unmarshal([]byte(entries[base+"/manifest.json"]), &m))
+	assert.False(t, m.Extended)
+}
+
+func TestActivate_ExtendedWritesProfiles(t *testing.T) {
+	resetGlobals(t)
+	dir := t.TempDir()
+	b, err := New(filepath.Join(dir, "bundle"))
+	require.NoError(t, err)
+	b.Extended = true
+	_, err = b.Activate(context.Background())
+	require.NoError(t, err)
+	require.NoError(t, b.Finalize())
+
+	entries := readTarGz(t, b.Archive)
+	base := filepath.Base(b.Dir)
+	var profiles []string
+	for name := range entries {
+		if strings.HasPrefix(name, base+"/profiles/") {
+			profiles = append(profiles, strings.TrimPrefix(name, base+"/profiles/"))
+		}
+	}
+	assert.Contains(t, profiles, "README.txt")
+	assert.Len(t, profiles, 3, "cnspec's CPU and final heap profile, and the README: %v", profiles)
+	var diag diagnosticsDoc
+	require.NoError(t, json.Unmarshal([]byte(entries[base+"/providers-diagnostics.json"]), &diag))
+	require.NotEmpty(t, diag.Processes)
+	self := diag.Processes[len(diag.Processes)-1]
+	require.NotNil(t, self.Profile, "cnspec's CPU profile is broken down")
+	assert.Empty(t, self.Profile.Error)
+	assert.True(t, strings.HasPrefix(self.Profile.File, "profiles/cnspec-"), self.Profile.File)
+	var m Manifest
+	require.NoError(t, json.Unmarshal([]byte(entries[base+"/manifest.json"]), &m))
+	assert.True(t, m.Extended)
+}
