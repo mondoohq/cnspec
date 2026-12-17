@@ -223,6 +223,24 @@ jobs:
             throw "the SCM logged a start timeout for cnspec"
           }
 
+      # Unit tests cover the priority change and its inheritance, but they tell
+      # the service handler that it is a service. Only a process started by the
+      # SCM shows that cnspec detects that for itself. The priority is set just
+      # after the Running status is reported, hence the short poll.
+      - name: Check that the service runs at below-normal priority
+        run: |
+          $servicePid = (Get-CimInstance Win32_Service -Filter "Name='cnspec'").ProcessId
+          if (-not $servicePid) { throw "the cnspec service has no running process" }
+
+          $priority = $null
+          foreach ($i in 1..20) {
+            $priority = (Get-Process -Id $servicePid).PriorityClass
+            if ($priority -eq 'BelowNormal') { break }
+            Start-Sleep -Milliseconds 250
+          }
+          "cnspec service (pid $servicePid) priority: $priority"
+          if ($priority -ne 'BelowNormal') { throw "expected BelowNormal, got '$priority'" }
+
       - name: Stop and remove the service
         if: always()
         run: |
