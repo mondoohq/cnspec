@@ -6,11 +6,13 @@ package bundle
 import (
 	"fmt"
 	"maps"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 
+	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/mql/mqlc"
 	"go.mondoo.com/mql/providers"
 	"go.mondoo.com/mql/providers-sdk/v1/plugin"
@@ -45,7 +47,11 @@ type providerCatalog struct {
 //     values of asset.platform and asset.family.
 //  3. It compiles each filter with that limit. The compiler fails a filter
 //     that uses another value, and the rule reports the compiler's message.
-func lintFilterPlatforms(conf mqlc.CompilerConfig, filename string, b *Bundle, catalogs map[string]providerCatalog) []*Entry {
+//
+// queryProviders has the providers that the MQL of each query reads, by the
+// UID of the query. A finding names the config files of the providers that
+// the queries of its filter read (see filterBlock.queries).
+func lintFilterPlatforms(conf mqlc.CompilerConfig, filename string, b *Bundle, catalogs map[string]providerCatalog, queryProviders map[string][]string) []*Entry {
 	if len(catalogs) == 0 {
 		return nil
 	}
@@ -59,10 +65,11 @@ func lintFilterPlatforms(conf mqlc.CompilerConfig, filename string, b *Bundle, c
 			if problem == "" {
 				continue
 			}
+			files := catalogFiles(catalogs, providersOf(block.queries, queryProviders))
 			entries = append(entries, &Entry{
 				RuleID:   FilterMatchesNoPlatformRuleID,
 				Level:    LevelError,
-				Message:  unknownValueMessage(block.owner, problem, mql, catalogs),
+				Message:  unknownValueMessage(block.owner, problem, mql, catalogs, files),
 				Location: []Location{{File: filename, Line: block.line, Column: block.column}},
 			})
 		}
@@ -87,14 +94,19 @@ func unknownValueIn(mql string, conf mqlc.CompilerConfig, limited mqlc.CompilerC
 
 // unknownValueMessage returns the text of a finding. It has the message of
 // the compiler, a hint when a family and a platform are mixed up, and the
-// place where the platforms of the installed providers are.
-func unknownValueMessage(owner string, problem string, mql string, catalogs map[string]providerCatalog) string {
+// place where the platforms of the installed providers are. files are the
+// config files of the providers of the filter, and the text names them as
+// examples of that place.
+func unknownValueMessage(owner string, problem string, mql string, catalogs map[string]providerCatalog, files []string) string {
 	message := fmt.Sprintf("%s has a filter with a comparison that can never pass: %s (in: %s).", owner, problem, strings.Join(strings.Fields(mql), " "))
 	if hint := mixedUpHint(problem, catalogs); hint != "" {
 		message += " " + hint
 	}
-	return message + " The lint knows the platforms that the installed providers declare, in the field `Platforms` of the config file of each provider, for example " + exampleCatalogFile(catalogs) +
-		". If the value is correct, the provider that sets it is not installed, is older than this content, or does not declare it."
+	message += " The lint knows the platforms that the installed providers declare, in the field `Platforms` of the config file of each provider"
+	if len(files) > 0 {
+		message += ", for example " + strings.Join(files, ", ")
+	}
+	return message + ". If the value is correct, the provider that sets it is not installed, is older than this content, or does not declare it."
 }
 
 // unknownValue matches the message of the compiler for a string that is not a
@@ -127,11 +139,54 @@ func mixedUpHint(problem string, catalogs map[string]providerCatalog) string {
 	return fmt.Sprintf("%q is a family, not a platform: use asset.family.contains(%q), or one of its platforms: %s.", value, value, strings.Join(platforms, ", "))
 }
 
-// exampleCatalogFile returns the config file of the first provider of the
-// catalogs, in the order of the provider names.
-func exampleCatalogFile(catalogs map[string]providerCatalog) string {
-	first := slices.Min(slices.Collect(maps.Keys(catalogs)))
-	return catalogs[first].file
+// catalogFiles returns the config files of the providers that have a
+// catalog, in the order of the providers. A provider without a catalog, such
+// as core, adds no file.
+func catalogFiles(catalogs map[string]providerCatalog, providers []string) []string {
+	var files []string
+	for _, provider := range providers {
+		if catalog, ok := catalogs[provider]; ok {
+			files = append(files, catalog.file)
+		}
+	}
+	return files
+}
+
+// compiledQueryProviders returns the providers that the MQL of each query
+// of the compiled bundle reads, by the UID of the query. The compile records
+// them on each query. It records none on a query with variants, so such a
+// query has the providers of its variants. The compiled bundle names a query
+// by MRN, and the last part of that MRN is the UID.
+func compiledQueryProviders(compiled *policy.Bundle) map[string][]string {
+	byMrn := map[string]*policy.Mquery{}
+	for _, q := range compiled.Queries {
+		byMrn[q.Mrn] = q
+	}
+
+	res := map[string][]string{}
+	for _, q := range compiled.Queries {
+		providers := slices.Clone(q.Providers)
+		for _, ref := range q.Variants {
+			if variant := byMrn[ref.Mrn]; variant != nil {
+				providers = append(providers, variant.Providers...)
+			}
+		}
+		res[path.Base(q.Mrn)] = providers
+	}
+	return res
+}
+
+// providersOf returns the providers that the queries read, sorted and without
+// duplicates.
+func providersOf(queries []*Mquery, queryProviders map[string][]string) []string {
+	var res []string
+	for _, q := range queries {
+		if q != nil {
+			res = append(res, queryProviders[lastPartOf(q.Uid, q.Mrn)]...)
+		}
+	}
+	slices.Sort(res)
+	return slices.Compact(res)
 }
 
 // filterBlock is one `filters:` block of a bundle.
@@ -139,6 +194,11 @@ type filterBlock struct {
 	// owner names what has the block, for a message: "query 'x'" or
 	// "policy 'x' group 'y'".
 	owner string
+	// queries are the queries that the filters select assets for: the query
+	// that has the block, or the checks and queries of the group or the
+	// query pack that has it. A finding names the config files of the
+	// providers that they read.
+	queries []*Mquery
 	// mql has the MQL of each item of the block, in the order of the item
 	// keys. Each item is a filter of its own.
 	mql    []string
@@ -155,37 +215,46 @@ func filterBlocksOf(b *Bundle) []filterBlock {
 	for _, p := range b.Policies {
 		policy := fmt.Sprintf("policy '%s'", policyDisplayID(p))
 		for i, group := range p.Groups {
-			blocks = appendBlock(blocks, fmt.Sprintf("%s %s", policy, groupDisplay(group.Uid, group.Title, i)), group.Filters)
+			blocks = appendBlock(blocks, fmt.Sprintf("%s %s", policy, groupDisplay(group.Uid, group.Title, i)), slices.Concat(group.Checks, group.Queries), group.Filters)
 			blocks = appendQueryBlocks(blocks, group.Checks)
 			blocks = appendQueryBlocks(blocks, group.Queries)
 		}
 	}
 	for _, pack := range b.Packs {
 		queryPack := fmt.Sprintf("query pack '%s'", queryPackDisplayID(pack))
-		blocks = appendBlock(blocks, queryPack, pack.Filters)
+		blocks = appendBlock(blocks, queryPack, packQueries(pack), pack.Filters)
 		blocks = appendQueryBlocks(blocks, pack.Queries)
 		for i, group := range pack.Groups {
-			blocks = appendBlock(blocks, fmt.Sprintf("%s %s", queryPack, groupDisplay(group.Uid, group.Title, i)), group.Filters)
+			blocks = appendBlock(blocks, fmt.Sprintf("%s %s", queryPack, groupDisplay(group.Uid, group.Title, i)), group.Queries, group.Filters)
 			blocks = appendQueryBlocks(blocks, group.Queries)
 		}
 	}
 	return blocks
 }
 
+// packQueries returns the queries of a query pack and of its groups.
+func packQueries(pack *QueryPack) []*Mquery {
+	queries := slices.Clone(pack.Queries)
+	for _, group := range pack.Groups {
+		queries = append(queries, group.Queries...)
+	}
+	return queries
+}
+
 func appendQueryBlocks(blocks []filterBlock, queries []*Mquery) []filterBlock {
 	for _, q := range queries {
 		if q != nil {
-			blocks = appendBlock(blocks, fmt.Sprintf("query '%s'", queryDisplayID(q)), q.Filters)
+			blocks = appendBlock(blocks, fmt.Sprintf("query '%s'", queryDisplayID(q)), []*Mquery{q}, q.Filters)
 		}
 	}
 	return blocks
 }
 
-func appendBlock(blocks []filterBlock, owner string, filters *Filters) []filterBlock {
+func appendBlock(blocks []filterBlock, owner string, queries []*Mquery, filters *Filters) []filterBlock {
 	if filters == nil {
 		return blocks
 	}
-	block := filterBlock{owner: owner, line: filters.FileContext.Line, column: filters.FileContext.Column}
+	block := filterBlock{owner: owner, queries: queries, line: filters.FileContext.Line, column: filters.FileContext.Column}
 	for _, key := range slices.Sorted(maps.Keys(filters.Items)) {
 		if item := filters.Items[key]; item != nil && item.Mql != "" {
 			block.mql = append(block.mql, item.Mql)
