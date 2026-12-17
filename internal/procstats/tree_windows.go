@@ -62,6 +62,11 @@ func startTreeAccounting() (TreeTracker, error) {
 	// CreateProcess call would fail with access denied because of us.
 	limits := windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{}
 	limits.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_BREAKAWAY_OK
+	// The x/sys wrapper takes the buffer as a uintptr and is plain Go, so
+	// the compiler does not keep the buffer in place across the call, as it
+	// does for a uintptr conversion in a call to syscall.Syscall itself.
+	// Pinning moves it to the heap and holds it there until the kernel has
+	// read it.
 	var pinned runtime.Pinner
 	pinned.Pin(&limits)
 	_, err = windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&limits)), uint32(unsafe.Sizeof(limits)))
@@ -90,8 +95,7 @@ func (t *jobTracker) Assign(pid int) error {
 
 func (t *jobTracker) Read() (TreeAccounting, error) {
 	var acc jobObjectBasicAndIoAccounting
-	if err := windows.QueryInformationJobObject(t.job, windows.JobObjectBasicAndIoAccountingInformation,
-		uintptr(unsafe.Pointer(&acc)), uint32(unsafe.Sizeof(acc)), nil); err != nil {
+	if err := queryJob(t.job, windows.JobObjectBasicAndIoAccountingInformation, &acc); err != nil {
 		return TreeAccounting{}, err
 	}
 	out := TreeAccounting{
@@ -109,12 +113,23 @@ func (t *jobTracker) Read() (TreeAccounting, error) {
 	out.CPU = out.User + out.System
 
 	var ext windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
-	if err := windows.QueryInformationJobObject(t.job, windows.JobObjectExtendedLimitInformation,
-		uintptr(unsafe.Pointer(&ext)), uint32(unsafe.Sizeof(ext)), nil); err == nil && ext.PeakJobMemoryUsed > 0 {
+	if err := queryJob(t.job, windows.JobObjectExtendedLimitInformation, &ext); err == nil && ext.PeakJobMemoryUsed > 0 {
 		out.PeakMemory = uint64(ext.PeakJobMemoryUsed)
 		out.HasPeakMemory = true
 	}
 	return out, nil
+}
+
+// queryJob reads one class of job information into v. The x/sys wrapper
+// takes the buffer as a uintptr and is plain Go, so the compiler does not keep
+// v in place across the call: a stack that grows before the kernel writes
+// would move v and leave the kernel writing to the old address. Pinning moves
+// v to the heap and holds it there until the call returns.
+func queryJob[T any](job windows.Handle, class int32, v *T) error {
+	var pinned runtime.Pinner
+	pinned.Pin(v)
+	defer pinned.Unpin()
+	return windows.QueryInformationJobObject(job, class, uintptr(unsafe.Pointer(v)), uint32(unsafe.Sizeof(*v)), nil)
 }
 
 // Close releases cnspec's handle. The job and its accounting live on until

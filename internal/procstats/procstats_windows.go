@@ -74,6 +74,10 @@ func readProcessTable() ([]Process, error) {
 	}
 	for attempt := 0; ; attempt++ {
 		var needed uint32
+		// This wrapper takes an unsafe.Pointer, so the buffer stays visible
+		// to the garbage collector up to the syscall, where it becomes a
+		// uintptr in the call's own argument list, the pattern the unsafe
+		// package documents for syscalls. buf is a heap slice.
 		err := windows.NtQuerySystemInformation(windows.SystemProcessInformation, unsafe.Pointer(&buf[0]), uint32(len(buf)), &needed)
 		if err == nil {
 			break
@@ -131,6 +135,8 @@ func imageName(buf []byte, info *windows.SYSTEM_PROCESS_INFORMATION, pid int) st
 		}
 		return ""
 	}
+	// Addresses are only compared, never turned back into pointers: the
+	// unsafe package's "Pointer to uintptr (but not back)" pattern.
 	base := uintptr(unsafe.Pointer(&buf[0]))
 	start := uintptr(unsafe.Pointer(n.Buffer))
 	if start < base || uint64(start-base)+uint64(n.Length) > uint64(len(buf)) {
