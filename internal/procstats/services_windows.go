@@ -22,7 +22,7 @@ func ServiceProcesses() (map[int][]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer windows.CloseServiceHandle(mgr)
+	defer func() { _ = windows.CloseServiceHandle(mgr) }()
 
 	var needed, returned, resume uint32
 	buf := make([]byte, 64*1024)

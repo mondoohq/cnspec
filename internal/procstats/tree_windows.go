@@ -67,11 +67,11 @@ func startTreeAccounting() (TreeTracker, error) {
 	_, err = windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&limits)), uint32(unsafe.Sizeof(limits)))
 	pinned.Unpin()
 	if err != nil {
-		windows.CloseHandle(job)
+		_ = windows.CloseHandle(job)
 		return nil, err
 	}
 	if err := windows.AssignProcessToJobObject(job, windows.CurrentProcess()); err != nil {
-		windows.CloseHandle(job)
+		_ = windows.CloseHandle(job)
 		return nil, fmt.Errorf("cannot assign cnspec to the accounting job: %w", err)
 	}
 	return &jobTracker{job: job}, nil
@@ -84,7 +84,7 @@ func (t *jobTracker) Assign(pid int) error {
 	if err != nil {
 		return err
 	}
-	defer windows.CloseHandle(h)
+	defer func() { _ = windows.CloseHandle(h) }()
 	return windows.AssignProcessToJobObject(t.job, h)
 }
 

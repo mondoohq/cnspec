@@ -570,8 +570,10 @@ func (s *resourceSampler) writeLine(line sampleLine) {
 		s.warn("cannot encode sample: " + err.Error())
 		return
 	}
-	s.w.Write(raw)
-	s.w.WriteByte('\n')
+	// A bufio.Writer keeps its first error and Flush returns it, so the
+	// writes are checked there.
+	_, _ = s.w.Write(raw)
+	_ = s.w.WriteByte('\n')
 	// Flushed per line: a process killed mid-scan, by the OOM killer for
 	// one, still leaves every sample up to that moment on disk.
 	if err := s.w.Flush(); err != nil {
@@ -829,7 +831,11 @@ func (s *resourceSampler) fold(st *procState, exited bool) {
 			ca.cpu += reaped
 		}
 	case roleChild:
-		if !(exited && st.hasChildrenCPU && st.parent != roleCnspec) {
+		// Where children's CPU is reported (Linux), a provider's command
+		// that has exited is in its provider's reaped-children CPU, added
+		// above; adding it here as well would count it twice.
+		inProviderReaped := exited && st.hasChildrenCPU && st.parent != roleCnspec
+		if !inProviderReaped {
 			s.treeSampled += st.cpu()
 		}
 	}
