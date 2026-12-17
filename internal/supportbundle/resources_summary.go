@@ -5,11 +5,11 @@ package supportbundle
 
 import (
 	"fmt"
-
-	"go.mondoo.com/cnspec/policy/scanstats"
 	"sort"
 	"strings"
 	"time"
+
+	"go.mondoo.com/cnspec/policy/scanstats"
 )
 
 // resourceSummary is resources-summary.json: the run's resource use,
