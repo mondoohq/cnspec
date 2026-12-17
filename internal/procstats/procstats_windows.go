@@ -81,17 +81,22 @@ func readProcessTable() ([]Process, error) {
 		if !errors.Is(err, statusInfoLengthMismatch) || attempt >= 4 {
 			return nil, err
 		}
-		// The table grows between the size query and the read when
-		// processes start, so leave room.
-		size := int(needed) + 64*1024
-		if size <= len(buf) {
-			size = len(buf) * 2
+		size, err := nextTableSize(needed, len(buf))
+		if err != nil {
+			return nil, err
 		}
 		buf = make([]byte, size)
 	}
+	return parseProcessTable(buf), nil
+}
 
+// parseProcessTable walks the entries of a SystemProcessInformation buffer.
+// Every offset and pointer is checked against the buffer, so a malformed
+// table ends the walk rather than reading outside it.
+func parseProcessTable(buf []byte) []Process {
+	entrySize := int(unsafe.Sizeof(windows.SYSTEM_PROCESS_INFORMATION{}))
 	var out []Process
-	for off := 0; off < len(buf); {
+	for off := 0; off >= 0 && off <= len(buf)-entrySize; {
 		info := (*windows.SYSTEM_PROCESS_INFORMATION)(unsafe.Pointer(&buf[off]))
 		pid := int(info.UniqueProcessID)
 		// PID 0 is the idle process; its time is idle time, not work.
@@ -99,27 +104,36 @@ func readProcessTable() ([]Process, error) {
 			out = append(out, Process{
 				Pid:     pid,
 				PPid:    int(info.InheritedFromUniqueProcessID),
-				Name:    imageName(info, pid),
+				Name:    imageName(buf, info, pid),
 				Start:   info.CreateTime,
 				CPU:     filetime100ns(info.UserTime + info.KernelTime),
 				RSS:     uint64(info.WorkingSetSize),
 				PeakRSS: uint64(info.PeakWorkingSetSize),
 			})
 		}
-		if info.NextEntryOffset == 0 {
+		next := uint64(info.NextEntryOffset)
+		if next == 0 || next > uint64(len(buf)-off) {
 			break
 		}
-		off += int(info.NextEntryOffset)
+		off += int(next)
 	}
-	return out, nil
+	return out
 }
 
-func imageName(info *windows.SYSTEM_PROCESS_INFORMATION, pid int) string {
+// imageName reads a process's image name, which the kernel writes into the
+// same buffer after the entry. A name that does not lie inside the buffer is
+// not read.
+func imageName(buf []byte, info *windows.SYSTEM_PROCESS_INFORMATION, pid int) string {
 	n := info.ImageName
 	if n.Buffer == nil || n.Length == 0 {
 		if pid == 4 {
 			return "System"
 		}
+		return ""
+	}
+	base := uintptr(unsafe.Pointer(&buf[0]))
+	start := uintptr(unsafe.Pointer(n.Buffer))
+	if start < base || uint64(start-base)+uint64(n.Length) > uint64(len(buf)) {
 		return ""
 	}
 	return windows.UTF16ToString(unsafe.Slice(n.Buffer, n.Length/2))
