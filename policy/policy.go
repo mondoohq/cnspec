@@ -6,6 +6,7 @@ package policy
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"sort"
 	"strings"
@@ -252,7 +253,7 @@ func getPolicyNoop(ctx context.Context, mrn string) (*Policy, error) {
 }
 
 func getQueryNoop(ctx context.Context, mrn string) (*Mquery, error) {
-	return nil, errors.New("query not found: " + mrn)
+	return nil, fmt.Errorf("%w: %s", ErrQueryNotFound, mrn)
 }
 
 func (p *Policy) UpdateChecksums(ctx context.Context,
