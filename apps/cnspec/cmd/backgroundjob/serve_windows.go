@@ -11,6 +11,7 @@ import (
 
 	"github.com/rs/zerolog/log"
 	"go.mondoo.com/mql/logger/eventlog"
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/debug"
 )
@@ -46,8 +47,23 @@ func Serve(setup Setup) error {
 	return dispatch(true, setup)
 }
 
+// lowerPriority drops this process to below-normal CPU priority, so scheduled
+// scans yield to whoever is using the machine. Windows hands a below-normal
+// class down to child processes, which covers providers and the PowerShell
+// processes they start, but only those created after this call.
+//
+// PROCESS_MODE_BACKGROUND_BEGIN is not a substitute: it also throttles I/O and
+// memory, and children do not inherit it.
+func lowerPriority() error {
+	return windows.SetPriorityClass(windows.CurrentProcess(), windows.BELOW_NORMAL_PRIORITY_CLASS)
+}
+
 type windowsService struct {
 	Setup Setup
+
+	// interactive is set when running from a console rather than under the
+	// SCM. Someone is waiting on that process, so it keeps normal priority.
+	interactive bool
 
 	// err holds a setup failure. Execute cannot return it -- the SCM only
 	// takes an exit code -- so dispatch reads it back off the handler once
@@ -71,6 +87,15 @@ func (m *windowsService) Execute(args []string, r <-chan svc.ChangeRequest, chan
 		// the service to the 30-second connect deadline.
 		done <- runService(func() {
 			changes <- svc.Status{State: svc.Running, Accepts: cmdsAccepted}
+
+			// After the handshake, so that a busy machine does not slow the
+			// service down while the SCM's start deadline is running, and
+			// before setup, which starts the first child processes.
+			if !m.interactive {
+				if err := lowerPriority(); err != nil {
+					log.Warn().Err(err).Msg("could not lower the service's CPU priority; continuing at the current priority")
+				}
+			}
 		}, m.Setup, stop)
 	}()
 
@@ -118,7 +143,7 @@ func dispatch(isDebug bool, setup Setup) error {
 		run = debug.Run
 	}
 
-	handler := &windowsService{Setup: setup}
+	handler := &windowsService{Setup: setup, interactive: isDebug}
 	if err := run(SvcName, handler); err != nil {
 		log.Info().Msgf("%s service failed: %v", SvcName, err)
 		return err
