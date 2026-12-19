@@ -4,7 +4,7 @@ policies:
   - summary: Secure Portainer authentication, RBAC, user privileges, Edge trust, and connection settings
     uid: mondoo-portainer-security
     name: Mondoo Portainer Security
-    version: 1.0.3
+    version: 1.1.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -18,18 +18,18 @@ policies:
         email: hello@mondoo.com
     docs:
       desc: |
-        The Mondoo Portainer Security policy hardens a Portainer instance as a container-management control plane — the security posture that the container runtime itself cannot see. Portainer governs *who* may deploy *what* across the Docker hosts, Swarm and Kubernetes clusters, and Edge agents it manages, so a permissive control-plane setting is a privilege-escalation path that no in-container scan will ever surface.
+        The Mondoo Portainer Security policy hardens a Portainer server, the control plane that decides who may deploy what across the Docker hosts, Swarm and Kubernetes clusters, and Edge agents it manages. A permissive setting there is a privilege-escalation path that no scan inside a container will show.
 
-        This policy provides security checks across key Portainer areas:
+        The checks cover these areas:
 
-        - Regular-user container privileges (privileged mode, bind mounts, device mapping, host namespaces, capabilities, volume browsing)
-        - Authentication hardening (external identity providers, password length, session expiry)
-        - Role-based access control and credential lifecycle
-        - Edge agent trust and identity enforcement
-        - Kubernetes web-console hardening
-        - Connection security for managed environments
+        - Container options for regular users on Docker environments: privileged mode, bind mounts, device mapping, host namespaces, capabilities, sysctls and the volume browser
+        - Authentication: an external identity provider, the password length and the session lifetime
+        - Access control: the number of administrators, the default `admin` account and the age of API keys
+        - Edge agents: the waiting room and Edge ID enforcement
+        - Kubernetes: the in-browser kubectl shell and the expiry of exported kubeconfig files
+        - TLS on the connections to agent environments
 
-        Each check runs against a live Portainer instance and, where the official [Portainer Terraform provider](https://registry.terraform.io/providers/portainer/portainer/latest) declares the underlying resource, against Terraform HCL, plan, and state assets.
+        Each check runs against a live Portainer server and, where the official [Portainer Terraform provider](https://registry.terraform.io/providers/portainer/portainer/latest) declares the underlying resource, against Terraform HCL, plan, and state assets.
 
         Have suggestions for new checks in this policy? Visit our [cnspec repository](https://github.com/mondoohq/cnspec).
     groups:
@@ -41,6 +41,7 @@ policies:
           - uid: mondoo-portainer-security-settings-no-device-mapping-for-regular-users
           - uid: mondoo-portainer-security-settings-no-host-namespace-for-regular-users
           - uid: mondoo-portainer-security-settings-no-container-capabilities-for-regular-users
+          - uid: mondoo-portainer-security-settings-no-sysctl-settings-for-regular-users
           - uid: mondoo-portainer-security-settings-no-volume-browser-for-regular-users
       - title: Authentication
         filters: asset.platform == "portainer-server" || asset.family.contains("terraform")
@@ -52,6 +53,7 @@ policies:
         filters: asset.platform == "portainer-server" || asset.family.contains("terraform")
         checks:
           - uid: mondoo-portainer-security-users-limit-administrators
+          - uid: mondoo-portainer-security-users-no-default-admin-account
           - uid: mondoo-portainer-security-users-no-stale-api-tokens
       - title: Edge Security
         filters: asset.platform == "portainer-server" || asset.family.contains("terraform")
@@ -62,6 +64,7 @@ policies:
         filters: asset.platform == "portainer-server" || asset.family.contains("terraform")
         checks:
           - uid: mondoo-portainer-security-settings-disable-kube-shell
+          - uid: mondoo-portainer-security-settings-kubeconfig-expiry
       - title: Connection Security
         filters: asset.platform == "portainer-server" || asset.family.contains("terraform")
         checks:
@@ -106,43 +109,67 @@ queries:
       desc: |
         This check verifies that users who are not administrators cannot start containers in privileged mode.
 
-        Privileged mode hands a container the full Linux capability set, unrestricted access to every host device, and an unconfined seccomp and AppArmor profile, which together remove the kernel isolation that separates a workload from the machine it runs on. Portainer calls the restriction **Hide privileged mode for non-administrators**, in the **Docker security settings** on an environment's **Setup** page under **Host** or **Swarm**, and this check requires it to be in force on every managed environment as well as in the instance defaults. In Terraform it is `allow_privileged_mode` inside the `security_settings` block of a `portainer_endpoint_settings` resource, which must not be `true`.
+        Privileged mode hands a container the full Linux capability set, unrestricted access to every host device, and an unconfined seccomp and AppArmor profile, which together remove the kernel isolation that separates a workload from the machine it runs on. Portainer calls the restriction **Hide privileged mode for non-administrators**, in the **Docker security settings** on an environment's **Setup** page under **Host** or **Swarm**, and this check requires it on every Docker environment. Portainer 2.45 keeps the setting on each environment only, and turns it on for new environments. In Terraform it is `allow_privileged_mode` inside the `security_settings` block of a `portainer_endpoint_settings` resource, which must not be `true`.
 
         **Why this matters**
 
-        An attacker who phishes any standard Portainer account does not need a container escape. They deploy a container with privileged mode set and a mount of the host root, then read `/etc/shadow`, the kubelet kubeconfig, and whatever cloud credentials the node holds, and write an SSH key into `root/.ssh/authorized_keys` or a job into `/etc/cron.d`. The account is not a container user at that point, it is root on the node.
+        An attacker who phishes any standard Portainer account does not need a container escape. They deploy a container with privileged mode set and a mount of the host root, then read `/etc/shadow`, the kubelet kubeconfig, and whatever cloud credentials the node holds, and write an SSH key into `root/.ssh/authorized_keys` or a job into `/etc/cron.d`. At that point the account is root on the node.
 
         From root on the node the rest follows without further exploitation. Every other container on the host is readable, including workloads the account was never granted access to, and the container runtime socket lets the attacker start, stop, and rewrite them. If the node is a Swarm manager or a Kubernetes control plane member, the cluster's own credentials are sitting on the local disk.
 
-        Privileged mode also erases the value of the other privilege controls. Capabilities, device mapping, and host namespaces are each subsets of what it grants, so leaving this one open makes the rest of them decorative.
+        Privileged mode also erases the value of the other privilege controls. Capabilities, device mapping, and host namespaces are each subsets of what it grants, so with this one open the others restrict nothing.
 
-        Some workloads genuinely require it, such as storage drivers, in-cluster image builders, and container runtimes running inside containers. Deploy those as an administrator, or dedicate a single environment to them, rather than relaxing the restriction for standard users across the whole instance.
+        Some workloads need it, such as storage drivers, in-cluster image builders, and container runtimes running inside containers. Deploy those as an administrator, or dedicate a single environment to them, rather than relaxing the restriction for standard users across the whole instance.
       audit: |
-        ### Audit via Portainer UI
+        ### Audit via Console
 
-        1. Sign in to Portainer as an administrator and open **Settings**.
-        2. Under the container-security options, confirm **Allow privileged mode for regular users** is disabled.
-        3. Open each environment's **Settings** and confirm no per-environment override re-enables privileged mode.
+        1. Sign in as an administrator and open **Settings**, then **Authentication**.
+        2. Read **Session lifetime**.
 
-        A passing result shows privileged mode disabled instance-wide and on every environment; a failing result shows it enabled in either place.
+        The check passes when it is 8 hours or less and fails when it is longer.
 
-        ### Audit via API
+        ### Audit via CLI
+
+        1. Set `PORTAINER_URL` and `PORTAINER_API_KEY` to the server address and an administrator's API key.
+        2. Read the setting:
 
         ```bash
-        curl -s -H "x-api-key: $PORTAINER_ACCESS_TOKEN" \
-          https://portainer.example.com/api/settings
+        curl -s -H "X-API-Key: $PORTAINER_API_KEY" "$PORTAINER_URL/api/settings" | jq -r '.UserSessionTimeout'
         ```
 
-        A passing response has no permissive `allowPrivilegedModeForRegularUsers` flag; query `/api/endpoints` and confirm no endpoint's `SecuritySettings` re-enables it.
+        The check passes when the output is a duration of 8 hours or less, such as `1h`, `4h` or `8h`, and fails when it is longer, such as `24h` or `720h`.
       remediation:
         - id: console
           desc: |
-            To disable privileged mode for regular users in the Portainer UI:
+            To shorten the session lifetime in the Portainer UI:
 
-            1. Sign in as an administrator and open **Settings**.
-            2. Disable **Allow privileged mode for regular users**.
-            3. Open each environment's **Settings** and disable any per-environment override that allows privileged mode.
-            4. Save the changes.
+            1. Sign in as an administrator and open **Settings**, then **Authentication**.
+            2. Set **Session lifetime** to 8 hours or less.
+            3. Select **Save settings**. The new lifetime applies to new sign-ins.
+        - id: cli
+          desc: |
+            To shorten the session lifetime through the Portainer API:
+
+            ```bash
+            curl -s -X PUT -H "X-API-Key: $PORTAINER_API_KEY" -H 'Content-Type: application/json' \
+              "$PORTAINER_URL/api/settings" -d '{"UserSessionTimeout": "8h"}'
+            ```
+        - id: cli
+          desc: |
+            To make an administrator a standard user through the Portainer API, using its `Id` from `/api/users`:
+
+            ```bash
+            curl -s -X PUT -H "X-API-Key: $PORTAINER_API_KEY" -H 'Content-Type: application/json' \
+              "$PORTAINER_URL/api/users/<user ID>" -d '{"role": 2}'
+            ```
+        - id: cli
+          desc: |
+            To raise the minimum password length through the Portainer API:
+
+            ```bash
+            curl -s -X PUT -H "X-API-Key: $PORTAINER_API_KEY" -H 'Content-Type: application/json' \
+              "$PORTAINER_URL/api/settings" -d '{"InternalAuthSettings": {"RequiredPasswordLength": 14}}'
+            ```
         - id: terraform
           desc: |
             To disable privileged mode on a managed environment with the Portainer Terraform provider:
@@ -162,8 +189,9 @@ queries:
   - uid: mondoo-portainer-security-settings-no-privileged-containers-for-regular-users-portainer
     filters: asset.platform == "portainer-server"
     mql: |
-      portainer.settings.allowPrivilegedModeForRegularUsers == false
-      portainer.environments.all(securitySettings['allowPrivilegedModeForRegularUsers'] != true)
+      portainer.environments
+        .where(type == /docker/)
+        .all(securitySettings.allowPrivilegedModeForRegularUsers != true)
   - uid: mondoo-portainer-security-settings-no-privileged-containers-for-regular-users-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "portainer_endpoint_settings")
     mql: |
@@ -220,13 +248,13 @@ queries:
       desc: |
         This check verifies that users who are not administrators cannot mount host filesystem paths into the containers they deploy.
 
-        A bind mount attaches a path from the host directly into a container, and unlike a named volume it can point anywhere the container runtime can reach. Portainer calls the restriction **Hide bind mounts for non-administrators**, in the **Docker security settings** on an environment's **Setup** page under **Host** or **Swarm**, and this check requires it to be in force on every managed environment as well as in the instance defaults. In Terraform it is `allow_bind_mounts` inside the `security_settings` block of a `portainer_endpoint_settings` resource, which must not be `true`.
+        A bind mount attaches a path from the host directly into a container, and unlike a named volume it can point anywhere the container runtime can reach. Portainer calls the restriction **Hide bind mounts for non-administrators**, in the **Docker security settings** on an environment's **Setup** page under **Host** or **Swarm**, and this check requires it on every Docker environment. Portainer 2.45 keeps the setting on each environment only, and turns it on for new environments. In Terraform it is `allow_bind_mounts` inside the `security_settings` block of a `portainer_endpoint_settings` resource, which must not be `true`.
 
         **Why this matters**
 
         Mounting the host root read-only is already a full credential harvest: `/etc/shadow` for offline cracking, `/root/.aws/credentials` and cached instance metadata, TLS private keys, the kubelet kubeconfig, and the environment files of every other container on the node. Mounting it writable turns that into code execution, because a file dropped into `/etc/cron.d` or a key appended to `root/.ssh/authorized_keys` runs as root within minutes.
 
-        The sharpest case is a single path. A container that bind-mounts `/var/run/docker.sock` speaks to the container runtime with administrator authority, so it can start a privileged container itself. Leaving bind mounts open therefore reinstates every capability the other restrictions were meant to remove, without the user ever setting a privileged flag.
+        A single path is enough. A container that bind-mounts `/var/run/docker.sock` speaks to the container runtime with administrator authority, so it can start a privileged container itself. Leaving bind mounts open therefore reinstates every capability the other restrictions were meant to remove, without the user ever setting a privileged flag.
 
         Bind mounts break tenant separation quietly as well. `/var/lib/docker/volumes` holds the data of workloads the account has no access to in Portainer, and reading it leaves no trace in the owning application.
 
@@ -276,8 +304,9 @@ queries:
   - uid: mondoo-portainer-security-settings-no-bind-mounts-for-regular-users-portainer
     filters: asset.platform == "portainer-server"
     mql: |
-      portainer.settings.allowBindMountsForRegularUsers == false
-      portainer.environments.all(securitySettings['allowBindMountsForRegularUsers'] != true)
+      portainer.environments
+        .where(type == /docker/)
+        .all(securitySettings.allowBindMountsForRegularUsers != true)
   - uid: mondoo-portainer-security-settings-no-bind-mounts-for-regular-users-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "portainer_endpoint_settings")
     mql: |
@@ -334,7 +363,7 @@ queries:
       desc: |
         This check verifies that users who are not administrators cannot expose host devices to the containers they deploy.
 
-        Device mapping passes a node from the host's `/dev` tree into a container along with permission to read it, write it, and create device nodes from it. Portainer calls the restriction **Hide device mappings for non-administrators**, in the **Docker security settings** on an environment's **Setup** page under **Host** or **Swarm**, and this check requires it to be in force on every managed environment as well as in the instance defaults. In Terraform it is `allow_device_mapping` inside the `security_settings` block of a `portainer_endpoint_settings` resource, which must not be `true`.
+        Device mapping passes a node from the host's `/dev` tree into a container along with permission to read it, write it, and create device nodes from it. Portainer calls the restriction **Hide device mappings for non-administrators**, in the **Docker security settings** on an environment's **Setup** page under **Host** or **Swarm**, and this check requires it on every Docker environment. Portainer 2.45 keeps the setting on each environment only, and turns it on for new environments. In Terraform it is `allow_device_mapping` inside the `security_settings` block of a `portainer_endpoint_settings` resource, which must not be `true`.
 
         **Why this matters**
 
@@ -390,8 +419,9 @@ queries:
   - uid: mondoo-portainer-security-settings-no-device-mapping-for-regular-users-portainer
     filters: asset.platform == "portainer-server"
     mql: |
-      portainer.settings.allowDeviceMappingForRegularUsers == false
-      portainer.environments.all(securitySettings['allowDeviceMappingForRegularUsers'] != true)
+      portainer.environments
+        .where(type == /docker/)
+        .all(securitySettings.allowDeviceMappingForRegularUsers != true)
   - uid: mondoo-portainer-security-settings-no-device-mapping-for-regular-users-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "portainer_endpoint_settings")
     mql: |
@@ -448,17 +478,17 @@ queries:
       desc: |
         This check verifies that users who are not administrators cannot run their containers inside the host's own process namespace.
 
-        A container normally receives a private PID namespace, so its main process is PID 1 and it sees nothing else running on the machine. Joining the host namespace removes that boundary and drops the container into the node's process tree. Portainer calls the restriction **Hide the use of host PID 1 for non-administrators**, in the **Docker security settings** on an environment's **Setup** page under **Host** or **Swarm**, and this check requires it to be in force on every managed environment as well as in the instance defaults. In Terraform it is `allow_host_namespace` inside the `security_settings` block of a `portainer_endpoint_settings` resource, which must not be `true`.
+        A container normally receives a private PID namespace, so its main process is PID 1 and it sees nothing else running on the machine. Joining the host namespace removes that boundary and drops the container into the node's process tree. Portainer calls the restriction **Hide the use of host PID 1 for non-administrators**, in the **Docker security settings** on an environment's **Setup** page under **Host** or **Swarm**, and this check requires it on every Docker environment. Portainer 2.45 keeps the setting on each environment only, and turns it on for new environments. In Terraform it is `allow_host_namespace` inside the `security_settings` block of a `portainer_endpoint_settings` resource, which must not be `true`.
 
         **Why this matters**
 
-        Every process on the node becomes visible, and processes leak secrets by existing. Command lines and `/proc/<pid>/environ` routinely carry database passwords, API keys, and connection strings that were handed to unrelated workloads, and an attacker with a standard Portainer account reads them by listing a directory.
+        Every process on the node becomes visible, and their command lines and `/proc/<pid>/environ` routinely carry database passwords, API keys, and connection strings that were handed to unrelated workloads, and an attacker with a standard Portainer account reads them by listing a directory.
 
         The host process tree is also a filesystem. With the host namespace joined, `/proc/1/root` resolves to the root filesystem of the init process, which is the host, so an attacker reaches host files without ever declaring a mount that an operator would notice in the container definition.
 
-        It is a prerequisite for the next step as well. Signaling and tracing other processes only become possible once they are visible, so host PID is the enabling half of attacks that finish with a capability such as `CAP_SYS_PTRACE`, injecting into a privileged host process rather than escaping from the container.
+        Other processes can only be signaled or traced once they are visible, so host PID is the first half of an attack that finishes with a capability such as `CAP_SYS_PTRACE` and injects code into a privileged host process instead of escaping from the container.
 
-        Monitoring agents, profilers, and node-level exporters do legitimately need the host process namespace. Those belong to administrators or to a dedicated environment, not to the standard-user default across the instance.
+        Monitoring agents, profilers, and node-level exporters do need the host process namespace. Deploy those as an administrator or on a dedicated environment.
       audit: |
         ### Audit via Portainer UI
 
@@ -504,8 +534,9 @@ queries:
   - uid: mondoo-portainer-security-settings-no-host-namespace-for-regular-users-portainer
     filters: asset.platform == "portainer-server"
     mql: |
-      portainer.settings.allowHostNamespaceForRegularUsers == false
-      portainer.environments.all(securitySettings['allowHostNamespaceForRegularUsers'] != true)
+      portainer.environments
+        .where(type == /docker/)
+        .all(securitySettings.allowHostNamespaceForRegularUsers != true)
   - uid: mondoo-portainer-security-settings-no-host-namespace-for-regular-users-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "portainer_endpoint_settings")
     mql: |
@@ -562,17 +593,17 @@ queries:
       desc: |
         This check verifies that users who are not administrators cannot add Linux kernel capabilities to the containers they deploy.
 
-        The container runtime starts a workload with a deliberately reduced capability set, and adding a capability puts one of the removed root privileges back. Portainer calls the restriction **Hide container capabilities for non-administrators**, in the **Docker security settings** on an environment's **Setup** page under **Host** or **Swarm**, and this check requires it to be in force on every managed environment as well as in the instance defaults. In Terraform it is `allow_container_capabilities` inside the `security_settings` block of a `portainer_endpoint_settings` resource, which must not be `true`.
+        The container runtime starts a workload with a deliberately reduced capability set, and adding a capability puts one of the removed root privileges back. Portainer calls the restriction **Hide container capabilities for non-administrators**, in the **Docker security settings** on an environment's **Setup** page under **Host** or **Swarm**, and this check requires it on every Docker environment. Portainer 2.45 keeps the setting on each environment only, and turns it on for new environments. In Terraform it is `allow_container_capabilities` inside the `security_settings` block of a `portainer_endpoint_settings` resource, which must not be `true`.
 
         **Why this matters**
 
-        Individual capabilities are not small increments. `CAP_SYS_ADMIN` permits mounting, which an attacker uses to mount the host filesystem from inside the container or to write a `release_agent` into the cgroup hierarchy so the kernel runs a chosen binary on the host. `CAP_SYS_MODULE` loads a kernel module outright, which ends any discussion of isolation. `CAP_SYS_PTRACE` reads and rewrites the memory of other processes the container can see.
+        A single capability can be enough. `CAP_SYS_ADMIN` permits mounting, which an attacker uses to mount the host filesystem from inside the container or to write a `release_agent` into the cgroup hierarchy so the kernel runs a chosen binary on the host. `CAP_SYS_MODULE` loads a kernel module outright, which gives up isolation entirely. `CAP_SYS_PTRACE` reads and rewrites the memory of other processes the container can see.
 
         Networking capabilities move the attacker onto the node's network stack. `CAP_NET_ADMIN` rewrites firewall and routing rules on the host, and `CAP_NET_RAW` allows crafting and capturing raw frames, which is enough to redirect and intercept traffic belonging to other workloads.
 
-        Adding every capability is functionally privileged mode without the device access, so leaving this open is a route around the privileged-mode restriction rather than a milder version of it.
+        Adding every capability is privileged mode without the device access, so leaving this open gets around the privileged-mode restriction.
 
-        An image that genuinely needs one capability, such as a VPN client that needs `CAP_NET_ADMIN`, should be deployed by an administrator who can confirm both the image and the request. Relaxing the restriction for everyone is not a way to satisfy one image.
+        An image that genuinely needs one capability, such as a VPN client that needs `CAP_NET_ADMIN`, should be deployed by an administrator who can confirm both the image and the request, instead of relaxing the restriction for everyone.
       audit: |
         ### Audit via Portainer UI
 
@@ -618,8 +649,9 @@ queries:
   - uid: mondoo-portainer-security-settings-no-container-capabilities-for-regular-users-portainer
     filters: asset.platform == "portainer-server"
     mql: |
-      portainer.settings.allowContainerCapabilitiesForRegularUsers == false
-      portainer.environments.all(securitySettings['allowContainerCapabilitiesForRegularUsers'] != true)
+      portainer.environments
+        .where(type == /docker/)
+        .all(securitySettings.allowContainerCapabilitiesForRegularUsers != true)
   - uid: mondoo-portainer-security-settings-no-container-capabilities-for-regular-users-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "portainer_endpoint_settings")
     mql: |
@@ -639,6 +671,133 @@ queries:
       terraform.state.resources.where(type == "portainer_endpoint_settings").all(
         values["security_settings"] == empty ||
         values["security_settings"].all(_["allow_container_capabilities"] != true)
+      )
+
+  - uid: mondoo-portainer-security-settings-no-sysctl-settings-for-regular-users
+    title: Ensure regular users cannot set kernel parameters for containers
+    impact: 75
+    tags:
+      compliance/bsi-sys-1-5: bsi-sys-1-5-a3
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-8-2
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-6
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-7
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-1
+      compliance/soc2-2017: soc2-control-cc6-3-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    variants:
+      - uid: mondoo-portainer-security-settings-no-sysctl-settings-for-regular-users-portainer
+        tags:
+          mondoo.com/filter-title: Portainer
+      - uid: mondoo-portainer-security-settings-no-sysctl-settings-for-regular-users-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+      - uid: mondoo-portainer-security-settings-no-sysctl-settings-for-regular-users-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+      - uid: mondoo-portainer-security-settings-no-sysctl-settings-for-regular-users-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+    docs:
+      desc: |
+        This check verifies that users who are not administrators cannot change kernel parameters for the containers they deploy.
+
+        A sysctl sets a kernel parameter for the namespaces of one container, such as its network stack or its IPC limits. Portainer calls the restriction **Hide sysctl settings for non-administrators**, in the **Docker security settings** on an environment's **Setup** page under **Host** or **Swarm**, and this check requires it on every Docker environment. Portainer 2.45 keeps the setting on each environment only, and turns it on for new environments. In Terraform it is `allow_sysctl_setting` inside the `security_settings` block of a `portainer_endpoint_settings` resource, which must not be `true`.
+
+        **Why this matters**
+
+        Namespaced sysctls change how the kernel treats the container's traffic and processes. `net.ipv4.ip_forward` and the `net.ipv4.conf.*` parameters turn a container into a router that forwards or spoofs traffic for other workloads on the same network, and `net.ipv4.ping_group_range` or `kernel.shm*` limits widen what an unprivileged process inside it may do.
+
+        Sysctls also undo the hardening an image or an administrator chose. A workload that a standard user can redeploy with its own kernel parameters runs with whatever the user picked, and nothing in the image or the stack file the administrator reviewed shows it.
+
+        Workloads that need a specific parameter, such as a database that raises its shared memory limits, can be deployed by an administrator or on an environment dedicated to them.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in as an administrator and select a Docker environment.
+        2. Open **Host**, then **Setup**, and read **Docker Security Settings**.
+        3. Repeat for each Docker environment.
+
+        The check passes when **Hide sysctl settings for non-administrators** is on everywhere and fails when it is off on any environment.
+
+        ### Audit via CLI
+
+        1. Set `PORTAINER_URL` and `PORTAINER_API_KEY` to the server address and an administrator's API key.
+        2. List the Docker environments that let regular users set sysctls:
+
+        ```bash
+        curl -s -H "X-API-Key: $PORTAINER_API_KEY" "$PORTAINER_URL/api/endpoints" \
+          | jq '.[] | select(.Type == 1 or .Type == 2 or .Type == 4)
+                | select(.SecuritySettings.allowSysctlSettingForRegularUsers == true) | {Id, Name}'
+        ```
+
+        The check passes when the output is empty and fails when it lists an environment.
+      remediation:
+        - id: console
+          desc: |
+            To stop regular users from setting sysctls in the Portainer UI:
+
+            1. Sign in as an administrator and select the environment.
+            2. Open **Host**, then **Setup**.
+            3. Under **Docker Security Settings**, turn on **Hide sysctl settings for non-administrators**.
+            4. Select **Save configuration**.
+        - id: cli
+          desc: |
+            To stop regular users from setting sysctls through the Portainer API, using the environment `Id` from the audit:
+
+            ```bash
+            curl -s -X PUT -H "X-API-Key: $PORTAINER_API_KEY" -H 'Content-Type: application/json' \
+              "$PORTAINER_URL/api/endpoints/<environment ID>/settings" -d '{"allowSysctlSettingForRegularUsers": false}'
+            ```
+        - id: terraform
+          desc: |
+            To disable sysctl settings for regular users on a managed environment with the Portainer Terraform provider:
+
+            ```hcl
+            resource "portainer_endpoint_settings" "example" {
+              endpoint_id = portainer_environment.example.id
+
+              security_settings {
+                allow_sysctl_setting = false
+              }
+            }
+            ```
+    refs:
+      - url: https://docs.portainer.io/user/docker/host/setup
+        title: Portainer Docker host setup and security settings
+      - url: https://registry.terraform.io/providers/portainer/portainer/latest/docs/resources/endpoint_settings
+        title: portainer_endpoint_settings Terraform resource
+  - uid: mondoo-portainer-security-settings-no-sysctl-settings-for-regular-users-portainer
+    filters: asset.platform == "portainer-server"
+    mql: |
+      portainer.environments
+        .where(type == /docker/)
+        .all(securitySettings.allowSysctlSettingForRegularUsers != true)
+  - uid: mondoo-portainer-security-settings-no-sysctl-settings-for-regular-users-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "portainer_endpoint_settings")
+    mql: |
+      terraform.resources("portainer_endpoint_settings").all(
+        blocks.where(type == "security_settings").all(arguments.allow_sysctl_setting != true)
+      )
+  - uid: mondoo-portainer-security-settings-no-sysctl-settings-for-regular-users-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "portainer_endpoint_settings")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "portainer_endpoint_settings").all(
+        change.after["security_settings"] == empty ||
+        change.after["security_settings"].all(_["allow_sysctl_setting"] != true)
+      )
+  - uid: mondoo-portainer-security-settings-no-sysctl-settings-for-regular-users-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "portainer_endpoint_settings")
+    mql: |
+      terraform.state.resources.where(type == "portainer_endpoint_settings").all(
+        values["security_settings"] == empty ||
+        values["security_settings"].all(_["allow_sysctl_setting"] != true)
       )
 
   - uid: mondoo-portainer-security-settings-no-volume-browser-for-regular-users
@@ -676,17 +835,17 @@ queries:
       desc: |
         This check verifies that users who are not administrators cannot read and download the contents of Docker volumes from the Portainer interface.
 
-        The volume browser opens a file manager over any volume on a managed environment, listing directories, downloading files, and uploading replacements, regardless of which container owns the volume or whether the user has access to that container. Portainer calls this **Enable volume management for non-administrators**, in the **Host and filesystem** section of an environment's **Setup** page under **Host** or **Swarm**, and this check requires it to be off on every managed environment as well as in the instance defaults. In Terraform it is `allow_volume_browser` inside the `security_settings` block of a `portainer_endpoint_settings` resource, which must not be `true`.
+        The volume browser opens a file manager over any volume on a managed environment, listing directories, downloading files, and uploading replacements, regardless of which container owns the volume or whether the user has access to that container. Portainer calls this **Enable volume management for non-administrators**, in the **Host and filesystem** section of an environment's **Setup** page under **Host** or **Swarm**, and this check requires it off on every Docker environment. Portainer 2.45 keeps the setting on each environment only, and leaves it off for new environments. In Terraform it is `allow_volume_browser` inside the `security_settings` block of a `portainer_endpoint_settings` resource, which must not be `true`.
 
         **Why this matters**
 
-        Volumes are where the data actually is. Database files, TLS private keys, application configuration holding API keys, and environment files sit in them precisely because the container filesystem is ephemeral and the volume is not. A standard account with the browser copies them out through the web interface, without deploying anything and without ever running a container the operator would notice.
+        Volumes hold the data. Database files, TLS private keys, application configuration holding API keys, and environment files sit in them precisely because the container filesystem is ephemeral and the volume is not. A standard account with the browser copies them out through the web interface, without deploying anything and without ever running a container the operator would notice.
 
         The browser writes as well as reads, which turns it into code execution. Replacing a configuration file, a startup script, or a job definition inside a volume means the owning workload runs the attacker's content the next time it starts or reloads, in a workload the attacker had no permission to touch.
 
         Both directions go through Portainer's own connection to the environment, so the application whose data is being read or rewritten observes nothing. There is no failed authentication, no unfamiliar client, and no entry in its log.
 
-        Where a team genuinely needs file-level access to data it owns, relax the restriction on an environment dedicated to that team rather than instance-wide, so the reach of the capability matches the reach of the team. Note that the toggle is only available on environments running the Portainer Agent, so an environment connected directly to a container runtime socket has nothing to loosen here.
+        Where a team needs file-level access to data it owns, relax the restriction on an environment dedicated to that team rather than instance-wide, so the reach of the capability matches the reach of the team. The toggle is only available on environments running the Portainer Agent, so an environment connected directly to a container runtime socket has nothing to loosen here.
       audit: |
         ### Audit via Portainer UI
 
@@ -732,8 +891,9 @@ queries:
   - uid: mondoo-portainer-security-settings-no-volume-browser-for-regular-users-portainer
     filters: asset.platform == "portainer-server"
     mql: |
-      portainer.settings.allowVolumeBrowserForRegularUsers == false
-      portainer.environments.all(securitySettings['allowVolumeBrowserForRegularUsers'] != true)
+      portainer.environments
+        .where(type == /docker/)
+        .all(securitySettings.allowVolumeBrowserForRegularUsers != true)
   - uid: mondoo-portainer-security-settings-no-volume-browser-for-regular-users-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "portainer_endpoint_settings")
     mql: |
@@ -902,11 +1062,11 @@ queries:
 
         **Why this matters**
 
-        A Portainer account is not an ordinary application login. It can deploy a workload onto the hosts and clusters it has access to, which on a permissively configured instance is equivalent to a shell on those nodes. That makes the sign-in page worth attacking with password spraying, where one common password is tried against every username rather than many passwords against one.
+        A Portainer account can deploy a workload onto the hosts and clusters it has access to, which on a permissively configured instance is equivalent to a shell on those nodes. That makes the sign-in page worth attacking with password spraying, where one common password is tried against every username rather than many passwords against one.
 
         Length is what decides whether that works. Eight-character passwords drawn from ordinary human patterns fall to a wordlist on commodity hardware if the stored hashes are ever obtained, and they fall to spraying with no hashes at all. Twelve characters moves a password out of reach of the untargeted attacks that make up almost all of the volume.
 
-        It also matters that this is a floor rather than advice. Users who are told to pick something longer largely will not, and users who cannot save a shorter one have no choice in the matter.
+        A minimum works where advice does not. Users who are told to pick something longer mostly don't, and users who cannot save a shorter one have no choice.
 
         Where an identity provider is available, moving off internal authentication entirely is a stronger control than tuning this number, because it brings multi-factor authentication and central deprovisioning with it. A Terraform configuration that never declares the value is not failed here, because there is nothing to read and the instance keeps whatever it already had.
       audit: |
@@ -994,7 +1154,7 @@ queries:
       )
 
   - uid: mondoo-portainer-security-settings-session-timeout-finite
-    title: Ensure user sessions expire after a finite period
+    title: Ensure user sessions expire within 8 hours
     impact: 50
     tags:
       compliance/bsi-sys-1-5: false
@@ -1026,13 +1186,13 @@ queries:
           mondoo.com/filter-title: Terraform State
     docs:
       desc: |
-        This check verifies that a signed-in session eventually expires instead of staying valid indefinitely.
+        This check verifies that a signed-in session ends within a working day.
 
-        Portainer issues a bearer token when a user signs in, and the session lifetime decides how long that token stays acceptable. Portainer calls this **Session lifetime**, under **Settings**, **Authentication**, where it defaults to 8 hours, and a value of `0` disables expiry so the token remains usable until an administrator intervenes. This check requires anything other than `0`. In Terraform it is `user_session_timeout` on a `portainer_settings` resource, written as a duration such as `"8h"`.
+        Portainer issues a bearer token when a user signs in, and the session lifetime decides how long that token stays acceptable. Portainer calls this **Session lifetime**, under **Settings**, **Authentication**. It defaults to 8 hours, and the UI also offers lifetimes of a day, a week, a month and longer. This check requires 8 hours or less, and fails `0`, which is not a lifetime the UI offers. In Terraform it is `user_session_timeout` on a `portainer_settings` resource, written as a duration such as `"8h"`. A Terraform configuration that leaves it out keeps the server's value and passes.
 
         **Why this matters**
 
-        The token is the whole credential. Whoever holds a copy is the user, with no password and no second factor asked for again, so the only question is how long a stolen copy keeps working. With expiry disabled the answer is until someone notices.
+        The token is the whole credential. Whoever holds a copy is the user, with no password and no second factor asked for again, so the only question is how long a stolen copy keeps working. With a lifetime of a week or a month, a stolen session gives lasting control of every managed host.
 
         Copies are easier to obtain than passwords. The token sits in browser storage, where a cross-site scripting flaw in any page the browser can reach, a malicious or compromised browser extension, or an infostealer sweeping browser profiles will find it. None of those attacks touch the sign-in page, so none of them appear as a failed login.
 
@@ -1065,7 +1225,7 @@ queries:
             3. Save the changes.
         - id: terraform
           desc: |
-            To set a finite session timeout with the Portainer Terraform provider:
+            To set a session lifetime of 8 hours or less with the Portainer Terraform provider:
 
             ```hcl
             resource "portainer_settings" "example" {
@@ -1078,23 +1238,40 @@ queries:
   - uid: mondoo-portainer-security-settings-session-timeout-finite-portainer
     filters: asset.platform == "portainer-server"
     mql: |
-      portainer.settings.userSessionTimeout != "0"
+      # Portainer stores the session lifetime as a Go duration with one unit,
+      # which is what the UI offers ("1h", "8h", "720h"). A duration written
+      # with several units through the API makes parse.duration fail, so the
+      # check errors rather than passing a value it could not read.
+      portainer.settings.userSessionTimeout != "0" &&
+      parse.duration(portainer.settings.userSessionTimeout) <= 8 * time.hour
   - uid: mondoo-portainer-security-settings-session-timeout-finite-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "portainer_settings")
     mql: |
-      terraform.resources("portainer_settings").all(arguments.user_session_timeout != "0")
+      terraform.resources("portainer_settings").all(
+        arguments.user_session_timeout == empty ||
+        arguments.user_session_timeout != "0" &&
+        parse.duration(arguments.user_session_timeout) <= 8 * time.hour
+      )
   - uid: mondoo-portainer-security-settings-session-timeout-finite-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "portainer_settings")
     mql: |
       terraform.plan.resourceChanges
         .where(type == "portainer_settings")
-        .all(change.after.user_session_timeout != "0")
+        .all(
+          change.after.user_session_timeout == empty ||
+          change.after.user_session_timeout != "0" &&
+          parse.duration(change.after.user_session_timeout) <= 8 * time.hour
+        )
   - uid: mondoo-portainer-security-settings-session-timeout-finite-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "portainer_settings")
     mql: |
       terraform.state.resources
         .where(type == "portainer_settings")
-        .all(values.user_session_timeout != "0")
+        .all(
+          values.user_session_timeout == empty ||
+          values.user_session_timeout != "0" &&
+          parse.duration(values.user_session_timeout) <= 8 * time.hour
+        )
 
   # ----------------------------------------------------------------------------
   # Access Control
@@ -1148,7 +1325,7 @@ queries:
 
         Administrator is also the role that gets handed out to unblock someone. It solves the permission problem in a minute, it is never revisited, and the count drifts upward until nobody can say why any particular person still holds it.
 
-        Most day-to-day work fits a standard user granted access to specific environments or teams, so the reduction is usually available. Where the count is genuinely driven by on-call coverage, solve it with an identity-provider group and time-bound elevation rather than by raising the threshold. Note that a Terraform configuration reveals only the users it declares, so an instance where accounts are also created by hand is fully assessed only against the running instance.
+        Most day-to-day work fits a standard user granted access to specific environments or teams, so the reduction is usually available. Where on-call coverage drives the count, solve it with an identity-provider group and time-bound elevation rather than by raising the threshold. A Terraform configuration reveals only the users it declares, so an instance where accounts are also created by hand is fully assessed only against the running instance.
       audit: |
         ### Audit via Portainer UI
 
@@ -1223,6 +1400,79 @@ queries:
         type == "portainer_user" && values.role == 1
       ).length <= props.mondooPortainerSecurityMaxAdministrators
 
+  # No Terraform variants: the first administrator is created by the setup screen or --admin-password, not by a portainer_user resource, so a Terraform configuration does not show its name.
+  - uid: mondoo-portainer-security-users-no-default-admin-account
+    title: Ensure no Portainer account is named admin
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: false
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-d-person-or-entity-authentication
+      compliance/iso-27001-2022: iso-27001-2022-a-8-5
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-1
+      compliance/nist-csf-2: nist-csf-2-pr-aa-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-2
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-1
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-2-2-2
+      compliance/soc2-2017: soc2-control-cc6-1-8
+      compliance/vda-isa-5: vda-isa-5-4-1-3
+    filters: asset.platform == "portainer-server"
+    mql: |
+      portainer.users.none(username.downcase == "admin")
+    docs:
+      desc: |
+        This check verifies that the initial administrator does not keep the predictable name `admin`.
+
+        The setup screen of a new Portainer server suggests `admin` as the name of the first administrator, and deployment guides and the `--admin-password` flag create it under that name. Portainer lists every account in **Users**, under **Administration**. The check requires that no account is named `admin`, in any letter case.
+
+        **Why this matters**
+
+        Password guessing needs a user name and a password. With `admin`, the user name is known to every attacker and scanner, and every guess goes against an account that controls every managed host. A name that is not published leaves an attacker two things to find instead of one, and makes guessing against the sign-in page stand out in the logs.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in as an administrator and open **Users**, under **Administration**.
+        2. Look for an account named `admin`.
+
+        The check passes when there is none and fails when there is one.
+
+        ### Audit via CLI
+
+        1. Set `PORTAINER_URL` and `PORTAINER_API_KEY` to the server address and an administrator's API key.
+        2. List accounts named `admin`:
+
+        ```bash
+        curl -s -H "X-API-Key: $PORTAINER_API_KEY" "$PORTAINER_URL/api/users" \
+          | jq '.[] | select(.Username | ascii_downcase == "admin") | {Id, Username, Role}'
+        ```
+
+        The check passes when the output is empty and fails when it lists an account.
+      remediation:
+        - id: console
+          desc: |
+            To rename the `admin` account in the Portainer UI:
+
+            1. Sign in as an administrator and open **Users**, under **Administration**.
+            2. Select `admin` and change its user name.
+            3. Save the account, and sign in with the new name from then on.
+        - id: cli
+          desc: |
+            To rename the `admin` account through the Portainer API, using its `Id` from the audit:
+
+            ```bash
+            curl -s -X PUT -H "X-API-Key: $PORTAINER_API_KEY" -H 'Content-Type: application/json' \
+              "$PORTAINER_URL/api/users/<user ID>" -d '{"username": "ops-portainer-admin"}'
+            ```
+        # No Terraform remediation: the initial administrator is created by the setup screen or --admin-password, not by a resource Terraform owns.
+    refs:
+      - url: https://docs.portainer.io/admin/user/users
+        title: Portainer users
+      - url: https://docs.portainer.io/advanced/security
+        title: Portainer security and compliance
+
   # No Terraform variants: token issuance time is runtime credential-lifecycle state, not a declarative configuration any Terraform resource records.
   - uid: mondoo-portainer-security-users-no-stale-api-tokens
     title: Ensure user API tokens are not older than the maximum allowed age
@@ -1248,25 +1498,26 @@ queries:
         mql: "90"
     filters: asset.platform == "portainer-server"
     mql: |
-      portainer.users.all(
-        tokenIssueAt == null ||
-        tokenIssueAt > time.now - props.mondooPortainerSecurityMaxApiTokenAge * time.day
+      # Portainer refuses one administrator the API keys of another, and the
+      # provider reads those as null: the check covers the keys it can read.
+      portainer.users.where(apiKeys != null).all(
+        apiKeys.all(dateCreated > time.now - props.mondooPortainerSecurityMaxApiTokenAge * time.day)
       )
     docs:
       desc: |
         This check verifies that user API tokens are rotated rather than left in service indefinitely.
 
-        A Portainer access token is a long-lived bearer credential sent in the `x-api-key` header, and it carries the full privileges of the user who created it with no expiry of its own. Tokens are created and revoked under **My account**, **Access tokens**, or from a user's entry on the **Users** screen. This check compares each user's token issue time against a maximum age, 90 days by default and adjustable through the check's property.
+        A Portainer access token is a long-lived bearer credential sent in the `x-api-key` header, and it carries the full privileges of the user who created it with no expiry of its own. Tokens are created and revoked under **My account**, **Access tokens**, or from a user's entry on the **Users** screen. This check compares the creation date of each API key against a maximum age, 90 days by default and adjustable through the check's property. Portainer does not let one administrator list the API keys of another, so the check reads the keys of standard users and of the administrator whose key runs the scan.
 
         **Why this matters**
 
         Because the token never lapses on its own, the interval between a leak and a rotation is unbounded. A token that escaped years ago is still a working key to the control plane today unless somebody happened to revoke it.
 
-        Tokens leak in ordinary ways rather than dramatic ones. They end up in CI variables printed by a debug run, in an environment file committed by accident, in shell history, in a terminal recording attached to a support ticket, and baked into container images. Rotation is what makes those copies worthless without anyone having to discover them first.
+        Tokens leak in ordinary ways. They end up in CI variables printed by a debug run, in an environment file committed by accident, in shell history, in a terminal recording attached to a support ticket, and baked into container images. Rotation is what makes those copies worthless without anyone having to discover them first.
 
         An attacker who finds one skips the sign-in entirely. The identity provider, the multi-factor prompt, and the session lifetime all sit on the interactive path, and a token presented as a header goes nowhere near it, so every control on how humans authenticate is bypassed at once.
 
-        Treat rotation as a real reissue and revoke rather than a renewal on paper, and where the automation a token was minted for no longer exists, leave it revoked instead of replacing it. A user who has never created a token is not failed by this check.
+        Rotating a token means issuing a new one and revoking the old one. Where the automation a token was minted for no longer exists, leave it revoked instead of replacing it. A user who has never created a token is not failed by this check.
       audit: |
         ### Audit via Portainer UI
 
@@ -1282,7 +1533,14 @@ queries:
           https://portainer.example.com/api/users
         ```
 
-        A passing response shows each user's most recent token issue time within the configured window.
+        Then list the API keys of each account, using its `Id`:
+
+        ```bash
+        curl -s -H "x-api-key: $PORTAINER_ACCESS_TOKEN" \
+          https://portainer.example.com/api/users/<user ID>/tokens | jq '.[] | {id, description, dateCreated}'
+        ```
+
+        A passing response shows every key's `dateCreated`, a Unix timestamp, within the configured window.
       remediation: |
         Rotate or revoke aged API tokens:
 
@@ -1332,7 +1590,7 @@ queries:
       desc: |
         This check verifies that a new Edge agent is not adopted as a managed environment without an administrator approving it.
 
-        Edge agents connect outward to Portainer rather than being connected to, so enrollment is initiated by the agent and not by the operator. Portainer presents the control as **Enable Edge Environment Waiting Room**, under **Settings**, **Edge Compute**: with the waiting room on, a connecting agent lands in a queue an administrator has to associate, and with it off Portainer trusts the agent the moment it first appears. This check requires the waiting room to be in use, and it also passes when Edge Compute is switched off entirely. In Terraform these are `enable_edge_compute_features` and `trust_on_first_connect` on a `portainer_settings` resource.
+        Edge agents connect outward to Portainer rather than being connected to, so enrollment is initiated by the agent and not by the operator. Portainer presents the control as **Enable Edge Environment Waiting Room**, under **Settings**, **Edge Compute**: with the waiting room on, a connecting agent lands in a queue an administrator has to associate, and with it off Portainer trusts the agent the moment it first appears. This check requires the waiting room to be in use. Portainer 2.45 registers Edge agents while **Enable Edge Compute features** is off, so that switch does not exempt a server. In Terraform it is `trust_on_first_connect` on a `portainer_settings` resource, which must not be `true`.
 
         **Why this matters**
 
@@ -1382,28 +1640,23 @@ queries:
   - uid: mondoo-portainer-security-settings-edge-no-trust-on-first-connect-portainer
     filters: asset.platform == "portainer-server"
     mql: |
-      portainer.settings.enableEdgeComputeFeatures == false ||
       portainer.settings.trustOnFirstConnect == false
   - uid: mondoo-portainer-security-settings-edge-no-trust-on-first-connect-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "portainer_settings")
     mql: |
-      terraform.resources("portainer_settings").all(
-        arguments.enable_edge_compute_features != true || arguments.trust_on_first_connect != true
-      )
+      terraform.resources("portainer_settings").all(arguments.trust_on_first_connect != true)
   - uid: mondoo-portainer-security-settings-edge-no-trust-on-first-connect-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "portainer_settings")
     mql: |
       terraform.plan.resourceChanges
         .where(type == "portainer_settings")
-        .all(
-          change.after.enable_edge_compute_features != true || change.after.trust_on_first_connect != true
-        )
+        .all(change.after.trust_on_first_connect != true)
   - uid: mondoo-portainer-security-settings-edge-no-trust-on-first-connect-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "portainer_settings")
     mql: |
       terraform.state.resources
         .where(type == "portainer_settings")
-        .all(values.enable_edge_compute_features != true || values.trust_on_first_connect != true)
+        .all(values.trust_on_first_connect != true)
 
   - uid: mondoo-portainer-security-settings-edge-enforce-edge-id
     title: Ensure Edge agents present a matching Edge ID
@@ -1440,7 +1693,7 @@ queries:
       desc: |
         This check verifies that an Edge agent can only connect as an environment Portainer already knows about, rather than announcing an identity of its own.
 
-        Each Edge environment carries an Edge ID, and the agent presents it alongside the Edge key on every poll. Portainer calls the control **Enforce use of Portainer generated Edge ID**, under **Settings**, **Edge Compute**, and turning it on requires the Edge ID an agent supplies to already exist in Portainer's database before the connection is accepted. This check requires it to be on, and it also passes when Edge Compute is switched off entirely. In Terraform these are `enable_edge_compute_features` and `enforce_edge_id` on a `portainer_settings` resource.
+        Each Edge environment carries an Edge ID, and the agent presents it alongside the Edge key on every poll. Portainer calls the control **Enforce use of Portainer generated Edge ID**, under **Settings**, **Edge Compute**, and turning it on requires the Edge ID an agent supplies to already exist in Portainer's database before the connection is accepted. This check requires it to be on. Portainer 2.45 registers Edge agents while **Enable Edge Compute features** is off, so that switch does not exempt a server. In Terraform it is `enforce_edge_id` on a `portainer_settings` resource, which must be `true`.
 
         **Why this matters**
 
@@ -1448,7 +1701,7 @@ queries:
 
         An attacker holding it then supplies whatever Edge ID they like and Portainer accepts the agent. That is how a machine the operator has never seen ends up receiving Edge stacks and Edge jobs, including their environment variables and registry credentials, while reporting back a healthy status that keeps the console quiet.
 
-        Requiring an identifier that Portainer generated breaks the pattern. The attacker now has to know a value tied to a specific environment record rather than reusing a key that was written into a deployment script, and an agent that invents its own identity is refused instead of onboarded.
+        Requiring an identifier that Portainer generated stops this. The attacker now has to know a value tied to a specific environment record rather than reusing a key that was written into a deployment script, and an agent that invents its own identity is refused instead of onboarded.
 
         Enforcement rejects agents that were deployed with an identifier they chose themselves, so plan the change alongside re-enrollment for any such hosts. It applies to manually created environments and complements the waiting room rather than replacing it, so use both.
       audit: |
@@ -1481,8 +1734,7 @@ queries:
 
             ```hcl
             resource "portainer_settings" "example" {
-              enable_edge_compute_features = true
-              enforce_edge_id              = true
+              enforce_edge_id = true
             }
             ```
     refs:
@@ -1491,25 +1743,23 @@ queries:
   - uid: mondoo-portainer-security-settings-edge-enforce-edge-id-portainer
     filters: asset.platform == "portainer-server"
     mql: |
-      portainer.settings.enableEdgeComputeFeatures == false || portainer.settings.enforceEdgeId == true
+      portainer.settings.enforceEdgeId == true
   - uid: mondoo-portainer-security-settings-edge-enforce-edge-id-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "portainer_settings")
     mql: |
-      terraform.resources("portainer_settings").all(
-        arguments.enable_edge_compute_features != true || arguments.enforce_edge_id == true
-      )
+      terraform.resources("portainer_settings").all(arguments.enforce_edge_id == true)
   - uid: mondoo-portainer-security-settings-edge-enforce-edge-id-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "portainer_settings")
     mql: |
       terraform.plan.resourceChanges
         .where(type == "portainer_settings")
-        .all(change.after.enable_edge_compute_features != true || change.after.enforce_edge_id == true)
+        .all(change.after.enforce_edge_id == true)
   - uid: mondoo-portainer-security-settings-edge-enforce-edge-id-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "portainer_settings")
     mql: |
       terraform.state.resources
         .where(type == "portainer_settings")
-        .all(values.enable_edge_compute_features != true || values.enforce_edge_id == true)
+        .all(values.enforce_edge_id == true)
 
   # ----------------------------------------------------------------------------
   # Kubernetes Hardening
@@ -1549,13 +1799,13 @@ queries:
       desc: |
         This check verifies that the in-browser terminal into managed Kubernetes clusters is not available to users who are not administrators.
 
-        The kubectl shell opens a terminal inside the Portainer interface and runs commands against the selected cluster through the connection Portainer already holds to it. Portainer calls the section **KubeShell**, in the **Kubernetes settings** under **Settings**, **General**, where it can be turned off for non-administrator users. This check requires it to be disabled. In Terraform it is `disable_kube_shell` on a `portainer_settings` resource, which must be `true`.
+        The kubectl shell opens a terminal inside the Portainer interface and runs commands against the selected cluster through the connection Portainer already holds to it. Portainer calls the section **KubeShell**, in the **Kubernetes settings** under **Settings**, **General**, where it can be turned off for non-administrator users. This check requires it to be disabled. Portainer Community Edition 2.45 does not report the setting in its API, and the check applies only to a server that reports it. In Terraform it is `disable_kube_shell` on a `portainer_settings` resource, which must be `true`.
 
         **Why this matters**
 
         It converts a browser session into interactive cluster access. Someone with a stolen Portainer token, or sitting at an unlocked workstation, needs no kubeconfig, no client certificate, and no network route to the API server, because the terminal is served from the Portainer instance they can already reach. Everything an operator would do with `kubectl` is available immediately, starting with reading Secrets and executing into running pods.
 
-        It is also a general-purpose path around whatever review the cluster's normal change process enforces. A change typed into the terminal is not in Git, does not pass through a pipeline, and leaves no merge history, so the cluster drifts from its declared state in ways that surface much later as an unexplained outage.
+        It also bypasses whatever review the cluster's normal change process enforces. A change typed into the terminal is not in Git, does not pass through a pipeline, and leaves no merge history, so the cluster drifts from its declared state in ways that surface much later as an unexplained outage.
 
         Attribution suffers in the same way. Commands arrive at the cluster through Portainer, so reconstructing who ran a destructive one means correlating Portainer's records against the cluster audit log rather than reading the audit log on its own.
 
@@ -1563,8 +1813,8 @@ queries:
       audit: |
         ### Audit via Portainer UI
 
-        1. Sign in as an administrator and open **Settings > Kubernetes** (or the cluster setup screen).
-        2. Confirm the **kubectl shell** / web console feature is disabled.
+        1. Sign in as an administrator and open **Settings**, then **General**.
+        2. Under **Kubernetes settings**, confirm that **KubeShell** is turned off for non-administrator users.
 
         A passing result shows the Kubernetes web shell disabled.
 
@@ -1575,15 +1825,15 @@ queries:
           https://portainer.example.com/api/settings
         ```
 
-        A passing response shows `KubectlShell` disabled (`DisableKubectlShell` / equivalent set to `true`).
+        A passing response shows `DisableKubeShell` set to `true`. A server whose response has no `DisableKubeShell` field does not offer the setting, and the check does not apply to it.
       remediation:
         - id: console
           desc: |
             To disable the Kubernetes web shell in the Portainer UI:
 
-            1. Sign in as an administrator and open **Settings > Kubernetes**.
-            2. Disable the kubectl shell / web console feature.
-            3. Save the changes.
+            1. Sign in as an administrator and open **Settings**, then **General**.
+            2. Under **Kubernetes settings**, turn off **KubeShell** for non-administrator users.
+            3. Select **Save application settings**.
         - id: terraform
           desc: |
             To disable the Kubernetes web shell with the Portainer Terraform provider:
@@ -1596,8 +1846,10 @@ queries:
     refs:
       - url: https://docs.portainer.io/2.39-lts/admin/environments/policies/kubernetes-policies
         title: Kubernetes Policies
+  # Portainer Community Edition 2.45 does not report DisableKubeShell in its
+  # settings, so the check applies only to a server that reports the setting.
   - uid: mondoo-portainer-security-settings-disable-kube-shell-portainer
-    filters: asset.platform == "portainer-server"
+    filters: asset.platform == "portainer-server" && portainer.settings.disableKubeShell != null
     mql: |
       portainer.settings.disableKubeShell == true
   - uid: mondoo-portainer-security-settings-disable-kube-shell-terraform-hcl
@@ -1614,6 +1866,88 @@ queries:
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "portainer_settings")
     mql: |
       terraform.state.resources.where(type == "portainer_settings").all(values.disable_kube_shell == true)
+
+  # No Terraform variants: the check applies only to a server that manages a Kubernetes environment, which a portainer_settings resource does not show, and Portainer's default is no expiry, so an omitted kubeconfig_expiry has no safe reading.
+  - uid: mondoo-portainer-security-settings-kubeconfig-expiry
+    title: Ensure kubeconfig files exported from Portainer expire
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: false
+      compliance/dora: false
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-5-17
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-1
+      compliance/nist-csf-2: nist-csf-2-pr-aa-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-5
+      compliance/nist-sp-800-171: false
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-1-8
+      compliance/vda-isa-5: vda-isa-5-4-1-1
+    filters: asset.platform == "portainer-server"
+    mql: |
+      portainer.environments.none(type == /kubernetes/) ||
+      portainer.settings.kubeconfigExpiry != "0" &&
+      portainer.settings.kubeconfigExpiry != empty
+    docs:
+      desc: |
+        This check verifies that the kubeconfig files users download from Portainer stop working after a set time.
+
+        Users of a Kubernetes environment can download a kubeconfig file that reaches the cluster through Portainer with a token of their own. Portainer calls the setting **Kubeconfig expiry**, under **Settings**, **General**, **Kubernetes settings**. The default is **No expiry**. The check requires an expiry on a server that manages a Kubernetes environment, and a server without one passes. In Terraform it is `kubeconfig_expiry` on a `portainer_settings` resource.
+
+        **Why this matters**
+
+        A kubeconfig file is a credential that lives outside Portainer: on laptops, in CI variables, in shell history and in chat. Without an expiry its token stays valid until Portainer restarts, which on a long-running server can be months, and it keeps the user's cluster access after the user has left or lost the role. An expiry of a day or a week limits how long a copied file is useful.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in as an administrator and open **Settings**, then **General**.
+        2. Read **Kubeconfig expiry** under **Kubernetes settings**.
+
+        The check passes when it is a duration and fails when it is **No expiry** on a server with a Kubernetes environment.
+
+        ### Audit via CLI
+
+        1. Set `PORTAINER_URL` and `PORTAINER_API_KEY` to the server address and an administrator's API key.
+        2. Read the setting:
+
+        ```bash
+        curl -s -H "X-API-Key: $PORTAINER_API_KEY" "$PORTAINER_URL/api/settings" | jq -r '.KubeconfigExpiry'
+        ```
+
+        The check passes when the output is a duration such as `24h` and fails when it is `0` on a server with a Kubernetes environment.
+      remediation:
+        - id: console
+          desc: |
+            To set an expiry for exported kubeconfig files in the Portainer UI:
+
+            1. Sign in as an administrator and open **Settings**, then **General**.
+            2. Under **Kubernetes settings**, set **Kubeconfig expiry** to 1 day or 7 days.
+            3. Select **Save application settings**.
+        - id: cli
+          desc: |
+            To set an expiry for exported kubeconfig files through the Portainer API:
+
+            ```bash
+            curl -s -X PUT -H "X-API-Key: $PORTAINER_API_KEY" -H 'Content-Type: application/json' \
+              "$PORTAINER_URL/api/settings" -d '{"KubeconfigExpiry": "24h"}'
+            ```
+        - id: terraform
+          desc: |
+            To manage the kubeconfig expiry with the Portainer Terraform provider:
+
+            ```hcl
+            resource "portainer_settings" "example" {
+              kubeconfig_expiry = "24h"
+            }
+            ```
+    refs:
+      - url: https://docs.portainer.io/admin/settings/general
+        title: Portainer general settings
+      - url: https://registry.terraform.io/providers/portainer/portainer/latest/docs/resources/settings
+        title: portainer_settings Terraform resource
 
   # ----------------------------------------------------------------------------
   # Connection Security
@@ -1663,7 +1997,7 @@ queries:
 
         Absent TLS there is also no way to establish that the agent is the agent. Anyone who can answer for the address, through ARP or DNS manipulation or by claiming the port after a restart, receives the deployments and their secrets and returns whatever status keeps the console quiet.
 
-        Encryption alone is a floor rather than a finished job. Portainer and the Terraform provider both default certificate verification off for agent connections, so an environment that passes this check may still be encrypting to whoever answers. Pair it with the agent's CA certificate and `tls_skip_verify` set to `false`. Environments that talk to a container runtime socket directly over `tcp://` are configured through the same fields but fall outside this check, and Edge environments use an outbound tunnel instead of this connection.
+        Encryption alone is not enough. Portainer and the Terraform provider both default certificate verification off for agent connections, so an environment that passes this check may still be encrypting to whoever answers. Pair it with the agent's CA certificate and `tls_skip_verify` set to `false`. Environments that talk to a container runtime socket directly over `tcp://` are configured through the same fields but fall outside this check, and Edge environments use an outbound tunnel instead of this connection.
       audit: |
         ### Audit via Portainer UI
 
