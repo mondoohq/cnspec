@@ -54,12 +54,12 @@ func TestUploadFailureTags_EmptySessionOmitted(t *testing.T) {
 }
 
 func TestUploadOutcomeTags_FailureCarriesAttempts(t *testing.T) {
-	out := scanUploadOutcome{
-		sessionID:  "sess-9",
-		attempts:   5,
-		lastKind:   upload.FailureConnectionReset,
-		lastRes:    upload.Result{BytesSent: 229376, Duration: 19403 * time.Millisecond},
-		bytesTotal: 1855488,
+	out := upload.ScanDatabaseOutcome{
+		SessionID:  "sess-9",
+		Attempts:   5,
+		LastKind:   upload.FailureConnectionReset,
+		LastResult: upload.Result{BytesSent: 229376, Duration: 19403 * time.Millisecond},
+		BytesTotal: 1855488,
 	}
 
 	tags := uploadOutcomeTags(uploadReportKindFailure, out, "//assets/a1")
@@ -71,11 +71,11 @@ func TestUploadOutcomeTags_FailureCarriesAttempts(t *testing.T) {
 }
 
 func TestUploadOutcomeTags_RecoveryUsesItsOwnReportKind(t *testing.T) {
-	out := scanUploadOutcome{
-		sessionID:  "sess-9",
-		attempts:   3,
-		lastKind:   upload.FailureConnectionReset,
-		bytesTotal: 1855488,
+	out := upload.ScanDatabaseOutcome{
+		SessionID:  "sess-9",
+		Attempts:   3,
+		LastKind:   upload.FailureConnectionReset,
+		BytesTotal: 1855488,
 	}
 
 	tags := uploadOutcomeTags(uploadReportKindRecovered, out, "//assets/a1")
