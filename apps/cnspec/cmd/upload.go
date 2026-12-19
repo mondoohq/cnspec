@@ -95,13 +95,14 @@ func runUpload(cmd *cobra.Command, args []string) error {
 	space, _ := cmd.Flags().GetString("space")
 	delta, _ := cmd.Flags().GetBool("delta")
 	opts := upload.Opts{ConfigPath: configPath, ScopeMrn: space, Delta: delta}
-	if err := setUploadTarget(cmd, &opts); err != nil {
-		return err
-	}
 
 	if format == "list" {
 		printFormats(cmd, opts)
 		return nil
+	}
+	// After the list: listing formats needs no target.
+	if err := setUploadTarget(cmd, &opts); err != nil {
+		return err
 	}
 	if format == "" {
 		return fmt.Errorf("--format is required (use --format list to see supported formats)")
@@ -206,7 +207,7 @@ func uploadForPlatformConversion(cmd *cobra.Command, opts upload.Opts, format, p
 	// --dry-run must not touch the network, and only the platform can check
 	// this format, so there is nothing to convert or check locally.
 	if dryRun {
-		fmt.Printf("%s is not converted by cnspec; Mondoo Platform converts it after upload (dry run — not uploaded, not checked)\n", format)
+		fmt.Printf("%s is not converted by cnspec; if Mondoo Platform lists the format, it converts the report after upload (dry run — not uploaded, not checked)\n", format)
 		return nil
 	}
 
@@ -215,7 +216,9 @@ func uploadForPlatformConversion(cmd *cobra.Command, opts upload.Opts, format, p
 		if upload.IsNoCredentials(err) {
 			return fmt.Errorf("format %q is converted by Mondoo Platform, and no Mondoo credentials were found; run `cnspec login` or pass --config <path>", format)
 		}
-		return fmt.Errorf("unknown format %q: cnspec does not convert it, and Mondoo Platform did not list the formats it converts: %w", format, err)
+		// Not "unknown format": the platform may convert it, it just could not
+		// be asked (unreachable, or too old to list its formats).
+		return fmt.Errorf("cnspec does not convert format %q, and Mondoo Platform could not be asked whether it does (retry, or check that the platform supports report uploads): %w", format, err)
 	}
 	if !slices.Contains(formats, format) {
 		return fmt.Errorf("unknown format %q; use --format list to see supported formats", format)
