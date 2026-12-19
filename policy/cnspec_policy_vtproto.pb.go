@@ -2554,6 +2554,7 @@ func (m *GetPolicyFiltersV2Req) CloneVT() *GetPolicyFiltersV2Req {
 	}
 	r := new(GetPolicyFiltersV2Req)
 	r.Mrn = m.Mrn
+	r.ClientSideFilters = m.ClientSideFilters
 	if len(m.unknownFields) > 0 {
 		r.unknownFields = make([]byte, len(m.unknownFields))
 		copy(r.unknownFields, m.unknownFields)
@@ -11102,6 +11103,16 @@ func (m *GetPolicyFiltersV2Req) MarshalToSizedBufferVT(dAtA []byte) (int, error)
 		i -= len(m.unknownFields)
 		copy(dAtA[i:], m.unknownFields)
 	}
+	if m.ClientSideFilters {
+		i--
+		if m.ClientSideFilters {
+			dAtA[i] = 1
+		} else {
+			dAtA[i] = 0
+		}
+		i--
+		dAtA[i] = 0x10
+	}
 	if len(m.Mrn) > 0 {
 		i -= len(m.Mrn)
 		copy(dAtA[i:], m.Mrn)
@@ -17386,6 +17397,9 @@ func (m *GetPolicyFiltersV2Req) SizeVT() (n int) {
 	l = len(m.Mrn)
 	if l > 0 {
 		n += 1 + l + protohelpers.SizeOfVarint(uint64(l))
+	}
+	if m.ClientSideFilters {
+		n += 2
 	}
 	n += len(m.unknownFields)
 	return n
@@ -40018,6 +40032,26 @@ func (m *GetPolicyFiltersV2Req) UnmarshalVT(dAtA []byte) error {
 			}
 			m.Mrn = string(dAtA[iNdEx:postIndex])
 			iNdEx = postIndex
+		case 2:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field ClientSideFilters", wireType)
+			}
+			var v int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return protohelpers.ErrIntOverflow
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				v |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			m.ClientSideFilters = bool(v != 0)
 		default:
 			iNdEx = preIndex
 			skippy, err := protohelpers.Skip(dAtA[iNdEx:])

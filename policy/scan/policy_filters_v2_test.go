@@ -73,6 +73,42 @@ func TestRunPolicy_PolicyFiltersV2FeatureGate(t *testing.T) {
 	})
 }
 
+// requestUpstream records the request of GetPolicyFiltersV2 and then stops
+// the scan.
+type requestUpstream struct {
+	policy.PolicyHub
+	req *policy.GetPolicyFiltersV2Req
+}
+
+func (h *requestUpstream) GetPolicyFiltersV2(_ context.Context, req *policy.GetPolicyFiltersV2Req) (*policy.GetPolicyFiltersV2Resp, error) {
+	h.req = req
+	return nil, errStopAfterFilters
+}
+
+// A scan asks the service for every filter only when the user set
+// MONDOO_CLIENT_SIDE_FILTERS.
+func TestMatchingFiltersV2_ClientSideFilters(t *testing.T) {
+	t.Run("without the variable the service can leave filters out", func(t *testing.T) {
+		t.Setenv(ClientSideFiltersEnv, "")
+		hub := &requestUpstream{}
+		s := filtersScanner(mql.DefaultFeatures, hub)
+		_, err := s.matchingFiltersV2(s.services, 5*time.Second)
+		require.ErrorIs(t, err, errStopAfterFilters)
+		assert.Equal(t, "asset1", hub.req.Mrn)
+		assert.False(t, hub.req.ClientSideFilters)
+	})
+
+	t.Run("with the variable the scan asks for every filter", func(t *testing.T) {
+		t.Setenv(ClientSideFiltersEnv, "1")
+		hub := &requestUpstream{}
+		s := filtersScanner(mql.DefaultFeatures, hub)
+		_, err := s.matchingFiltersV2(s.services, 5*time.Second)
+		require.ErrorIs(t, err, errStopAfterFilters)
+		assert.Equal(t, "asset1", hub.req.Mrn)
+		assert.True(t, hub.req.ClientSideFilters)
+	})
+}
+
 // dependenciesUpstream answers GetPolicyFiltersV2 with a filter that depends
 // on a group filter that does not match.
 type dependenciesUpstream struct {
