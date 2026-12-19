@@ -71,6 +71,13 @@ type Opts struct {
 	// source those assets no longer report. It is sent only with no findings
 	// and never for a Delta, which closes nothing.
 	ScannedComponents []*fex.Component
+	// Reporter names the producer mode this upload speaks for, as
+	// "<producer>:<mode>" (for example "<tool>:code"). It is sent as
+	// FindingsUploadRequest.reporter. With a full pull the platform closes by
+	// absence only the findings last reported under the same reporter; a Delta
+	// closes nothing whatever the reporter. Empty sends no reporter and keeps
+	// today's behaviour. One reporter per upload; it is not free text.
+	Reporter string
 }
 
 // UploadFindings uploads FEX/VEX documents to Mondoo Platform as third-party
@@ -180,7 +187,7 @@ func UploadArtifact(ctx context.Context, opts Opts, kind policy.UploadURLKind, d
 // findingsUploadRequest builds the uploaded file. A full pull (not opts.Delta)
 // carries the import start time the platform closes stale findings against,
 // for opts.CompleteKinds, and, when it found nothing, the components it
-// scanned.
+// scanned. opts.Reporter is copied as is, on a full pull and a delta alike.
 func findingsUploadRequest(opts Opts, docs []*fex.FindingDocument, source, spaceMrn string) *fex.FindingsUploadRequest {
 	req := &fex.FindingsUploadRequest{
 		Findings:          docs,
@@ -190,6 +197,7 @@ func findingsUploadRequest(opts Opts, docs []*fex.FindingDocument, source, space
 		CreateAssets:      true,
 		CompleteKinds:     opts.CompleteKinds,
 		ScannedComponents: scannedComponents(opts, docs),
+		Reporter:          opts.Reporter,
 	}
 	if !opts.Delta {
 		req.ImportStartedAt = timestamppb.Now()
