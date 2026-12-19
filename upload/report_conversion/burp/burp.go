@@ -13,6 +13,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"html"
+	"net/url"
 	"regexp"
 	"strings"
 
@@ -135,9 +136,17 @@ func affects(iss burpIssue) []*fex.Affects {
 	if host == "" && path == "" {
 		return nil
 	}
-	comp := &fex.Component{Id: host + path}
+	comp := &fex.Component{Id: host + path, Identifiers: map[string]string{}}
 	if ip := strings.TrimSpace(iss.Host.IP); ip != "" {
-		comp.Identifiers = map[string]string{"ip": ip}
+		comp.Identifiers["ip"] = ip
+	}
+	// The platform places a finding by a "url" identifier with a host, so a
+	// Burp finding lands on the scanned host.
+	if u := absoluteURL(host + path); u != "" {
+		comp.Identifiers["url"] = u
+	}
+	if len(comp.Identifiers) == 0 {
+		comp.Identifiers = nil
 	}
 	return []*fex.Affects{{Component: comp}}
 }
@@ -258,4 +267,13 @@ func clean(s string) string {
 func shortHash(s string) string {
 	h := sha256.Sum256([]byte(s))
 	return fmt.Sprintf("%x", h)[:16]
+}
+
+// absoluteURL returns s when it is an absolute http(s) URL with a host, else "".
+func absoluteURL(s string) string {
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return ""
+	}
+	return s
 }

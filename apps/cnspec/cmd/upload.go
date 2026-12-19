@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 
@@ -48,6 +49,10 @@ func init() {
 	uploadCmd.Flags().String("space", "", "Target space MRN (default: from the Mondoo config)")
 	uploadCmd.Flags().String("config", "", "Path to the Mondoo config / service account")
 	uploadCmd.Flags().Bool("dry-run", false, "Convert and summarize, but do not upload")
+	uploadCmd.Flags().Bool("delta", false, "The report covers only part of what was scanned: close no earlier findings by their absence")
+	uploadCmd.Flags().String("repo", "", "Git remote of the repository the report scanned (e.g. https://github.com/acme/app), for findings that name no target")
+	uploadCmd.Flags().String("asset-mrn", "", "MRN of the asset every finding belongs to (an asset in the target space)")
+	uploadCmd.MarkFlagsMutuallyExclusive("repo", "asset-mrn")
 }
 
 var uploadCmd = &cobra.Command{
@@ -60,11 +65,24 @@ var uploadCmd = &cobra.Command{
 and upload them to Mondoo Platform.
 
 Use --format list to see the supported formats. Standard open formats
-(e.g. SARIF) are converted locally by cnspec; other formats are converted by the
-Mondoo Platform after upload.
+(e.g. SARIF) are converted locally by cnspec. For any other format Mondoo
+Platform lists as convertible, cnspec uploads the report unchanged and the
+platform converts it.
+
+A full report replaces the earlier findings of its source on the assets it
+covers: findings it no longer contains are closed. Pass --delta when the report
+covers only part of what was scanned, so nothing is closed by its absence.
+
+Findings are placed on the asset their report names: a host, URL, cloud
+resource or image digest. Code scanners and dependency scanners only name files
+and packages, so tell Mondoo what they scanned: --repo with the repository's git
+remote, or --asset-mrn with any asset in the space. A finding that names its
+own target keeps it with --repo; --asset-mrn places every finding.
 
 Example:
   cnspec upload --format sarif results.sarif
+  cnspec upload --format nessus --delta scan.nessus
+  cnspec upload --format semgrep --repo https://github.com/acme/app results.json
 `,
 	Args: cobra.MaximumNArgs(1),
 	RunE: runUpload,
@@ -73,12 +91,18 @@ Example:
 func runUpload(cmd *cobra.Command, args []string) error {
 	format, _ := cmd.Flags().GetString("format")
 
+	configPath, _ := cmd.Flags().GetString("config")
+	space, _ := cmd.Flags().GetString("space")
+	delta, _ := cmd.Flags().GetBool("delta")
+	opts := upload.Opts{ConfigPath: configPath, ScopeMrn: space, Delta: delta}
+
 	if format == "list" {
-		fmt.Println("Supported formats:")
-		for _, f := range allFormats() {
-			fmt.Println("  " + f)
-		}
+		printFormats(cmd, opts)
 		return nil
+	}
+	// After the list: listing formats needs no target.
+	if err := setUploadTarget(cmd, &opts); err != nil {
+		return err
 	}
 	if format == "" {
 		return fmt.Errorf("--format is required (use --format list to see supported formats)")
@@ -88,9 +112,6 @@ func runUpload(cmd *cobra.Command, args []string) error {
 	}
 
 	conv, isConverter := rc.Get(format)
-	if !isConverter && !sbomFormats[format] {
-		return fmt.Errorf("unknown format %q; use --format list to see supported formats", format)
-	}
 
 	// Guard against reading an accidentally huge file into memory (arbitrary
 	// user-supplied path).
@@ -105,11 +126,17 @@ func runUpload(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("read %s: %w", args[0], err)
 	}
 
-	configPath, _ := cmd.Flags().GetString("config")
-	space, _ := cmd.Flags().GetString("space")
-	opts := upload.Opts{ConfigPath: configPath, ScopeMrn: space}
-
 	dryRun, _ := cmd.Flags().GetBool("dry-run")
+	source, _ := cmd.Flags().GetString("source")
+	if source == "" {
+		source = format
+	}
+
+	// Platform path: no local converter, so the report goes up unchanged for
+	// Mondoo Platform to convert, if it lists the format.
+	if !isConverter && !sbomFormats[format] {
+		return uploadForPlatformConversion(cmd, opts, format, args[0], data, source, dryRun)
+	}
 
 	// SBOM path: decode locally, then hand the SBOM to Mondoo Platform, which
 	// stores it. The platform computes vulnerabilities only once the client
@@ -160,11 +187,6 @@ func runUpload(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
-	source, _ := cmd.Flags().GetString("source")
-	if source == "" {
-		source = format
-	}
-
 	err = upload.UploadFindings(cmd.Context(), opts, docs, source)
 	if err != nil {
 		if upload.IsNoCredentials(err) {
@@ -174,5 +196,92 @@ func runUpload(cmd *cobra.Command, args []string) error {
 	}
 
 	fmt.Printf("Uploaded %d finding(s) from %s\n", len(docs), args[0])
+	return nil
+}
+
+// uploadForPlatformConversion uploads a report in a format cnspec cannot
+// convert, after Mondoo Platform confirms that it converts the format. A
+// platform that cannot list its formats converts nothing, so the report is
+// not sent: an older platform would reject it.
+func uploadForPlatformConversion(cmd *cobra.Command, opts upload.Opts, format, path string, data []byte, source string, dryRun bool) error {
+	// --dry-run must not touch the network, and only the platform can check
+	// this format, so there is nothing to convert or check locally.
+	if dryRun {
+		fmt.Printf("%s is not converted by cnspec; if Mondoo Platform lists the format, it converts the report after upload (dry run — not uploaded, not checked)\n", format)
+		return nil
+	}
+
+	formats, err := upload.SupportedReportFormats(cmd.Context(), opts)
+	if err != nil {
+		if upload.IsNoCredentials(err) {
+			return fmt.Errorf("format %q is converted by Mondoo Platform, and no Mondoo credentials were found; run `cnspec login` or pass --config <path>", format)
+		}
+		// Not "unknown format": the platform may convert it, it just could not
+		// be asked (unreachable, or too old to list its formats).
+		return fmt.Errorf("cnspec does not convert format %q, and Mondoo Platform could not be asked whether it does (retry, or check that the platform supports report uploads): %w", format, err)
+	}
+	if !slices.Contains(formats, format) {
+		return fmt.Errorf("unknown format %q; use --format list to see supported formats", format)
+	}
+
+	if err := upload.UploadReport(cmd.Context(), opts, format, data, source); err != nil {
+		return fmt.Errorf("upload %s: %w", path, err)
+	}
+	fmt.Printf("Uploaded %s (%d bytes) for Mondoo Platform to convert as %s\n", path, len(data), format)
+	return nil
+}
+
+// printFormats lists the formats cnspec converts and, when Mondoo Platform
+// can be reached, the ones the platform converts after upload.
+func printFormats(cmd *cobra.Command, opts upload.Opts) {
+	local := allFormats()
+	fmt.Println("Converted by cnspec:")
+	for _, f := range local {
+		fmt.Println("  " + f)
+	}
+
+	remote, err := upload.SupportedReportFormats(cmd.Context(), opts)
+	switch {
+	case upload.IsNoCredentials(err):
+		fmt.Println("\nLog in (`cnspec login`) to also list the formats Mondoo Platform converts.")
+		return
+	case err != nil:
+		fmt.Printf("\nMondoo Platform did not list the formats it converts: %v\n", err)
+		return
+	}
+	fmt.Println("\nConverted by Mondoo Platform after upload:")
+	for _, f := range platformOnlyFormats(local, remote) {
+		fmt.Println("  " + f)
+	}
+}
+
+// platformOnlyFormats returns the platform's formats that cnspec does not
+// convert itself, since a local converter always wins.
+func platformOnlyFormats(local, remote []string) []string {
+	var out []string
+	for _, f := range remote {
+		if !slices.Contains(local, f) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// setUploadTarget fills the upload's declared target from --repo or
+// --asset-mrn (mutually exclusive, enforced by cobra).
+func setUploadTarget(cmd *cobra.Command, opts *upload.Opts) error {
+	if repo, _ := cmd.Flags().GetString("repo"); repo != "" {
+		target, err := upload.RepositoryTarget(repo)
+		if err != nil {
+			return fmt.Errorf("--repo: %w", err)
+		}
+		opts.Target = target
+	}
+	if assetMrn, _ := cmd.Flags().GetString("asset-mrn"); assetMrn != "" {
+		if !strings.HasPrefix(assetMrn, "//") || !strings.Contains(assetMrn, "/assets/") {
+			return fmt.Errorf("--asset-mrn %q is not an asset MRN (//assets.api.mondoo.app/spaces/<space>/assets/<id>)", assetMrn)
+		}
+		opts.TargetAssetMrn = assetMrn
+	}
 	return nil
 }

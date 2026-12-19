@@ -71,6 +71,16 @@ type Opts struct {
 	// source those assets no longer report. It is sent only with no findings
 	// and never for a Delta, which closes nothing.
 	ScannedComponents []*fex.Component
+
+	// TargetAssetMrn names the asset every finding of the upload belongs to,
+	// for reports that do not say what they scanned. The platform checks that
+	// the asset is in the upload's space. At most one of TargetAssetMrn and
+	// Target.
+	TargetAssetMrn string
+	// Target is the target, as a component, of the findings that name none
+	// themselves (see RepositoryTarget). Findings that name their own target
+	// keep it.
+	Target *fex.Component
 }
 
 // UploadFindings uploads FEX/VEX documents to Mondoo Platform as third-party
@@ -190,6 +200,8 @@ func findingsUploadRequest(opts Opts, docs []*fex.FindingDocument, source, space
 		CreateAssets:      true,
 		CompleteKinds:     opts.CompleteKinds,
 		ScannedComponents: scannedComponents(opts, docs),
+		TargetAssetMrn:    opts.TargetAssetMrn,
+		Target:            opts.Target,
 	}
 	if !opts.Delta {
 		req.ImportStartedAt = timestamppb.Now()

@@ -12,6 +12,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"html"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -159,7 +160,13 @@ func affects(a zapAlert) []*fex.Affects {
 			continue
 		}
 		seen[key] = true
-		out = append(out, &fex.Affects{Component: &fex.Component{Id: uri}})
+		comp := &fex.Component{Id: uri}
+		// The platform places a finding by a "url" identifier with a host, so
+		// a ZAP finding lands on the scanned host.
+		if u, err := url.Parse(uri); err == nil && u.Host != "" && (u.Scheme == "http" || u.Scheme == "https") {
+			comp.Identifiers = map[string]string{"url": uri}
+		}
+		out = append(out, &fex.Affects{Component: comp})
 	}
 	return out
 }

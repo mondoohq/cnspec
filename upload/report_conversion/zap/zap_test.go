@@ -41,6 +41,11 @@ func TestConvert(t *testing.T) {
 	if got := xss.GetAffects()[0].GetComponent().GetId(); got != "https://example.com/search?q=test" {
 		t.Errorf("affected uri = %q", got)
 	}
+	// The instance URI (testdata) is the url identifier the platform places
+	// the finding by.
+	if got := xss.GetAffects()[0].GetComponent().GetIdentifiers()["url"]; got != "https://example.com/search?q=test" {
+		t.Errorf("component url identifier = %q", got)
+	}
 	// Request context is first-class HttpRequest evidence.
 	if len(xss.GetEvidences()) != 1 {
 		t.Fatalf("want 1 evidence, got %d", len(xss.GetEvidences()))
