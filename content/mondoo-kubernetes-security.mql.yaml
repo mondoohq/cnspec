@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-kubernetes-security
     name: Mondoo Kubernetes Cluster and Workload Security
-    version: 4.2.1
+    version: 4.2.2
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -17836,8 +17836,9 @@ queries:
       - uid: mondooKubernetesSecurityExcludedClusterRoleBindings
         title: Cluster role bindings to exclude from RBAC checks
         mql: |
-          # Built-in bindings that grant cluster-admin by design, such as the cluster-admin binding to system:masters
-          return ["cluster-admin"]
+          # Built-in bindings that grant cluster-admin by design: the cluster-admin binding to system:masters, and kubeadm's
+          # binding for the group in /etc/kubernetes/admin.conf
+          return ["cluster-admin", "kubeadm:cluster-admins"]
     mql: |
       k8s.clusterrolebindings
         .where(
@@ -17849,7 +17850,7 @@ queries:
       desc: |
         This check verifies that no ClusterRoleBinding outside the exempt list grants the cluster-admin role.
 
-        A ClusterRoleBinding pointing at the `cluster-admin` ClusterRole gives every subject it names unrestricted control of the cluster. The check skips bindings Kubernetes ships under the `system:` prefix and anything listed in the `mondooKubernetesSecurityExcludedClusterRoleBindings` property of this policy.
+        A ClusterRoleBinding pointing at the `cluster-admin` ClusterRole gives every subject it names unrestricted control of the cluster. The check skips bindings Kubernetes ships under the `system:` prefix and anything listed in the `mondooKubernetesSecurityExcludedClusterRoleBindings` property of this policy. By default that property lists the built-in `cluster-admin` binding and `kubeadm:cluster-admins`, the binding kubeadm creates for its admin kubeconfig.
 
         **Why this matters**
 
@@ -17867,13 +17868,13 @@ queries:
         kubectl get clusterrolebindings -o json | jq -r '.items[] | select(.roleRef.name == "cluster-admin") | "\(.metadata.name): \(.subjects // [] | map("\(.kind)/\(.name)") | join(", "))"'
         ```
 
-        The built-in `cluster-admin` and `system:` bindings are expected and excluded. The check fails when any other ClusterRoleBinding grants cluster-admin to a subject.
+        The built-in `cluster-admin`, `kubeadm:cluster-admins`, and `system:` bindings are expected and excluded. The check fails when any other ClusterRoleBinding grants cluster-admin to a subject.
       remediation:
         - id: kubectl
           desc: |
             Delete the over-broad binding and replace it with a binding to a least-privilege role, or scope the access to specific namespaces with a RoleBinding. Check the binding's subjects with `kubectl get clusterrolebinding <binding-name> -o yaml` first, because deleting it revokes cluster-admin from all of them at once.
 
-            **Do not delete `kubeadm:cluster-admins` on a kubeadm cluster.** It grants cluster-admin to the group in `/etc/kubernetes/admin.conf`, the credential kubeadm and administrators use, so deleting it locks that kubeconfig out. Record it in the excluded cluster role bindings property instead.
+            **Do not delete `kubeadm:cluster-admins` on a kubeadm cluster.** It grants cluster-admin to the group in `/etc/kubernetes/admin.conf`, the credential kubeadm and administrators use, so deleting it locks that kubeconfig out. The check excludes it by default.
 
             In the command below, the built-in `view` ClusterRole grants read-only access to most namespaced objects and excludes Secrets:
 
@@ -17929,8 +17930,9 @@ queries:
       - uid: mondooKubernetesSecurityExcludedClusterRoles
         title: Cluster roles to exclude from RBAC checks
         mql: |
-          # Built-in cluster roles that read secrets by design, such as cluster-admin
-          return ["cluster-admin"]
+          # Built-in cluster roles that read secrets by design: cluster-admin, and the user-facing admin and edit roles,
+          # which are meant to be granted per namespace through RoleBindings
+          return ["cluster-admin", "admin", "edit"]
     mql: |
       k8s.clusterroles
         .where(name != /^system:/ && name.in(props.mondooKubernetesSecurityExcludedClusterRoles) == false)
@@ -17939,7 +17941,7 @@ queries:
       desc: |
         This check verifies that no custom ClusterRole grants read access to Secrets across the whole cluster.
 
-        A ClusterRole with `get`, `list`, or `watch` on `secrets` grants that access in every namespace at once. The check skips the ClusterRoles Kubernetes ships under the `system:` prefix and anything listed in the `mondooKubernetesSecurityExcludedClusterRoles` property of this policy.
+        A ClusterRole with `get`, `list`, or `watch` on `secrets` grants that access in every namespace at once. The check skips the ClusterRoles Kubernetes ships under the `system:` prefix and anything listed in the `mondooKubernetesSecurityExcludedClusterRoles` property of this policy. By default that property lists `cluster-admin` and the built-in user-facing `admin` and `edit` roles. Every cluster has those two, and they are meant to be granted one namespace at a time through a RoleBinding. A ClusterRoleBinding to either of them still grants cluster-wide Secret read, so review the ClusterRoleBindings that reference them.
 
         **Why this matters**
 
@@ -17957,7 +17959,7 @@ queries:
         kubectl get clusterroles -o json | jq -r '.items[] | select(.rules[]? | ((.resources[]? == "secrets" or .resources[]? == "*") and (.verbs[]? | test("^(get|list|watch|\\*)$")))) | .metadata.name'
         ```
 
-        Built-in `system:` ClusterRoles and `cluster-admin` are expected and excluded. The check fails when any other ClusterRole grants cluster-wide read access to Secrets.
+        Built-in `system:` ClusterRoles, `cluster-admin`, `admin`, and `edit` are expected and excluded. The check fails when any other ClusterRole grants cluster-wide read access to Secrets.
       remediation:
         - id: kubectl
           desc: |
