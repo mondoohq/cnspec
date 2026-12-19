@@ -50,6 +50,9 @@ func init() {
 	uploadCmd.Flags().String("config", "", "Path to the Mondoo config / service account")
 	uploadCmd.Flags().Bool("dry-run", false, "Convert and summarize, but do not upload")
 	uploadCmd.Flags().Bool("delta", false, "The report covers only part of what was scanned: close no earlier findings by their absence")
+	uploadCmd.Flags().String("repo", "", "Git remote of the repository the report scanned (e.g. https://github.com/acme/app), for findings that name no target")
+	uploadCmd.Flags().String("asset-mrn", "", "MRN of the asset every finding belongs to (an asset in the target space)")
+	uploadCmd.MarkFlagsMutuallyExclusive("repo", "asset-mrn")
 }
 
 var uploadCmd = &cobra.Command{
@@ -70,9 +73,16 @@ A full report replaces the earlier findings of its source on the assets it
 covers: findings it no longer contains are closed. Pass --delta when the report
 covers only part of what was scanned, so nothing is closed by its absence.
 
+Findings are placed on the asset their report names: a host, URL, cloud
+resource or image digest. Code scanners and dependency scanners only name files
+and packages, so tell Mondoo what they scanned: --repo with the repository's git
+remote, or --asset-mrn with any asset in the space. A finding that names its
+own target keeps it with --repo; --asset-mrn places every finding.
+
 Example:
   cnspec upload --format sarif results.sarif
   cnspec upload --format nessus --delta scan.nessus
+  cnspec upload --format semgrep --repo https://github.com/acme/app results.json
 `,
 	Args: cobra.MaximumNArgs(1),
 	RunE: runUpload,
@@ -85,6 +95,9 @@ func runUpload(cmd *cobra.Command, args []string) error {
 	space, _ := cmd.Flags().GetString("space")
 	delta, _ := cmd.Flags().GetBool("delta")
 	opts := upload.Opts{ConfigPath: configPath, ScopeMrn: space, Delta: delta}
+	if err := setUploadTarget(cmd, &opts); err != nil {
+		return err
+	}
 
 	if format == "list" {
 		printFormats(cmd, opts)
@@ -249,4 +262,23 @@ func platformOnlyFormats(local, remote []string) []string {
 		}
 	}
 	return out
+}
+
+// setUploadTarget fills the upload's declared target from --repo or
+// --asset-mrn (mutually exclusive, enforced by cobra).
+func setUploadTarget(cmd *cobra.Command, opts *upload.Opts) error {
+	if repo, _ := cmd.Flags().GetString("repo"); repo != "" {
+		target, err := upload.RepositoryTarget(repo)
+		if err != nil {
+			return fmt.Errorf("--repo: %w", err)
+		}
+		opts.Target = target
+	}
+	if assetMrn, _ := cmd.Flags().GetString("asset-mrn"); assetMrn != "" {
+		if !strings.HasPrefix(assetMrn, "//") || !strings.Contains(assetMrn, "/assets/") {
+			return fmt.Errorf("--asset-mrn %q is not an asset MRN (//assets.api.mondoo.app/spaces/<space>/assets/<id>)", assetMrn)
+		}
+		opts.TargetAssetMrn = assetMrn
+	}
+	return nil
 }

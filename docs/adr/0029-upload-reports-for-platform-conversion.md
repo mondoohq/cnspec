@@ -49,6 +49,22 @@ does not know a field in that file rejects the file.
    It applies to local and platform conversion alike. It is the right choice for
    a partial export, or for a source whose reports do not list everything that
    was tested.
+5. **A declared target** (*added 2026-11-29*). A finding lands on the asset
+   its target identifies: a host, URL, cloud resource id or image digest. Code
+   scanners and dependency scanners name only files and packages, never the
+   repository or image they scanned, so the uploader names it:
+   - `--repo <git remote>` sends `FindingsUploadRequest.target`, a component
+     with the repository's `host`, `owner` and `repository`
+     (`upload.RepositoryTarget`). The platform derives the same repository
+     asset its GitHub, GitLab and Azure DevOps integrations create. It applies
+     only to findings that name no target; a finding that names one keeps it.
+   - `--asset-mrn <mrn>` sends `FindingsUploadRequest.target_asset_mrn`: every
+     finding of the upload belongs to that asset. It covers any asset type,
+     including clusters and hosts a report cannot identify. The platform
+     refuses an asset outside the upload's space.
+
+   The two are mutually exclusive. The ZAP and Burp converters now put the
+   scanned URL under a `url` identifier, so their findings need no target.
 
 ## Security implications
 
@@ -90,13 +106,13 @@ does not know a field in that file rejects the file.
 - For a platform format, cnspec cannot validate the report before uploading; a
   malformed report fails on the platform and the upload reports a failed ingest.
 - The raw report leaves the machine (see Security).
-- Converting a report does not by itself attach its findings to an asset. The
-  platform attaches each finding to the asset its target identifies only for
-  sources it knows how to map; for other formats the upload is converted and
-  reported as processed while findings are dropped as unplaceable. A format in
-  `--format list` is therefore convertible, not necessarily visible, and the
-  CLI cannot tell the two apart until the platform reports per-upload results
-  (Follow-up).
+- A finding whose report names no target, uploaded without `--repo` or
+  `--asset-mrn`, is converted and dropped as unplaceable, and the upload still
+  reports as processed. The CLI cannot see that until the platform reports
+  per-upload results (Follow-up).
+- `--repo` and `--asset-mrn` attach findings where the uploader says. A wrong
+  value puts findings on the wrong repository or asset of the same space; the
+  platform can check the space, not the uploader's intent.
 
 ### Follow-up
 
