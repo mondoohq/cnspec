@@ -81,8 +81,8 @@ does not know a field in that file rejects the file.
 
 ### Positive
 
-- Every format the platform converts is usable from `cnspec upload`, with no
-  cnspec release per converter.
+- Every format the platform converts can be uploaded through `cnspec upload`,
+  with no cnspec release per converter.
 - `--delta` makes partial reports safe to upload.
 
 ### Negative
@@ -90,6 +90,13 @@ does not know a field in that file rejects the file.
 - For a platform format, cnspec cannot validate the report before uploading; a
   malformed report fails on the platform and the upload reports a failed ingest.
 - The raw report leaves the machine (see Security).
+- Converting a report does not by itself attach its findings to an asset. The
+  platform attaches each finding to the asset its target identifies only for
+  sources it knows how to map; for other formats the upload is converted and
+  reported as processed while findings are dropped as unplaceable. A format in
+  `--format list` is therefore convertible, not necessarily visible, and the
+  CLI cannot tell the two apart until the platform reports per-upload results
+  (Follow-up).
 
 ### Follow-up
 
