@@ -283,8 +283,14 @@ func (s *SqliteScanDataStore) hashScoreRows(ctx context.Context) ([]rowEntry, er
 // hashRiskRows cursors over the scored_risk_factors table, mirroring
 // StreamRisks' column decoding (REAL narrowed to the proto's float32).
 func (s *SqliteScanDataStore) hashRiskRows(ctx context.Context) ([]rowEntry, error) {
-	rows, err := s.sqlDB.QueryContext(ctx,
-		`SELECT rowid, mrn, risk, is_toxic, is_detected FROM scored_risk_factors`)
+	// A file written before the is_errored column existed has no errored
+	// risk factors: read the column as false there.
+	query := `SELECT rowid, mrn, risk, is_toxic, is_detected, is_errored FROM scored_risk_factors`
+	rows, err := s.sqlDB.QueryContext(ctx, query)
+	if isMissingIsErroredColumn(err) {
+		query = `SELECT rowid, mrn, risk, is_toxic, is_detected, 0 FROM scored_risk_factors`
+		rows, err = s.sqlDB.QueryContext(ctx, query)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to query risk factors: %w", err)
 	}
@@ -295,8 +301,8 @@ func (s *SqliteScanDataStore) hashRiskRows(ctx context.Context) ([]rowEntry, err
 		var rid int64
 		var mrn string
 		var riskValue float64
-		var isToxic, isDetected bool
-		if err := rows.Scan(&rid, &mrn, &riskValue, &isToxic, &isDetected); err != nil {
+		var isToxic, isDetected, isErrored bool
+		if err := rows.Scan(&rid, &mrn, &riskValue, &isToxic, &isDetected, &isErrored); err != nil {
 			return nil, fmt.Errorf("failed to scan risk row: %w", err)
 		}
 		d, err := checksum.HashRiskRow(&policy.ScoredRiskFactor{
@@ -304,6 +310,7 @@ func (s *SqliteScanDataStore) hashRiskRows(ctx context.Context) ([]rowEntry, err
 			Risk:       float32(riskValue),
 			IsToxic:    isToxic,
 			IsDetected: isDetected,
+			IsErrored:  isErrored,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("risk row %s: %w", mrn, err)

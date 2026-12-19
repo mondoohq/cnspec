@@ -87,7 +87,7 @@ func (q *Queries) GetResource(ctx context.Context, arg GetResourceParams) ([]byt
 }
 
 const getRiskFactor = `-- name: GetRiskFactor :one
-SELECT mrn, risk, is_toxic, is_detected
+SELECT mrn, risk, is_toxic, is_detected, is_errored
 FROM scored_risk_factors WHERE mrn = ?
 `
 
@@ -96,11 +96,40 @@ type GetRiskFactorRow struct {
 	Risk       float64 `json:"risk"`
 	IsToxic    bool    `json:"is_toxic"`
 	IsDetected bool    `json:"is_detected"`
+	IsErrored  bool    `json:"is_errored"`
 }
 
 func (q *Queries) GetRiskFactor(ctx context.Context, mrn string) (GetRiskFactorRow, error) {
 	row := q.queryRow(ctx, q.getRiskFactorStmt, getRiskFactor, mrn)
 	var i GetRiskFactorRow
+	err := row.Scan(
+		&i.Mrn,
+		&i.Risk,
+		&i.IsToxic,
+		&i.IsDetected,
+		&i.IsErrored,
+	)
+	return i, err
+}
+
+const getRiskFactorWithoutErrored = `-- name: GetRiskFactorWithoutErrored :one
+
+SELECT mrn, risk, is_toxic, is_detected
+FROM scored_risk_factors WHERE mrn = ?
+`
+
+type GetRiskFactorWithoutErroredRow struct {
+	Mrn        string  `json:"mrn"`
+	Risk       float64 `json:"risk"`
+	IsToxic    bool    `json:"is_toxic"`
+	IsDetected bool    `json:"is_detected"`
+}
+
+// Files written by clients before is_errored existed lack the column; the
+// store falls back to these.
+func (q *Queries) GetRiskFactorWithoutErrored(ctx context.Context, mrn string) (GetRiskFactorWithoutErroredRow, error) {
+	row := q.queryRow(ctx, q.getRiskFactorWithoutErroredStmt, getRiskFactorWithoutErrored, mrn)
+	var i GetRiskFactorWithoutErroredRow
 	err := row.Scan(
 		&i.Mrn,
 		&i.Risk,
@@ -221,8 +250,8 @@ func (q *Queries) InsertResource(ctx context.Context, arg InsertResourceParams) 
 }
 
 const insertRiskFactor = `-- name: InsertRiskFactor :exec
-INSERT OR REPLACE INTO scored_risk_factors (mrn, risk, is_toxic, is_detected, checksum)
-VALUES (?, ?, ?, ?, ?)
+INSERT OR REPLACE INTO scored_risk_factors (mrn, risk, is_toxic, is_detected, checksum, is_errored)
+VALUES (?, ?, ?, ?, ?, ?)
 `
 
 type InsertRiskFactorParams struct {
@@ -231,6 +260,7 @@ type InsertRiskFactorParams struct {
 	IsToxic    bool    `json:"is_toxic"`
 	IsDetected bool    `json:"is_detected"`
 	Checksum   int64   `json:"checksum"`
+	IsErrored  bool    `json:"is_errored"`
 }
 
 // Risk factor operations
@@ -241,6 +271,7 @@ func (q *Queries) InsertRiskFactor(ctx context.Context, arg InsertRiskFactorPara
 		arg.IsToxic,
 		arg.IsDetected,
 		arg.Checksum,
+		arg.IsErrored,
 	)
 	return err
 }
@@ -372,7 +403,7 @@ func (q *Queries) StreamResources(ctx context.Context) ([]StreamResourcesRow, er
 }
 
 const streamRiskFactors = `-- name: StreamRiskFactors :many
-SELECT mrn, risk, is_toxic, is_detected
+SELECT mrn, risk, is_toxic, is_detected, is_errored
 FROM scored_risk_factors ORDER BY mrn
 `
 
@@ -381,6 +412,7 @@ type StreamRiskFactorsRow struct {
 	Risk       float64 `json:"risk"`
 	IsToxic    bool    `json:"is_toxic"`
 	IsDetected bool    `json:"is_detected"`
+	IsErrored  bool    `json:"is_errored"`
 }
 
 func (q *Queries) StreamRiskFactors(ctx context.Context) ([]StreamRiskFactorsRow, error) {
@@ -392,6 +424,47 @@ func (q *Queries) StreamRiskFactors(ctx context.Context) ([]StreamRiskFactorsRow
 	var items []StreamRiskFactorsRow
 	for rows.Next() {
 		var i StreamRiskFactorsRow
+		if err := rows.Scan(
+			&i.Mrn,
+			&i.Risk,
+			&i.IsToxic,
+			&i.IsDetected,
+			&i.IsErrored,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const streamRiskFactorsWithoutErrored = `-- name: StreamRiskFactorsWithoutErrored :many
+SELECT mrn, risk, is_toxic, is_detected
+FROM scored_risk_factors ORDER BY mrn
+`
+
+type StreamRiskFactorsWithoutErroredRow struct {
+	Mrn        string  `json:"mrn"`
+	Risk       float64 `json:"risk"`
+	IsToxic    bool    `json:"is_toxic"`
+	IsDetected bool    `json:"is_detected"`
+}
+
+func (q *Queries) StreamRiskFactorsWithoutErrored(ctx context.Context) ([]StreamRiskFactorsWithoutErroredRow, error) {
+	rows, err := q.query(ctx, q.streamRiskFactorsWithoutErroredStmt, streamRiskFactorsWithoutErrored)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []StreamRiskFactorsWithoutErroredRow
+	for rows.Next() {
+		var i StreamRiskFactorsWithoutErroredRow
 		if err := rows.Scan(
 			&i.Mrn,
 			&i.Risk,

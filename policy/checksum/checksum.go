@@ -26,6 +26,9 @@ func canonScoredRiskFactor(h *llxchecksum.Hasher, r *policy.ScoredRiskFactor) er
 		return nil
 	}
 	h.Str(r.Mrn).F64(float64(r.Risk)).Bool(r.IsToxic).Bool(r.IsDetected)
+	if r.IsErrored {
+		h.Str("is_errored")
+	}
 	return llxchecksum.CanonResultMap(h, r.Data)
 }
 
@@ -98,7 +101,7 @@ func HashScoreRow(s *policy.Score) (uint64, error) {
 }
 
 // HashRiskRow computes the row checksum for a scored_risk_factors row. Only
-// the four table columns are content here — the Data map is not stored in
+// the table's content columns are content here — the Data map is not stored in
 // the table.
 //
 // Float canonicalization: the canonical width is the proto field's float32.
@@ -119,6 +122,13 @@ func HashRiskRow(r *policy.ScoredRiskFactor) (uint64, error) {
 		return h.Sum64(), nil
 	}
 	h.Str(r.Mrn).F64(float64(r.Risk)).Bool(r.IsToxic).Bool(r.IsDetected)
+	// Only an errored row hashes the flag, so every row a client wrote before
+	// the flag existed keeps its checksum. An errored row must not hash like a
+	// not-detected one: the server keeps its stored state for an errored
+	// factor, so the two rows leave different state behind.
+	if r.IsErrored {
+		h.Str("is_errored")
+	}
 	if err := h.Err(); err != nil {
 		return 0, err
 	}

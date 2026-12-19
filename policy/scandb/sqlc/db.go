@@ -42,6 +42,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.getRiskFactorStmt, err = db.PrepareContext(ctx, getRiskFactor); err != nil {
 		return nil, fmt.Errorf("error preparing query GetRiskFactor: %w", err)
 	}
+	if q.getRiskFactorWithoutErroredStmt, err = db.PrepareContext(ctx, getRiskFactorWithoutErrored); err != nil {
+		return nil, fmt.Errorf("error preparing query GetRiskFactorWithoutErrored: %w", err)
+	}
 	if q.getScoreStmt, err = db.PrepareContext(ctx, getScore); err != nil {
 		return nil, fmt.Errorf("error preparing query GetScore: %w", err)
 	}
@@ -77,6 +80,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	}
 	if q.streamRiskFactorsStmt, err = db.PrepareContext(ctx, streamRiskFactors); err != nil {
 		return nil, fmt.Errorf("error preparing query StreamRiskFactors: %w", err)
+	}
+	if q.streamRiskFactorsWithoutErroredStmt, err = db.PrepareContext(ctx, streamRiskFactorsWithoutErrored); err != nil {
+		return nil, fmt.Errorf("error preparing query StreamRiskFactorsWithoutErrored: %w", err)
 	}
 	if q.streamScoresStmt, err = db.PrepareContext(ctx, streamScores); err != nil {
 		return nil, fmt.Errorf("error preparing query StreamScores: %w", err)
@@ -114,6 +120,11 @@ func (q *Queries) Close() error {
 	if q.getRiskFactorStmt != nil {
 		if cerr := q.getRiskFactorStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing getRiskFactorStmt: %w", cerr)
+		}
+	}
+	if q.getRiskFactorWithoutErroredStmt != nil {
+		if cerr := q.getRiskFactorWithoutErroredStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getRiskFactorWithoutErroredStmt: %w", cerr)
 		}
 	}
 	if q.getScoreStmt != nil {
@@ -176,6 +187,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing streamRiskFactorsStmt: %w", cerr)
 		}
 	}
+	if q.streamRiskFactorsWithoutErroredStmt != nil {
+		if cerr := q.streamRiskFactorsWithoutErroredStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing streamRiskFactorsWithoutErroredStmt: %w", cerr)
+		}
+	}
 	if q.streamScoresStmt != nil {
 		if cerr := q.streamScoresStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing streamScoresStmt: %w", cerr)
@@ -218,51 +234,55 @@ func (q *Queries) queryRow(ctx context.Context, stmt *sql.Stmt, query string, ar
 }
 
 type Queries struct {
-	db                     DBTX
-	tx                     *sql.Tx
-	getAssetStmt           *sql.Stmt
-	getDataStmt            *sql.Stmt
-	getMetadataStmt        *sql.Stmt
-	getMetadataByKeyStmt   *sql.Stmt
-	getResourceStmt        *sql.Stmt
-	getRiskFactorStmt      *sql.Stmt
-	getScoreStmt           *sql.Stmt
-	insertAssetStmt        *sql.Stmt
-	insertAssetFilterStmt  *sql.Stmt
-	insertDataStmt         *sql.Stmt
-	insertMetadataStmt     *sql.Stmt
-	insertResourceStmt     *sql.Stmt
-	insertRiskFactorStmt   *sql.Stmt
-	insertScoreStmt        *sql.Stmt
-	streamAssetFiltersStmt *sql.Stmt
-	streamDataStmt         *sql.Stmt
-	streamResourcesStmt    *sql.Stmt
-	streamRiskFactorsStmt  *sql.Stmt
-	streamScoresStmt       *sql.Stmt
+	db                                  DBTX
+	tx                                  *sql.Tx
+	getAssetStmt                        *sql.Stmt
+	getDataStmt                         *sql.Stmt
+	getMetadataStmt                     *sql.Stmt
+	getMetadataByKeyStmt                *sql.Stmt
+	getResourceStmt                     *sql.Stmt
+	getRiskFactorStmt                   *sql.Stmt
+	getRiskFactorWithoutErroredStmt     *sql.Stmt
+	getScoreStmt                        *sql.Stmt
+	insertAssetStmt                     *sql.Stmt
+	insertAssetFilterStmt               *sql.Stmt
+	insertDataStmt                      *sql.Stmt
+	insertMetadataStmt                  *sql.Stmt
+	insertResourceStmt                  *sql.Stmt
+	insertRiskFactorStmt                *sql.Stmt
+	insertScoreStmt                     *sql.Stmt
+	streamAssetFiltersStmt              *sql.Stmt
+	streamDataStmt                      *sql.Stmt
+	streamResourcesStmt                 *sql.Stmt
+	streamRiskFactorsStmt               *sql.Stmt
+	streamRiskFactorsWithoutErroredStmt *sql.Stmt
+	streamScoresStmt                    *sql.Stmt
 }
 
 func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 	return &Queries{
-		db:                     tx,
-		tx:                     tx,
-		getAssetStmt:           q.getAssetStmt,
-		getDataStmt:            q.getDataStmt,
-		getMetadataStmt:        q.getMetadataStmt,
-		getMetadataByKeyStmt:   q.getMetadataByKeyStmt,
-		getResourceStmt:        q.getResourceStmt,
-		getRiskFactorStmt:      q.getRiskFactorStmt,
-		getScoreStmt:           q.getScoreStmt,
-		insertAssetStmt:        q.insertAssetStmt,
-		insertAssetFilterStmt:  q.insertAssetFilterStmt,
-		insertDataStmt:         q.insertDataStmt,
-		insertMetadataStmt:     q.insertMetadataStmt,
-		insertResourceStmt:     q.insertResourceStmt,
-		insertRiskFactorStmt:   q.insertRiskFactorStmt,
-		insertScoreStmt:        q.insertScoreStmt,
-		streamAssetFiltersStmt: q.streamAssetFiltersStmt,
-		streamDataStmt:         q.streamDataStmt,
-		streamResourcesStmt:    q.streamResourcesStmt,
-		streamRiskFactorsStmt:  q.streamRiskFactorsStmt,
-		streamScoresStmt:       q.streamScoresStmt,
+		db:                                  tx,
+		tx:                                  tx,
+		getAssetStmt:                        q.getAssetStmt,
+		getDataStmt:                         q.getDataStmt,
+		getMetadataStmt:                     q.getMetadataStmt,
+		getMetadataByKeyStmt:                q.getMetadataByKeyStmt,
+		getResourceStmt:                     q.getResourceStmt,
+		getRiskFactorStmt:                   q.getRiskFactorStmt,
+		getRiskFactorWithoutErroredStmt:     q.getRiskFactorWithoutErroredStmt,
+		getScoreStmt:                        q.getScoreStmt,
+		insertAssetStmt:                     q.insertAssetStmt,
+		insertAssetFilterStmt:               q.insertAssetFilterStmt,
+		insertDataStmt:                      q.insertDataStmt,
+		insertMetadataStmt:                  q.insertMetadataStmt,
+		insertResourceStmt:                  q.insertResourceStmt,
+		insertRiskFactorStmt:                q.insertRiskFactorStmt,
+		insertScoreStmt:                     q.insertScoreStmt,
+		streamAssetFiltersStmt:              q.streamAssetFiltersStmt,
+		streamDataStmt:                      q.streamDataStmt,
+		streamResourcesStmt:                 q.streamResourcesStmt,
+		streamRiskFactorsStmt:               q.streamRiskFactorsStmt,
+		streamRiskFactorsWithoutErroredStmt: q.streamRiskFactorsWithoutErroredStmt,
+		streamScoresStmt:                    q.streamScoresStmt,
 	}
 }
