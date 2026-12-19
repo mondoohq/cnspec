@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-opensearch-security
     name: Mondoo OpenSearch Security
-    version: 1.0.1
+    version: 1.1.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -14,15 +14,22 @@ policies:
     authors:
       - name: Mondoo, Inc.
         email: hello@mondoo.com
-    summary: Harden OpenSearch anonymous access, authentication realms, and audit logging
+    summary: Harden OpenSearch access control, demo users and certificates, TLS, authentication realms, and audit logging
     docs:
       desc: |
-        The Mondoo OpenSearch Security policy connects to a running OpenSearch cluster and reads the security-plugin configuration APIs to assess how the cluster authenticates clients and records their activity. Because it reads the security plugin's live configuration rather than a file on disk, the checks reflect the settings the cluster is actually enforcing.
+        The Mondoo OpenSearch Security policy connects to a running OpenSearch cluster and reads the configuration of its security plugin through the REST API. It checks who can reach the data, what a default or forgotten credential can do, whether traffic and node certificates are protected, and whether the cluster keeps a record of access. The checks read the settings the cluster enforces now, not a file on disk.
 
-        This policy provides security checks across three areas:
-        - Anonymous access to the cluster
+        This policy provides security checks across four areas:
+        - Access control: anonymous access, the demo users with published passwords, the number of principals with the all_access role, role mappings by client host, and custom roles that grant every permission
         - Authentication realms that verify client credentials
+        - Encryption: TLS on the REST API, the demo certificates, and node certificates close to expiry
         - Audit logging of authentication and access events
+
+        Scan a cluster with an account that can read the security REST API and the certificates API and that holds the `cluster_monitor` permission. The certificates API needs the `restapi:admin/ssl/certs/info` permission, which a role can carry only when `plugins.security.restapi.admin.enabled` is `true` in `opensearch.yml`. Map the scan account to the `security_rest_api_access` role and to a role with `cluster_monitor` and `restapi:admin/ssl/certs/info`. A cluster whose security plugin is disabled has no security REST API, so the checks that read it report an error.
+
+        ```bash
+        cnspec scan opensearch opensearch.example.com --user auditor --ask-pass --tls-ca ca.pem
+        ```
 
         Learn more about scanning with cnspec in the [cnspec documentation](https://mondoo.com/docs/cnspec).
     groups:
@@ -30,10 +37,20 @@ policies:
         filters: asset.platform == "opensearch"
         checks:
           - uid: mondoo-opensearch-security-anonymous-access-disabled
+          - uid: mondoo-opensearch-security-demo-users-removed
+          - uid: mondoo-opensearch-security-all-access-limited
+          - uid: mondoo-opensearch-security-role-mappings-no-hosts
+          - uid: mondoo-opensearch-security-custom-roles-no-full-access
       - title: Authentication
         filters: asset.platform == "opensearch"
         checks:
           - uid: mondoo-opensearch-security-authentication-realm-enabled
+      - title: Encryption
+        filters: asset.platform == "opensearch"
+        checks:
+          - uid: mondoo-opensearch-security-rest-api-tls
+          - uid: mondoo-opensearch-security-no-demo-certificates
+          - uid: mondoo-opensearch-security-node-certificates-not-expiring
       - title: Logging & Monitoring
         filters: asset.platform == "opensearch"
         checks:
@@ -43,7 +60,7 @@ queries:
   - uid: mondoo-opensearch-security-anonymous-access-disabled
     filters: asset.platform == "opensearch"
     title: Ensure OpenSearch disables anonymous access
-    impact: 80
+    impact: 95
     tags:
       compliance/bsi-sys-1-5: false
       compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
@@ -63,52 +80,388 @@ queries:
       opensearch.cluster.security.anonymousAccessEnabled == false
     docs:
       desc: |
-        This check verifies that the OpenSearch Security plugin rejects unauthenticated requests instead of mapping them to the anonymous user.
+        This check verifies that the cluster refuses requests that carry no credentials.
 
-        Anonymous authentication is controlled by `anonymous_auth_enabled` under `config.dynamic.http` in the security plugin's `config.yml`, and this check requires it to be off. The setting lives in the plugin's dynamic configuration rather than in `opensearch.yml`, so an edit takes effect only once it is pushed into the cluster's security index with `securityadmin.sh`. Until that push happens the running cluster keeps its old value no matter what the file on disk says.
+        The security plugin can serve a request without credentials as the user `opendistro_security_anonymous` with the backend role `opendistro_security_anonymous_backendrole`. `anonymous_auth_enabled: true` in the `http` section of the security configuration, `config.yml`, turns this on, and the check requires it to be `false`. The setting is part of the plugin's dynamic configuration, so an edit to the file takes effect only after `securityadmin.sh` uploads it to the security index.
 
         **Why this matters**
 
-        When anonymous authentication is on, a request carrying no credentials is not rejected. It is given the plugin's anonymous backend role and evaluated against whatever roles map to it, so the caller acts inside the cluster's own permission model without ever having proved an identity. Whether that means read access, write access, or both depends entirely on a roles mapping that is easy to widen and hard to notice, because nothing about the mapping announces that it applies to unauthenticated traffic.
+        With anonymous access on, anyone who reaches port 9200 holds every role mapped to the anonymous backend role, with no password and no user name in the logs. If that role can read, every document in the matching indices is exposed, and attackers scan the internet for search clusters that answer without credentials so they can copy or ransom the data. Search clusters often hold application and access logs, which carry session identifiers, authorization headers and internal host names.
 
-        Read access alone is enough for real damage on a search cluster. Indices in these deployments typically hold application and access logs, which carry session identifiers, authorization headers, and internal hostnames. An attacker who can reach the REST port issues a search, pages through the hits, and leaves with the material for the next step of an intrusion.
-
-        Where the mapping grants writes, the same caller modifies or deletes documents that dashboards and alerting rules depend on, so the detection built on those indices reports whatever the attacker chose to leave behind.
-
-        Requests served anonymously also cannot be attributed. The audit trail records the anonymous role rather than a client, so after the fact there is no credential to revoke and no session to trace back to a source. Turning anonymous authentication off is what makes the plugin's other controls meaningful, since a mapped anonymous role bypasses the authentication domains entirely.
+        A role mapping added later for a dashboard or a health probe can widen what anonymous requests may do, and nobody notices, because the cluster's authentication settings look the same as before. The audit log records the anonymous user, so after an incident there is no credential to revoke and no account to trace.
       audit: |-
-        ### Audit via cURL
+        ### Audit via CLI
 
-        1. Read the security configuration and inspect the anonymous authentication flag:
+        1. Read the security configuration with an account that can use the security REST API:
 
            ```bash
-           curl -s -u admin:PASS -k https://HOST:9200/_plugins/_security/api/securityconfig | jq '.config.dynamic.http.anonymous_auth_enabled'
+           curl -s -u admin https://opensearch.example.com:9200/_plugins/_security/api/securityconfig \
+             | jq '.config.dynamic.http.anonymous_auth_enabled'
            ```
 
-        If the value is `false`, anonymous access is disabled and the check passes. If it is `true`, anonymous access is enabled and the check fails.
+        2. Send a request without credentials:
+
+           ```bash
+           curl -s -o /dev/null -w '%{http_code}\n' https://opensearch.example.com:9200/
+           ```
+
+        The check passes when the first command prints `false` and the second prints `401`. It fails when the first prints `true`. The second command then answers as the anonymous user, with `200`, or with `403` when the anonymous roles cannot read the path.
       remediation:
-        - id: config
-          desc: |-
-            To disable anonymous access, set the flag in the security plugin's dynamic configuration:
-
-            1. In `config.yml`, set:
-
-               ```yaml
-               config:
-                 dynamic:
-                   http:
-                     anonymous_auth_enabled: false
-               ```
         - id: cli
           desc: |-
-            To apply the updated configuration to the cluster, run `securityadmin.sh` with the edited file:
+            To disable anonymous access, change the security configuration and upload it with `securityadmin.sh`:
+
+            1. In `config/opensearch-security/config.yml` on a node, set `anonymous_auth_enabled` to `false`.
+            2. Upload the configuration with the admin certificate.
+            3. Remove the mappings of `opendistro_security_anonymous_backendrole` from your roles.
+
+            ```yaml
+            config:
+              dynamic:
+                http:
+                  anonymous_auth_enabled: false
+            ```
 
             ```bash
-            ./securityadmin.sh -f config.yml -icl -nhnv -cacert root-ca.pem -cert admin.pem -key admin-key.pem
+            plugins/opensearch-security/tools/securityadmin.sh -f config/opensearch-security/config.yml -t config \
+              -icl -nhnv -cacert config/root-ca.pem -cert config/admin.pem -key config/admin-key.pem
             ```
     refs:
+      - url: https://docs.opensearch.org/latest/security/configuration/configuration/
+        title: OpenSearch security plugin configuration
       - url: https://docs.opensearch.org/latest/security/access-control/anonymous-authentication/
         title: OpenSearch anonymous authentication
+  - uid: mondoo-opensearch-security-demo-users-removed
+    filters: asset.platform == "opensearch"
+    title: Ensure the demo users with published passwords are removed
+    impact: 90
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-15
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-5-17
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-1
+      compliance/nist-csf-2: nist-csf-2-pr-aa-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-5
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-12
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-2-2-2
+      compliance/soc2-2017: soc2-control-cc6-1-8
+      compliance/vda-isa-5: vda-isa-5-4-1-3
+    mql: |
+      opensearch.cluster.roles != empty
+      opensearch.cluster.users.none(
+        name == "kibanaserver" ||
+        name == "kibanaro" ||
+        name == "logstash" ||
+        name == "readall" ||
+        name == "snapshotrestore" ||
+        name == "anomalyadmin"
+      )
+    docs:
+      desc: |
+        This check verifies that the internal user database holds none of the demo users whose passwords are published.
+
+        The OpenSearch Docker image and the tarball install the security plugin's demo configuration unless told otherwise. It creates the internal users `kibanaserver`, `kibanaro`, `logstash`, `readall`, `snapshotrestore` and `anomalyadmin`, and each one's password is its user name. Only the `admin` password is set at installation. The check fails while any of these six users exists. The security REST API never returns password hashes, so a demo user whose password was changed fails too: create a new user and delete the demo one. When the roles of the security plugin cannot be read, the check fails instead of passing on an empty user list.
+
+        **Why this matters**
+
+        The demo passwords are in the OpenSearch documentation and in every copy of the security plugin. Anyone who can reach the REST API can sign in as `readall` to read every index, as `snapshotrestore` to copy the data out through a snapshot, or as `kibanaserver` to read and change the system indices of OpenSearch Dashboards. Clusters that started from the Docker image often still have these accounts when they reach production.
+
+        OpenSearch Dashboards signs in as `kibanaserver` by default. Create a dedicated user for it with a strong password, set it as `opensearch.username` and `opensearch.password` in `opensearch_dashboards.yml`, and then delete `kibanaserver`.
+      audit: |-
+        ### Audit via Console
+
+        1. Sign in to OpenSearch Dashboards as an administrator.
+        2. Open **Security**, then **Internal users**.
+        3. Look for `kibanaserver`, `kibanaro`, `logstash`, `readall`, `snapshotrestore` and `anomalyadmin`.
+
+        ### Audit via CLI
+
+        ```bash
+        curl -s -u admin https://opensearch.example.com:9200/_plugins/_security/api/internalusers \
+          | jq -r 'keys[] | select(IN("kibanaserver","kibanaro","logstash","readall","snapshotrestore","anomalyadmin"))'
+        ```
+
+        The check passes when no user is listed and fails when any is.
+      remediation:
+        - id: console
+          desc: |-
+            To delete the demo users in OpenSearch Dashboards:
+
+            1. Sign in as an administrator.
+            2. Open **Security**, then **Internal users**.
+            3. Select each demo user, then choose **Actions** and **Delete**.
+            4. Before you delete `kibanaserver`, create a user for OpenSearch Dashboards and set it in `opensearch_dashboards.yml`.
+        - id: cli
+          desc: |-
+            To delete the demo users through the security REST API:
+
+            ```bash
+            for u in kibanaro logstash readall snapshotrestore anomalyadmin kibanaserver; do
+              curl -s -u admin -X DELETE "https://opensearch.example.com:9200/_plugins/_security/api/internalusers/$u"
+            done
+            ```
+
+            To keep them out of new clusters, remove them from `config/opensearch-security/internal_users.yml` before the security index is first initialized.
+    refs:
+      - url: https://docs.opensearch.org/latest/security/configuration/demo-configuration/
+        title: OpenSearch security demo configuration
+      - url: https://docs.opensearch.org/latest/security/access-control/users-roles/
+        title: OpenSearch users and roles
+  - uid: mondoo-opensearch-security-all-access-limited
+    filters: asset.platform == "opensearch"
+    title: Ensure no more than five principals hold the all_access role
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-308-a-4-i-information-access-management
+      compliance/iso-27001-2022: iso-27001-2022-a-8-2
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-6
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-6
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-2
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    mql: |
+      opensearch.cluster.roles != empty
+      opensearch.cluster.roleMappings.where(name == "all_access").all(
+        users.length + backendRoles.length + opensearch.cluster.users.where(
+          securityRoles.contains("all_access")
+        ).length <= 5
+      )
+    docs:
+      desc: |
+        This check verifies that no more than five principals hold the all_access role, which grants every permission on the cluster.
+
+        A principal holds `all_access` when the role mapping of `all_access` names its user name or one of its backend roles, or when the role is assigned to the internal user directly. The check adds up the user names and backend roles in the mapping and the internal users with the direct assignment, and requires five or fewer. A backend role counts once, however many people the identity provider puts in it, so review the membership of those groups as well. When the roles of the security plugin cannot be read, the check fails.
+
+        **Why this matters**
+
+        Every holder of `all_access` can read and delete every index, change the security configuration, create users and take snapshots to a repository of their choosing. Each extra holder is another password to phish and another token to steal, and access granted for a migration or an incident is rarely taken back.
+
+        Give administrators separate accounts, keep `all_access` to the few people who run the cluster, and grant narrower roles such as `security_manager`, `manage_snapshots` or a custom role for everything else.
+      audit: |-
+        ### Audit via Console
+
+        1. Sign in to OpenSearch Dashboards as an administrator.
+        2. Open **Security**, then **Roles**, and select `all_access`.
+        3. Open **Mapped users** and count the users and backend roles.
+
+        ### Audit via CLI
+
+        ```bash
+        curl -s -u admin https://opensearch.example.com:9200/_plugins/_security/api/rolesmapping/all_access \
+          | jq '.all_access | {users, backend_roles}'
+        curl -s -u admin https://opensearch.example.com:9200/_plugins/_security/api/internalusers \
+          | jq -r 'to_entries[] | select(.value.opendistro_security_roles | index("all_access")) | .key'
+        ```
+
+        The check passes when the users and backend roles of the mapping and the users of the second command add up to five or fewer.
+      remediation:
+        - id: console
+          desc: |-
+            To reduce the holders of all_access in OpenSearch Dashboards:
+
+            1. Open **Security**, then **Roles**, and select `all_access`.
+            2. Open **Mapped users** and choose **Manage mapping**.
+            3. Remove the users and backend roles that do not need full control, and choose **Map**.
+            4. Map the removed principals to narrower roles.
+        - id: cli
+          desc: |-
+            To replace the mapping of all_access through the security REST API, keep the account you sign in with in the new mapping so that you do not lock yourself out:
+
+            ```bash
+            curl -s -u admin -X PUT https://opensearch.example.com:9200/_plugins/_security/api/rolesmapping/all_access \
+              -H 'Content-Type: application/json' \
+              -d '{"users":["ops-admin"],"backend_roles":["opensearch-admins"]}'
+            ```
+
+            Remove direct assignments of `all_access` from internal users with a `PATCH` of their `opendistro_security_roles`.
+        - id: terraform
+          desc: |-
+            To manage the mapping of all_access with Terraform:
+
+            ```hcl
+            resource "opensearch_roles_mapping" "all_access" {
+              role_name     = "all_access"
+              description   = "Cluster administrators"
+              users         = ["ops-admin"]
+              backend_roles = ["opensearch-admins"]
+            }
+            ```
+    refs:
+      - url: https://docs.opensearch.org/latest/security/access-control/users-roles/
+        title: OpenSearch users and roles
+      - url: https://docs.opensearch.org/latest/security/access-control/api/
+        title: OpenSearch security REST API
+  - uid: mondoo-opensearch-security-role-mappings-no-hosts
+    filters: asset.platform == "opensearch"
+    title: Ensure no role is mapped by client host
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-8-3
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-3
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-1
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-1
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    mql: |
+      opensearch.cluster.roles != empty
+      opensearch.cluster.roleMappings.all(hosts == empty)
+    docs:
+      desc: |
+        This check verifies that no role mapping grants a role based on the host a request comes from.
+
+        A role mapping assigns its role to the users it names, to the backend roles it names, and to every user whose request comes from one of its `hosts`, matched by host name or IP address with wildcards. The check requires every role mapping to have an empty `hosts` list. When the roles of the security plugin cannot be read, the check fails.
+
+        **Why this matters**
+
+        A host mapping grants the role to whoever connects from that host, whatever their identity: every account on a shared jump host, every container on a node, and the anonymous user when anonymous access is on. When the cluster sits behind a proxy, the source address comes from the `X-Forwarded-For` header, which a client can set itself if the trusted proxies are configured too broadly. Grant roles to users and backend roles, which the cluster authenticates.
+      audit: |-
+        ### Audit via CLI
+
+        ```bash
+        curl -s -u admin https://opensearch.example.com:9200/_plugins/_security/api/rolesmapping \
+          | jq -r 'to_entries[] | select((.value.hosts // []) | length > 0) | "\(.key): \(.value.hosts)"'
+        ```
+
+        The check passes when nothing is printed and fails when any role mapping lists hosts.
+      remediation:
+        - id: cli
+          desc: |-
+            To remove the hosts of a role mapping through the security REST API:
+
+            ```bash
+            curl -s -u admin -X PATCH https://opensearch.example.com:9200/_plugins/_security/api/rolesmapping/<role> \
+              -H 'Content-Type: application/json' \
+              -d '[{"op":"replace","path":"/hosts","value":[]}]'
+            ```
+
+            Map the users or backend roles that need the role instead.
+        - id: terraform
+          desc: |-
+            To manage a role mapping without hosts in Terraform, set only users and backend roles:
+
+            ```hcl
+            resource "opensearch_roles_mapping" "logs_reader" {
+              role_name     = "logs_reader"
+              backend_roles = ["log-readers"]
+            }
+            ```
+    refs:
+      - url: https://docs.opensearch.org/latest/security/access-control/users-roles/
+        title: OpenSearch users and roles
+      - url: https://docs.opensearch.org/latest/security/access-control/api/
+        title: OpenSearch security REST API
+  - uid: mondoo-opensearch-security-custom-roles-no-full-access
+    filters: asset.platform == "opensearch"
+    title: Ensure custom roles do not grant every cluster or index permission
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-308-a-4-i-information-access-management
+      compliance/iso-27001-2022: iso-27001-2022-a-8-2
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-6
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-5
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-2
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    mql: |
+      opensearch.cluster.roles != empty
+      opensearch.cluster.roles.where(isReserved == false).all(
+        clusterPermissions.none(_ == "*" || _ == "cluster_all")
+      )
+      opensearch.cluster.roles.where(isReserved == false).all(
+        indexPermissions.all(
+          indexPatterns.none(_ == "*") || allowedActions.none(_ == "*" || _ == "indices_all")
+        )
+      )
+    docs:
+      desc: |
+        This check verifies that no custom role grants as much as all_access.
+
+        A role grants cluster permissions and, for each index pattern, index permissions. The check looks at every role that is not reserved, meaning the roles created for the cluster rather than shipped with the security plugin. It fails when a role grants the cluster permission `*` or the action group `cluster_all`, or grants the action `*` or the action group `indices_all` on the index pattern `*`. When the roles of the security plugin cannot be read, the check fails.
+
+        **Why this matters**
+
+        A custom role with every permission is an administrator role that does not show up when someone reviews who holds `all_access`. Such roles are usually created to get an application or a dashboard working and are then mapped to more users. Anyone who holds one can read and delete every index, change cluster settings and register snapshot repositories that copy the data elsewhere.
+
+        Grant each role only the action groups it needs, such as `read` or `write`, on the index patterns it needs.
+      audit: |-
+        ### Audit via CLI
+
+        ```bash
+        curl -s -u admin https://opensearch.example.com:9200/_plugins/_security/api/roles \
+          | jq -r 'to_entries[] | select(.value.reserved | not)
+              | select((.value.cluster_permissions | index("*") or index("cluster_all"))
+                  or any(.value.index_permissions[]; (.index_patterns | index("*"))
+                      and (.allowed_actions | index("*") or index("indices_all"))))
+              | .key'
+        ```
+
+        The check passes when nothing is printed and fails when any role is listed.
+      remediation:
+        - id: console
+          desc: |-
+            To narrow a custom role in OpenSearch Dashboards:
+
+            1. Open **Security**, then **Roles**, and select the role.
+            2. Choose **Edit role**.
+            3. Replace `*` and `cluster_all` under **Cluster permissions** with the permissions the role needs.
+            4. Under **Index permissions**, replace the index pattern `*` with the patterns the role needs, and `*` or `indices_all` with narrower action groups.
+            5. Choose **Update**.
+        - id: cli
+          desc: |-
+            To replace a custom role through the security REST API:
+
+            ```bash
+            curl -s -u admin -X PUT https://opensearch.example.com:9200/_plugins/_security/api/roles/logs_reader \
+              -H 'Content-Type: application/json' \
+              -d '{"cluster_permissions":["cluster_composite_ops_ro"],"index_permissions":[{"index_patterns":["logs-*"],"allowed_actions":["read"]}]}'
+            ```
+        - id: terraform
+          desc: |-
+            To manage a narrowly scoped role in Terraform:
+
+            ```hcl
+            resource "opensearch_role" "logs_reader" {
+              role_name           = "logs_reader"
+              description         = "Read the log indices"
+              cluster_permissions = ["cluster_composite_ops_ro"]
+
+              index_permissions {
+                index_patterns  = ["logs-*"]
+                allowed_actions = ["read"]
+              }
+            }
+            ```
+    refs:
+      - url: https://docs.opensearch.org/latest/security/access-control/default-action-groups/
+        title: OpenSearch default action groups
+      - url: https://docs.opensearch.org/latest/security/access-control/permissions/
+        title: OpenSearch permissions
   - uid: mondoo-opensearch-security-authentication-realm-enabled
     filters: asset.platform == "opensearch"
     title: Ensure OpenSearch has an authentication realm enabled
@@ -117,7 +470,7 @@ queries:
       compliance/bsi-sys-1-5: false
       compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-02
       compliance/dora: dora-art-9
-      compliance/hipaa: hipaa-security-ss164-312-d-person-entity-authentication
+      compliance/hipaa: hipaa-security-ss164-312-d-person-or-entity-authentication
       compliance/iso-27001-2022: iso-27001-2022-a-8-5
       compliance/nis-2: nis-2-21-2-i
       compliance/nist-csf-1: nist-csf-1-pr-ac-7
@@ -132,60 +485,265 @@ queries:
       opensearch.cluster.security.enabledAuthRealms != empty
     docs:
       desc: |
-        This check verifies that the OpenSearch Security plugin has at least one authentication domain enabled, so that credentials a client presents are actually verified against a backend.
+        This check verifies that the security plugin has at least one authentication domain enabled, so that the credentials a client presents are verified against a backend.
 
-        Authentication domains are defined under `config.dynamic.authc` in the security plugin's `config.yml`. Each domain pairs an HTTP authenticator, such as basic authentication with `challenge: true`, with an authentication backend that validates the credential, such as the internal user database, LDAP, or an identity provider reached through SAML or OpenID Connect. A domain participates only when `http_enabled: true` is set on it. This check requires at least one enabled domain, and an edit to the file reaches the cluster only after `securityadmin.sh` pushes the configuration into the security index.
+        Authentication domains are defined under `config.dynamic.authc` in the security plugin's `config.yml`. Each domain pairs an HTTP authenticator, such as basic authentication with `challenge: true`, with an authentication backend that validates the credential, such as the internal user database, LDAP, or an identity provider reached through SAML or OpenID Connect. A domain takes part only when `http_enabled: true` is set on it. The check requires at least one enabled domain. An edit to the file reaches the cluster only after `securityadmin.sh` uploads the configuration to the security index.
 
         **Why this matters**
 
-        A security plugin with no enabled domain never gets to the step where a password is compared against anything. Requests carrying credentials are not checked against a backend, and requests carrying none have nothing to be measured against, so the cluster stops distinguishing between clients. An attacker on the network path sends a search request to the REST port and receives documents, having supplied either nothing at all or a credential that was never validated.
+        With no enabled domain, the security plugin never compares a password against anything. It cannot tell one client from another, so a request to the REST port returns documents whether it carried no credentials or credentials nobody checked.
 
-        Everything layered above authentication stops working with it. Role mappings key off a verified username or backend role, so with no verified identity the authorization layer has no subject to evaluate, and the per-index and per-document restrictions that operators believe are shielding sensitive fields do not apply to the request. Audit records have no user to name, which leaves an operator able to see that data moved and unable to say who moved it.
+        Everything built on authentication stops working with it. Role mappings depend on a verified user name or backend role, so without one the per-index and per-document restrictions have no subject to apply to. Audit records have no user to name, so an operator can see that data moved but not who moved it.
 
-        Enabling a domain is the point at which the rest of the plugin becomes enforceable, so pair it with the companion checks in this policy that turn off anonymous authentication and turn on the audit trail. An enabled domain sitting alongside anonymous authentication still lets a caller skip the domain entirely, which is the configuration that looks secure in a review and is not.
+        An enabled domain does not help while anonymous authentication is also on, because a caller can then skip the domain entirely. Turn anonymous authentication off as well.
       audit: |-
-        ### Audit via cURL
+        ### Audit via CLI
 
         1. Read the security configuration and inspect the configured authentication domains:
 
            ```bash
-           curl -s -u admin:PASS -k https://HOST:9200/_plugins/_security/api/securityconfig | jq '.config.dynamic.authc'
+           curl -s -u admin https://opensearch.example.com:9200/_plugins/_security/api/securityconfig | jq '.config.dynamic.authc'
            ```
 
-        If at least one domain has `http_enabled: true`, an authentication realm is enabled and the check passes. If no domain is enabled, the check fails.
+        The check passes when at least one domain has `http_enabled: true`. It fails when no domain is enabled.
       remediation:
-        - id: config
-          desc: |-
-            To enable an authentication realm, define and enable an authc domain in the security plugin's dynamic configuration:
-
-            1. In `config.yml`, define and enable an authc domain, for example `basic_internal_auth_domain`:
-
-               ```yaml
-               config:
-                 dynamic:
-                   authc:
-                     basic_internal_auth_domain:
-                       http_enabled: true
-                       http_authenticator:
-                         type: basic
-                         challenge: true
-                       authentication_backend:
-                         type: internal
-               ```
         - id: cli
           desc: |-
-            To apply the updated configuration to the cluster, run `securityadmin.sh` with the edited file:
+            To enable an authentication realm, define and enable an authc domain in the security plugin's dynamic configuration and upload it with `securityadmin.sh`:
+
+            1. In `config/opensearch-security/config.yml`, define and enable an authc domain, for example `basic_internal_auth_domain`.
+            2. Upload the configuration with the admin certificate.
+
+            ```yaml
+            config:
+              dynamic:
+                authc:
+                  basic_internal_auth_domain:
+                    http_enabled: true
+                    http_authenticator:
+                      type: basic
+                      challenge: true
+                    authentication_backend:
+                      type: internal
+            ```
 
             ```bash
-            ./securityadmin.sh -f config.yml -icl -nhnv -cacert root-ca.pem -cert admin.pem -key admin-key.pem
+            plugins/opensearch-security/tools/securityadmin.sh -f config/opensearch-security/config.yml -t config \
+              -icl -nhnv -cacert config/root-ca.pem -cert config/admin.pem -key config/admin-key.pem
             ```
     refs:
       - url: https://docs.opensearch.org/latest/security/configuration/configuration/
         title: OpenSearch backend configuration
+  - uid: mondoo-opensearch-security-rest-api-tls
+    filters: asset.platform == "opensearch"
+    title: Ensure the OpenSearch REST API is served over TLS
+    impact: 90
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-2-ii-transmission-security-encryption
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-2
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-8
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-8
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1
+      compliance/soc2-2017: soc2-control-cc6-7-2
+      compliance/vda-isa-5: vda-isa-5-5-1-2
+    mql: |
+      opensearch.cluster.negotiatedTlsVersion != empty
+    docs:
+      desc: |
+        This check verifies that the cluster's REST API encrypts its traffic with TLS.
+
+        The security plugin serves the REST API over HTTPS when `plugins.security.ssl.http.enabled` is `true` in `opensearch.yml`, with the certificate and key set in `plugins.security.ssl.http.pemcert_filepath` and `plugins.security.ssl.http.pemkey_filepath`. The check requires the connection to the REST API to negotiate TLS. It reads the TLS session of the scan's own connection, so scan the address that clients use.
+
+        **Why this matters**
+
+        Without TLS, the REST API sends every query, every document and every password in clear text. HTTP basic authentication sends the user name and password with each request, so anyone who can observe the network between a client and the cluster collects working credentials, including those of administrators and of OpenSearch Dashboards, along with the data they read.
+      audit: |-
+        ### Audit via CLI
+
+        1. On each node, read the setting:
+
+           ```bash
+           grep '^plugins.security.ssl.http.enabled' config/opensearch.yml
+           ```
+
+        2. Send a plain HTTP request to the REST API port:
+
+           ```bash
+           curl -s -o /dev/null -w '%{http_code}\n' http://opensearch.example.com:9200/
+           ```
+
+        The check passes when the setting is `true` and the plain HTTP request gets no answer, which curl prints as `000`. It fails when the setting is `false` or missing, or when the port answers plain HTTP with a status such as `200`, `401` or `403`.
+      remediation:
+        - id: cli
+          desc: |-
+            To serve the REST API over TLS, configure every node and restart the nodes one at a time:
+
+            1. Install the node's certificate, its PKCS#8 private key and the CA certificate in the `config` directory.
+            2. Set the HTTP TLS settings in `opensearch.yml`.
+            3. Restart the node, then change clients to `https://`.
+
+            ```yaml
+            plugins.security.ssl.http.enabled: true
+            plugins.security.ssl.http.pemcert_filepath: node.pem
+            plugins.security.ssl.http.pemkey_filepath: node-key.pem
+            plugins.security.ssl.http.pemtrustedcas_filepath: root-ca.pem
+            ```
+    refs:
+      - url: https://docs.opensearch.org/latest/security/configuration/tls/
+        title: Configure TLS certificates for OpenSearch
+  - uid: mondoo-opensearch-security-no-demo-certificates
+    filters: asset.platform == "opensearch"
+    title: Ensure OpenSearch nodes neither use nor trust the demo certificates
+    impact: 90
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-2
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-17
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-10
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1
+      compliance/soc2-2017: soc2-control-cc6-7-2
+      compliance/vda-isa-5: vda-isa-5-5-1-1
+    mql: |
+      opensearch.cluster.nodeCertificates != empty
+      opensearch.cluster.nodeCertificates.all(
+        issuerDn != /Example Com Inc\./ &&
+        subjectDn != /Example Com Inc\./
+      )
+    docs:
+      desc: |
+        This check verifies that no node presents or trusts a certificate from the security plugin's demo configuration.
+
+        The demo configuration installs a node certificate, an admin certificate named `kirk` and the root CA that signed them, all issued by `Example Com Inc. Root CA`, and makes the `kirk` certificate the super admin of the security plugin. The check reads the certificates each node loaded for the REST API and the transport layer, both the node's own certificates and the CA certificates it trusts. It fails when any of them was issued by or to Example Com Inc. When the certificates cannot be read, the check fails.
+
+        **Why this matters**
+
+        The private keys of the demo certificates ship in every copy of the security plugin and are published on GitHub. A node that trusts the demo root CA accepts anyone who presents one of them. With the node certificate, an attacker can join the cluster on the transport port and receive its data. With the `kirk` certificate, an attacker becomes the super admin, who can rewrite the security configuration and bypass every role. Anyone can impersonate a node that presents the demo certificate on the REST API, so clients that verify certificates are no better protected than clients that do not.
+
+        Replacing the node certificate is not enough. Also remove the demo root CA from the trusted CA files, and set `plugins.security.authcz.admin_dn` to an admin certificate from your own CA.
+      audit: |-
+        ### Audit via CLI
+
+        1. List the certificates of every node through the certificates API, with an account that holds `restapi:admin/ssl/certs/info`:
+
+           ```bash
+           curl -s -u admin https://opensearch.example.com:9200/_plugins/_security/api/certificates \
+             | jq -r '.nodes[] | .name as $n | .certificates | to_entries[] | .key as $l | .value[]
+                 | "\($n) \($l) \(.subject_dn) / \(.issuer_dn)"'
+           ```
+
+        2. On each node, check the settings that name the certificate files and the admin certificate:
+
+           ```bash
+           grep -E '^plugins.security.(ssl|authcz)' config/opensearch.yml
+           ```
+
+        The check passes when no certificate names `Example Com Inc.` as subject or issuer. It fails when any does.
+      remediation:
+        - id: cli
+          desc: |-
+            To replace the demo certificates on every node:
+
+            1. Create a CA of your own, or use your organization's, and issue a node certificate for each node and an admin certificate.
+            2. Point the transport and HTTP settings in `opensearch.yml` at the new files, and the trusted CA settings at your CA only.
+            3. Set `plugins.security.authcz.admin_dn` to the distinguished name of your admin certificate, and `plugins.security.nodes_dn` to those of your nodes.
+            4. Delete `esnode.pem`, `esnode-key.pem`, `kirk.pem`, `kirk-key.pem` and `root-ca.pem`, and set `plugins.security.allow_unsafe_democertificates` to `false`.
+            5. Restart the nodes. Changing the CA of a cluster needs a full restart, since nodes with different CAs cannot talk to each other.
+
+            ```yaml
+            plugins.security.ssl.transport.pemcert_filepath: node.pem
+            plugins.security.ssl.transport.pemkey_filepath: node-key.pem
+            plugins.security.ssl.transport.pemtrustedcas_filepath: ca.pem
+            plugins.security.ssl.http.pemcert_filepath: node.pem
+            plugins.security.ssl.http.pemkey_filepath: node-key.pem
+            plugins.security.ssl.http.pemtrustedcas_filepath: ca.pem
+            plugins.security.allow_unsafe_democertificates: false
+            plugins.security.authcz.admin_dn:
+              - "CN=admin,OU=ops,O=Example Org"
+            ```
+    refs:
+      - url: https://docs.opensearch.org/latest/security/configuration/generate-certificates/
+        title: Generate certificates for OpenSearch
+      - url: https://docs.opensearch.org/latest/security/configuration/demo-configuration/
+        title: OpenSearch security demo configuration
+  - uid: mondoo-opensearch-security-node-certificates-not-expiring
+    filters: asset.platform == "opensearch"
+    title: Ensure OpenSearch node certificates are valid for at least 30 more days
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-2
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-17
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-11
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1
+      compliance/soc2-2017: soc2-control-cc6-7-2
+      compliance/vda-isa-5: vda-isa-5-5-1-1
+    mql: |
+      opensearch.cluster.nodeCertificates.where(hasPrivateKey) != empty
+      opensearch.cluster.nodeCertificates.where(hasPrivateKey).all(
+        notAfter > time.now + 30 * time.day
+      )
+    docs:
+      desc: |
+        This check verifies that every certificate a node presents stays valid for at least 30 more days.
+
+        Each node presents a certificate on the REST API and on the transport layer, which carries the connections between nodes. The check reads the certificates each node holds the private key for and requires each expiry date to be more than 30 days away. CA certificates the node only trusts are not included. When the certificates cannot be read, the check fails.
+
+        **Why this matters**
+
+        When a transport certificate expires, the other nodes refuse its connections and the node drops out of the cluster. If every node's certificate came from the same batch, the whole cluster splits at once. Under that pressure, operators often disable certificate verification or reuse a certificate from a test cluster, and those workarounds tend to stay. Renewing 30 days ahead leaves time to roll out the new certificates node by node.
+      audit: |-
+        ### Audit via CLI
+
+        ```bash
+        curl -s -u admin https://opensearch.example.com:9200/_plugins/_security/api/certificates \
+          | jq -r '.nodes[] | .name as $n | .certificates | to_entries[] | .key as $l | .value[]
+              | select(.has_private_key) | "\($n) \($l) \(.subject_dn) \(.not_after)"'
+        ```
+
+        The check passes when every listed `not_after` date is more than 30 days away. It fails when any date is closer or has passed.
+      remediation:
+        - id: cli
+          desc: |-
+            To renew a node's certificates:
+
+            1. Issue a new certificate for the node from the same CA, with the same subject distinguished name.
+            2. Replace the certificate and key files that the node's `opensearch.yml` names.
+            3. Reload them without a restart when `plugins.security.ssl_cert_reload_enabled` is `true`, or restart the node.
+
+            ```bash
+            curl -s -u admin -X PUT https://opensearch.example.com:9200/_plugins/_security/api/ssl/transport/reloadcerts
+            curl -s -u admin -X PUT https://opensearch.example.com:9200/_plugins/_security/api/ssl/http/reloadcerts
+            ```
+    refs:
+      - url: https://docs.opensearch.org/latest/security/configuration/tls/
+        title: Configure TLS certificates for OpenSearch
+      - url: https://docs.opensearch.org/latest/security/access-control/api/
+        title: OpenSearch security REST API
   - uid: mondoo-opensearch-security-audit-logging-enabled
     filters: asset.platform == "opensearch"
     title: Ensure OpenSearch enables audit logging
-    impact: 60
+    impact: 80
     tags:
       compliance/bsi-sys-1-5: false
       compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-log-08
@@ -205,52 +763,69 @@ queries:
       opensearch.cluster.security.auditLoggingEnabled == true
     docs:
       desc: |
-        This check verifies that the OpenSearch Security plugin records audit events.
+        This check verifies that the security plugin records security events in an audit log.
 
-        Two pieces are involved. `plugins.security.audit.type` in `opensearch.yml` names the sink that receives events, `internal_opensearch` for example writing them to an index inside the cluster, and `config.enabled` in `audit.yml` turns the recording on. This check requires auditing to be enabled, and as with the plugin's other dynamic settings, an edited `audit.yml` reaches the running cluster only when `securityadmin.sh` pushes it.
+        Audit logging records failed and successful logins, refused requests, changes to the security configuration and, when compliance logging is on, reads and writes of chosen indices. The `enabled` flag of the audit configuration turns it on, and OpenSearch Dashboards shows it as **Enable audit logging**. The check requires the flag to be `true`. Where the events go is set by `plugins.security.audit.type` in `opensearch.yml`, which the REST API does not show, so confirm on the nodes that it names a sink such as `internal_opensearch` or `external_opensearch`.
 
         **Why this matters**
 
-        Audit records are the only source in the cluster that names who made a request. Slow-query and indexing logs show that work happened; they do not carry the authenticated user, the source address, or the privilege decision. So when a credential leaks, an operator with no audit trail cannot bound the incident. Every index that credential could reach has to be assumed read, which turns a contained problem into a full disclosure exercise across whatever those indices held.
+        The audit log is the only record in the cluster of who made a request. Slow query and indexing logs show that work happened, but they do not record the authenticated user, the source address or the privilege decision. Without an audit log, password guessing against the REST API and probing for privileges leave no trace anyone can alert on. When a credential leaks, there is no way to tell which indices were read, so every index the credential could reach has to be treated as disclosed.
 
-        The trail is also what makes an attack visible while it is still running. Password guessing against the REST API shows up as a run of failed authentications and nothing else, and privilege probing shows up as a run of denied requests. Both are recorded only here, so with auditing off an attacker works through a credential list at their own pace and produces no signal for anyone to alert on.
-
-        The insider case needs it just as much. A valid user reading indices they never normally touch is indistinguishable from ordinary traffic unless requests are attributed and retained long enough to compare against.
-
-        Choose the sink with retention in mind. Writing events to an index in the same cluster is the quickest thing to configure, but an attacker who gains write privileges there can edit the record of their own activity, so an external destination is the stronger choice wherever the organization already collects logs centrally.
+        An index in the same cluster is the quickest sink to set up, but an attacker who gains write access there can edit the record of their own activity. Sending the events to a separate cluster or to a central log system keeps them out of that attacker's reach.
       audit: |-
-        ### Audit via cURL
+        ### Audit via Console
 
-        1. Read the audit configuration and inspect whether auditing is enabled:
+        1. Sign in to OpenSearch Dashboards as an administrator.
+        2. Open **Security**, then **Audit logs**.
 
-           ```bash
-           curl -s -u admin:PASS -k https://HOST:9200/_plugins/_security/api/audit | jq '.config.enabled'
-           ```
+        ### Audit via CLI
 
-        If the value is `true`, audit logging is enabled and the check passes. If it is `false`, the check fails.
+        ```bash
+        curl -s -u admin https://opensearch.example.com:9200/_plugins/_security/api/audit | jq '.config.enabled'
+        ```
+
+        The check passes when **Enable audit logging** is on or the command prints `true`. It fails when the setting is off or the command prints `false`.
       remediation:
-        - id: config
+        - id: console
           desc: |-
-            To enable audit logging, configure the audit sink and turn on auditing in the security plugin's configuration:
+            To enable audit logging in OpenSearch Dashboards:
 
-            1. In `opensearch.yml`, set the audit log type (for example, write audit events to an internal index):
-
-               ```yaml
-               plugins.security.audit.type: internal_opensearch
-               ```
-            2. In `audit.yml`, enable auditing and select the categories to record:
-
-               ```yaml
-               config:
-                 enabled: true
-               ```
+            1. Open **Security**, then **Audit logs**.
+            2. Turn on **Enable audit logging**.
+            3. Review the general and compliance settings, then save.
         - id: cli
           desc: |-
-            To apply the audit configuration to the cluster, run `securityadmin.sh` with the edited file:
+            To enable audit logging through the security REST API:
 
             ```bash
-            ./securityadmin.sh -f audit.yml -icl -nhnv -cacert root-ca.pem -cert admin.pem -key admin-key.pem
+            curl -s -u admin -X PATCH https://opensearch.example.com:9200/_plugins/_security/api/audit \
+              -H 'Content-Type: application/json' \
+              -d '[{"op":"replace","path":"/config/enabled","value":true}]'
+            ```
+
+            Set a sink on every node in `opensearch.yml`, for example `plugins.security.audit.type: internal_opensearch`, and restart the node.
+        - id: terraform
+          desc: |-
+            To manage the audit configuration with Terraform:
+
+            ```hcl
+            resource "opensearch_audit_config" "audit" {
+              enabled = true
+
+              audit {
+                enable_rest                   = true
+                enable_transport              = true
+                disabled_rest_categories      = ["AUTHENTICATED", "GRANTED_PRIVILEGES"]
+                disabled_transport_categories = ["AUTHENTICATED", "GRANTED_PRIVILEGES"]
+              }
+
+              compliance {
+                enabled = true
+              }
+            }
             ```
     refs:
       - url: https://docs.opensearch.org/latest/security/audit-logs/index/
         title: OpenSearch audit logs
+      - url: https://docs.opensearch.org/latest/security/audit-logs/storage-types/
+        title: OpenSearch audit log storage types
