@@ -36,8 +36,8 @@ does not know a field in that file rejects the file.
 2. **The platform says which formats it converts.** `PolicyResolver` gets
    `GetSupportedReportFormats(scope_mrn) → formats`. cnspec uploads a report
    only for a format in that list. A platform that predates the RPC answers
-   NotFound, which cnspec treats as an empty list, so it never sends a file an
-   older platform would reject.
+   NotFound. cnspec reports that the platform could not be asked and sends
+   nothing, so an older platform never receives a file it would reject.
 3. **CLI.** For a format with no local converter, `cnspec upload` asks the
    platform for its formats and, if listed, uploads the report unchanged. A local
    converter always wins over the platform's. `--format list` shows both sets
