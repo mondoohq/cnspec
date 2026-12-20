@@ -62,6 +62,13 @@ type Opts struct {
 	// below the scan's full result: it carries no import start time, so the
 	// platform closes nothing by absence.
 	Delta bool
+	// ImportStartedAt is the import start time a full upload carries. The
+	// platform closes, by absence, findings of the source last updated before
+	// it. A producer that sends one scan as several uploads (one per scanner
+	// stage, say) sets every one of them to the scan's start, so a later upload
+	// does not close what an earlier upload of the same scan reported. Zero
+	// means the time of the call. Ignored for a Delta.
+	ImportStartedAt time.Time
 	// ScannedComponents names what a full pull scanned, the way its findings
 	// name their component (for a code scanner, the repository). When the pull
 	// found nothing, there is no finding to name the asset, so the platform
@@ -192,7 +199,11 @@ func findingsUploadRequest(opts Opts, docs []*fex.FindingDocument, source, space
 		ScannedComponents: scannedComponents(opts, docs),
 	}
 	if !opts.Delta {
-		req.ImportStartedAt = timestamppb.Now()
+		started := opts.ImportStartedAt
+		if started.IsZero() {
+			started = time.Now()
+		}
+		req.ImportStartedAt = timestamppb.New(started)
 	}
 	return req
 }

@@ -116,6 +116,16 @@ func TestFindingsUploadRequest(t *testing.T) {
 	delta := findingsUploadRequest(Opts{Delta: true, CompleteKinds: kinds}, docs, "src", "//space")
 	assert.Nil(t, delta.ImportStartedAt, "a delta closes nothing")
 
+	// A producer that splits one scan into several uploads stamps all of them
+	// with the scan's start, so a later upload does not close the findings an
+	// earlier one of the same scan sent.
+	scanStart := time.Date(2026, time.December, 20, 8, 0, 0, 0, time.UTC)
+	shared := findingsUploadRequest(Opts{ImportStartedAt: scanStart}, docs, "src", "//space")
+	require.NotNil(t, shared.ImportStartedAt)
+	assert.True(t, shared.ImportStartedAt.AsTime().Equal(scanStart))
+	assert.Nil(t, findingsUploadRequest(Opts{Delta: true, ImportStartedAt: scanStart}, docs, "src", "//space").ImportStartedAt,
+		"a delta closes nothing, whatever start it names")
+
 	// The field reaches the wire under the name the platform reads.
 	data, err := protojson.Marshal(one)
 	require.NoError(t, err)
