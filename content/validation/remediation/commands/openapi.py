@@ -731,6 +731,28 @@ API_PROVIDERS = {
         "host": "https://portainer.example.com",
         "specs": [{"name": "portainer", "file": "portainer_openapi.json"}],
     },
+    "opensearch": {
+        # OpenSearch is self-hosted; the policy's examples use the
+        # documentation placeholder host below, on the REST port 9200. Its
+        # fixes are `curl` calls to the security plugin's REST API under
+        # `- id: cli`, and its audit steps read the same API, so both are
+        # validated (the default remediation_ids + include_audit).
+        #
+        # OpenSearch publishes its spec as YAML only, attached to each
+        # release of opensearch-project/opensearch-api-specification, so it
+        # is converted and checked in by upstream/dump/api_specs.py, pinned
+        # to the release. It declares no servers, so no prefix is stripped
+        # and the policy's `/_plugins/_security/api/...` paths match the
+        # spec's directly.
+        #
+        # One audit step sends a plain-HTTP request to
+        # `http://opensearch.example.com:9200/` to show that the port
+        # refuses it. The scheme puts it outside this host, which is right:
+        # that request is meant to fail.
+        "policies": ["mondoo-opensearch-security.mql.yaml"],
+        "host": "https://opensearch.example.com:9200",
+        "specs": [{"name": "opensearch", "file": "opensearch_openapi.json"}],
+    },
     "grafana": {
         # Grafana is self-hosted; the policy's examples use the
         # documentation placeholder host below.
@@ -805,6 +827,32 @@ API_PROVIDERS = {
         "policies": ["mondoo-supabase-security.mql.yaml"],
         "host": "https://api.supabase.com",
         "specs": [{"name": "supabase", "file": "supabase_openapi.json"}],
+        "remediation_ids": ("api",),
+    },
+    "neon": {
+        # The Neon policy documents its non-console fixes as `curl` calls
+        # against the management API under `- id: api`, and its audit steps
+        # use the same API, so both are validated (remediation_ids + the
+        # default include_audit). Neon serves its spec from a live,
+        # unversioned URL, so it is checked in via upstream/dump/api_specs.py.
+        # Its servers[0].url carries the `/api/v2` prefix the policy's curl
+        # URLs use.
+        "policies": ["mondoo-neon-security.mql.yaml"],
+        "host": "https://console.neon.tech",
+        "specs": [{"name": "neon", "file": "neon_openapi.json"}],
+        "remediation_ids": ("api",),
+    },
+    "netlify": {
+        # The Netlify policy documents its non-console fixes as `curl` calls
+        # under `- id: api`, and its audit steps use the same API, so both
+        # are validated (remediation_ids + the default include_audit).
+        # Netlify publishes its spec as Swagger 2.0 YAML in netlify/open-api,
+        # so it is converted and checked in by upstream/dump/api_specs.py,
+        # pinned to a commit. Its basePath is `/api/v1`, the prefix the
+        # policy's curl URLs carry.
+        "policies": ["mondoo-netlify-security.mql.yaml"],
+        "host": "https://api.netlify.com",
+        "specs": [{"name": "netlify", "file": "netlify_openapi.json"}],
         "remediation_ids": ("api",),
     },
     "mongodbatlas": {
