@@ -930,3 +930,51 @@ func TestCompilesTheSameBundleOften(t *testing.T) {
 	assert.False(t, compilesTheSameBundleOften(&inventory.Asset{}))
 	assert.False(t, compilesTheSameBundleOften(nil))
 }
+
+// Props from the config file arrive with lowercase names (viper lowercases the
+// keys of a map it reads), while the policy's property is camelCase. The
+// override must still reach the property, under the property's own name.
+func TestMapPropOverridesIgnoresCase(t *testing.T) {
+	tests := []struct {
+		name  string
+		props map[string]string
+		want  int
+	}{
+		{name: "exact name", props: map[string]string{"homeDir": "return '/root'"}, want: 1},
+		{name: "lowercase name from the config file", props: map[string]string{"homedir": "return '/root'"}, want: 1},
+		{name: "unknown name", props: map[string]string{"otherDir": "return '/root'"}, want: 0},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			bundle := sharedTestBundle()
+			bundle.Policies[0].Props = []*policy.Property{{
+				Uid: "homeDir",
+				Mql: "return '/home'",
+			}}
+
+			scanner := newTestAssetScanner(t, bundle, "//assets/test-props-case")
+			scanner.job.Props = tc.props
+			require.NoError(t, scanner.prepareAsset())
+
+			compiled := bundle.CloneVT()
+			_, err := compiled.CompileExt(context.Background(), policy.BundleCompileConf{
+				CompilerConfig: scanner.services.NewCompilerConfig(),
+				Library:        scanner.services.DataLake,
+				RemoveFailing:  true,
+			})
+			require.NoError(t, err)
+
+			req, err := scanner.mapPropOverrides(compiled)
+			require.NoError(t, err)
+			require.Len(t, req.Props, tc.want)
+			if tc.want == 0 {
+				return
+			}
+			// RefreshMRN moves the name into the MRN and clears Uid.
+			assert.Equal(t, "//assets/test-props-case/properties/homeDir", req.Props[0].Mrn)
+			assert.Equal(t, "return '/root'", req.Props[0].Mql)
+			require.Len(t, req.Props[0].For, 1)
+			assert.Contains(t, req.Props[0].For[0].Mrn, "homeDir")
+		})
+	}
+}
