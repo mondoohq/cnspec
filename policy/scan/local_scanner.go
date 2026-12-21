@@ -1782,8 +1782,14 @@ func (s *localAssetScanner) prepareAsset() error {
 // mapPropOverrides reads the property MRNs off the compiled bundle, so it takes
 // the asset's own copy rather than the job's shared one: the MRNs it needs are
 // written during compilation, which no longer touches the shared bundle.
+//
+// A name matches a property exactly, or else regardless of case: props from
+// the config file reach the scan with lowercase names, because viper lowercases
+// the keys of a map it reads, while the policies' properties are camelCase.
 func (s *localAssetScanner) mapPropOverrides(bundle *policy.Bundle) (*policy.PropsReq, error) {
 	exposedProps := make(map[string][]string, len(s.job.Props))
+	// lowercase name -> the property's own name
+	propNames := make(map[string]string, len(s.job.Props))
 	for _, pol := range bundle.Policies {
 		for _, prop := range pol.Props {
 			propUid, err := policy.GetPropName(prop.Mrn)
@@ -1791,6 +1797,7 @@ func (s *localAssetScanner) mapPropOverrides(bundle *policy.Bundle) (*policy.Pro
 				return nil, fmt.Errorf("failed to get property name for %s: %w", prop.Mrn, err)
 			}
 			exposedProps[propUid] = append(exposedProps[propUid], prop.Mrn)
+			propNames[strings.ToLower(propUid)] = propUid
 		}
 	}
 
@@ -1799,11 +1806,17 @@ func (s *localAssetScanner) mapPropOverrides(bundle *policy.Bundle) (*policy.Pro
 		Props:     make([]*policy.Property, 0, len(s.job.Props)),
 	}
 	for k, v := range s.job.Props {
+		name := k
+		if _, ok := exposedProps[name]; !ok {
+			if exposed, ok := propNames[strings.ToLower(k)]; ok {
+				name = exposed
+			}
+		}
 		newProp := &policy.Property{
-			Uid: k,
+			Uid: name,
 			Mql: v,
 		}
-		forProps := exposedProps[k]
+		forProps := exposedProps[name]
 		if len(forProps) == 0 {
 			continue
 		}
