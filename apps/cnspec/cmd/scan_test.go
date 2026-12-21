@@ -174,6 +174,62 @@ func TestOutputFromConfigFile(t *testing.T) {
 	assert.Equal(t, []string{"compact", "sarif,file=r.sarif"}, outputValues(cmd))
 }
 
+// Synthetic: list values given with --props, as a scan passes the users and
+// ports of the CIS NGINX properties. Read through viper, a value ending in "]"
+// lost its closing bracket ("['www-data'") whenever it came last, and the
+// property failed to compile. With one such value it always comes last.
+func TestPropsFlagKeepsListValues(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want map[string]string
+	}{
+		{
+			name: "one list value",
+			args: []string{"--props", "nginxUserGroupsAllowed=['www-data']"},
+			want: map[string]string{"nginxUserGroupsAllowed": "['www-data']"},
+		},
+		{
+			name: "several values",
+			args: []string{
+				"--props", "nginxUserGroupsAllowed=['www-data']",
+				"--props", "nginxAuthorizedListenPorts=['80', '443', '8443']",
+				"--props", "nginxUserAccount='www-data'",
+			},
+			want: map[string]string{
+				"nginxUserGroupsAllowed":     "['www-data']",
+				"nginxAuthorizedListenPorts": "['80', '443', '8443']",
+				"nginxUserAccount":           "'www-data'",
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			viper.Reset()
+			t.Cleanup(viper.Reset)
+			cmd := &cobra.Command{Use: "test"}
+			cmd.Flags().StringToString("props", nil, "")
+			require.NoError(t, viper.BindPFlag("props", cmd.Flags().Lookup("props")))
+			require.NoError(t, cmd.Flags().Parse(tc.args))
+
+			assert.Equal(t, tc.want, propsValues(cmd))
+		})
+	}
+}
+
+// Without --props, the config file's props key still applies. Viper lowercases
+// the keys of a map it reads, so the test uses a lowercase property name.
+func TestPropsFromConfigFile(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	cmd := &cobra.Command{Use: "test"}
+	cmd.Flags().StringToString("props", nil, "")
+	require.NoError(t, viper.BindPFlag("props", cmd.Flags().Lookup("props")))
+
+	viper.Set("props", map[string]any{"ports": "['80', '443']"})
+	assert.Equal(t, map[string]string{"ports": "['80', '443']"}, propsValues(cmd))
+}
+
 func TestCicdRunCategory(t *testing.T) {
 	const (
 		cicd = inventory.AssetCategory_CATEGORY_CICD
