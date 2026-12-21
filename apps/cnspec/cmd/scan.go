@@ -402,7 +402,7 @@ func getCobraScanConfig(cmd *cobra.Command, runtime *providers.Runtime, cliRes *
 
 	config.DisplayUsedConfig()
 
-	props := viper.GetStringMapString("props")
+	props := propsValues(cmd)
 
 	// merge the config and the user-provided annotations with the latter having precedence
 	optAnnotations := opts.Annotations
@@ -852,6 +852,23 @@ func dedupe[T string | int](sliceList []T) []T {
 		}
 	}
 	return list
+}
+
+// propsValues returns the policy property overrides given with --props.
+//
+// The flag is read from cobra, not viper: viper writes a stringToString flag
+// back as "[k=v,k=v]", in random map order, and strips every "[" and "]" from
+// both ends when it parses it again. A value that ends in "]" itself, such as
+// a list ['www-data'], then lost its own bracket whenever it came last, and the
+// property failed to compile. The config file's props key still applies when
+// the flag is not given.
+func propsValues(cmd *cobra.Command) map[string]string {
+	if f := cmd.Flags().Lookup("props"); f != nil && f.Changed {
+		if props, err := cmd.Flags().GetStringToString("props"); err == nil {
+			return props
+		}
+	}
+	return viper.GetStringMapString("props")
 }
 
 // outputValues returns one entry per --output value, in order. Each entry is a
