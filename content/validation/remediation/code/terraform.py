@@ -89,7 +89,7 @@ PROVIDER_MAP = {
     "azuredevops": ("microsoft/azuredevops", "~> 1.0"),
     "google": ("hashicorp/google", "~> 8.0"),
     "google-beta": ("hashicorp/google-beta", "~> 8.0"),
-    "oci": ("oracle/oci", "~> 9.0"),
+    "oci": ("oracle/oci", "~> 10.0"),
     "github": ("integrations/github", "~> 6.0"),
     "gitlab": ("gitlabhq/gitlab", "~> 19.0"),
     "okta": ("okta/okta", "~> 8.0"),
