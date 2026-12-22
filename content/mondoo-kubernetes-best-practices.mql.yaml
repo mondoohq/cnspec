@@ -321,22 +321,26 @@ queries:
     title: Pods should avoid BestEffort resource posture
     impact: 30
     mql: |
-      k8s.pod.containers.any(resources['requests'] != null || resources['limits'] != null)
+      k8s.pod {
+        containers.any(resources['requests']['cpu'] != empty || resources['requests']['memory'] != empty || resources['limits']['cpu'] != empty || resources['limits']['memory'] != empty) || initContainers.any(resources['requests']['cpu'] != empty || resources['requests']['memory'] != empty || resources['limits']['cpu'] != empty || resources['limits']['memory'] != empty)
+      }
     docs:
       desc: |
-        This check verifies that at least one regular container in a Pod defines `resources.requests` or `resources.limits`.
+        This check verifies that at least one regular or init container in a Pod defines a CPU or memory request or limit.
+
+        Kubernetes derives the pod's Quality of Service class from CPU and memory only. A container that declares `ephemeral-storage` alone, or that declares empty `requests` and `limits` maps, leaves the Pod in the BestEffort class. The check therefore reads the CPU and memory entries of `resources.requests` and `resources.limits` on the regular containers and the init containers, which is the same population Kubernetes evaluates.
 
         **Why this matters**
 
-        Pods without any resource requests or limits are treated as BestEffort. BestEffort Pods are the first candidates for eviction under resource pressure and make capacity planning less predictable. Defining at least one request or limit moves the Pod out of the lowest resource posture and gives schedulers and operators clearer resource intent.
+        Pods without a CPU or memory request or limit are BestEffort, and the kubelet evicts BestEffort Pods first when a node runs short of resources. That makes capacity planning unpredictable and turns the least specific manifest into the first casualty instead of the least important workload. Declaring a CPU or memory request or limit moves the Pod out of the BestEffort class and gives the scheduler and the operators a capacity signal.
       audit: |
-        List Pods where no regular container defines requests or limits:
+        List Pods where no regular or init container defines a CPU or memory request or limit:
 
         ```bash
-        kubectl get pods -A -o json | jq -r '.items[] | select(all(.spec.containers[]?; (.resources.requests == null and .resources.limits == null))) | .metadata.namespace + "/" + .metadata.name'
+        kubectl get pods -A -o json | jq -r '.items[] | select(all(((.spec.containers // []) + (.spec.initContainers // []))[]?; ((.resources.requests.cpu // "") == "" and (.resources.requests.memory // "") == "" and (.resources.limits.cpu // "") == "" and (.resources.limits.memory // "") == ""))) | .metadata.namespace + "/" + .metadata.name'
         ```
       remediation: |
-        Define `resources.requests` or `resources.limits` for at least one regular container in the Pod, preferably through the workload controller template.
+        Define a CPU or memory entry in `resources.requests` or `resources.limits` for at least one container in the Pod, preferably through the workload controller template.
     refs:
       - url: https://kubernetes.io/docs/concepts/workloads/pods/pod-qos/
         title: Kubernetes Pod Quality of Service Classes
@@ -2598,7 +2602,7 @@ queries:
         List Pods with containers that mount unbounded `emptyDir` volumes without ephemeral-storage requests and limits:
 
         ```bash
-        kubectl get pods -A -o json | jq -r '.items[] | [.spec.volumes[]? | select(has("emptyDir") and (.emptyDir.sizeLimit == null)) | .name] as $emptydirs | select($emptydirs | length > 0) | select(any((.spec.initContainers // []) + (.spec.containers // [])[]?; any((.volumeMounts // [])[]?; $emptydirs | index(.name)) and ((.resources.requests["ephemeral-storage"] // "") == "" or (.resources.limits["ephemeral-storage"] // "") == ""))) | .metadata.namespace + "/" + .metadata.name'
+        kubectl get pods -A -o json | jq -r '.items[] | [.spec.volumes[]? | select(has("emptyDir") and (.emptyDir.sizeLimit == null)) | .name] as $emptydirs | select($emptydirs | length > 0) | select(any(((.spec.initContainers // []) + (.spec.containers // []))[]?; any((.volumeMounts // [])[]?; .name as $mount | ($emptydirs | index($mount))) and ((.resources.requests["ephemeral-storage"] // "") == "" or (.resources.limits["ephemeral-storage"] // "") == ""))) | .metadata.namespace + "/" + .metadata.name'
         ```
       remediation: |
         Either set `emptyDir.sizeLimit` on the mounted volume or define both `resources.requests["ephemeral-storage"]` and `resources.limits["ephemeral-storage"]` on each container that mounts it.
@@ -3612,7 +3616,7 @@ queries:
         List Ingresses where a rule host is missing from `spec.tls[].hosts`:
 
         ```bash
-        kubectl get ingress -A -o json | jq -r '.items[] | select(any(.spec.rules[]?; (.host // "") != "" and ([.spec.tls[]?.hosts[]?] | index(.host) | not))) | .metadata.namespace + "/" + .metadata.name'
+        kubectl get ingress -A -o json | jq -r '.items[] | [.spec.tls[]?.hosts[]?] as $tlsHosts | select(any(.spec.rules[]?; (.host // "") as $host | $host != "" and (($tlsHosts | index($host)) | not))) | .metadata.namespace + "/" + .metadata.name'
         ```
       remediation: |
         Add every named `spec.rules[].host` to the appropriate `spec.tls[].hosts` entry and ensure the referenced TLS Secret contains a matching certificate.
@@ -3744,22 +3748,22 @@ queries:
     title: NetworkPolicies should not use an empty podSelector
     impact: 30
     mql: |
-      k8s.networkpolicy.name == "default-deny" || k8s.networkpolicy.podSelector['matchLabels'] != empty || k8s.networkpolicy.podSelector['matchExpressions'] != empty
+      k8s.networkpolicy.name == "default-deny" || k8s.networkpolicy.name == "allow-dns" || k8s.networkpolicy.podSelector['matchLabels'] != empty || k8s.networkpolicy.podSelector['matchExpressions'] != empty
     docs:
       desc: |
-        This check verifies that NetworkPolicies use a non-empty `spec.podSelector`, except for policies named `default-deny`.
+        This check verifies that NetworkPolicies use a non-empty `spec.podSelector`, except for the namespace-wide baseline policies named `default-deny` and `allow-dns`.
 
         **Why this matters**
 
-        An empty podSelector applies to all Pods in the namespace. That can be intentional for a default deny policy, but for other NetworkPolicies it can make traffic controls broader than intended and harder to reason about.
+        An empty podSelector applies to all Pods in the namespace. That can be intentional for a baseline policy, but for other NetworkPolicies it can make traffic controls broader than intended and harder to reason about. The two baseline names cover the closed default posture and the DNS egress allowance that pairs with it, so the recommended namespace baseline does not contradict this check.
       audit: |
-        List NetworkPolicies with empty podSelectors, excluding `default-deny`:
+        List NetworkPolicies with empty podSelectors, excluding `default-deny` and `allow-dns`:
 
         ```bash
-        kubectl get networkpolicies -A -o json | jq -r '.items[] | select(.metadata.name != "default-deny" and ((.spec.podSelector.matchLabels // {}) | length) == 0 and ((.spec.podSelector.matchExpressions // []) | length) == 0) | .metadata.namespace + "/" + .metadata.name'
+        kubectl get networkpolicies -A -o json | jq -r '.items[] | select(.metadata.name != "default-deny" and .metadata.name != "allow-dns" and ((.spec.podSelector.matchLabels // {}) | length) == 0 and ((.spec.podSelector.matchExpressions // []) | length) == 0) | .metadata.namespace + "/" + .metadata.name'
         ```
       remediation: |
-        Add `matchLabels` or `matchExpressions` to scope the NetworkPolicy to the intended Pods, or rename intentional namespace-wide deny policies to `default-deny`.
+        Add `matchLabels` or `matchExpressions` to scope the NetworkPolicy to the intended Pods, or use the dedicated `default-deny` and `allow-dns` names for intentional namespace-wide baseline policies.
     refs:
       - url: https://kubernetes.io/docs/concepts/services-networking/network-policies/
         title: Kubernetes Network Policies
