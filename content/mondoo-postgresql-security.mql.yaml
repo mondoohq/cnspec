@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-postgresql-security
     name: Mondoo PostgreSQL Security
-    version: 1.1.3
+    version: 1.1.4
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -4019,10 +4019,15 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-4
       compliance/vda-isa-5: vda-isa-5-4-1-1
     mql: |
+      // PostgreSQL does not load a pg_hba.conf without rules, so a running server
+      // has at least one. No rules means the scan account could not read them.
+      postgresdb.instance.hbaRules != empty
       postgresdb.instance.hbaRules.all(authMethod != "trust")
     docs:
       desc: |-
         This check ensures that no host-based authentication rule in `pg_hba.conf` uses the `trust` method. The `trust` method lets any client that can reach the server connect as the requested role without presenting a password.
+
+        By default only a superuser can read the rules of a running server. The check fails when no rules can be read, because the absence of `trust` cannot be confirmed.
 
         **Why this matters**
 
@@ -4043,7 +4048,14 @@ queries:
            SELECT type, database, user_name, address, auth_method FROM pg_hba_file_rules;
            ```
 
-        If no rule uses `trust` as its `auth_method`, the check passes. If any rule uses `trust`, the check fails.
+        2. If the query is refused, let the scanning role read the rules. Run this as a superuser in the database that the role connects to, and replace `scan_role` with its name:
+
+           ```sql
+           GRANT SELECT ON pg_hba_file_rules TO scan_role;
+           GRANT EXECUTE ON FUNCTION pg_hba_file_rules() TO scan_role;
+           ```
+
+        If rules are listed and none uses `trust` as its `auth_method`, the check passes. If any rule uses `trust`, or the role cannot read the rules, the check fails.
       remediation:
         - id: config
           desc: |-
