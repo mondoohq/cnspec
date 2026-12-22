@@ -4,7 +4,7 @@
 policies:
   - uid: mondoo-ai-security
     name: Mondoo AI Security
-    version: 2.3.1
+    version: 2.4.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -25,11 +25,12 @@ policies:
         - AI coding agents installed as running processes, system packages, or Homebrew packages
         - AI assistant extensions installed in Visual Studio Code
         - Model Context Protocol (MCP) servers running outside the approved allow-list
+        - Model endpoints that AI coding agents send requests to, outside the approved providers and hosts
         - Local large language model runtimes
         - LLM inference servers exposed beyond localhost
         - Ollama server configuration: bind address, browser origins, and request logging
 
-        **Aggregate allow-lists.** The `no-unapproved-ai-processes`, `no-unapproved-ai-packages`, and `no-unapproved-homebrew-ai-packages` checks remain governed by the existing `mondooAiSecurityApprovedProcesses` / `mondooAiSecurityApprovedPackages` / `mondooAiSecurityApprovedHomebrewPackages` regex properties (default: `(?i)(copilot|claude)`). Likewise, approved MCP servers are governed by `mondooAiSecurityApprovedMcpServers`.
+        **Aggregate allow-lists.** The `no-unapproved-ai-processes`, `no-unapproved-ai-packages`, and `no-unapproved-homebrew-ai-packages` checks remain governed by the existing `mondooAiSecurityApprovedProcesses` / `mondooAiSecurityApprovedPackages` / `mondooAiSecurityApprovedHomebrewPackages` regex properties (default: `(?i)(copilot|claude)`). Likewise, approved MCP servers are governed by `mondooAiSecurityApprovedMcpServers`, and approved model endpoints by `mondooAiSecurityApprovedModelProviders` and `mondooAiSecurityApprovedModelHosts`.
 
         Have suggestions for new checks in this policy? Visit our [cnspec repository](https://github.com/mondoohq/cnspec).
     groups:
@@ -82,6 +83,11 @@ policies:
           asset.family.contains("unix") || asset.family.contains("windows")
         checks:
           - uid: mondoo-ai-security-no-unapproved-mcp-servers
+      - title: Model Endpoint Governance
+        filters: |
+          asset.family.contains("unix") || asset.family.contains("windows")
+        checks:
+          - uid: mondoo-ai-security-no-unapproved-model-endpoints
       - title: Local LLM Runtimes
         filters: |
           asset.family.contains("unix") || asset.family.contains("windows")
@@ -3502,6 +3508,109 @@ queries:
                     path: "{{ ansible_env.HOME }}/.claude/mcp-needs-auth-cache.json"
                     state: absent
             ```
+
+  # ---------------------------------------------------------------------------
+  # Model endpoints
+  # ---------------------------------------------------------------------------
+  - uid: mondoo-ai-security-no-unapproved-model-endpoints
+    title: No unapproved model endpoints across AI coding agents
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-uem-02
+      compliance/dora: dora-art-28
+      compliance/hipaa: hipaa-security-ss164-308-b-1-business-associate-contracts-and-other-arrangements
+      compliance/iso-27001-2022: iso-27001-2022-a-5-23
+      compliance/nis-2: nis-2-21-2-d
+      compliance/nist-csf-1: nist-csf-1-pr-ds-5
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-20
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-20
+      compliance/owasp-llm-top-10-2025: owasp-llm-top-10-2025-llm03
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-7-1
+      compliance/vda-isa-5: vda-isa-5-1-3-3
+    props:
+      - uid: mondooAiSecurityApprovedModelProviders
+        title: Regex matching approved model endpoint providers (the vendor APIs of the agents and the cloud AI platforms by default)
+        mql: |
+          return /^(anthropic|openai|google|github-copilot|zed|aws-bedrock|gcp-vertex|azure-foundry|azure-openai)$/
+      - uid: mondooAiSecurityApprovedModelHosts
+        title: Regex matching approved model endpoint hosts, such as a corporate AI gateway (none by default)
+        mql: |
+          return /(?i)^$/
+    # An endpoint whose source is "observed" comes from a model id in the
+    # agent's history that no configured endpoint serves. It records where an
+    # earlier request went, not where the next one goes, and no configuration
+    # change removes it, so it is reported in the inventory and left out of the
+    # verdict. A cloud service has no host, so the host allowlist is read only
+    # for an endpoint that has one: the default regex matches the empty string.
+    mql: |
+      claude.code.modelEndpoints.all(source == "observed" || provider == props.mondooAiSecurityApprovedModelProviders || host != empty && host == props.mondooAiSecurityApprovedModelHosts)
+      openai.codex.modelEndpoints.all(source == "observed" || provider == props.mondooAiSecurityApprovedModelProviders || host != empty && host == props.mondooAiSecurityApprovedModelHosts)
+      gemini.modelEndpoints.all(source == "observed" || provider == props.mondooAiSecurityApprovedModelProviders || host != empty && host == props.mondooAiSecurityApprovedModelHosts)
+      goose.modelEndpoints.all(source == "observed" || provider == props.mondooAiSecurityApprovedModelProviders || host != empty && host == props.mondooAiSecurityApprovedModelHosts)
+      zed.modelEndpoints.all(source == "observed" || provider == props.mondooAiSecurityApprovedModelProviders || host != empty && host == props.mondooAiSecurityApprovedModelHosts)
+      aider.modelEndpoints.all(source == "observed" || provider == props.mondooAiSecurityApprovedModelProviders || host != empty && host == props.mondooAiSecurityApprovedModelHosts)
+      opencode.modelEndpoints.all(source == "observed" || provider == props.mondooAiSecurityApprovedModelProviders || host != empty && host == props.mondooAiSecurityApprovedModelHosts)
+      continuedev.modelEndpoints.all(source == "observed" || provider == props.mondooAiSecurityApprovedModelProviders || host != empty && host == props.mondooAiSecurityApprovedModelHosts)
+    docs:
+      desc: |
+        This check verifies that every AI coding agent on the endpoint sends its model requests to an approved provider or host.
+
+        An agent sends each prompt, with the source files, terminal output, and tool results it gathered, to a model endpoint: the model vendor's own API, a cloud AI platform such as Amazon Bedrock, Google Vertex AI, or Azure AI Foundry, an aggregator such as OpenRouter, a local runtime such as Ollama, or any host a base URL names. The check reads the endpoints of Claude Code, OpenAI Codex, Gemini CLI, Goose, Zed, Aider, OpenCode, and Continue from their settings files, managed settings, and the environment of their running processes, and fails any endpoint whose provider is not in the approved-provider property and whose host is not in the approved-host property. A provider the scanner cannot identify is never approved by the provider property.
+
+        **Why this matters**
+
+        Approving an agent is not the same as approving where it sends data. Every agent above can be pointed at another endpoint by one environment variable or one line of configuration, and the agent looks and behaves the same afterward. A developer who sets `ANTHROPIC_BASE_URL` to a reseller's proxy keeps using Claude Code, while every prompt now passes through a third party nobody assessed.
+
+        Such an endpoint sees everything the agent sees. Resellers and proxies that offer cheaper or free access to frontier models can log and retain prompts, which carry source code, secrets the agent read from files, and internal hostnames, under terms of service that permit it. They also return the completions the agent acts on, so an operator that alters responses can steer an agent that runs shell commands and edits files.
+
+        Region is part of the decision for cloud platforms. The same Bedrock or Vertex AI configuration can process data in the United States or the European Union depending on one region setting, which matters wherever data residency is a contractual or regulatory requirement.
+
+        Maintain the approved-provider property as the set of providers the organization has a data processing agreement with, and use the approved-host property for a corporate AI gateway or a self-hosted inference server. Local runtimes such as Ollama keep requests on the device and are not approved by default; add `ollama` or `lmstudio` to the provider property where local models are permitted.
+      audit: |-
+        To verify which endpoints the AI coding agents use:
+
+        1. Open a terminal on the endpoint as the developer.
+        2. Check the shell environment for variables that redirect model requests:
+
+           ```bash
+           env | grep -E '^(ANTHROPIC_BASE_URL|ANTHROPIC_BEDROCK_BASE_URL|ANTHROPIC_VERTEX_BASE_URL|CLAUDE_CODE_USE_(BEDROCK|VERTEX|FOUNDRY)|OPENAI_BASE_URL|GOOGLE_GEMINI_BASE_URL|GOOGLE_GENAI_USE_VERTEXAI|OLLAMA_HOST|AWS_REGION|CLOUD_ML_REGION)='
+           ```
+
+        3. Read the endpoint settings in each agent's configuration:
+
+           ```bash
+           cat ~/.claude/settings.json                                   # Claude Code: the env block
+           cat "/Library/Application Support/ClaudeCode/managed-settings.json"   # Claude Code managed settings, macOS
+           cat /etc/claude-code/managed-settings.json                     # Claude Code managed settings, Linux
+           cat ~/.codex/config.toml                                       # model_provider, [model_providers.*] base_url, [profiles.*]
+           cat ~/.gemini/settings.json ~/.gemini/.env                     # security.auth.selectedType, GOOGLE_GEMINI_BASE_URL
+           cat ~/.config/goose/config.yaml                                # GOOSE_PROVIDER and *_HOST keys
+           cat ~/.config/zed/settings.json                                # agent.default_model, language_models.*.api_url
+           cat ~/.aider.conf.yml                                          # model, openai-api-base
+           cat ~/.config/opencode/opencode.json                           # model, provider.*.options.baseURL
+           cat ~/.continue/config.yaml                                    # models[].provider, models[].apiBase
+           ```
+
+        The endpoint passes when every base URL and provider found belongs to an approved provider or an approved host. A base URL naming any other host, or a provider outside the approved list, is a failing result.
+      remediation:
+        - id: cli
+          desc: |
+            To point an AI coding agent back at an approved endpoint, remove the setting that redirects it, or replace it with an approved provider or gateway:
+
+            - Claude Code: delete `ANTHROPIC_BASE_URL` and any `CLAUDE_CODE_USE_*` variable that selects an unapproved platform from the `env` block of `~/.claude/settings.json` and of the project's `.claude/settings.json`, and unset them in the shell profile. To enforce an endpoint for every user, set the variables in the `env` block of the managed settings file, which takes precedence over user settings.
+            - OpenAI Codex: in `~/.codex/config.toml`, set `model_provider` to an approved provider, remove or correct the `base_url` of the `[model_providers.<id>]` table it names, and check each `[profiles.<name>]` table the same way. Unset `OPENAI_BASE_URL` in the shell profile.
+            - Gemini CLI: select an approved authentication method with `/auth`, which writes `security.auth.selectedType` in `~/.gemini/settings.json`, and remove `GOOGLE_GEMINI_BASE_URL` from `~/.gemini/.env` and the shell profile.
+            - Goose: run `goose configure` and choose an approved provider, or edit `GOOSE_PROVIDER` and the matching `*_HOST` key in `~/.config/goose/config.yaml`.
+            - Zed: in `~/.config/zed/settings.json`, set `agent.default_model.provider` to an approved provider and remove the `api_url` of any entry under `language_models` that names another host.
+            - Aider: change `model` and remove `openai-api-base` in `~/.aider.conf.yml`, and unset `OPENAI_API_BASE` in the shell profile.
+            - OpenCode: change `model` and remove the `baseURL` under `provider.<id>.options` in `~/.config/opencode/opencode.json`.
+            - Continue: change the `provider` and remove the `apiBase` of each model in `~/.continue/config.yaml`.
+
+            Restart the agent afterward: a running agent keeps the environment it was started with.
 
   # ---------------------------------------------------------------------------
   # Local LLM runtimes
