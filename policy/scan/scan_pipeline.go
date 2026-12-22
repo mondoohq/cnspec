@@ -395,7 +395,7 @@ func (d *scanDispatcher) scanSingleAsset(ctx context.Context, tracked *discovery
 		providers:          d.providers,
 		vulnResult:         d.vulnHints.take(asset.Mrn),
 		findings:           findings,
-		BundleCompileCache: d.bundleCache,
+		bundleCompileCache: d.bundleCache,
 	})
 
 	// Surface any recovered provider panics/crashes without treating the
