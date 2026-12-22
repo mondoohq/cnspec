@@ -41774,7 +41774,7 @@ queries:
       desc: |
         This check verifies that a Cloud Run service authorizes invocation only for identities the organization has named.
 
-        Invocation is controlled by `roles/run.invoker` on the service IAM policy. Bound to `allUsers`, the service answers unauthenticated requests from anyone on the internet; bound to `allAuthenticatedUsers`, it answers any holder of a Google account regardless of their relationship to the organization. Turning off the Cloud Run Invoker IAM check has the same effect without any binding, because Cloud Run then skips the policy. The check requires that neither principal appear in the policy shown on the **Security** tab of the service in the Google Cloud console, and that the Invoker IAM check is on.
+        Invocation is controlled by `roles/run.invoker` on the service IAM policy. Bound to `allUsers`, the service answers unauthenticated requests from anyone on the internet; bound to `allAuthenticatedUsers`, it answers any holder of a Google account regardless of their relationship to the organization. Turning off the Cloud Run Invoker IAM check has the same effect without any binding, because Cloud Run then skips the policy. The check requires that neither principal appear in the policy shown on the **Security** tab of the service in the Google Cloud console, and that the Invoker IAM check is on unless Identity-Aware Proxy authenticates callers or ingress keeps internet traffic out.
 
         **Why this matters**
 
@@ -41796,7 +41796,7 @@ queries:
         4. On the same tab, confirm that the service requires authentication and does not allow public access.
         5. Open the **Networking** settings and review the **Ingress** control.
 
-        A passing service grants `roles/run.invoker` only to specific principals, requires authentication, and restricts ingress. A failing service grants the invoker role to `allUsers` or `allAuthenticatedUsers`, or has the Invoker IAM check turned off.
+        A passing service grants `roles/run.invoker` only to specific principals, requires authentication, and restricts ingress. A failing service grants the invoker role to `allUsers` or `allAuthenticatedUsers`, or has the Invoker IAM check turned off, with ingress open to all traffic.
 
         ### Audit via CLI
 
@@ -41825,7 +41825,7 @@ queries:
           --format="value(metadata.annotations['run.googleapis.com/ingress'])"
         ```
 
-        A passing service returns no output from the `jq` filter, does not report `invoker-iam-disabled` as `true`, and reports a restricted ingress value such as `internal` or `internal-and-cloud-load-balancing`. A failing service returns a `roles/run.invoker` binding that includes `allUsers` or `allAuthenticatedUsers`, or reports `invoker-iam-disabled` as `true`.
+        A passing service returns no output from the `jq` filter, and does not report `invoker-iam-disabled` as `true` unless Identity-Aware Proxy is on or it reports a restricted ingress value such as `internal` or `internal-and-cloud-load-balancing`. A failing service returns a `roles/run.invoker` binding that includes `allUsers` or `allAuthenticatedUsers`, or reports `invoker-iam-disabled` as `true` with ingress open to all traffic and no Identity-Aware Proxy.
       remediation:
         - id: terraform
           desc: |
@@ -41874,7 +41874,9 @@ queries:
   - uid: mondoo-gcp-security-cloud-run-no-public-invocation-gcp
     filters: asset.platform == 'gcp-cloudrun-service'
     mql: |
-      gcp.project.cloudRunService.service.invokerIamDisabled == false
+      gcp.project.cloudRunService.service.invokerIamDisabled == false ||
+      gcp.project.cloudRunService.service.iapEnabled == true ||
+      gcp.project.cloudRunService.service.ingress != "INGRESS_TRAFFIC_ALL"
       gcp.project.cloudRunService.service.publicInvocable == false
   - uid: mondoo-gcp-security-cloud-run-no-public-invocation-terraform-hcl
     filters: |
