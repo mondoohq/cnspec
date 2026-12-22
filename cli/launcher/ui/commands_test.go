@@ -276,7 +276,7 @@ func TestRunWithoutOutput(t *testing.T) {
 	_, next := m.Update(cmd())
 	m.Update(next())
 	toProgress(t, m)
-	m.scan.add("! no Mondoo credentials found; run `cnspec login` to enable vulnerability analysis")
+	m.scan.add("FTL no Mondoo credentials found, so no vulnerabilities were analysed; run `cnspec login` or pass --config <path>")
 	finish(m, "")
 	require.Equal(t, screenOutput, m.screen)
 	assert.Contains(t, ansi.Strip(m.View()), "cnspec printed no result. The end of its log:")
