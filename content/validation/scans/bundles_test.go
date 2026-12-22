@@ -276,6 +276,63 @@ func TestKubernetesBestPracticesIngressClassUsesEffectiveValue(t *testing.T) {
 	}
 }
 
+func TestKubernetesBestPracticesPodNotBestEffort(t *testing.T) {
+	const (
+		policyMrn = "//policy.api.mondoo.app/policies/mondoo-kubernetes-best-practices"
+		checkUID  = "mondoo-kubernetes-best-practices-pod-not-besteffort"
+	)
+
+	tests := []struct {
+		name      string
+		dir       string
+		wantScore uint32
+	}{
+		{
+			name:      "cpu request on a container",
+			dir:       filepath.Join(contentDir, "testdata", "mondoo-kubernetes-best-practices-pod-not-besteffort-pass"),
+			wantScore: 100,
+		},
+		{
+			name:      "ephemeral storage only or empty resource maps",
+			dir:       filepath.Join(contentDir, "testdata", "mondoo-kubernetes-best-practices-pod-not-besteffort-fail"),
+			wantScore: 70,
+		},
+	}
+
+	for i := range tests {
+		test := tests[i]
+		t.Run(test.name, func(t *testing.T) {
+			report, err := runBundle(
+				bundlePath("mondoo-kubernetes-best-practices.mql.yaml"),
+				policyMrn,
+				k8sAssetWithTargets(test.dir, "pods"),
+			)
+			require.NoError(t, err)
+
+			score := reportScoreByUID(t, report, checkUID)
+			assert.Equal(t, test.wantScore, score.Value)
+		})
+	}
+}
+
+func TestKubernetesBestPracticesNamespaceDNSBaseline(t *testing.T) {
+	const (
+		policyMrn = "//policy.api.mondoo.app/policies/mondoo-kubernetes-best-practices"
+		allowDNS  = "mondoo-kubernetes-best-practices-namespace-allow-dns-networkpolicy"
+		denyAll   = "mondoo-kubernetes-best-practices-namespace-default-deny-networkpolicy"
+	)
+
+	report, err := runBundle(
+		bundlePath("mondoo-kubernetes-best-practices.mql.yaml"),
+		policyMrn,
+		k8sAssetWithTargets(filepath.Join(contentDir, "testdata", "mondoo-kubernetes-best-practices-networkpolicy-baseline"), "namespaces"),
+	)
+	require.NoError(t, err)
+
+	assert.Equal(t, uint32(100), reportScoreByUID(t, report, allowDNS).Value, "the allow-dns baseline policy recommended by the check must satisfy it while keeping an empty podSelector")
+	assert.Equal(t, uint32(100), reportScoreByUID(t, report, denyAll).Value)
+}
+
 func reportScoreByUID(t *testing.T, report *policy.Report, uid string) *policy.Score {
 	t.Helper()
 
