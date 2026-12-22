@@ -82,10 +82,11 @@ type mondooKyvernoPolicyContent struct {
 		} `json:"groups" yaml:"groups"`
 	} `json:"policies" yaml:"policies"`
 	Queries []struct {
-		Uid    string `json:"uid" yaml:"uid"`
-		Title  string `json:"title" yaml:"title"`
-		Impact int    `json:"impact" yaml:"impact"`
-		Mql    string `json:"mql" yaml:"mql"`
+		Uid     string `json:"uid" yaml:"uid"`
+		Title   string `json:"title" yaml:"title"`
+		Impact  int    `json:"impact" yaml:"impact"`
+		Filters string `json:"filters" yaml:"filters"`
+		Mql     string `json:"mql" yaml:"mql"`
 	} `json:"queries" yaml:"queries"`
 }
 
@@ -118,10 +119,11 @@ func TestMondooKubernetesKyvernoPolicyContent(t *testing.T) {
 			"mondoo-kubernetes-kyverno-policyreports-no-unmapped-failing-results",
 		},
 	}
-	expectedFilter := `asset.platform == "k8s-cluster" && k8s.kyverno.installed == true`
+	expectedFilter := `asset.platform == "k8s-cluster"`
+	checkFilter := `asset.platform == "k8s-cluster" && k8s.kyverno.installed == true`
 	referencedChecks := map[string]struct{}{}
 	for _, group := range policy.Groups {
-		require.Equal(t, expectedFilter, group.Filters, "group %q should only run on Kyverno-enabled k8s cluster assets", group.Title)
+		require.Equal(t, expectedFilter, group.Filters, "group %q should only select the asset platform, so non-Kubernetes assets never load the Kubernetes provider", group.Title)
 		expectedChecks, ok := expectedChecksByGroup[group.Title]
 		require.True(t, ok, "unexpected Kyverno policy group %q", group.Title)
 		actualChecks := make([]string, 0, len(group.Checks))
@@ -133,22 +135,25 @@ func TestMondooKubernetesKyvernoPolicyContent(t *testing.T) {
 	}
 
 	queriesByUID := map[string]struct {
-		Title  string
-		Impact int
-		Mql    string
+		Title   string
+		Impact  int
+		Filters string
+		Mql     string
 	}{}
 	for _, query := range content.Queries {
 		require.NotEmpty(t, query.Uid)
 		queriesByUID[query.Uid] = struct {
-			Title  string
-			Impact int
-			Mql    string
-		}{Title: query.Title, Impact: query.Impact, Mql: query.Mql}
+			Title   string
+			Impact  int
+			Filters string
+			Mql     string
+		}{Title: query.Title, Impact: query.Impact, Filters: query.Filters, Mql: query.Mql}
 	}
 	require.Len(t, queriesByUID, len(referencedChecks))
 	for check := range referencedChecks {
 		_, ok := queriesByUID[check]
 		require.True(t, ok, "group references missing query %q", check)
+		require.Equal(t, checkFilter, queriesByUID[check].Filters, "query %q should carry the Kyverno resource condition on its own filter", check)
 	}
 
 	require.Equal(t, 80, queriesByUID["mondoo-kubernetes-kyverno-policyexceptions-not-expired"].Impact)
