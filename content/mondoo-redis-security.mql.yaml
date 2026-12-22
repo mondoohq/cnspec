@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-redis-security
     name: Mondoo Redis Security
-    version: 1.0.2
+    version: 1.0.3
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -137,12 +137,17 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-4
       compliance/vda-isa-5: vda-isa-5-4-1-1
     mql: |
+      // The default user cannot be removed, so an empty list means that the scan
+      // account may not run ACL LIST.
+      redisdb.instance.users != empty
       redisdb.instance.users.where(enabled == true).all(nopass == false)
     docs:
       desc: |
         This check verifies that every enabled access-control user has to present a password.
 
         Access-control users are defined by `user` directives in `redis.conf` or in the external ACL file, and each carries flags describing its rules. The `nopass` flag means the user authenticates with anything at all. The check fails when any enabled user carries it, including the built-in `default` user, which is where it usually appears. A password set at runtime is not persisted unless `CONFIG REWRITE` writes the configuration back out.
+
+        Every server has at least the `default` user, so a scan that sees no users was not allowed to list them. The check fails in that case, because passwords cannot be confirmed.
 
         **Why this matters**
 
@@ -162,7 +167,7 @@ queries:
            redis-cli ACL LIST
            ```
 
-        If no enabled user line contains the `nopass` flag, the check passes. If any enabled user is marked `nopass`, the check fails.
+        If no enabled user line contains the `nopass` flag, the check passes. If any enabled user is marked `nopass`, or the command is refused with `NOPERM`, the check fails.
       remediation:
         - id: config
           desc: |-
@@ -209,15 +214,15 @@ queries:
       desc: |
         This check verifies that the server's last-resort guard against answering anonymous remote clients is left in place.
 
-        Protected mode is set in `redis.conf` and also with `CONFIG SET`, where a `CONFIG REWRITE` is needed to make the change survive a restart. When it is on and the server has neither a password nor an explicit `bind` list, connections from anything other than the loopback interface are refused with an explanatory error. It is on by default, and the check fails only when it has been turned off.
+        Protected mode is set in `redis.conf` and also with `CONFIG SET`, where a `CONFIG REWRITE` is needed to make the change survive a restart. When it is on and the built-in `default` user has no password, connections from anything other than the loopback interface are refused with an explanatory error. Since Redis 7.0, and in every Valkey release, that holds whatever addresses the server binds to. Redis 6.2 and earlier also required that no `bind` directive was set, so an explicit bind list there turns the protection off. It is on by default, and the check fails only when it has been turned off.
 
         **Why this matters**
 
         The guard exists because of what happened without it. Redis has no authentication until an operator configures some, and for years the default configuration answered every interface, which put tens of thousands of unauthenticated instances on the public internet. Automated campaigns swept them continuously, and reaching one meant reading the entire keyspace, so session tokens, cached credentials, and personal records were collected wholesale, and the same access was used to write attacker-controlled content into the data directory and take the host.
 
-        Protected mode is what stops a freshly started or half-configured server from repeating that. It catches exactly the combination that produces the incident, a server listening beyond loopback with no credential set, and refuses the remote client rather than serving it.
+        Protected mode is what stops a freshly started or half-configured server from repeating that. It catches exactly the combination that produces the incident, a server reachable beyond loopback with no credential set, and refuses the remote client rather than serving it.
 
-        Turning it off removes the safety net at the moment it would have mattered, because it only ever engages when the other controls are missing. A server with a password and a narrow bind list is unaffected by it either way, so switching it off buys nothing and costs the one protection that covers a mistake in the other two.
+        Turning it off removes the safety net at the moment it would have mattered, because it only ever engages when the `default` user has no password. A server that requires a password is unaffected by it either way, so switching it off buys nothing and costs the one protection that covers a missing password.
 
         Leave it on and rely on a password and an explicit bind list as the actual controls.
       audit: |-
