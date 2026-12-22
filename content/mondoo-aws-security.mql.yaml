@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-aws-security
     name: Mondoo AWS Security
-    version: 14.1.4
+    version: 14.1.5
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -74279,9 +74279,11 @@ queries:
           mondoo.com/filter-icon: cloudformation
     docs:
       desc: |
-        This check verifies that every Amazon S3 bucket policy contains an explicit `Deny` statement carrying the condition `aws:SecureTransport: "false"`, which blocks any request that does not use TLS. S3 accepts both HTTP and HTTPS by default, so without that statement a client with misconfigured TLS or a legacy integration can transmit object data and authorization headers in the clear.
+        This check verifies that every Amazon S3 bucket policy denies all requests that do not use TLS, with a `Deny` statement for every principal and every S3 action whose only condition is `aws:SecureTransport: "false"`. S3 accepts both HTTP and HTTPS by default, so without that statement a client with misconfigured TLS or a legacy integration can transmit object data and authorization headers in the clear.
 
         The statement is added under **Bucket policy** on the **Permissions** tab, denying `s3:*` on both `arn:aws:s3:::<bucket>` and `arn:aws:s3:::<bucket>/*`, or applied with `aws s3api put-bucket-policy`.
+
+        On a live bucket, the check also reads which principals, actions, and resources the statement covers. In Terraform and CloudFormation, it checks only that a `Deny` statement with the condition is present.
 
         **Why this matters**
 
@@ -74297,30 +74299,31 @@ queries:
 
         1. Open the [S3 Console](https://console.aws.amazon.com/s3/) and select the bucket.
         2. Choose **Permissions** then scroll to **Bucket policy**.
-        3. Confirm the policy contains a `Deny` statement with `"Condition": {"Bool": {"aws:SecureTransport": "false"}}` covering `s3:*` on the bucket and its objects.
+        3. Confirm the policy contains a `Deny` statement with `"Principal": "*"`, `"Action": "s3:*"`, and `"Condition": {"Bool": {"aws:SecureTransport": "false"}}` as its only condition, covering both the bucket ARN and its objects.
 
-        A passing bucket has a policy with a `Deny` statement on `aws:SecureTransport: false`. A failing bucket either has no policy or is missing that `Deny` statement.
+        A passing bucket has a policy whose `Deny` statements cover the bucket and all its objects. A failing bucket has no policy, has no such statement, or has one that leaves out some principals, actions, or resources.
 
         ### Audit via CLI
 
-        1. Retrieve the bucket policy and search for a secure-transport deny:
+        1. Retrieve the bucket policy and list its secure-transport `Deny` statements:
 
         ```bash
         aws s3api get-bucket-policy --bucket <bucket-name> \
           --query 'Policy' --output text | python3 -c "
         import sys, json
-        policy = json.load(sys.stdin)
-        for s in policy.get('Statement', []):
-            cond = s.get('Condition', {}).get('Bool', {})
-            if s.get('Effect') == 'Deny' and cond.get('aws:SecureTransport') in ('false', False):
-                print('PASS: secure-transport Deny found')
-                break
-        else:
-            print('FAIL: no secure-transport Deny found')
+        statements = json.load(sys.stdin).get('Statement', [])
+        if isinstance(statements, dict):
+            statements = [statements]
+        for s in statements:
+            if s.get('Effect') == 'Deny' and 'aws:SecureTransport' in json.dumps(s.get('Condition', {})):
+                print(json.dumps(s, indent=2))
         "
         ```
 
-        A passing bucket prints `PASS: secure-transport Deny found`. A failing bucket prints `FAIL: no secure-transport Deny found`.
+        2. In the output, confirm that `Principal` is `*`, `Action` is `s3:*`, and `aws:SecureTransport` set to `false` is the only condition.
+        3. Confirm that `Resource` names both `arn:aws:s3:::<bucket-name>` and `arn:aws:s3:::<bucket-name>/*`, in one statement or across several.
+
+        A passing bucket meets every point. A failing bucket prints nothing, reports `NoSuchBucketPolicy`, or prints only statements that leave out some principals, actions, or resources.
       remediation:
         - id: console
           desc: |
