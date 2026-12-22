@@ -266,3 +266,7 @@ func (f *fakeLibrary) QueryExists(ctx context.Context, mrn string) (bool, error)
 func (f *fakeLibrary) PolicyExists(ctx context.Context, mrn string) (bool, error) {
 	return false, nil
 }
+
+func (f *fakeLibrary) GetQuery(ctx context.Context, mrn string) (*policy.Mquery, error) {
+	return nil, nil
+}
