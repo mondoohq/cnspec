@@ -5,6 +5,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -234,6 +236,9 @@ func buildCatalog(upstreamDir string, sourceRef string, existing *catalog) (*cat
 	}
 
 	mappingsByPolicy := map[string][]mappingEntry{}
+	if err := validateMappings(c.Mappings, policies); err != nil {
+		return nil, err
+	}
 	for _, mapping := range c.Mappings {
 		mappingsByPolicy[mapping.KyvernoPolicy] = append(mappingsByPolicy[mapping.KyvernoPolicy], mapping)
 	}
@@ -295,6 +300,30 @@ func reviewedMappings(existing *catalog) []mappingEntry {
 		return mappings[i].UID < mappings[j].UID
 	})
 	return mappings
+}
+
+// validateMappings rejects reviewed mappings that the pinned upstream snapshot
+// no longer backs. Without it, a policy or rule that upstream deleted or renamed
+// keeps its mapping, generation succeeds, and the catalog ships dangling
+// references that only the content tests catch afterwards.
+func validateMappings(mappings []mappingEntry, policies map[string]*discoveredPolicy) error {
+	var stale []error
+	for _, mapping := range mappings {
+		policy, ok := policies[mapping.KyvernoPolicy]
+		if !ok {
+			stale = append(stale, fmt.Errorf("mapping %q references Kyverno policy %q, which is not in the upstream snapshot; update or remove the mapping", mapping.UID, mapping.KyvernoPolicy))
+			continue
+		}
+		for _, rule := range mapping.KyvernoRules {
+			if _, ok := policy.rules[rule]; !ok {
+				stale = append(stale, fmt.Errorf("mapping %q references rule %q, which policy %q no longer has in the upstream snapshot; update or remove the mapping", mapping.UID, rule, mapping.KyvernoPolicy))
+			}
+		}
+	}
+	sort.SliceStable(stale, func(i, j int) bool {
+		return stale[i].Error() < stale[j].Error()
+	})
+	return errors.Join(stale...)
 }
 
 func discoverPolicies(root string) (map[string]*discoveredPolicy, int, error) {
@@ -410,21 +439,51 @@ func parsePolicyResources(root string, path string) ([]parsedPolicyResource, err
 	return out, nil
 }
 
+// celRuleLists are the Kyverno CEL policy lists that hold rule entries. The
+// Kubernetes provider reads the same lists in the same order and derives a name
+// for an entry that carries none, so the catalog has to derive the same identity
+// or it understates how many rules a policy has.
+var celRuleLists = []struct {
+	ruleType string
+	path     []string
+}{
+	{ruleType: "validation", path: []string{"spec", "validations"}},
+	{ruleType: "mutation", path: []string{"spec", "mutations"}},
+	{ruleType: "generation", path: []string{"spec", "generations"}},
+	{ruleType: "generation", path: []string{"spec", "generate"}},
+	{ruleType: "deletion", path: []string{"spec", "deletions"}},
+	{ruleType: "attestor", path: []string{"spec", "attestors"}},
+}
+
 func extractRules(doc map[string]any) []string {
 	ruleNames := map[string]struct{}{}
-	for _, path := range [][]string{
-		{"spec", "rules"},
-		{"spec", "validations"},
-		{"spec", "mutations"},
-		{"spec", "generate"},
-	} {
-		for _, item := range mapsFromPath(doc, path...) {
-			if name := stringFromMap(item, "name"); name != "" {
-				ruleNames[name] = struct{}{}
+	for _, item := range mapsFromPath(doc, "spec", "rules") {
+		if name := stringFromMap(item, "name"); name != "" {
+			ruleNames[name] = struct{}{}
+		}
+	}
+	for _, list := range celRuleLists {
+		for _, item := range mapsFromPath(doc, list.path...) {
+			name := stringFromMap(item, "name")
+			if name == "" {
+				name = celRuleName(list.ruleType, item)
 			}
+			ruleNames[name] = struct{}{}
 		}
 	}
 	return sortedKeys(ruleNames)
+}
+
+// celRuleName mirrors the identity the Kubernetes provider assigns to a CEL rule
+// entry without a name: a truncated SHA-256 over the rule type and the entry
+// (see stableHash and celRuleData in the provider's Kyverno resources).
+func celRuleName(ruleType string, item map[string]any) string {
+	h := sha256.New()
+	for _, part := range []string{ruleType, fmt.Sprintf("%v", item)} {
+		_, _ = h.Write([]byte(part))
+		_, _ = h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))[:12]
 }
 
 func isSupportedPolicy(apiVersion string, kind string) bool {

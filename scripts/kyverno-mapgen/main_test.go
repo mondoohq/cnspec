@@ -122,6 +122,102 @@ spec:
 	require.Equal(t, []string{"generated-configmap"}, generated.Policies[0].KyvernoRules)
 }
 
+func TestBuildCatalogTracksUnnamedCELValidations(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, root, "pod-security/disallow-host-ports.yaml", `
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: disallow-host-ports
+spec:
+  rules:
+    - name: host-ports-none
+      validate:
+        message: no host ports
+`)
+	writeFile(t, root, "pod-security-vpol/disallow-host-ports.yaml", `
+apiVersion: policies.kyverno.io/v1alpha1
+kind: ValidatingPolicy
+metadata:
+  name: disallow-host-ports
+spec:
+  validations:
+    - expression: "object.spec.containers.all(container, container.?ports.orValue([]).all(port, port.?hostPort.orValue(0) == 0))"
+      message: Use of host ports is disallowed.
+`)
+
+	existing := &catalog{
+		Mappings: []mappingEntry{
+			{
+				UID:           "disallow-host-ports/host-ports-none",
+				KyvernoPolicy: "disallow-host-ports",
+				KyvernoRules:  []string{"host-ports-none"},
+				MondooChecks:  []string{"mondoo-kubernetes-security-pod-ports-hostport"},
+				Confidence:    "high",
+				MappingStatus: "mapped",
+			},
+		},
+	}
+
+	generated, err := buildCatalog(root, "test-ref", existing)
+	require.NoError(t, err)
+	require.Len(t, generated.Policies, 1)
+
+	policy := generated.Policies[0]
+	require.Equal(t, []string{"58d30432a7f0", "host-ports-none"}, policy.KyvernoRules)
+	require.Equal(t, "partial", policy.MappingStatus, "a policy whose unnamed CEL validation is unmapped must not report mapped")
+}
+
+func TestBuildCatalogRejectsStaleMappings(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, root, "pod-security/disallow-host-ports.yaml", `
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: disallow-host-ports
+spec:
+  rules:
+    - name: host-ports-none
+      validate:
+        message: no host ports
+`)
+
+	_, err := buildCatalog(root, "test-ref", &catalog{
+		Mappings: []mappingEntry{
+			{
+				UID:           "deleted-policy/rule",
+				KyvernoPolicy: "deleted-policy",
+				KyvernoRules:  []string{"rule"},
+			},
+		},
+	})
+	require.ErrorContains(t, err, `mapping "deleted-policy/rule" references Kyverno policy "deleted-policy"`)
+
+	_, err = buildCatalog(root, "test-ref", &catalog{
+		Mappings: []mappingEntry{
+			{
+				UID:           "disallow-host-ports/renamed-rule",
+				KyvernoPolicy: "disallow-host-ports",
+				KyvernoRules:  []string{"renamed-rule"},
+			},
+		},
+	})
+	require.ErrorContains(t, err, `mapping "disallow-host-ports/renamed-rule" references rule "renamed-rule"`)
+
+	_, err = buildCatalog(root, "test-ref", &catalog{
+		Mappings: []mappingEntry{
+			{
+				UID:           "disallow-host-ports/host-ports-none",
+				KyvernoPolicy: "disallow-host-ports",
+				KyvernoRules:  []string{"host-ports-none"},
+				Confidence:    "high",
+				MappingStatus: "mapped",
+			},
+		},
+	})
+	require.NoError(t, err, "a mapping that still resolves must keep generating")
+}
+
 func TestCatalogSemanticallyEqualDoesNotMutateInputs(t *testing.T) {
 	actual := &catalog{
 		Policies: []policyEntry{
