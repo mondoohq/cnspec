@@ -375,19 +375,19 @@ func (d *scanDispatcher) scanSingleAsset(ctx context.Context, tracked *discovery
 	d.scannedAssets.Add(1)
 	p := &progress.MultiProgressAdapter{Key: asset.PlatformIds[0], Multi: d.multiprogress}
 	d.scanner.RunAssetJob(&AssetJob{
-		DoRecord:         d.job.DoRecord,
-		UpstreamConfig:   d.upstream,
-		Asset:            asset,
-		Bundle:           d.job.Bundle,
-		Props:            d.job.Props,
-		PolicyFilters:    preprocessPolicyFilters(d.job.PolicyFilters),
-		Ctx:              ctx,
-		Reporter:         d.reporter,
-		ProgressReporter: p,
-		runtime:          runtime,
+		DoRecord:           d.job.DoRecord,
+		UpstreamConfig:     d.upstream,
+		Asset:              asset,
+		Bundle:             d.job.Bundle,
+		Props:              d.job.Props,
+		PolicyFilters:      preprocessPolicyFilters(d.job.PolicyFilters),
+		Ctx:                ctx,
+		Reporter:           d.reporter,
+		ProgressReporter:   p,
+		runtime:            runtime,
 		providers:          d.providers,
 		vulnResult:         d.vulnHints.take(asset.Mrn),
-		BundleCompileCache: d.bundleCache,
+		bundleCompileCache: d.bundleCache,
 	})
 
 	// Surface any recovered provider panics/crashes without treating the

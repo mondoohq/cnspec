@@ -37,7 +37,7 @@ type AssetJob struct {
 	// GetUploadVulnResult call after the upload.
 	vulnResult policy.VulnResultState
 
-	// BundleCompileCache reuses the compiled bundle across the assets of one
+	// bundleCompileCache reuses the compiled bundle across the assets of one
 	// scan. It is optional. When it is nil the bundle is compiled per asset.
-	BundleCompileCache *bundleCompileCache
+	bundleCompileCache *bundleCompileCache
 }

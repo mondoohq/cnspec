@@ -1710,7 +1710,7 @@ func (s *localAssetScanner) prepareAsset() error {
 	// asset-local copy. The cache compiles its own private copy and returns
 	// isolated bundle maps, so it can use the shared job bundle as its key.
 	bundle := s.job.Bundle
-	if s.job.BundleCompileCache == nil {
+	if s.job.bundleCompileCache == nil {
 		// Cloning keeps assets independent when the compiler prunes queries
 		// that do not apply to the current asset's provider schema.
 		bundle = s.job.Bundle.CloneVT()
@@ -1739,8 +1739,8 @@ func (s *localAssetScanner) prepareAsset() error {
 	// Without the cache every asset recompiles the whole bundle.
 	var bundleMap *policy.PolicyBundleMap
 	var err error
-	if s.job.BundleCompileCache != nil {
-		bundleMap, err = s.job.BundleCompileCache.compile(s.job.Ctx, s.job.Bundle, conf)
+	if s.job.bundleCompileCache != nil {
+		bundleMap, err = s.job.bundleCompileCache.compile(s.job.Ctx, s.job.Bundle, conf)
 	} else {
 		bundleMap, err = bundle.CompileExt(s.job.Ctx, conf)
 	}
@@ -1752,7 +1752,7 @@ func (s *localAssetScanner) prepareAsset() error {
 	}
 
 	bundleForSelection := bundle
-	if s.job.BundleCompileCache != nil {
+	if s.job.bundleCompileCache != nil {
 		bundleForSelection = bundleMap.ToList()
 	}
 	s.compiledQueries = bundleForSelection.Queries
