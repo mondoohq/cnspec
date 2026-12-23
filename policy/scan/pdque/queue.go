@@ -17,7 +17,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/spf13/afero"
 	"go.mondoo.com/cnspec/internal/privatedir"
 )
 
@@ -293,7 +292,7 @@ func (q *Queue) nextAvailableFilename() (string, error) {
 	timestamp := time.Now().UnixNano()
 	filename := strconv.FormatInt(timestamp, 10)
 	for {
-		_, err := os.Stat(filepath.Join(q.path, filename+jobFileExt))
+		_, err := q.dir.Stat(filename + jobFileExt)
 		if os.IsNotExist(err) {
 			break
 		} else if err != nil {
@@ -324,7 +323,7 @@ func (q *Queue) currentSize() (int, error) {
 }
 
 func isOverlyPermissive(path string) (bool, error) {
-	stat, err := afero.NewOsFs().Stat(path)
+	stat, err := os.Stat(path)
 	if err != nil {
 		return true, fmt.Errorf("failed to analyze %s: %w", path, err)
 	}
