@@ -512,9 +512,7 @@ func output(scans []Scan, id, offset int) (string, error) {
 		return "", fmt.Errorf("run %d is a scan: read it with summary and list", s.ID)
 	}
 	out := s.Output
-	if offset > len(out) {
-		offset = len(out)
-	}
+	offset = min(max(offset, 0), len(out))
 	page := out[offset:]
 	res := map[string]any{"id": s.ID, "mode": s.Mode, "target": s.Target, "total_bytes": len(out)}
 	if len(page) > outputLimit {

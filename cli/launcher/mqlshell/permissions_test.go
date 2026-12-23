@@ -9,6 +9,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.mondoo.com/mql"
@@ -119,4 +120,16 @@ func Used(bundle *llx.CodeBundle, schema resources.ResourcesSchema) []string {
 	}
 	slices.Sort(ids)
 	return ids
+}
+
+func TestUserRuleFromTheEnvironment(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	viper.Set("permissions", map[string]any{"deny": []string{"socket"}})
+	assert.Equal(t, []string{"socket"}, UserRule().Permissions.Deny)
+
+	t.Setenv("MONDOO_PERMISSIONS_DENY", "http.get, file")
+	rule := UserRule()
+	assert.Equal(t, []string{"http.get", "file"}, rule.Permissions.Deny)
+	assert.Equal(t, "in MONDOO_PERMISSIONS_DENY", rule.Source)
 }

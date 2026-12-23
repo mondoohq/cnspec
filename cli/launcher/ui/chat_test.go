@@ -288,3 +288,9 @@ func TestNoAgent(t *testing.T) {
 	m.Update(key("a"))
 	assert.Equal(t, screenAgents, m.screen, "a opens the agents panel")
 }
+
+func TestToolWordsWithoutAName(t *testing.T) {
+	for _, title := range []string{"", " ", "cnspec: "} {
+		assert.Equal(t, "used a tool", toolWords(title))
+	}
+}
