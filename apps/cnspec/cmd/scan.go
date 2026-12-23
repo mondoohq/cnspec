@@ -190,7 +190,7 @@ var scanCmdRun = func(cmd *cobra.Command, runtime *providers.Runtime, cliRes *pl
 		if err != nil {
 			log.Fatal().Err(err).Msg("failed to prepare support bundle")
 		}
-		support.Args = os.Args
+		support.Args = supportbundle.RedactArgs(os.Args, cmd.Flags())
 		support.Extended = extendedBundle
 		ctx, err = support.Activate(ctx)
 		if err != nil {

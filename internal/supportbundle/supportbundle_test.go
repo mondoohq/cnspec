@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -295,6 +296,39 @@ func TestArchiveDir_PreservesTreeAndContent(t *testing.T) {
 	assert.Equal(t, `{"ok":true}`, entries["cnspec-support-bundle-xyz/manifest.json"])
 	assert.Equal(t, "report", entries["cnspec-support-bundle-xyz/debug/report.json"])
 	assert.Equal(t, "policy", entries["cnspec-support-bundle-xyz/debug/webserver/resolvedPolicy.json"])
+}
+
+func TestBundle_IsOwnerOnly(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no permission bits")
+	}
+	resetGlobals(t)
+
+	dir := filepath.Join(t.TempDir(), "bundle")
+	// A link where the archive goes.
+	target := filepath.Join(t.TempDir(), "target")
+	require.NoError(t, os.WriteFile(target, []byte("keep"), 0o644))
+	require.NoError(t, os.Symlink(target, dir+".tar.gz"))
+
+	b, err := New(dir)
+	require.NoError(t, err)
+	_, err = b.Activate(context.Background())
+	require.NoError(t, err)
+	require.NoError(t, b.writeManifest())
+	require.NoError(t, b.writeProviders())
+	for _, name := range []string{"", "debug", "debug.log", "manifest.json", "providers.json", "resources.jsonl"} {
+		info, err := os.Stat(filepath.Join(dir, name))
+		require.NoError(t, err)
+		assert.Zero(t, info.Mode().Perm()&0o077, "%q is readable by others: %v", name, info.Mode())
+	}
+
+	require.NoError(t, b.Finalize())
+	info, err := os.Lstat(b.Archive)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode())
+	kept, err := os.ReadFile(target)
+	require.NoError(t, err)
+	assert.Equal(t, "keep", string(kept), "the archive must not be written through a link")
 }
 
 func TestActivate_DumpsLandInDebugSubdir(t *testing.T) {

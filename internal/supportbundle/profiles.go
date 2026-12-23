@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/pprof/profile"
+	"go.mondoo.com/cnspec/internal/reportfile"
 	"go.mondoo.com/mql/providers-sdk/v1/diagnostics"
 )
 
@@ -166,5 +167,5 @@ func writeProfilesReadme(dir string) error {
 	if _, err := os.Stat(dir); err != nil {
 		return nil
 	}
-	return os.WriteFile(filepath.Join(dir, "README.txt"), []byte(profilesReadme), 0o644)
+	return reportfile.WriteFile(filepath.Join(dir, "README.txt"), []byte(profilesReadme))
 }

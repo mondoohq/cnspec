@@ -6,7 +6,6 @@ package supportbundle
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -14,6 +13,7 @@ import (
 	"github.com/cockroachdb/errors"
 	"github.com/rs/zerolog"
 	"go.mondoo.com/cnspec/internal/procstats"
+	"go.mondoo.com/cnspec/internal/reportfile"
 	"go.mondoo.com/cnspec/policy/executor"
 	"go.mondoo.com/cnspec/policy/scanstats"
 	"go.mondoo.com/mql/providers"
@@ -147,7 +147,7 @@ func writeJSON(path string, v any) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, raw, 0o644)
+	return reportfile.WriteFile(path, raw)
 }
 
 // diagnosticsDoc is providers-diagnostics.json.

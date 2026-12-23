@@ -54,6 +54,8 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"go.mondoo.com/cnspec"
+	"go.mondoo.com/cnspec/internal/privatedir"
+	"go.mondoo.com/cnspec/internal/reportfile"
 	"go.mondoo.com/cnspec/internal/scandump"
 	"go.mondoo.com/mql"
 	"go.mondoo.com/mql/logger"
@@ -75,7 +77,8 @@ type Bundle struct {
 	// Archive is the absolute path to the <bundle>.tar.gz produced by Finalize.
 	// Empty until Finalize succeeds in packing the directory.
 	Archive string
-	// Args are the command-line arguments recorded in the manifest.
+	// Args are the command-line arguments recorded in the manifest. Pass them
+	// through RedactArgs first.
 	Args []string
 	// Features are the features the scan was configured with, recorded in
 	// the manifest.
@@ -104,7 +107,8 @@ type Bundle struct {
 }
 
 // New creates a bundle directory at the given path. If path is empty, a
-// timestamped directory under the current working directory is used.
+// timestamped directory under the current working directory is used. Only the
+// current user can access the directory.
 func New(path string) (*Bundle, error) {
 	started := time.Now().UTC()
 
@@ -116,7 +120,7 @@ func New(path string) (*Bundle, error) {
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to resolve support-bundle path")
 	}
-	if err := os.MkdirAll(abs, 0o755); err != nil {
+	if err := privatedir.Ensure(abs); err != nil {
 		return nil, errors.Wrap(err, "failed to create support-bundle directory")
 	}
 
@@ -161,7 +165,7 @@ func (b *Bundle) Activate(parent context.Context) (context.Context, error) {
 	// Tee logs to debug.log with full timestamps; the CLI console writer
 	// strips them.
 	logPath := filepath.Join(b.Dir, "debug.log")
-	f, err := os.Create(logPath)
+	f, err := reportfile.Create(logPath)
 	if err != nil {
 		return parent, errors.Wrap(err, "failed to create support-bundle debug log")
 	}
@@ -375,7 +379,7 @@ func (b *Bundle) writeManifest() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(b.Dir, "manifest.json"), raw, 0o644)
+	return reportfile.WriteFile(filepath.Join(b.Dir, "manifest.json"), raw)
 }
 
 // loggedEnvVars is the curated list of environment variables we record in
@@ -393,6 +397,9 @@ func collectRelevantEnv() map[string]string {
 	out := map[string]string{}
 	for _, k := range loggedEnvVars {
 		if v, ok := os.LookupEnv(k); ok {
+			if k == "HTTP_PROXY" || k == "HTTPS_PROXY" {
+				v = redactProxy(v)
+			}
 			out[k] = v
 		}
 	}
@@ -420,7 +427,7 @@ func (b *Bundle) writeProviders() error {
 			Error string `json:"error"`
 		}{Error: err.Error()}
 		raw, _ := json.MarshalIndent(entry, "", "  ")
-		return os.WriteFile(filepath.Join(b.Dir, "providers.json"), raw, 0o644)
+		return reportfile.WriteFile(filepath.Join(b.Dir, "providers.json"), raw)
 	}
 
 	doc := ProvidersDoc{}
@@ -446,5 +453,5 @@ func (b *Bundle) writeProviders() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(b.Dir, "providers.json"), raw, 0o644)
+	return reportfile.WriteFile(filepath.Join(b.Dir, "providers.json"), raw)
 }
