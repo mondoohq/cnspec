@@ -45,11 +45,13 @@ func TestEnsure_RefusesSymlink(t *testing.T) {
 }
 
 func TestEnsure_RefusesDirectoryOfAnotherUser(t *testing.T) {
-	if os.Geteuid() != 0 {
-		t.Skip("changing the owner of a directory needs root")
+	// Root owns "/", so any other user can check against it. Root needs a
+	// directory that it gave to someone else.
+	dir := "/"
+	if os.Geteuid() == 0 {
+		dir = filepath.Join(t.TempDir(), "dir")
+		require.NoError(t, os.Mkdir(dir, 0o755))
+		require.NoError(t, os.Chown(dir, 12345, 12345))
 	}
-	dir := filepath.Join(t.TempDir(), "dir")
-	require.NoError(t, os.Mkdir(dir, 0o755))
-	require.NoError(t, os.Chown(dir, 12345, 12345))
 	assert.ErrorContains(t, Ensure(dir), "belongs to another user")
 }
