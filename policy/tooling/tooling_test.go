@@ -67,3 +67,20 @@ func TestParseCodeBlocks(t *testing.T) {
 
 	require.Empty(t, ParseCodeBlocks("modprobe -r cramfs\n"), "a text without a fence has no code blocks")
 }
+
+// A list entry without content is an error that says where it is.
+func TestNullEntries(t *testing.T) {
+	for doc, path := range map[string]string{
+		"policies:\n  -\n":       "policies[0]",
+		"queries: [null]":        "queries[0]",
+		"packs: [{groups: [~]}]": "packs[0].groups[0]",
+		"queries: [{uid: q, mql: 'a =='}]\npolicies: [{uid: p, groups: [{policies: [null]}]}]": "policies[0].groups[0].policies[0]",
+	} {
+		_, err := Format([]byte(doc))
+		require.EqualError(t, err, path+" is null")
+
+		entries := Lint(nil, "test.mql.yaml", []byte(doc), LintOptions{})
+		require.Len(t, entries, 1)
+		require.Contains(t, entries[0].Message, path+" is null")
+	}
+}

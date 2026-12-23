@@ -14,6 +14,7 @@ import (
 
 	"github.com/cockroachdb/errors"
 	"github.com/rs/zerolog/log"
+	"go.mondoo.com/cnspec/internal/nullentry"
 	"go.mondoo.com/mql"
 	"go.mondoo.com/mql/checksums"
 	"go.mondoo.com/mql/llx"
@@ -139,6 +140,11 @@ func Merge(a *Bundle, b *Bundle) *Bundle {
 func BundleFromYAML(data []byte) (*Bundle, error) {
 	var res Bundle
 	err := yaml.Unmarshal(data, &res)
+	if err == nil {
+		if err := nullentry.Check(&res); err != nil {
+			return nil, err
+		}
+	}
 	return &res, err
 }
 
@@ -1975,7 +1981,10 @@ type hasProps interface {
 	GetProps() []*Property
 }
 
+// walkParents calls f for each query and policy above the query, once, until f
+// returns true.
 func (r *QueryPropsResolver) walkParents(f func(p hasProps) bool) {
+	visited := map[string]struct{}{}
 	var walk func(parents []parent) bool
 	walk = func(parents []parent) bool {
 		for _, p := range parents {
@@ -1988,6 +1997,10 @@ func (r *QueryPropsResolver) walkParents(f func(p hasProps) bool) {
 			if hp == nil {
 				continue
 			}
+			if _, ok := visited[hp.GetMrn()]; ok {
+				continue
+			}
+			visited[hp.GetMrn()] = struct{}{}
 			if f(hp) {
 				return true
 			}
