@@ -47,3 +47,36 @@ func Check(path string) error {
 	}
 	return nil
 }
+
+// Open prepares path like Ensure and returns a handle to the directory. File
+// operations on the handle stay in the directory that was checked, even if
+// something else takes its place at path. Use Same to find that out.
+func Open(path string) (*os.Root, error) {
+	if err := Ensure(path); err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(path)
+	if err != nil {
+		return nil, err
+	}
+	// The directory at path can be another one than the one Ensure checked.
+	err = Check(path)
+	if err == nil && !Same(root, path) {
+		err = errors.Newf("directory %s was replaced while it was opened", path)
+	}
+	if err != nil {
+		root.Close()
+		return nil, err
+	}
+	return root, nil
+}
+
+// Same reports whether root is the directory that is at path now.
+func Same(root *os.Root, path string) bool {
+	opened, err := root.Stat(".")
+	if err != nil {
+		return false
+	}
+	info, err := os.Lstat(path)
+	return err == nil && os.SameFile(opened, info)
+}

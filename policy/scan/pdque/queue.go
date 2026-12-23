@@ -8,6 +8,7 @@ import (
 	"encoding/gob"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/spf13/afero"
+	"go.mondoo.com/cnspec/internal/privatedir"
 )
 
 const (
@@ -40,8 +42,10 @@ func (e ErrUnableToDecode) Error() string {
 }
 
 type Queue struct {
-	Name    string
-	path    string
+	Name string
+	path string
+	// dir is the directory at path. All jobs are read and written through it.
+	dir     *os.Root
 	mu      sync.Mutex
 	closed  bool
 	cond    *sync.Cond
@@ -49,22 +53,19 @@ type Queue struct {
 	maxSize int
 }
 
+// New opens the queue in the directory at path and creates the directory if it
+// does not exist. Only the current user can access the directory; New refuses
+// one that belongs to another user or that others can write to.
 func New(name string, path string, maxSize int, builder func() any) (*Queue, error) {
-	err := os.MkdirAll(path, 0o755)
+	dir, err := openDir(path)
 	if err != nil {
 		return nil, err
-	}
-	overlyPermissive, err := isOverlyPermissive(path)
-	if err != nil {
-		return nil, err
-	}
-	if overlyPermissive {
-		return nil, errors.New("path is overly permissive, make sure it is not writable to others or the group: " + path)
 	}
 
 	que := &Queue{
 		Name:    name,
 		path:    path,
+		dir:     dir,
 		builder: builder,
 		maxSize: maxSize,
 	}
@@ -74,41 +75,46 @@ func New(name string, path string, maxSize int, builder func() any) (*Queue, err
 }
 
 func NewOrOpen(name string, path string, maxSize int, builder func() any) (*Queue, error) {
-	var que *Queue
-	_, err := os.Stat(path)
-	if os.IsNotExist(err) {
-		que, err = New(name, path, maxSize, builder)
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		que, err = Open(name, path, maxSize, builder)
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	return que, nil
+	return New(name, path, maxSize, builder)
 }
 
+// Open is New for a directory that must exist.
 func Open(name string, path string, maxSize int, builder func() any) (*Queue, error) {
-	overlyPermissive, err := isOverlyPermissive(path)
-	if err != nil {
+	if _, err := os.Lstat(path); err != nil {
 		return nil, err
 	}
-	if overlyPermissive {
+	return New(name, path, maxSize, builder)
+}
+
+func openDir(path string) (*os.Root, error) {
+	overlyPermissive, err := isOverlyPermissive(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	if err == nil && overlyPermissive {
 		return nil, errors.New("path is overly permissive, make sure it is not writable to others or the group: " + path)
 	}
+	return privatedir.Open(path)
+}
 
-	que := &Queue{
-		Name:    name,
-		path:    path,
-		builder: builder,
-		maxSize: maxSize,
+// checkDir makes sure that q.dir is still the directory at q.path. A cleanup of
+// temporary files can remove an idle queue's directory, so it is created again
+// if it is gone.
+func (q *Queue) checkDir() error {
+	if privatedir.Same(q.dir, q.path) {
+		return nil
 	}
-	que.cond = sync.NewCond(&que.mu)
+	dir, err := openDir(q.path)
+	if err != nil {
+		return err
+	}
+	_ = q.dir.Close()
+	q.dir = dir
+	return nil
+}
 
-	return que, nil
+func (q *Queue) files() ([]os.DirEntry, error) {
+	return fs.ReadDir(q.dir.FS(), ".")
 }
 
 // Close safely shuts down the queue, ensuring all resources are released.
@@ -122,13 +128,13 @@ func (q *Queue) Close() error {
 	}
 
 	// Clean up temporary files.
-	files, err := os.ReadDir(q.path)
+	files, err := q.files()
 	if err != nil {
 		return err
 	}
 	for _, file := range files {
 		if strings.HasPrefix(file.Name(), tempFilePrefix) {
-			err := os.Remove(filepath.Join(q.path, file.Name()))
+			err := q.dir.Remove(file.Name())
 			if err != nil {
 				return err
 			}
@@ -137,6 +143,7 @@ func (q *Queue) Close() error {
 
 	// Set the queue as closed to prevent further operations.
 	q.closed = true
+	_ = q.dir.Close()
 
 	// Wake up all goroutines waiting on the condition variable before closing the queue.
 	q.cond.Broadcast()
@@ -150,6 +157,10 @@ func (q *Queue) Enqueue(obj any) error {
 
 	if q.closed {
 		return ErrQueueClosed
+	}
+
+	if err := q.checkDir(); err != nil {
+		return err
 	}
 
 	// Check if the queue size has reached the maxSize
@@ -169,8 +180,8 @@ func (q *Queue) Enqueue(obj any) error {
 		return err
 	}
 
-	tempPath := filepath.Join(q.path, tempFilePrefix+filename+tempFileExt)
-	finalPath := filepath.Join(q.path, filename+jobFileExt)
+	tempPath := tempFilePrefix + filename + tempFileExt
+	finalPath := filename + jobFileExt
 
 	// Encode the struct to a byte buffer
 	var buff bytes.Buffer
@@ -180,13 +191,13 @@ func (q *Queue) Enqueue(obj any) error {
 	}
 
 	// Write to a temporary file
-	err = os.WriteFile(tempPath, buff.Bytes(), 0o644)
+	err = q.dir.WriteFile(tempPath, buff.Bytes(), 0o600)
 	if err != nil {
 		return err
 	}
 
 	// Rename the temporary file to its final name
-	err = os.Rename(tempPath, finalPath)
+	err = q.dir.Rename(tempPath, finalPath)
 	if err != nil {
 		return err
 	}
@@ -205,44 +216,7 @@ func (q *Queue) Dequeue() (any, error) {
 		return nil, ErrQueueClosed
 	}
 
-	files, err := os.ReadDir(q.path)
-	if err != nil {
-		return nil, err
-	}
-
-	// Sort job files by name (which is the timestamp)
-	sort.Slice(files, func(i, j int) bool {
-		return files[i].Name() < files[j].Name()
-	})
-
-	for _, file := range files {
-		if filepath.Ext(file.Name()) == jobFileExt {
-			jobPath := filepath.Join(q.path, file.Name())
-
-			data, err := os.ReadFile(jobPath)
-			if err != nil {
-				return nil, err
-			}
-
-			// Decode the bytes into an object
-			obj := q.builder()
-			if err := gob.NewDecoder(bytes.NewReader(data)).Decode(obj); err != nil {
-				return nil, ErrUnableToDecode{
-					Path: q.path,
-					Err:  err,
-				}
-			}
-
-			// Remove the job file
-			if err := os.Remove(jobPath); err != nil {
-				return nil, err
-			}
-
-			return obj, nil
-		}
-	}
-
-	return nil, errors.New("no jobs in queue")
+	return q.dequeueJob()
 }
 
 func (q *Queue) DequeueBlock() (any, error) {
@@ -271,7 +245,11 @@ func (q *Queue) DequeueBlock() (any, error) {
 // dequeueJob tries to dequeue a job from the queue without waiting.
 // It returns an ErrNoJobs error if there are no jobs to dequeue.
 func (q *Queue) dequeueJob() (any, error) {
-	files, err := os.ReadDir(q.path)
+	if err := q.checkDir(); err != nil {
+		return nil, err
+	}
+
+	files, err := q.files()
 	if err != nil {
 		return nil, err
 	}
@@ -283,9 +261,9 @@ func (q *Queue) dequeueJob() (any, error) {
 
 	for _, file := range files {
 		if filepath.Ext(file.Name()) == jobFileExt {
-			jobPath := filepath.Join(q.path, file.Name())
+			jobPath := file.Name()
 
-			data, err := os.ReadFile(jobPath)
+			data, err := q.dir.ReadFile(jobPath)
 			if err != nil {
 				return nil, err
 			}
@@ -300,7 +278,7 @@ func (q *Queue) dequeueJob() (any, error) {
 			}
 
 			// Remove the job file
-			if err := os.Remove(jobPath); err != nil {
+			if err := q.dir.Remove(jobPath); err != nil {
 				return nil, err
 			}
 
@@ -331,7 +309,7 @@ func (q *Queue) nextAvailableFilename() (string, error) {
 // check the currentSize of the queue
 // We do a lot of disk operations here, could find a more performant approach
 func (q *Queue) currentSize() (int, error) {
-	files, err := os.ReadDir(q.path)
+	files, err := q.files()
 	if err != nil {
 		return 0, err
 	}
@@ -346,10 +324,9 @@ func (q *Queue) currentSize() (int, error) {
 }
 
 func isOverlyPermissive(path string) (bool, error) {
-	fs := afero.NewOsFs()
-	stat, err := fs.Stat(path)
+	stat, err := afero.NewOsFs().Stat(path)
 	if err != nil {
-		return true, errors.New("failed to analyze " + path)
+		return true, fmt.Errorf("failed to analyze %s: %w", path, err)
 	}
 	mode := stat.Mode()
 	if mode&0o022 != 0 {
