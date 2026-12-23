@@ -6,11 +6,13 @@ package components
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/muesli/reflow/ansi"
 	"github.com/muesli/reflow/wordwrap"
 	"github.com/muesli/termenv"
+	"go.mondoo.com/cnspec/internal/termtext"
 	"go.mondoo.com/mql/cli/theme/colors"
 )
 
@@ -176,8 +178,10 @@ func StackBarChartNoopLabelFunc(idx int, total float64, datapoints []float64, la
 func (m StackBarChart) Render(data StackBarData) string {
 	b := strings.Builder{}
 
+	data.Entries = slices.Clone(data.Entries)
 	maxLen := 0
 	for i := range data.Entries {
+		data.Entries[i].Key = termtext.Line(data.Entries[i].Key)
 		l := ansi.PrintableRuneWidth(data.Entries[i].Key)
 		if l > maxLen {
 			maxLen = l

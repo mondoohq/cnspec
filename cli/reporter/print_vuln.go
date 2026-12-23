@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/muesli/termenv"
+	"go.mondoo.com/cnspec/internal/termtext"
 	"go.mondoo.com/mql/cli/theme"
 	"go.mondoo.com/mql/cli/theme/colors"
 	"go.mondoo.com/mql/providers-sdk/v1/upstream/fex"
@@ -30,7 +31,7 @@ type defaultVulnReporter struct {
 }
 
 func (r *defaultVulnReporter) print() error {
-	header := fmt.Sprintf("\nTarget:     %s\n", r.target)
+	header := fmt.Sprintf("\nTarget:     %s\n", termtext.Line(r.target))
 	_, _ = r.out.Write([]byte(termenv.String(header).Foreground(theme.DefaultTheme.Colors.Primary).String()))
 	summaryDivider := strings.Repeat("=", utf8.RuneCountInString(header))
 	_, _ = r.out.Write([]byte(termenv.String(summaryDivider + "\n\n").Foreground(theme.DefaultTheme.Colors.Secondary).String()))
@@ -142,6 +143,9 @@ func RenderVulnRowsTable(rows []fex.VulnRow, detailed bool) string {
 		cells := []string{severityOrNone(row.Severity), row.ID, pkg, orDash(installed), fixed}
 		if detailed {
 			cells = append(cells, orDash(remediationForRow(row)))
+		}
+		for i := range cells {
+			cells[i] = termtext.Line(cells[i])
 		}
 		fmt.Fprintln(tw, strings.Join(cells, "\t"))
 	}

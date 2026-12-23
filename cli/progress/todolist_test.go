@@ -342,3 +342,10 @@ func TestTodoListNonASCIIAssetName(t *testing.T) {
 	assert.Contains(t, output, "東京のMac")
 	assert.Contains(t, output, "2/2 completed")
 }
+
+func TestTodoListShowsPlainText(t *testing.T) {
+	m := newTodoListModel()
+	m.Update(msgAddTask{key: "1", asset: testAsset("web\x1b]0;x\x07\n✓ db", "linux\x1b[2J")})
+	assert.Contains(t, m.View(), "web]0;x ✓ db")
+	assert.Contains(t, m.View(), "[linux[2J]")
+}

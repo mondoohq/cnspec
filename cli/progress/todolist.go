@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/bubbles/spinner"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"go.mondoo.com/cnspec/internal/termtext"
 	"go.mondoo.com/mql/logger"
 	"go.mondoo.com/mql/providers-sdk/v1/inventory"
 )
@@ -153,9 +154,9 @@ func (m *modelTodoList) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			name := ""
 			platform := ""
 			if msg.asset != nil {
-				name = msg.asset.Name
+				name = termtext.Line(msg.asset.Name)
 				if msg.asset.Platform != nil {
-					platform = msg.asset.Platform.Name
+					platform = termtext.Line(msg.asset.Platform.Name)
 				}
 			}
 			t := &task{key: msg.key, name: name, platform: platform, state: taskStatePending}

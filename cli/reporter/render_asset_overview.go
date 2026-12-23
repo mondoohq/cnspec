@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"go.mondoo.com/cnspec/internal/termtext"
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/mql/cli/printer"
 )
@@ -44,7 +45,7 @@ func renderAssetOverview(print *printer.Printer, policyObj *policy.Policy, repor
 		Value string
 	}
 
-	res.WriteString(print.H2(policyObj.Name))
+	res.WriteString(print.H2(termtext.Line(policyObj.Name)))
 	results := report.RawResults()
 
 	// TODO: refactor once we have the json/dict export for policies since it will make the access a lot easier

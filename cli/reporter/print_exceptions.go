@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"go.mondoo.com/cnspec/internal/termtext"
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/cnspec/policy/exceptions"
 )
@@ -58,7 +59,7 @@ func (r *defaultReporter) printDecisionSection(heading string, decisions []*poli
 		e := d.Entry
 		line := checkStatus("•", strings.ReplaceAll(exceptions.ActionName(e.Action), "-", " ")) + r.exceptionCheckTitle(e)
 		if e.Title != "" {
-			line += " (" + e.Title + ")"
+			line += " (" + termtext.Line(e.Title) + ")"
 		}
 		r.out(r.styled(line, faint).Foreground(r.Colors.Disabled).String() + NewLineCharacter)
 
@@ -69,9 +70,9 @@ func (r *defaultReporter) printDecisionSection(heading string, decisions []*poli
 		if e.ValidUntil != nil {
 			details = append(details, "valid until "+time.Unix(e.ValidUntil.Seconds, 0).UTC().Format(time.DateOnly))
 		}
-		r.out(r.styled("  "+strings.Join(details, " · "), true).String() + NewLineCharacter)
+		r.out(r.styled("  "+termtext.Line(strings.Join(details, " · ")), true).String() + NewLineCharacter)
 		if e.Justification != "" {
-			r.out(r.styled(`  "`+e.Justification+`"`, true).String() + NewLineCharacter)
+			r.out(r.styled(`  "`+termtext.Clean(e.Justification)+`"`, true).String() + NewLineCharacter)
 		}
 	}
 }
@@ -79,13 +80,13 @@ func (r *defaultReporter) printDecisionSection(heading string, decisions []*poli
 func (r *defaultReporter) exceptionCheckTitle(e *policy.ExceptionEntry) string {
 	if r.bundle != nil {
 		if q, ok := r.bundle.Queries[e.CheckMrn]; ok && q.Title != "" {
-			return q.Title
+			return termtext.Line(q.Title)
 		}
 	}
 	if e.CheckUid != "" {
-		return e.CheckUid
+		return termtext.Line(e.CheckUid)
 	}
-	return e.CheckMrn
+	return termtext.Line(e.CheckMrn)
 }
 
 // exceptionSourceLabel names the file an exception came from, and the path

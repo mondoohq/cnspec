@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/bubbles/table"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"go.mondoo.com/cnspec/internal/termtext"
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/mql/providers-sdk/v1/inventory"
 )
@@ -86,7 +87,7 @@ func createAssetsTable(assetsByPlatform map[string][]*inventory.Asset) table.Mod
 	rows := []table.Row{}
 	for platform := range assetsByPlatform {
 		rows = append(rows, table.Row{
-			platform, fmt.Sprintf("%d", len(assetsByPlatform[platform])),
+			termtext.Line(platform), fmt.Sprintf("%d", len(assetsByPlatform[platform])),
 		})
 	}
 

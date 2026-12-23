@@ -7,7 +7,6 @@ import (
 	"encoding/csv"
 	"strings"
 
-	"go.mondoo.com/cnspec/internal/csvcell"
 	"go.mondoo.com/mql/providers-sdk/v1/upstream/fex"
 	"go.mondoo.com/mql/utils/iox"
 )
@@ -58,7 +57,7 @@ func VulnReportToCSV(rows []fex.VulnRow, out iox.OutputHelper) error {
 			References:  strings.Join(row.References, " "),
 			Remediation: row.RemediationHint,
 		}
-		if err := w.Write(csvcell.EscapeRow(rec.toSlice())); err != nil {
+		if err := w.Write(csvRow(rec.toSlice())); err != nil {
 			return err
 		}
 	}
