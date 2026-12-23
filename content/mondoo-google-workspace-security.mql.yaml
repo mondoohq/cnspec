@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-google-workspace-security
     name: Mondoo Google Workspace Security
-    version: 1.2.5
+    version: 1.3.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -25,7 +25,9 @@ policies:
         - Administrative access and role management
         - Application access and OAuth scope controls
         - Drive and document sharing policies
-        - Gmail, Calendar, and Meet security settings
+        - Gmail protection against spoofing, phishing links, and malicious attachments
+        - Gmail forwarding, delegation, and mail client access
+        - Calendar and Meet security settings
         - Mobile device and Chrome management
         - Audit logging and reporting configuration
 
@@ -54,6 +56,18 @@ policies:
         filters: asset.platform == "google-workspace"
         checks:
           - uid: mondoo-googleworkspace-security-calendar-no-public-sharing
+      - title: Gmail Security
+        filters: asset.platform == "google-workspace"
+        checks:
+          - uid: mondoo-googleworkspace-security-gmail-spoofing-protection
+          - uid: mondoo-googleworkspace-security-gmail-link-image-protection
+          - uid: mondoo-googleworkspace-security-gmail-attachment-protection
+          - uid: mondoo-googleworkspace-security-gmail-pre-delivery-scanning
+          - uid: mondoo-googleworkspace-security-gmail-no-spam-filter-ip-allowlist
+          - uid: mondoo-googleworkspace-security-gmail-no-external-auto-forwarding
+          - uid: mondoo-googleworkspace-security-gmail-pop-imap-restricted
+          - uid: mondoo-googleworkspace-security-gmail-mail-delegation-disabled
+          - uid: mondoo-googleworkspace-security-gmail-external-recipient-warning
 queries:
   - uid: mondoo-googleworkspace-security-two-step-verification-enforced
     title: Ensure 2-step verification (MFA) is enforced for all users
@@ -962,3 +976,731 @@ queries:
         title: Reset a user's password
       - url: https://knowledge.workspace.google.com/admin/users/security-best-practices-for-administrator-accounts
         title: Security best practices for administrator accounts
+  - uid: mondoo-googleworkspace-security-gmail-spoofing-protection
+    title: Ensure Gmail protects against spoofed senders
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: false
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-5-14
+      compliance/nis-2: nis-2-21-2-g
+      compliance/nist-csf-1: nist-csf-1-de-cm-1
+      compliance/nist-csf-2: nist-csf-2-de-cm-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-si-8
+      compliance/nist-sp-800-171: false
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: pcidss-requirement-5-4-1
+      compliance/soc2-2017: soc2-control-cc7-2-1
+      compliance/vda-isa-5: false
+    mql: |
+      adminrows = googleworkspace.policies
+        .where(settingType == "settings/gmail.spoofing_and_authentication" && type == "ADMIN")
+        .map(orgUnit + "|" + group)
+      rows = googleworkspace.policies
+        .where(settingType == "settings/gmail.spoofing_and_authentication")
+        .where(type == "ADMIN" || [orgUnit, group].join("|").in(adminrows) == false)
+      rows != empty
+      rows.all(
+        value.detectDomainNameSpoofing == true && value.domainNameSpoofingConsequence != "NO_ACTION"
+      )
+      rows.all(
+        value.detectEmployeeNameSpoofing == true && value.employeeNameSpoofingConsequence != "NO_ACTION"
+      )
+      rows.all(
+        value.detectDomainSpoofingFromUnauthenticatedSenders == true && value.domainSpoofingConsequence != "NO_ACTION"
+      )
+      rows.all(
+        value.detectUnauthenticatedEmails == true && value.unauthenticatedEmailConsequence != "NO_ACTION"
+      )
+      rows.all(
+        value.detectGroupsSpoofing == true && value.groupsSpoofingConsequence != "NO_ACTION"
+      )
+    docs:
+      desc: |
+        This check verifies that Gmail looks for senders pretending to be somebody else and does something when it finds one.
+
+        The spoofing and authentication section of the Gmail safety settings has five protections: lookalike domains, employee names, messages claiming your own domain, messages that are not authenticated, and messages to Google Groups that claim your domain. This check requires all five to be on in every organizational unit and group that sets them, and none of them to be set to take no action.
+
+        **Why this matters**
+
+        The email fraud that costs the most money carries no link and no attachment. It is a short note with the display name of an executive, or an invoice from a domain one character away from a real supplier. Content scanning has nothing to find in it, because nothing in it is technically malicious.
+
+        What gives these messages away is the sender. The display name belongs to an employee while the address does not, the domain resembles one of yours, or the message claims your domain and fails authentication. Each of the five protections tests one of these signals, so leaving one off leaves one style of impersonation unmarked.
+
+        A protection that is on with no action is the same as one that is off, because the message arrives looking like any other. Showing a warning is enough to pass this check. Moving messages to spam or quarantine is stronger, and is the better choice for messages that claim your own domain once SPF and DKIM are in place for every legitimate sender.
+
+        Overrides deserve attention. A single organizational unit with weaker settings, often created to solve one delivery problem, is where impersonation gets through.
+      audit: |
+        ### Audit via Admin Console
+
+        1. Sign in to the Google Admin console at admin.google.com using an administrator account.
+        2. Go to **Apps** > **Google Workspace** > **Gmail** > **Safety**.
+        3. Open **Spoofing and authentication** for the top organizational unit, then for every organizational unit and group that overrides it.
+        4. Review the five protections and the action selected for each.
+
+        A passing result shows all five protections on, each with an action that warns, moves the message to spam, or quarantines it. A failing result shows a protection that is off or that takes no action.
+
+        ### Audit via API
+
+        Query the Cloud Identity Policy API as a super administrator and inspect the result:
+
+        ```bash
+        curl -s -G -H "Authorization: Bearer $ACCESS_TOKEN" \
+          --data-urlencode 'filter=setting.type.matches("gmail.spoofing_and_authentication")' \
+          "https://cloudidentity.googleapis.com/v1/policies"
+        ```
+
+        A passing response shows all five `detect` fields set to `true` in every policy and no `Consequence` field set to `NO_ACTION`. A failing response shows a `detect` field that is `false` or missing, or a consequence of `NO_ACTION`. An `ADMIN` policy replaces the `SYSTEM` policy for the same organizational unit or group.
+      remediation:
+        - id: console
+          desc: |
+            To turn on spoofing and authentication protection:
+
+            1. Sign in to the [Google Admin console](https://admin.google.com/).
+            2. Go to **Apps** > **Google Workspace** > **Gmail** > **Safety**.
+            3. Select the top organizational unit and open **Spoofing and authentication**.
+            4. Turn on **Protect against domain spoofing based on similar domain names**, **Protect against spoofing of employee names**, **Protect against inbound emails spoofing your domain**, **Protect against any unauthenticated emails**, and **Protect your Groups from inbound emails spoofing your domain**.
+            5. For each one, choose an action: keep the email in the inbox with a warning, move it to spam, or quarantine it.
+            6. Turn on **Apply future recommended settings automatically**.
+            7. Click **Save**, then repeat for each organizational unit or group that overrides the setting.
+
+            For more details, see [Advanced phishing and malware protection](https://knowledge.workspace.google.com/admin/gmail/advanced/advanced-phishing-and-malware-protection).
+    refs:
+      - url: https://knowledge.workspace.google.com/admin/gmail/advanced/advanced-phishing-and-malware-protection
+        title: Advanced phishing and malware protection
+      - url: https://docs.cloud.google.com/identity/docs/concepts/supported-policy-api-settings
+        title: Supported Policy API settings
+  - uid: mondoo-googleworkspace-security-gmail-link-image-protection
+    title: Ensure Gmail checks links and external images
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-tvm-02
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-308-a-5-ii-b-security-awareness-training-and-tools-protection-from-malicious-software
+      compliance/iso-27001-2022: iso-27001-2022-a-8-7
+      compliance/nis-2: nis-2-21-2-g
+      compliance/nist-csf-1: nist-csf-1-de-cm-4
+      compliance/nist-csf-2: nist-csf-2-de-cm-09
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-si-8
+      compliance/nist-sp-800-171: nist-sp-800-171--3-14-2
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: pcidss-requirement-5-4-1
+      compliance/soc2-2017: soc2-control-cc6-8-4
+      compliance/vda-isa-5: vda-isa-5-5-2-3
+    mql: |
+      adminrows = googleworkspace.policies
+        .where(settingType == "settings/gmail.links_and_external_images" && type == "ADMIN")
+        .map(orgUnit + "|" + group)
+      rows = googleworkspace.policies
+        .where(settingType == "settings/gmail.links_and_external_images")
+        .where(type == "ADMIN" || [orgUnit, group].join("|").in(adminrows) == false)
+      rows != empty
+      rows.all(
+        value.enableShortenerScanning == true &&
+        value.enableExternalImageScanning == true &&
+        value.enableAggressiveWarningsOnUntrustedLinks == true
+      )
+    docs:
+      desc: |
+        This check verifies that Gmail inspects the links and images in a message and warns before a user opens an untrusted link.
+
+        The links and external images section of the Gmail safety settings has three protections: revealing the destination behind a shortened URL, scanning linked images, and showing a warning prompt on any click to an untrusted domain. This check requires all three to be on in every organizational unit and group that sets them. The warning prompt is off by default.
+
+        **Why this matters**
+
+        Most account theft by email ends on a web page. The message only has to get the user there, so attackers put the effort into hiding where the link goes. A URL shortener does that for free, and an image of a document with a link behind it carries the text of the message where text filters do not look.
+
+        The warning prompt matters most for the pages that are too new to be on any blocklist. A phishing site often lives for a few hours. During that time no reputation service has an opinion, and the only signal available is that the domain is not one the organization trusts. The prompt puts that signal in front of the user at the moment of the click.
+
+        Users of third-party mail clients do not see the prompt, because it is part of the Gmail interface. Restricting IMAP and POP access keeps the protection in place for everyone.
+      audit: |
+        ### Audit via Admin Console
+
+        1. Sign in to the Google Admin console at admin.google.com using an administrator account.
+        2. Go to **Apps** > **Google Workspace** > **Gmail** > **Safety**.
+        3. Open **Links and external images** for the top organizational unit, then for every organizational unit and group that overrides it.
+        4. Review the three protections.
+
+        A passing result shows all three protections on. A failing result shows any of them off.
+
+        ### Audit via API
+
+        Query the Cloud Identity Policy API as a super administrator and inspect the result:
+
+        ```bash
+        curl -s -G -H "Authorization: Bearer $ACCESS_TOKEN" \
+          --data-urlencode 'filter=setting.type.matches("gmail.links_and_external_images")' \
+          "https://cloudidentity.googleapis.com/v1/policies"
+        ```
+
+        A passing response shows `enableShortenerScanning`, `enableExternalImageScanning`, and `enableAggressiveWarningsOnUntrustedLinks` set to `true` in every policy. A failing response shows one of them `false` or missing. An `ADMIN` policy replaces the `SYSTEM` policy for the same organizational unit or group.
+      remediation:
+        - id: console
+          desc: |
+            To turn on link and external image protection:
+
+            1. Sign in to the [Google Admin console](https://admin.google.com/).
+            2. Go to **Apps** > **Google Workspace** > **Gmail** > **Safety**.
+            3. Select the top organizational unit and open **Links and external images**.
+            4. Turn on **Identify links behind shortened URLs**, **Scan linked images**, and **Show warning prompt for any click on links to untrusted domains**.
+            5. Turn on **Apply future recommended settings automatically**.
+            6. Click **Save**, then repeat for each organizational unit or group that overrides the setting.
+
+            For more details, see [Advanced phishing and malware protection](https://knowledge.workspace.google.com/admin/gmail/advanced/advanced-phishing-and-malware-protection).
+    refs:
+      - url: https://knowledge.workspace.google.com/admin/gmail/advanced/advanced-phishing-and-malware-protection
+        title: Advanced phishing and malware protection
+      - url: https://docs.cloud.google.com/identity/docs/concepts/supported-policy-api-settings
+        title: Supported Policy API settings
+  - uid: mondoo-googleworkspace-security-gmail-attachment-protection
+    title: Ensure Gmail protects against suspicious attachments
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-tvm-02
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-308-a-5-ii-b-security-awareness-training-and-tools-protection-from-malicious-software
+      compliance/iso-27001-2022: iso-27001-2022-a-8-7
+      compliance/nis-2: nis-2-21-2-g
+      compliance/nist-csf-1: nist-csf-1-de-cm-4
+      compliance/nist-csf-2: nist-csf-2-de-cm-09
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-si-8
+      compliance/nist-sp-800-171: nist-sp-800-171--3-14-2
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: pcidss-requirement-5-4-1
+      compliance/soc2-2017: soc2-control-cc6-8-4
+      compliance/vda-isa-5: vda-isa-5-5-2-3
+    mql: |
+      adminrows = googleworkspace.policies
+        .where(settingType == "settings/gmail.email_attachment_safety" && type == "ADMIN")
+        .map(orgUnit + "|" + group)
+      rows = googleworkspace.policies
+        .where(settingType == "settings/gmail.email_attachment_safety")
+        .where(type == "ADMIN" || [orgUnit, group].join("|").in(adminrows) == false)
+      rows != empty
+      rows.all(
+        value.enableEncryptedAttachmentProtection == true &&
+        value.enableAttachmentWithScriptsProtection == true &&
+        value.enableAnomalousAttachmentProtection == true
+      )
+    docs:
+      desc: |
+        This check verifies that Gmail acts on the kinds of attachment that ordinary virus scanning cannot judge.
+
+        The attachments section of the Gmail safety settings has three protections: encrypted attachments from untrusted senders, attachments with scripts from untrusted senders, and attachment types that are unusual for your domain. This check requires all three to be on in every organizational unit and group that sets them.
+
+        **Why this matters**
+
+        Gmail scans every attachment for known malware, and attackers plan for that. An encrypted archive with the password in the message body cannot be opened by a scanner, while the recipient opens it without effort. A script or a macro document downloads the real payload later, so the file that was scanned contained nothing harmful. An uncommon file type, such as a disk image or a shortcut file, may run code on a double click and be unknown to the user.
+
+        These three protections look at the shape of the attachment and the reputation of the sender instead of the content, which is the only information available in those cases.
+
+        If a business process depends on one of these file types, add that type to the allowlist in the same section instead of turning the protection off, so the other uncommon types stay covered.
+      audit: |
+        ### Audit via Admin Console
+
+        1. Sign in to the Google Admin console at admin.google.com using an administrator account.
+        2. Go to **Apps** > **Google Workspace** > **Gmail** > **Safety**.
+        3. Open **Attachments** for the top organizational unit, then for every organizational unit and group that overrides it.
+        4. Review the three protections.
+
+        A passing result shows all three protections on. A failing result shows any of them off.
+
+        ### Audit via API
+
+        Query the Cloud Identity Policy API as a super administrator and inspect the result:
+
+        ```bash
+        curl -s -G -H "Authorization: Bearer $ACCESS_TOKEN" \
+          --data-urlencode 'filter=setting.type.matches("gmail.email_attachment_safety")' \
+          "https://cloudidentity.googleapis.com/v1/policies"
+        ```
+
+        A passing response shows `enableEncryptedAttachmentProtection`, `enableAttachmentWithScriptsProtection`, and `enableAnomalousAttachmentProtection` set to `true` in every policy. A failing response shows one of them `false` or missing. An `ADMIN` policy replaces the `SYSTEM` policy for the same organizational unit or group.
+      remediation:
+        - id: console
+          desc: |
+            To turn on attachment protection:
+
+            1. Sign in to the [Google Admin console](https://admin.google.com/).
+            2. Go to **Apps** > **Google Workspace** > **Gmail** > **Safety**.
+            3. Select the top organizational unit and open **Attachments**.
+            4. Turn on **Protect against encrypted attachments from untrusted senders**, **Protect against attachments with scripts from untrusted senders**, and **Protect against anomalous attachment types in emails**.
+            5. For each one, choose whether to keep the email in the inbox with a warning, move it to spam, or quarantine it.
+            6. Turn on **Apply future recommended settings automatically**.
+            7. Click **Save**, then repeat for each organizational unit or group that overrides the setting.
+
+            For more details, see [Advanced phishing and malware protection](https://knowledge.workspace.google.com/admin/gmail/advanced/advanced-phishing-and-malware-protection).
+    refs:
+      - url: https://knowledge.workspace.google.com/admin/gmail/advanced/advanced-phishing-and-malware-protection
+        title: Advanced phishing and malware protection
+      - url: https://docs.cloud.google.com/identity/docs/concepts/supported-policy-api-settings
+        title: Supported Policy API settings
+  - uid: mondoo-googleworkspace-security-gmail-pre-delivery-scanning
+    title: Ensure Gmail enhanced pre-delivery message scanning is enabled
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-tvm-02
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-308-a-5-ii-b-security-awareness-training-and-tools-protection-from-malicious-software
+      compliance/iso-27001-2022: iso-27001-2022-a-8-7
+      compliance/nis-2: nis-2-21-2-g
+      compliance/nist-csf-1: nist-csf-1-de-cm-4
+      compliance/nist-csf-2: nist-csf-2-de-cm-09
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-si-8
+      compliance/nist-sp-800-171: nist-sp-800-171--3-14-2
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: pcidss-requirement-5-4-1
+      compliance/soc2-2017: soc2-control-cc6-8-4
+      compliance/vda-isa-5: vda-isa-5-5-2-3
+    mql: |
+      adminrows = googleworkspace.policies
+        .where(settingType == "settings/gmail.enhanced_pre_delivery_message_scanning" && type == "ADMIN")
+        .map(orgUnit + "|" + group)
+      rows = googleworkspace.policies
+        .where(settingType == "settings/gmail.enhanced_pre_delivery_message_scanning")
+        .where(type == "ADMIN" || [orgUnit, group].join("|").in(adminrows) == false)
+      rows != empty
+      rows.all(value.enableImprovedSuspiciousContentDetection == true)
+    docs:
+      desc: |
+        This check verifies that Gmail holds suspicious messages for a deeper scan before it delivers them.
+
+        With enhanced pre-delivery message scanning on, Gmail delays a message it finds suspicious for a short time and runs additional checks on it. This check requires the setting to be on in every organizational unit and group that sets it.
+
+        **Why this matters**
+
+        A phishing message does its damage in the first minutes after it arrives. Removing it later helps the users who have not read it yet, and does nothing for the one who already typed a password. Checks that run before delivery are the only ones that protect the first reader.
+
+        The cost is a short delay for a small share of messages. Users who are waiting for a sign-in code or a confirmation email may notice it, which is the usual reason the setting gets turned off for one team. That team then loses the protection for all of its mail.
+      audit: |
+        ### Audit via Admin Console
+
+        1. Sign in to the Google Admin console at admin.google.com using an administrator account.
+        2. Go to **Apps** > **Google Workspace** > **Gmail** > **Spam, phishing, and malware**.
+        3. Open **Enhanced pre-delivery message scanning** for the top organizational unit, then for every organizational unit and group that overrides it.
+
+        A passing result shows **Enables improved detection of suspicious content prior to delivery** selected. A failing result shows it cleared.
+
+        ### Audit via API
+
+        Query the Cloud Identity Policy API as a super administrator and inspect the result:
+
+        ```bash
+        curl -s -G -H "Authorization: Bearer $ACCESS_TOKEN" \
+          --data-urlencode 'filter=setting.type.matches("gmail.enhanced_pre_delivery_message_scanning")' \
+          "https://cloudidentity.googleapis.com/v1/policies"
+        ```
+
+        A passing response shows `enableImprovedSuspiciousContentDetection` set to `true` in every policy. A failing response shows it `false` or missing. An `ADMIN` policy replaces the `SYSTEM` policy for the same organizational unit or group.
+      remediation:
+        - id: console
+          desc: |
+            To turn on enhanced pre-delivery message scanning:
+
+            1. Sign in to the [Google Admin console](https://admin.google.com/).
+            2. Go to **Apps** > **Google Workspace** > **Gmail** > **Spam, phishing, and malware**.
+            3. Select the top organizational unit and open **Enhanced pre-delivery message scanning**.
+            4. Select **Enables improved detection of suspicious content prior to delivery**.
+            5. Click **Save**, then repeat for each organizational unit or group that overrides the setting.
+
+            For more details, see [Supported Policy API settings](https://docs.cloud.google.com/identity/docs/concepts/supported-policy-api-settings).
+    refs:
+      - url: https://docs.cloud.google.com/identity/docs/concepts/supported-policy-api-settings
+        title: Supported Policy API settings
+  - uid: mondoo-googleworkspace-security-gmail-no-spam-filter-ip-allowlist
+    title: Ensure no IP addresses bypass the Gmail spam filter
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: false
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-5-14
+      compliance/nis-2: nis-2-21-2-g
+      compliance/nist-csf-1: nist-csf-1-de-cm-1
+      compliance/nist-csf-2: nist-csf-2-de-cm-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-si-8
+      compliance/nist-sp-800-171: false
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: pcidss-requirement-5-4-1
+      compliance/soc2-2017: soc2-control-cc7-2-1
+      compliance/vda-isa-5: false
+    mql: |
+      adminrows = googleworkspace.policies
+        .where(settingType == "settings/gmail.email_spam_filter_ip_allowlist" && type == "ADMIN")
+        .map(orgUnit + "|" + group)
+      rows = googleworkspace.policies
+        .where(settingType == "settings/gmail.email_spam_filter_ip_allowlist")
+        .where(type == "ADMIN" || [orgUnit, group].join("|").in(adminrows) == false)
+      rows.all(value.allowedIpAddresses == empty)
+    docs:
+      desc: |
+        This check verifies that no sending IP address is exempt from Gmail spam filtering.
+
+        The email allowlist in the Gmail spam, phishing, and malware settings names IP addresses whose messages are not marked as spam. The list is empty by default, and this check requires it to stay empty.
+
+        **Why this matters**
+
+        An entry on this list trusts a server, not a sender. Everyone who can send through that server gets the exemption. When the address belongs to a shared mail platform, a marketing service, or a hosting provider, that includes every other customer of the same service, and an attacker can become one with a trial account.
+
+        Entries also outlive their reason. An address is added to fix one delivery problem, the contract with that vendor ends, and the address is reassigned to somebody else while the exemption stays.
+
+        Fix the delivery problem at the sender instead. A vendor that sends on your behalf needs to be in your SPF record and to sign with DKIM, which identifies that vendor and nobody else. For a mail gateway in front of Gmail, use the inbound gateway setting, which tells Gmail to evaluate the original sender behind the gateway.
+      audit: |
+        ### Audit via Admin Console
+
+        1. Sign in to the Google Admin console at admin.google.com using an administrator account.
+        2. Go to **Apps** > **Google Workspace** > **Gmail** > **Spam, phishing, and malware**.
+        3. Open **Email allowlist** and review the IP addresses listed.
+
+        A passing result shows an empty list. A failing result shows at least one IP address or range.
+
+        ### Audit via API
+
+        Query the Cloud Identity Policy API as a super administrator and inspect the result:
+
+        ```bash
+        curl -s -G -H "Authorization: Bearer $ACCESS_TOKEN" \
+          --data-urlencode 'filter=setting.type.matches("gmail.email_spam_filter_ip_allowlist")' \
+          "https://cloudidentity.googleapis.com/v1/policies"
+        ```
+
+        A passing response shows no policy with entries in `allowedIpAddresses`. A failing response shows at least one address. An `ADMIN` policy replaces the `SYSTEM` policy for the same organizational unit or group.
+      remediation:
+        - id: console
+          desc: |
+            To remove IP addresses from the email allowlist:
+
+            1. Sign in to the [Google Admin console](https://admin.google.com/).
+            2. Go to **Apps** > **Google Workspace** > **Gmail** > **Spam, phishing, and malware**.
+            3. Open **Email allowlist** and record which vendor or system each address belongs to.
+            4. For each vendor that still sends for you, publish its SPF include and DKIM key in your DNS and confirm that its messages pass authentication.
+            5. Remove every address from the list.
+            6. Click **Save**, then repeat for each organizational unit or group that overrides the setting.
+
+            For more details, see [Supported Policy API settings](https://docs.cloud.google.com/identity/docs/concepts/supported-policy-api-settings).
+    refs:
+      - url: https://docs.cloud.google.com/identity/docs/concepts/supported-policy-api-settings
+        title: Supported Policy API settings
+  - uid: mondoo-googleworkspace-security-gmail-no-external-auto-forwarding
+    title: Ensure Gmail cannot automatically forward email to external addresses
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-dsp-10
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
+      compliance/iso-27001-2022: iso-27001-2022-a-8-12
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ds-5
+      compliance/nist-csf-2: false
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-4
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-3
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-7-1
+      compliance/vda-isa-5: false
+    mql: |
+      adminrows = googleworkspace.policies
+        .where(settingType == "settings/gmail.auto_forwarding" && type == "ADMIN")
+        .map(orgUnit + "|" + group)
+      rows = googleworkspace.policies
+        .where(settingType == "settings/gmail.auto_forwarding")
+        .where(type == "ADMIN" || [orgUnit, group].join("|").in(adminrows) == false)
+      rows != empty
+      rows.all(
+        value.enableAutoForwarding == false || value.allowedForwardingDestination == "INTERNAL_ADDRESSES"
+      )
+    docs:
+      desc: |
+        This check verifies that a mailbox cannot be set to send a copy of everything it receives to an address outside the organization.
+
+        Automatic forwarding is an end user setting in Gmail, and administrators decide whether it is available. It is on by default. This check requires it to be off, or limited to internal addresses, in every organizational unit and group that sets it.
+
+        **Why this matters**
+
+        Forwarding is what an attacker sets up right after taking over a mailbox, because it survives the cleanup. The password is reset, the sessions are revoked, and the account is declared recovered, while every new message still leaves for an address the attacker controls. Nothing about it looks like a sign-in, so sign-in monitoring stays silent.
+
+        The copied mail is then used in the next step. Reading an open invoice conversation lets the attacker reply at the right moment with changed bank details, and password reset messages for other services arrive in the same stream.
+
+        The setting also stops the harmless version of the same problem, in which employees send company mail to a private account where it is outside your retention and access control.
+
+        Turning the option off removes it from the Gmail settings of every user. Review the forwarding addresses that are already configured at the same time, look for the teams that rely on them, and give those teams a shared mailbox, a group, or an administrator-managed routing rule instead.
+      audit: |
+        ### Audit via Admin Console
+
+        1. Sign in to the Google Admin console at admin.google.com using an administrator account.
+        2. Go to **Apps** > **Google Workspace** > **Gmail** > **End User Access**.
+        3. Find **Automatic forwarding** for the top organizational unit, then for every organizational unit and group that overrides it.
+
+        A passing result shows automatic forwarding turned off, or allowed for internal email addresses only. A failing result shows forwarding allowed to any email address.
+
+        ### Audit via API
+
+        Query the Cloud Identity Policy API as a super administrator and inspect the result:
+
+        ```bash
+        curl -s -G -H "Authorization: Bearer $ACCESS_TOKEN" \
+          --data-urlencode 'filter=setting.type.matches("gmail.auto_forwarding")' \
+          "https://cloudidentity.googleapis.com/v1/policies"
+        ```
+
+        A passing response shows `enableAutoForwarding` set to `false`, or `allowedForwardingDestination` set to `INTERNAL_ADDRESSES`, in every policy. A failing response shows neither. A missing `enableAutoForwarding` means that forwarding is on. An `ADMIN` policy replaces the `SYSTEM` policy for the same organizational unit or group.
+      remediation:
+        - id: console
+          desc: |
+            To stop automatic forwarding to external addresses:
+
+            1. Sign in to the [Google Admin console](https://admin.google.com/).
+            2. Go to **Apps** > **Google Workspace** > **Gmail** > **End User Access**.
+            3. Select the top organizational unit and find **Automatic forwarding**.
+            4. Clear **Allow users to automatically forward incoming email to another address**. If users need to forward to colleagues, leave it selected and choose internal email addresses only.
+            5. Click **Save**, then repeat for each organizational unit or group that overrides the setting.
+
+            For more details, see [Let users automatically forward their own Gmail emails](https://knowledge.workspace.google.com/admin/gmail/let-users-automatically-forward-their-own-gmail-emails).
+    refs:
+      - url: https://knowledge.workspace.google.com/admin/gmail/let-users-automatically-forward-their-own-gmail-emails
+        title: Let users automatically forward their own Gmail emails
+      - url: https://docs.cloud.google.com/identity/docs/concepts/supported-policy-api-settings
+        title: Supported Policy API settings
+  - uid: mondoo-googleworkspace-security-gmail-pop-imap-restricted
+    title: Ensure POP and IMAP access to Gmail is restricted
+    impact: 50
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-8-3
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-3
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-2
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    mql: |
+      adminpop = googleworkspace.policies
+        .where(settingType == "settings/gmail.pop_access" && type == "ADMIN")
+        .map(orgUnit + "|" + group)
+      pop = googleworkspace.policies
+        .where(settingType == "settings/gmail.pop_access")
+        .where(type == "ADMIN" || [orgUnit, group].join("|").in(adminpop) == false)
+      adminimap = googleworkspace.policies
+        .where(settingType == "settings/gmail.imap_access" && type == "ADMIN")
+        .map(orgUnit + "|" + group)
+      imap = googleworkspace.policies
+        .where(settingType == "settings/gmail.imap_access")
+        .where(type == "ADMIN" || [orgUnit, group].join("|").in(adminimap) == false)
+      pop != empty
+      pop.all(value.enablePopAccess == false)
+      imap != empty
+      imap.all(
+        value.enableImapAccess == false || value.imapAccessRestriction.allowedOauthMailClientList != empty
+      )
+    docs:
+      desc: |
+        This check verifies that mailboxes cannot be copied by an arbitrary mail client.
+
+        POP and IMAP let programs other than Gmail download mail. Administrators turn them on or off under end user access, and can limit IMAP to a list of approved clients that sign in with OAuth. This check requires POP to be off, and IMAP to be either off or limited to approved clients, in every organizational unit and group that sets them.
+
+        **Why this matters**
+
+        A mail client that connects over IMAP downloads the whole mailbox and keeps the copy. For an attacker with a stolen session or a user who was tricked into approving an application, that is the fastest way to take years of correspondence, and it produces far less activity than reading messages one by one.
+
+        Protections that belong to the Gmail interface do not follow the message into another client. Warning banners on suspicious senders and the prompt before an untrusted link are not shown there, so the users of those clients see phishing without the warnings everybody else gets.
+
+        Some teams depend on desktop clients. Approve those clients by OAuth client ID instead of allowing every client, so an unknown application cannot use the same door.
+      audit: |
+        ### Audit via Admin Console
+
+        1. Sign in to the Google Admin console at admin.google.com using an administrator account.
+        2. Go to **Apps** > **Google Workspace** > **Gmail** > **End User Access**.
+        3. Open **POP and IMAP access** for the top organizational unit, then for every organizational unit and group that overrides it.
+
+        A passing result shows POP access off, and IMAP access either off or restricted to listed OAuth mail clients. A failing result shows POP on, or IMAP on for any mail client.
+
+        ### Audit via API
+
+        Query the Cloud Identity Policy API as a super administrator and inspect the result:
+
+        ```bash
+        curl -s -G -H "Authorization: Bearer $ACCESS_TOKEN" \
+          --data-urlencode 'filter=setting.type.matches("gmail..*_access")' \
+          "https://cloudidentity.googleapis.com/v1/policies"
+        ```
+
+        A passing response shows `enablePopAccess` set to `false`, and either `enableImapAccess` set to `false` or entries in `allowedOauthMailClientList`. A failing response shows POP enabled, or IMAP enabled with no client list. An `ADMIN` policy replaces the `SYSTEM` policy for the same organizational unit or group.
+      remediation:
+        - id: console
+          desc: |
+            To restrict POP and IMAP access:
+
+            1. Sign in to the [Google Admin console](https://admin.google.com/).
+            2. Go to **Apps** > **Google Workspace** > **Gmail** > **End User Access**.
+            3. Select the top organizational unit and open **POP and IMAP access**.
+            4. Clear **Enable POP access for all users**.
+            5. Clear **Enable IMAP access for all users**. If a team needs a desktop client, leave it selected, choose **Restrict which mail clients users can use (OAuth mail clients only)**, and enter the OAuth client IDs you approve.
+            6. Click **Save**, then repeat for each organizational unit or group that overrides the setting.
+
+            For more details, see [Turn POP and IMAP on or off for users](https://knowledge.workspace.google.com/admin/sync/turn-pop-and-imap-on-or-off-for-users).
+    refs:
+      - url: https://knowledge.workspace.google.com/admin/sync/turn-pop-and-imap-on-or-off-for-users
+        title: Turn POP and IMAP on or off for users
+      - url: https://docs.cloud.google.com/identity/docs/concepts/supported-policy-api-settings
+        title: Supported Policy API settings
+  - uid: mondoo-googleworkspace-security-gmail-mail-delegation-disabled
+    title: Ensure Gmail users cannot delegate access to their mailbox
+    impact: 50
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-8-3
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-3
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-2
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    mql: |
+      adminrows = googleworkspace.policies
+        .where(settingType == "settings/gmail.mail_delegation" && type == "ADMIN")
+        .map(orgUnit + "|" + group)
+      rows = googleworkspace.policies
+        .where(settingType == "settings/gmail.mail_delegation")
+        .where(type == "ADMIN" || [orgUnit, group].join("|").in(adminrows) == false)
+      rows.all(value.enableMailDelegation != true)
+    docs:
+      desc: |
+        This check verifies that users cannot give somebody else standing access to their mailbox.
+
+        Mail delegation lets one user read, send, and delete mail in the mailbox of another user in the domain. Delegation is off by default, and this check requires it to stay off in every organizational unit and group that sets it.
+
+        **Why this matters**
+
+        Delegation turns one compromised account into two. An attacker who controls a mailbox adds a second account they control as a delegate, and keeps reading after the first password is changed. The victim sees nothing unusual, because the delegate signs in to their own account.
+
+        It works in the other direction as well. An assistant with access to the mailbox of an executive is a shorter path to that mailbox than the executive is, usually with less attention on the account.
+
+        Some executive support teams need delegation. Turn it on only for the organizational unit that contains those mailboxes, make the delegate visible in sent messages, and review who holds access. That unit fails this check by design, so record an exception for it instead of allowing delegation for everyone.
+      audit: |
+        ### Audit via Admin Console
+
+        1. Sign in to the Google Admin console at admin.google.com using an administrator account.
+        2. Go to **Apps** > **Google Workspace** > **Gmail** > **User settings**.
+        3. Find **Mail delegation** for the top organizational unit, then for every organizational unit and group that overrides it.
+
+        A passing result shows mail delegation turned off. A failing result shows **Let users delegate access to their mailbox to other users in the domain** selected.
+
+        ### Audit via API
+
+        Query the Cloud Identity Policy API as a super administrator and inspect the result:
+
+        ```bash
+        curl -s -G -H "Authorization: Bearer $ACCESS_TOKEN" \
+          --data-urlencode 'filter=setting.type.matches("gmail.mail_delegation")' \
+          "https://cloudidentity.googleapis.com/v1/policies"
+        ```
+
+        A passing response shows no policy with `enableMailDelegation` set to `true`. A failing response shows at least one. A missing value means that delegation is off. An `ADMIN` policy replaces the `SYSTEM` policy for the same organizational unit or group.
+      remediation:
+        - id: console
+          desc: |
+            To turn off mail delegation:
+
+            1. Sign in to the [Google Admin console](https://admin.google.com/).
+            2. Go to **Apps** > **Google Workspace** > **Gmail** > **User settings**.
+            3. Select the top organizational unit and find **Mail delegation**.
+            4. Clear **Let users delegate access to their mailbox to other users in the domain**. Existing delegations stop working and are kept, so they return if you turn the setting on again.
+            5. Click **Save**, then repeat for each organizational unit or group that overrides the setting.
+
+            For more details, see [Let users delegate access to a Gmail account](https://knowledge.workspace.google.com/admin/gmail/let-users-delegate-access-to-a-gmail-account).
+    refs:
+      - url: https://knowledge.workspace.google.com/admin/gmail/let-users-delegate-access-to-a-gmail-account
+        title: Let users delegate access to a Gmail account
+      - url: https://docs.cloud.google.com/identity/docs/concepts/supported-policy-api-settings
+        title: Supported Policy API settings
+  - uid: mondoo-googleworkspace-security-gmail-external-recipient-warning
+    title: Ensure Gmail warns users about external recipients
+    impact: 40
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-dsp-10
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
+      compliance/iso-27001-2022: iso-27001-2022-a-8-12
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ds-5
+      compliance/nist-csf-2: false
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-4
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-3
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-7-1
+      compliance/vda-isa-5: false
+    mql: |
+      adminrows = googleworkspace.policies
+        .where(settingType == "settings/gmail.external_recipient_warning" && type == "ADMIN")
+        .map(orgUnit + "|" + group)
+      rows = googleworkspace.policies
+        .where(settingType == "settings/gmail.external_recipient_warning")
+        .where(type == "ADMIN" || [orgUnit, group].join("|").in(adminrows) == false)
+      rows.all(value.enabled != false)
+    docs:
+      desc: |
+        This check verifies that Gmail tells users when a conversation includes somebody outside the organization.
+
+        With the setting on, Gmail highlights external recipients and warns a user before they reply to a person outside the organization who is not in their contacts. The setting is on by default, and this check requires that no organizational unit or group turns it off.
+
+        **Why this matters**
+
+        An attacker who has read an email conversation can join it. They send the next reply from a domain that resembles the real one, with the earlier messages quoted below, and the recipient answers without looking at the address because the conversation is familiar. The warning appears at that moment, before the answer with the payment details or the document is sent.
+
+        It also catches the ordinary mistake in which the address field completes a name to an outside contact with a similar name.
+      audit: |
+        ### Audit via Admin Console
+
+        1. Sign in to the Google Admin console at admin.google.com using an administrator account.
+        2. Go to **Apps** > **Google Workspace** > **Gmail** > **End User Access**.
+        3. Find **Warn for external recipients** for the top organizational unit, then for every organizational unit and group that overrides it.
+
+        A passing result shows the warning turned on. A failing result shows it turned off.
+
+        ### Audit via API
+
+        Query the Cloud Identity Policy API as a super administrator and inspect the result:
+
+        ```bash
+        curl -s -G -H "Authorization: Bearer $ACCESS_TOKEN" \
+          --data-urlencode 'filter=setting.type.matches("gmail.external_recipient_warning")' \
+          "https://cloudidentity.googleapis.com/v1/policies"
+        ```
+
+        A passing response shows no policy with `enabled` set to `false`. A failing response shows at least one. A missing value means that the warning is on. An `ADMIN` policy replaces the `SYSTEM` policy for the same organizational unit or group.
+      remediation:
+        - id: console
+          desc: |
+            To turn on the external recipient warning:
+
+            1. Sign in to the [Google Admin console](https://admin.google.com/).
+            2. Go to **Apps** > **Google Workspace** > **Gmail** > **End User Access**.
+            3. Select the top organizational unit and find **Warn for external recipients**.
+            4. Select **Highlight any external recipients in a conversation** and the warning before replies.
+            5. Click **Save**, then repeat for each organizational unit or group that overrides the setting.
+
+            For more details, see [Supported Policy API settings](https://docs.cloud.google.com/identity/docs/concepts/supported-policy-api-settings).
+    refs:
+      - url: https://docs.cloud.google.com/identity/docs/concepts/supported-policy-api-settings
+        title: Supported Policy API settings

@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-m365-security
     name: Mondoo Microsoft 365 Security
-    version: 2.5.3
+    version: 2.6.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -52,10 +52,11 @@ policies:
       - title: Conditional Access & Identity Protection
         docs:
           desc: |
-            Conditional Access policies that block legacy authentication and respond to sign-in and user risk detected by Microsoft Entra ID Protection.
+            Conditional Access policies that block legacy authentication and device code flow, and that respond to sign-in and user risk detected by Microsoft Entra ID Protection.
         filters: asset.platform == "microsoft365" || asset.platform == "bicep" || asset.family.contains("terraform")
         checks:
           - uid: mondoo-m365-security-enable-conditional-access-policies-to-block-legacy-authentication
+          - uid: mondoo-m365-security-block-device-code-flow
           - uid: mondoo-m365-security-enable-azure-ad-identity-protection-sign-in-risk-policies
           - uid: mondoo-m365-security-enable-azure-ad-identity-protection-user-risk-policies
       - title: Privileged Access
@@ -110,12 +111,14 @@ policies:
       - title: Email Threat Protection
         docs:
           desc: |
-            Microsoft Defender for Office 365 policies that scan links and attachments and detect phishing.
+            Microsoft Defender for Office 365 policies that scan links and attachments and detect phishing, the external sender tag in Outlook, and where phishing reported by users is sent.
         filters: asset.platform == "microsoft365"
         checks:
           - uid: mondoo-m365-security-ensure-anti-phishing-policies-enabled
           - uid: mondoo-m365-security-ensure-safe-links-policies-configured
           - uid: mondoo-m365-security-ensure-safe-attachments-policies-configured
+          - uid: mondoo-m365-security-external-sender-tag-enabled
+          - uid: mondoo-m365-security-reported-phishing-reaches-security-team
       - title: SharePoint & OneDrive Sharing
         docs:
           desc: |
@@ -5183,3 +5186,419 @@ queries:
           roleDefinition.templateId.in(props.mondooM365SecurityAllowedServicePrincipalRoles)
         )
       )
+  - uid: mondoo-m365-security-block-device-code-flow
+    title: Enable Conditional Access policies to block device code flow
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-14
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-d-person-or-entity-authentication
+      compliance/iso-27001-2022: iso-27001-2022-a-8-5
+      compliance/nis-2: nis-2-21-2-j
+      compliance/nist-csf-1: nist-csf-1-pr-ac-7
+      compliance/nist-csf-2: nist-csf-2-pr-aa-03
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-2
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-3
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-8-4-2
+      compliance/soc2-2017: soc2-control-cc6-1-4
+      compliance/vda-isa-5: vda-isa-5-4-1-2
+    variants:
+      - uid: mondoo-m365-security-block-device-code-flow-microsoft365
+        tags:
+          mondoo.com/filter-title: Microsoft 365
+          mondoo.com/filter-icon: microsoft
+      - uid: mondoo-m365-security-block-device-code-flow-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-m365-security-block-device-code-flow-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-m365-security-block-device-code-flow-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-m365-security-block-device-code-flow-bicep
+        tags:
+          mondoo.com/filter-title: Bicep
+          mondoo.com/filter-icon: bicep
+    docs:
+      desc: |
+        This check verifies that nobody can sign in to the tenant by typing a code that another device displays.
+
+        Device code flow exists for hardware without a keyboard, such as a meeting room screen. The device shows a short code, the user opens a Microsoft page on their phone or laptop, enters the code, and signs in there, and the device receives the session. You block it with a Conditional Access policy in the Microsoft Entra admin center under **Entra ID > Conditional Access > Policies**, setting **Conditions > Authentication flows** to **Device code flow** and **Grant** to block access. This check requires an enabled policy, not one in report-only or off state, that is assigned to all users and all resources, selects device code flow, blocks access, and does not depend on a sign-in or user risk level.
+
+        **Why this matters**
+
+        Device code flow hands the session to whoever asked for the code, and nothing in it proves that this is the person who typed it. An attacker requests a code, sends it to an employee with a pretext such as a meeting invitation, and waits. The employee opens the real Microsoft sign-in page, enters their real password, approves the real multifactor prompt, and the attacker receives the tokens.
+
+        None of the usual advice helps. The address in the browser is correct, there is no fake page to detect, and the multifactor requirement was satisfied. The refresh token that results stays valid for a long time and gives access to mail and files from the machine of the attacker.
+
+        Very few users have a legitimate need for the flow. Exclude an emergency access account, then review the sign-in logs for device code sign-ins while the policy is in report-only state. Meeting room devices and some command line tools use the flow, so give those accounts a narrow exclusion tied to a trusted network location instead of leaving it open for everyone.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in to the Microsoft Entra admin center at `https://entra.microsoft.com`.
+        2. Go to **Entra ID** > **Conditional Access** > **Policies**.
+        3. Look for a policy that includes **All users**, targets **All resources**, selects **Device code flow** under **Conditions** > **Authentication flows**, and sets **Grant** to **Block access**.
+
+        A passing tenant has at least one such policy set to **On**. A failing tenant has no such policy, scopes it to selected users or apps only, limits it to a risk level, or has it in **Report-only** or **Off** state.
+
+        ### Audit via PowerShell
+
+        1. Connect to Microsoft Graph and list Conditional Access policies:
+
+        ```powershell
+        Connect-MgGraph -Scopes "Policy.Read.All"
+        Get-MgIdentityConditionalAccessPolicy -All |
+          Where-Object {
+            $_.State -eq "enabled" -and
+            $_.Conditions.Users.IncludeUsers -contains "All" -and
+            $_.Conditions.Applications.IncludeApplications -contains "All" -and
+            $_.Conditions.AuthenticationFlows.TransferMethods -match "deviceCodeFlow" -and
+            -not $_.Conditions.SignInRiskLevels -and
+            -not $_.Conditions.UserRiskLevels -and
+            $_.GrantControls.BuiltInControls -contains "block"
+          }
+        ```
+
+        A passing tenant returns at least one policy. A failing tenant returns nothing.
+      remediation:
+        - id: console
+          desc: |
+            **To set up a Conditional Access policy that blocks device code flow:**
+
+            1. Sign in to the Microsoft Entra admin center at https://entra.microsoft.com.
+            2. Go to `Entra ID` > `Conditional Access` > `Policies`.
+            3. Select `New policy`.
+            4. Configure the policy:
+               - Under `Users`, include `All users`, and under `Exclude`, add at least one emergency access account so administrators are not locked out.
+               - Under `Target resources`, include `All resources (formerly 'All cloud apps')`.
+               - Under `Conditions` > `Authentication flows`, set `Configure` to `Yes` and select `Device code flow`.
+               - Under `Access controls` > `Grant`, select `Block access`.
+            5. Set `Enable policy` to `Report-only`, review the sign-in logs for accounts the policy would block, and add exclusions where they are justified.
+            6. Set `Enable policy` to `On`. A policy in report-only state fails this check.
+        - id: powershell
+          desc: |
+            **Using Microsoft Graph PowerShell**
+
+            1. Connect to Microsoft Graph with the required scopes:
+
+            ```powershell
+            Connect-MgGraph -Scopes "Policy.ReadWrite.ConditionalAccess", "Policy.Read.All"
+            ```
+
+            2. Create a Conditional Access policy to block device code flow:
+
+            ```powershell
+            $params = @{
+                displayName = "Block device code flow"
+                state = "enabled"
+                conditions = @{
+                    users = @{
+                        includeUsers = @("All")
+                        excludeUsers = @("<breakglass-account-id>")  # Replace with break-glass account
+                    }
+                    applications = @{
+                        includeApplications = @("All")
+                    }
+                    clientAppTypes = @("all")
+                    authenticationFlows = @{
+                        transferMethods = "deviceCodeFlow"
+                    }
+                }
+                grantControls = @{
+                    operator = "OR"
+                    builtInControls = @("block")
+                }
+            }
+            New-MgIdentityConditionalAccessPolicy -BodyParameter $params
+            ```
+        - id: terraform
+          desc: |
+            **Using Terraform (azuread provider)**
+
+            ```hcl
+            resource "azuread_conditional_access_policy" "block_device_code_flow" {
+              display_name = "Block device code flow"
+              state        = "enabled"
+
+              conditions {
+                client_app_types                     = ["all"]
+                authentication_flow_transfer_methods = ["deviceCodeFlow"]
+
+                users {
+                  included_users = ["All"]
+                  excluded_users = [azuread_user.breakglass.object_id]  # Break-glass account
+                }
+                applications {
+                  included_applications = ["All"]
+                }
+              }
+
+              grant_controls {
+                operator          = "OR"
+                built_in_controls = ["block"]
+              }
+            }
+            ```
+
+            For more details, see [azuread_conditional_access_policy](https://registry.terraform.io/providers/hashicorp/azuread/latest/docs/resources/conditional_access_policy) in the Terraform Registry.
+    refs:
+      - url: https://learn.microsoft.com/en-us/entra/identity/conditional-access/policy-block-authentication-flows
+        title: Block authentication flows with Conditional Access policy
+      - url: https://learn.microsoft.com/en-us/entra/identity/conditional-access/concept-authentication-flows
+        title: Authentication flows as a condition in Conditional Access policy
+  - uid: mondoo-m365-security-block-device-code-flow-microsoft365
+    filters: |
+      asset.platform == "microsoft365"
+    mql: |
+      microsoft.conditionalAccess.policies.where(
+        state == "enabled" &&
+        conditions != empty &&
+        conditions.users != empty &&
+        conditions.applications != empty &&
+        conditions.authenticationFlows != empty &&
+        grantControls != empty
+      ).where(
+        grantControls.builtInControls.contains("block")
+      ).any(
+        conditions.users.includeUsers.contains("All") &&
+        conditions.applications.includeApplications.contains("All") &&
+        conditions.authenticationFlows.transferMethods == /deviceCodeFlow/ &&
+        conditions.signInRiskLevels == empty &&
+        conditions.userRiskLevels == empty
+      )
+  - uid: mondoo-m365-security-block-device-code-flow-terraform-hcl
+    filters: |
+      asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == 'azuread_conditional_access_policy')
+    mql: |
+      terraform.resources('azuread_conditional_access_policy').any(
+        arguments['state'] == 'enabled' &&
+        blocks.where(type == 'conditions').any(
+          arguments['authentication_flow_transfer_methods'].contains('deviceCodeFlow') &&
+          arguments['sign_in_risk_levels'] == empty &&
+          arguments['user_risk_levels'] == empty &&
+          blocks.where(type == 'users').any(arguments['included_users'].contains('All')) &&
+          blocks.where(type == 'applications').any(arguments['included_applications'].contains('All'))
+        ) &&
+        blocks.where(type == 'grant_controls').any(arguments['built_in_controls'].contains('block'))
+      )
+  - uid: mondoo-m365-security-block-device-code-flow-terraform-plan
+    filters: |
+      asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == 'azuread_conditional_access_policy')
+    mql: |
+      terraform.plan.resourceChanges.where(type == 'azuread_conditional_access_policy').any(
+        change.after['state'] == 'enabled' &&
+        change.after['conditions'].any(
+          _['authentication_flow_transfer_methods'].contains('deviceCodeFlow') &&
+          _['sign_in_risk_levels'] == empty &&
+          _['user_risk_levels'] == empty &&
+          _['users'].any(_['included_users'].contains('All')) &&
+          _['applications'].any(_['included_applications'].contains('All'))
+        ) &&
+        change.after['grant_controls'].any(_['built_in_controls'].contains('block'))
+      )
+  - uid: mondoo-m365-security-block-device-code-flow-terraform-state
+    filters: |
+      asset.platform == "terraform-state" && terraform.state.resources.contains(type == 'azuread_conditional_access_policy')
+    mql: |
+      terraform.state.resources.where(type == 'azuread_conditional_access_policy').any(
+        values['state'] == 'enabled' &&
+        values['conditions'].any(
+          _['authentication_flow_transfer_methods'].contains('deviceCodeFlow') &&
+          _['sign_in_risk_levels'] == empty &&
+          _['user_risk_levels'] == empty &&
+          _['users'].any(_['included_users'].contains('All')) &&
+          _['applications'].any(_['included_applications'].contains('All'))
+        ) &&
+        values['grant_controls'].any(_['built_in_controls'].contains('block'))
+      )
+  - uid: mondoo-m365-security-block-device-code-flow-bicep
+    filters: asset.platform == "bicep" && bicep.resources.any(type == "Microsoft.Graph/conditionalAccessPolicies")
+    mql: |
+      bicep.resources.where(type == "Microsoft.Graph/conditionalAccessPolicies").any(
+        body["state"] == "enabled" &&
+        body["conditions"]["authenticationFlows"]["transferMethods"] == /deviceCodeFlow/ &&
+        body["conditions"]["signInRiskLevels"] == empty &&
+        body["conditions"]["userRiskLevels"] == empty &&
+        body["conditions"]["users"]["includeUsers"].any(_ == "All") &&
+        body["conditions"]["applications"]["includeApplications"].any(_ == "All") &&
+        body["grantControls"]["builtInControls"].any(_ == "block")
+      )
+  # No Terraform variants: Exchange Online configuration has no Terraform provider.
+  - uid: mondoo-m365-security-external-sender-tag-enabled
+    title: Ensure Outlook marks email from external senders
+    filters: |
+      asset.platform == "microsoft365"
+    impact: 50
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: false
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-5-14
+      compliance/nis-2: nis-2-21-2-g
+      compliance/nist-csf-1: nist-csf-1-de-cm-1
+      compliance/nist-csf-2: nist-csf-2-de-cm-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-si-8
+      compliance/nist-sp-800-171: false
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: pcidss-requirement-5-4-1
+      compliance/soc2-2017: soc2-control-cc7-2-1
+      compliance/vda-isa-5: false
+    mql: |
+      ms365.exchangeonline.externalInOutlook != empty
+      ms365.exchangeonline.externalInOutlook.all(enabled == true)
+    docs:
+      desc: |
+        This check verifies that Outlook shows a tag on every message that comes from outside the organization.
+
+        External sender identification is an organization-wide Exchange Online setting. When it is on, Outlook on Windows, Mac, the web, and mobile devices adds an External tag in the message list and a note with the real sender address in the message. This check requires the setting to be on.
+
+        **Why this matters**
+
+        Outlook shows a display name and often hides the address, and a sender can choose any display name. A message from the name of your finance director, sent from a free mail account, looks the same in the message list as one from the real person. The tag is the difference the reader can see, at the moment they decide whether to answer.
+
+        It works for the message that filters let through because nothing in it is malicious. A request to change a bank account or to buy gift cards contains no link and no attachment, so the only useful question is whether it really came from a colleague.
+
+        Many organizations add a warning to the subject or the body with a mail flow rule instead. Those warnings are part of the message text, they change signed messages, and they pile up in every reply. Remove such rules when you turn the tag on, so users do not see both. Keep the allow list of senders without a tag short, because an attacker who compromises one of them inherits the trust.
+      audit: |
+        ### Audit via PowerShell
+
+        The setting is not available in an admin center. Connect to Exchange Online and read it:
+
+        ```powershell
+        Connect-ExchangeOnline
+        Get-ExternalInOutlook | Select-Object Identity, Enabled, AllowList
+        ```
+
+        A passing tenant returns `Enabled` as `True`. A failing tenant returns `False`.
+      remediation:
+        - id: powershell
+          desc: |
+            **Using Exchange Online PowerShell**
+
+            Requires the ExchangeOnlineManagement module and an Exchange Administrator role.
+
+            ```powershell
+            Connect-ExchangeOnline
+            Set-ExternalInOutlook -Enabled $true
+            ```
+
+            Users see the tag within 24 to 48 hours.
+        # No Terraform remediation: Exchange Online configuration has no Terraform provider.
+    refs:
+      - url: https://learn.microsoft.com/en-us/powershell/module/exchange/set-externalinoutlook
+        title: Set-ExternalInOutlook
+  # No Terraform variants: Exchange Online configuration has no Terraform provider.
+  - uid: mondoo-m365-security-reported-phishing-reaches-security-team
+    title: Ensure reported phishing reaches a monitored mailbox
+    filters: |
+      asset.platform == "microsoft365"
+    impact: 50
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-sef-06
+      compliance/dora: dora-art-17
+      compliance/hipaa: hipaa-security-ss164-308-a-6-ii-security-incident-procedures-response-and-reporting
+      compliance/iso-27001-2022: iso-27001-2022-a-6-8
+      compliance/nis-2: nis-2-21-2-b
+      compliance/nist-csf-1: nist-csf-1-rs-co-2
+      compliance/nist-csf-2: nist-csf-2-rs-co-02
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ir-6
+      compliance/nist-sp-800-171: nist-sp-800-171--3-6-2
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a09
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc7-3-2
+      compliance/vda-isa-5: vda-isa-5-1-6-1
+    mql: |
+      ms365.exchangeonline.reportSubmissionPolicies.any(
+        reportPhishToCustomizedAddress == true && reportPhishAddresses != empty || enableThirdPartyAddress == true
+      )
+    docs:
+      desc: |
+        This check verifies that a message an employee reports as phishing is delivered to somebody in your organization who acts on it.
+
+        The Report button in Outlook sends the message to the destination chosen in the Microsoft Defender portal under **Settings > Email & collaboration > User reported settings**. This check requires phishing reports to go to a reporting mailbox that you named, or to the mailbox of a reporting tool from another vendor. A tenant that never opened that page has no reporting policy, and fails.
+
+        **Why this matters**
+
+        An employee who reports a message is the earliest warning most organizations get. Phishing arrives in batches, so one report means that the same message sits in other mailboxes, and the minutes after the first report decide how many people click.
+
+        With the default settings that warning goes nowhere useful. Microsoft receives a copy to improve its filters, and your copy lands in the Exchange mailbox of one global administrator, which is often an account without anyone reading its mail. The employee did the right thing and nobody in the organization knows.
+
+        It also affects whether people keep reporting. Employees who never hear back stop pressing the button.
+
+        Use a shared mailbox that the security team watches, and exclude it from Safe Links and Safe Attachments processing as Microsoft recommends, so reported messages arrive unchanged. Keep sending the copy to Microsoft as well.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in to the Microsoft Defender portal at `https://security.microsoft.com`.
+        2. Go to **Settings** > **Email & collaboration** > **User reported settings**.
+        3. Review **Send reported items to** and the reporting mailbox.
+
+        A passing tenant sends reports to **Microsoft and my reporting mailbox** or **My reporting mailbox only** and names a mailbox. A failing tenant sends reports to **Microsoft only**, or leaves the mailbox blank.
+
+        ### Audit via PowerShell
+
+        1. Connect to Exchange Online and read the reporting policy:
+
+        ```powershell
+        Connect-ExchangeOnline
+        Get-ReportSubmissionPolicy |
+          Select-Object ReportPhishToCustomizedAddress, ReportPhishAddresses, EnableThirdPartyAddress
+        ```
+
+        A passing tenant returns `ReportPhishToCustomizedAddress` as `True` with an address in `ReportPhishAddresses`, or `EnableThirdPartyAddress` as `True`. A failing tenant returns neither, or returns nothing because the settings were never saved.
+      remediation:
+        - id: console
+          desc: |
+            **To send reported phishing to your security team:**
+
+            1. Create a shared mailbox for reported messages and give the security team access to it.
+            2. Navigate to the [Microsoft Defender portal](https://security.microsoft.com).
+            3. Go to **Settings** > **Email & collaboration** > **User reported settings**.
+            4. Select **Monitor reported messages in Outlook**.
+            5. Under **Send reported items to**, select **Microsoft and my reporting mailbox**.
+            6. Enter the shared mailbox as the reporting mailbox.
+            7. Select **Save**.
+        - id: powershell
+          desc: |
+            **Using Exchange Online PowerShell**
+
+            Requires the ExchangeOnlineManagement module and an Exchange Administrator role.
+
+            ```powershell
+            Connect-ExchangeOnline
+            $mailbox = "phishing-reports@example.com"
+
+            # Create the policy if the settings were never saved, otherwise update it
+            if (Get-ReportSubmissionPolicy) {
+                Set-ReportSubmissionPolicy -Identity DefaultReportSubmissionPolicy `
+                  -EnableReportToMicrosoft $true `
+                  -ReportJunkToCustomizedAddress $true -ReportJunkAddresses $mailbox `
+                  -ReportNotJunkToCustomizedAddress $true -ReportNotJunkAddresses $mailbox `
+                  -ReportPhishToCustomizedAddress $true -ReportPhishAddresses $mailbox
+            } else {
+                New-ReportSubmissionPolicy `
+                  -ReportJunkAddresses $mailbox `
+                  -ReportNotJunkAddresses $mailbox `
+                  -ReportPhishAddresses $mailbox
+            }
+
+            # Point the reporting rule at the same mailbox
+            if (Get-ReportSubmissionRule) {
+                Set-ReportSubmissionRule -Identity DefaultReportSubmissionRule -SentTo $mailbox
+            } else {
+                New-ReportSubmissionRule -Name DefaultReportSubmissionRule `
+                  -ReportSubmissionPolicy DefaultReportSubmissionPolicy -SentTo $mailbox
+            }
+            ```
+        # No Terraform remediation: Exchange Online configuration has no Terraform provider.
+    refs:
+      - url: https://learn.microsoft.com/en-us/defender-office-365/submissions-user-reported-messages-custom-mailbox
+        title: User reported settings in Microsoft Defender for Office 365
