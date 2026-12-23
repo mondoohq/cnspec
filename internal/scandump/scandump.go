@@ -22,6 +22,8 @@ import (
 	"sync"
 
 	"github.com/cockroachdb/errors"
+	"go.mondoo.com/cnspec/internal/privatedir"
+	"go.mondoo.com/cnspec/internal/reportfile"
 	"sigs.k8s.io/yaml"
 )
 
@@ -31,11 +33,13 @@ import (
 type Run struct {
 	Dir string
 
-	mu        sync.Mutex
-	usedNames map[string]int
+	mu sync.Mutex
+	// usedNames holds every directory name handed out, in lower case because
+	// some file systems do not tell names apart by case.
+	usedNames map[string]struct{}
 }
 
-// NewRun creates a Run rooted at dir. An empty dir returns an inactive Run
+// NewRun creates a Run rooted at dir, which only the current user can access. An empty dir returns an inactive Run
 // — every helper is a no-op against it — which lets callers feed in their
 // "do we want dumps?" decision without scattering nil checks.
 func NewRun(dir string) (*Run, error) {
@@ -46,10 +50,10 @@ func NewRun(dir string) (*Run, error) {
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to resolve scandump path")
 	}
-	if err := os.MkdirAll(abs, 0o755); err != nil {
+	if err := privatedir.Ensure(abs); err != nil {
 		return nil, errors.Wrap(err, "failed to create scandump directory")
 	}
-	return &Run{Dir: abs, usedNames: map[string]int{}}, nil
+	return &Run{Dir: abs, usedNames: map[string]struct{}{}}, nil
 }
 
 // Active reports whether the Run will write files. Useful for skipping
@@ -60,7 +64,8 @@ func (r *Run) Active() bool {
 
 // AssetDir reserves a subdirectory for the given asset name. The first call
 // for a name returns "<root>/<name>"; subsequent calls return "<name>-1",
-// "<name>-2", …. The directory is created before returning.
+// "<name>-2", …, skipping names that are already taken. The directory is
+// created before returning.
 //
 // Names go through sanitize to keep the filesystem happy.
 func (r *Run) AssetDir(name string) (string, error) {
@@ -72,18 +77,21 @@ func (r *Run) AssetDir(name string) (string, error) {
 	defer r.mu.Unlock()
 
 	base := sanitize(name)
-	if base == "" {
+	// Names made only of dots, such as "..", are paths to other directories.
+	if strings.Trim(base, ".") == "" {
 		base = "asset"
 	}
-	n := r.usedNames[base]
 	final := base
-	if n > 0 {
+	for n := 1; ; n++ {
+		if _, used := r.usedNames[strings.ToLower(final)]; !used {
+			break
+		}
 		final = base + "-" + strconv.Itoa(n)
 	}
-	r.usedNames[base] = n + 1
+	r.usedNames[strings.ToLower(final)] = struct{}{}
 
 	dir := filepath.Join(r.Dir, final)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := privatedir.Ensure(dir); err != nil {
 		return "", errors.Wrapf(err, "failed to create asset dump directory %q", dir)
 	}
 	return dir, nil
@@ -164,7 +172,7 @@ func JSON(ctx context.Context, name string, obj any) {
 		return
 	}
 	path := filepath.Join(dir, name+".json")
-	if err := os.WriteFile(path, raw, 0o644); err != nil {
+	if err := reportfile.WriteFile(path, raw); err != nil {
 		warn(name, errors.Wrap(err, "write JSON"))
 	}
 }
@@ -182,7 +190,7 @@ func YAML(ctx context.Context, name string, obj any) {
 		return
 	}
 	path := filepath.Join(dir, name+".yaml")
-	if err := os.WriteFile(path, raw, 0o644); err != nil {
+	if err := reportfile.WriteFile(path, raw); err != nil {
 		warn(name, errors.Wrap(err, "write YAML"))
 	}
 }
@@ -202,7 +210,7 @@ func Create(ctx context.Context, filename string) (*os.File, error) {
 	if !ok {
 		return nil, nil
 	}
-	return os.Create(filepath.Join(dir, filename))
+	return reportfile.Create(filepath.Join(dir, filename))
 }
 
 // sanitize keeps letters, digits, and "._-"; everything else becomes "_".
