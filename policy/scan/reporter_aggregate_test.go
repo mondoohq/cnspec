@@ -15,6 +15,7 @@ import (
 	"go.mondoo.com/cnspec/policy/scanwarnings"
 	"go.mondoo.com/mql/llx"
 	"go.mondoo.com/mql/providers-sdk/v1/inventory"
+	"go.mondoo.com/mql/providers-sdk/v1/vault"
 )
 
 func TestAggregateReport(t *testing.T) {
@@ -212,4 +213,27 @@ func TestPullsFromRegistry(t *testing.T) {
 	}
 	assert.False(t, pullsFromRegistry(&inventory.Asset{Connections: []*inventory.Config{{Type: "aws"}}}))
 	assert.False(t, pullsFromRegistry(&inventory.Asset{}))
+}
+
+// The scan can still be connected to its assets when the report is read, so only
+// the report's copies lose the connection credentials.
+func TestAggregateReport_AssetsHaveNoConnectionCredentials(t *testing.T) {
+	asset := &inventory.Asset{
+		Mrn:         "//assets/1",
+		Name:        "web",
+		PlatformIds: []string{"//platformid/web"},
+		Connections: []*inventory.Config{{
+			Type: "ssh", Host: "web.example.com",
+			Credentials: []*vault.Credential{{Type: vault.CredentialType_password, User: "me", Secret: []byte("s3cret")}},
+		}},
+	}
+
+	r := NewAggregateReporter()
+	r.AddScanError(asset, errors.New("cannot connect"))
+
+	got := r.Reports().GetFull().Assets[asset.Mrn]
+	require.Len(t, got.Connections, 1)
+	assert.Equal(t, "web.example.com", got.Connections[0].Host)
+	assert.Empty(t, got.Connections[0].Credentials)
+	assert.Len(t, asset.Connections[0].Credentials, 1)
 }

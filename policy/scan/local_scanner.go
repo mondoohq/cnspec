@@ -21,6 +21,7 @@ import (
 	"github.com/segmentio/ksuid"
 	"go.mondoo.com/cnspec"
 	"go.mondoo.com/cnspec/cli/progress"
+	"go.mondoo.com/cnspec/internal/assetcopy"
 	"go.mondoo.com/cnspec/internal/datalakes/inmemory"
 	"go.mondoo.com/cnspec/internal/datalakes/sqlite"
 	"go.mondoo.com/cnspec/internal/scandump"
@@ -1116,7 +1117,7 @@ func syncBatchWithUpstream(
 		log.Debug().Int("batch-size", len(batch)).Msg("synchronizing assets with Mondoo Platform")
 		assetsToSync := make([]*inventory.Asset, 0, len(batch))
 		for _, tracked := range batch {
-			assetsToSync = append(assetsToSync, tracked.Asset)
+			assetsToSync = append(assetsToSync, assetcopy.WithoutCredentials(tracked.Asset))
 		}
 
 		req := &policy.SynchronizeAssetsReq{SpaceMrn: spaceMrn, List: assetsToSync}

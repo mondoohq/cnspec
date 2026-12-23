@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/rs/zerolog/log"
+	"go.mondoo.com/cnspec/internal/assetcopy"
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/mql/llx"
 	"go.mondoo.com/mql/providers-sdk/v1/inventory"
@@ -133,7 +134,8 @@ func (r *AggregateReporter) Reports() *ScanResult {
 		WorstCheckScore: r.worstCheckScore,
 		Result: &ScanResult_Full{
 			Full: &policy.ReportCollection{
-				Assets:             r.assets,
+				// Reports are written to files and returned to API clients.
+				Assets:             assetcopy.AllWithoutCredentials(r.assets),
 				Reports:            r.assetReports,
 				Errors:             errors,
 				ErrorDetails:       errorDetails,
