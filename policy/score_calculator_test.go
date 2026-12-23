@@ -610,3 +610,22 @@ func TestScoreMechanisms(t *testing.T) {
 
 	// t.FailNow()
 }
+
+// With the option that counts errors as failures, an errored check lowers the
+// score like a failed check of the same impact.
+func TestErrorsAsFailuresCountLikeFailedChecks(t *testing.T) {
+	impact := &Impact{Value: &ImpactValue{Value: 100}}
+	for _, system := range []ScoringSystem{ScoringSystem_BANDED, ScoringSystem_DECAYED} {
+		score := func(scoreType uint32, errImpact *Impact) *Score {
+			calc, err := NewScoreCalculator(system, WithScoreCalculatorFeatureFlagFailErrors())
+			require.NoError(t, err)
+			calc.Add(&Score{Type: scoreType, Value: 0, ScoreCompletion: 100, Weight: 1}, errImpact)
+			calc.Add(&Score{Type: ScoreType_Result, Value: 100, ScoreCompletion: 100, Weight: 1}, impact)
+			return calc.Calculate()
+		}
+		failed := score(ScoreType_Result, impact)
+		require.Less(t, failed.Value, uint32(100))
+		assert.Equal(t, failed, score(ScoreType_Error, impact), system)
+		assert.EqualValues(t, 100, score(ScoreType_Error, &Impact{Action: Action_IGNORE}).Value, "%s: an ignored check does not count", system)
+	}
+}
