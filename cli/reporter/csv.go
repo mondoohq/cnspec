@@ -7,6 +7,7 @@ import (
 	"encoding/csv"
 	"strconv"
 
+	"go.mondoo.com/cnspec/internal/csvcell"
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/cnspec/reports/reportdoc"
 	"go.mondoo.com/mql/utils/iox"
@@ -106,7 +107,7 @@ func ConvertToCSV(data *policy.ReportCollection, out iox.OutputHelper) error {
 			Status:  "error",
 			Message: data.Errors[assetMrn],
 		}
-		if err := w.Write(escapeCSVRow(row.toSlice())); err != nil {
+		if err := w.Write(csvcell.EscapeRow(row.toSlice())); err != nil {
 			return err
 		}
 	}
@@ -162,7 +163,7 @@ func ConvertToCSV(data *policy.ReportCollection, out iox.OutputHelper) error {
 					row.Score = strconv.FormatUint(uint64(score.Value), 10)
 				}
 
-				if err := w.Write(escapeCSVRow(row.toSlice())); err != nil {
+				if err := w.Write(csvcell.EscapeRow(row.toSlice())); err != nil {
 					return err
 				}
 			}

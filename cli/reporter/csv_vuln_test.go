@@ -53,26 +53,3 @@ func TestCsvConverterNeutralizesFormulas(t *testing.T) {
 		assert.False(t, strings.HasPrefix(line, "="), "line begins with a formula: %q", line)
 	}
 }
-
-func TestEscapeCSVCell(t *testing.T) {
-	tests := []struct {
-		name     string
-		input    string
-		expected string
-	}{
-		{name: "empty", input: "", expected: ""},
-		{name: "plain", input: "libblkid1", expected: "libblkid1"},
-		{name: "equals formula", input: "=HYPERLINK(\"http://evil\")", expected: "'=HYPERLINK(\"http://evil\")"},
-		{name: "plus", input: "+1+1", expected: "'+1+1"},
-		{name: "minus", input: "-2+3", expected: "'-2+3"},
-		{name: "at", input: "@SUM(A1)", expected: "'@SUM(A1)"},
-		{name: "tab", input: "\t=1", expected: "'\t=1"},
-		{name: "carriage return", input: "\r=1", expected: "'\r=1"},
-		{name: "formula char not leading", input: "a=b", expected: "a=b"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.expected, escapeCSVCell(tt.input))
-		})
-	}
-}

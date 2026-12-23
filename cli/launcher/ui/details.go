@@ -17,6 +17,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/muesli/termenv"
+	"go.mondoo.com/cnspec/internal/csvcell"
 )
 
 // The details pane shows one step of the chat in full: a query with its
@@ -1002,8 +1003,11 @@ func exportQuery(q *queryInfo, format string) ([]byte, error) {
 		}
 		var b bytes.Buffer
 		w := csv.NewWriter(&b)
-		_ = w.Write(cols)
-		_ = w.WriteAll(rows)
+		_ = w.Write(csvcell.EscapeRow(cols))
+		for _, row := range rows {
+			_ = w.Write(csvcell.EscapeRow(row))
+		}
+		w.Flush()
 		return b.Bytes(), w.Error()
 	}
 	var b bytes.Buffer
