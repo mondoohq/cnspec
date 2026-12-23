@@ -78,8 +78,9 @@ func renderAssetOverview(print *printer.Printer, policyObj *policy.Policy, repor
 			q := group.Queries[j]
 			query := bundle.Queries[q.Mrn]
 
-			if len(query.Title) > maxKeyWidth {
-				maxKeyWidth = len(query.Title)
+			title := termtext.Line(query.Title)
+			if len(title) > maxKeyWidth {
+				maxKeyWidth = len(title)
 			}
 
 			codeBundle := resolvedPolicy.GetCodeBundle(query)
@@ -93,7 +94,7 @@ func renderAssetOverview(print *printer.Printer, policyObj *policy.Policy, repor
 			value := print.Datas(codeBundle, filteredResults)
 
 			table = append(table, row{
-				Title: query.Title,
+				Title: title,
 				Value: value,
 			})
 		}
