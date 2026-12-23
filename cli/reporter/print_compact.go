@@ -513,19 +513,22 @@ func (r *defaultReporter) printAssetQueries(resolved *policy.ResolvedPolicy, rep
 			}
 
 			// FIXME v12: this is only a workaround for a deeper bug with the score value
+			// It stays local: the exit code is decided on the same score.
 			isSuccess := pscore.Value == 100
+			value := pscore.Value
 			if query.Impact != nil && query.Impact.Value != nil {
 				floor := 100 - uint32(query.Impact.Value.Value)
-				if floor > pscore.Value {
-					pscore.Value = floor
-				}
+				value = max(value, floor)
 			}
 
+			rated := pscore.CloneVT()
+			rated.Value = value
+			rating := rated.Rating()
 			score := simpleScore{
-				Value:        pscore.Value,
+				Value:        value,
 				Type:         pscore.Type,
 				Message:      pscore.Message,
-				Rating:       pscore.Rating(),
+				Rating:       rating,
 				ErrorDetails: pscore.ErrorDetails,
 				// FIXME v12: this is incorrect because the score value is 100 for failing checks whose impact is 0
 				Success: isSuccess,

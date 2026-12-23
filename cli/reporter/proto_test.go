@@ -39,3 +39,23 @@ func TestProtoConversion(t *testing.T) {
 		assert.Equal(t, "pass", score.Status)
 	})
 }
+
+// One string of a target that is not UTF-8 does not keep the report of the scan
+// from being written.
+func TestProtoConversionInvalidUTF8(t *testing.T) {
+	yr := reportfixture.Sample()
+	asset := yr.Assets[reportfixture.AssetMrn]
+	asset.Name = "web\xff"
+	asset.Platform.Name = "ubuntu\xff"
+	asset.Labels = map[string]string{"k\xff": "v\xff"}
+	yr.Errors = map[string]string{"//assets/other": "cannot read \xff"}
+
+	report, err := ConvertToProto(yr)
+	require.NoError(t, err)
+	_, err = report.ToJSON()
+	require.NoError(t, err)
+	got := report.Assets[reportfixture.AssetMrn]
+	assert.Equal(t, "web\uFFFD", got.Name)
+	assert.Equal(t, map[string]string{"k\uFFFD": "v\uFFFD"}, got.Labels)
+	assert.Equal(t, "web\xff", asset.Name, "the scan's asset stays as it is")
+}

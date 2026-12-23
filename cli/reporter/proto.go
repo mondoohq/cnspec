@@ -48,17 +48,26 @@ func ConvertToProto(data *policy.ReportCollection) (*Report, error) {
 	}
 
 	// fill in assets
+	// protojson rejects a string that is not valid UTF-8, and one such string from
+	// a target would leave the report of every asset unwritten.
 	for assetMrn, a := range data.Assets {
 		var platformName string
 		if a.Platform != nil {
 			platformName = a.Platform.Name
 		}
+		var labels map[string]string
+		if len(a.GetLabels()) != 0 {
+			labels = make(map[string]string, len(a.GetLabels()))
+			for k, v := range a.GetLabels() {
+				labels[validUTF8(k)] = validUTF8(v)
+			}
+		}
 		pAsset := &cr.Asset{
 			Mrn:          a.GetMrn(),
-			Name:         a.GetName(),
-			PlatformName: platformName,
+			Name:         validUTF8(a.GetName()),
+			PlatformName: validUTF8(platformName),
 			TraceId:      a.GetTraceId(),
-			Labels:       a.GetLabels(),
+			Labels:       labels,
 		}
 		protoReport.Assets[assetMrn] = pAsset
 	}
@@ -145,7 +154,7 @@ func ConvertToProto(data *policy.ReportCollection) (*Report, error) {
 						return nil, err
 					}
 				} else {
-					v, err = structpb.NewValue(buf.String())
+					v, err = structpb.NewValue(validUTF8(buf.String()))
 					if err != nil {
 						return nil, err
 					}
@@ -216,8 +225,7 @@ func ConvertToProto(data *policy.ReportCollection) (*Report, error) {
 
 	for id, errStatus := range data.Errors {
 		assetMrn := prettyPrintString(id)
-		errorMsg := errStatus
-		protoReport.Errors[assetMrn] = errorMsg
+		protoReport.Errors[assetMrn] = validUTF8(errStatus)
 	}
 
 	return protoReport, nil
@@ -269,6 +277,10 @@ func prettyPrintString(s string) string {
 	res = strings.ReplaceAll(res, "\\n", "\n")
 	res = strings.ReplaceAll(res, "\\t", "\t")
 	return res
+}
+
+func validUTF8(s string) string {
+	return strings.ToValidUTF8(s, "\uFFFD")
 }
 
 func gatherScoreValue(score *policy.Score) *ScoreValue {
