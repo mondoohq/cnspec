@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 	"go.mondoo.com/cnspec/internal/bundle"
+	"go.mondoo.com/cnspec/internal/reportfile"
 	"go.mondoo.com/cnspec/policy"
 	cnspec_upstream "go.mondoo.com/cnspec/upstream"
 	mondoogql "go.mondoo.com/mondoo-go"
@@ -509,7 +510,7 @@ var policyDownloadCmd = &cobra.Command{
 			log.Error().Msgf("failed to marshal policy: %s", err)
 			os.Exit(1)
 		}
-		if err := os.WriteFile(outputFile, data, 0o644); err != nil {
+		if err := reportfile.WriteFile(outputFile, data); err != nil {
 			log.Error().Msgf("failed to store policy: %s", err)
 			os.Exit(1)
 		}
@@ -691,7 +692,9 @@ func runPolicyLint(cmd *cobra.Command, args []string) {
 
 	out := os.Stdout
 	if viper.GetString("output-file") != "" {
-		out, err = os.Create(viper.GetString("output-file"))
+		// Lint results hold only what the bundle files hold, and CI jobs may read
+		// them as another user than the one the container ran as.
+		out, err = reportfile.CreateWithMode(viper.GetString("output-file"), 0o666)
 		if err != nil {
 			log.Fatal().Err(err).Msg("could not create output file")
 		}
