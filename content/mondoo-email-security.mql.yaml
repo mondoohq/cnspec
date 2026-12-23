@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-email-security
     name: Mondoo Email Security
-    version: 1.4.6
+    version: 1.5.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -24,6 +24,7 @@ policies:
         - Sender Policy Framework (SPF) record presence and strictness
         - DomainKeys Identified Mail (DKIM) signing and key strength
         - Domain-based Message Authentication, Reporting and Conformance (DMARC) policy and alignment
+        - Transport security for incoming mail with MTA-STS and TLS reporting
         - Supporting DNS records and BIMI configuration
         - Common spoofing-friendly DNS misconfigurations
 
@@ -79,6 +80,14 @@ policies:
           - uid: mondoo-email-security-dmarc-policy
           - uid: mondoo-email-security-dmarc-rua
           - uid: mondoo-email-security-dmarc-ruf
+      # Both describe how mail reaches this domain's own mail servers, so they
+      # need a real mail exchanger, like the DNS Configuration group.
+      - title: Transport Security
+        filters: |
+          asset.platform == "host" && dns.mx.where(domainName != ".") != empty || asset.platform == "domain" && dns.mx.where(domainName != ".") != empty
+        checks:
+          - uid: mondoo-email-security-mta-sts-enforced
+          - uid: mondoo-email-security-tls-reporting
     scoring_system: highest impact
 queries:
   - uid: mondoo-email-security-reverse-ip-ptr-record-set
@@ -1373,3 +1382,159 @@ queries:
         title: M3AAWG Email Authentication Recommended Best Practices (2020)
       - url: https://en.wikipedia.org/wiki/DomainKeys_Identified_Mail
         title: DomainKeys Identified Mail
+  - uid: mondoo-email-security-mta-sts-enforced
+    title: Ensure MTA-STS is published and enforced
+    impact: 50
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-2
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-8
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-8
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1
+      compliance/soc2-2017: soc2-control-cc6-7-2
+      compliance/vda-isa-5: vda-isa-5-5-1-2
+    mql: |
+      dns.mtaSts != empty && dns.mtaSts.policy.mode == "enforce"
+    docs:
+      desc: |
+        This check verifies that other mail servers are told to deliver mail to this domain over a verified, encrypted connection only.
+
+        MTA-STS has two parts. A `TXT` record named `_mta-sts` announces that a policy exists, and a file served over HTTPS from the `mta-sts` host of the domain names your mail servers and states how strictly senders must behave. This check requires both parts, with the policy in `enforce` mode. It fails when the record or the file is missing and when the mode is `testing` or `none`.
+
+        **Why this matters**
+
+        Mail servers encrypt a connection when both sides offer it, and fall back to plain text when they do not. Nobody checks who is on the other side. An attacker between the two servers removes the offer of encryption, or answers with their own certificate, and the sending server delivers the message to them without raising an error.
+
+        The attacker then reads the mail in transit, including password reset links and invoices, and can pass a changed copy on. Neither the sender nor the recipient can see that it happened.
+
+        With an enforced policy, a sending server that supports MTA-STS refuses to deliver when the certificate is not valid or the server is not on your list. The message waits in the queue instead of going to the wrong place.
+
+        Start in `testing` mode with TLS reporting turned on and read the reports for a few weeks. A policy that omits one of your mail servers stops legitimate mail once it is enforced.
+      audit: |
+        Run the following commands and inspect the record and the policy file:
+
+        ```bash
+        dig +short TXT _mta-sts.<domain>
+        curl -s https://mta-sts.<domain>/.well-known/mta-sts.txt
+        ```
+
+        If the record starts with `v=STSv1` and the file contains `mode: enforce`, the check passes. If either part is missing, or the mode is `testing` or `none`, the check fails.
+      remediation:
+        - id: console
+          desc: |
+            MTA-STS needs a policy file on a web server and a DNS record that announces it:
+
+            1. Create a host named `mta-sts` under the domain, with a certificate that is valid for that name.
+            2. Serve this file at `/.well-known/mta-sts.txt` on that host, with one `mx` line for each of your mail servers:
+
+               ```
+               version: STSv1
+               mode: testing
+               mx: mail.lunalectric.com
+               max_age: 86400
+               ```
+
+            3. In the control panel for the provider that hosts the zone, add a `TXT` record named `_mta-sts` with the value `v=STSv1; id=20260101000000`.
+            4. Turn on TLS reporting, review the reports, and correct every mail server that fails.
+            5. Change the file to `mode: enforce`, raise `max_age` to at least `604800`, and change the `id` in the record so senders fetch the new policy.
+        - id: cli
+          desc: |
+            To confirm that the policy is enforced:
+
+            ```bash
+            curl -s https://mta-sts.lunalectric.com/.well-known/mta-sts.txt | grep mode
+            ```
+
+            The command must print `mode: enforce`.
+        - id: terraform
+          desc: |
+            To publish the record with Terraform:
+
+            ```hcl
+            resource "aws_route53_record" "mta_sts" {
+              zone_id = aws_route53_zone.primary.zone_id
+              name    = "_mta-sts.lunalectric.com"
+              type    = "TXT"
+              ttl     = 3600
+              records = ["v=STSv1; id=20260101000000"]
+            }
+            ```
+    refs:
+      - url: https://datatracker.ietf.org/doc/html/rfc8461
+        title: RFC 8461 SMTP MTA Strict Transport Security
+  - uid: mondoo-email-security-tls-reporting
+    title: Ensure TLS reporting is published
+    impact: 40
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-2
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-8
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-8
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1
+      compliance/soc2-2017: soc2-control-cc6-7-2
+      compliance/vda-isa-5: vda-isa-5-5-1-2
+    mql: |
+      dns.tlsReporting != empty
+    docs:
+      desc: |
+        This check verifies that other mail servers report failed encrypted connections to this domain.
+
+        A `TXT` record named `_smtp._tls` holds the addresses that receive a daily summary from each large mail provider, listing how many connections to your mail servers succeeded and why others failed. This check requires exactly one valid record.
+
+        **Why this matters**
+
+        A failed or downgraded connection happens between two mail servers, and your own logs do not show it. The sending side is the only one that knows. Without these reports, an expired certificate on one of your mail servers and an attacker who intercepts the connection look the same, which is to say that you see neither.
+
+        The reports are also what makes it safe to enforce a transport policy. They show which of your mail servers would refuse mail before the policy starts to refuse it.
+      audit: |
+        Run the `dig +short TXT _smtp._tls.<domain>` command and inspect the record.
+
+        If exactly one record starts with `v=TLSRPTv1` and has a `rua=` address, the check passes. If the record is absent, invalid, or published more than once, the check fails.
+      remediation:
+        - id: console
+          desc: |
+            TLS reporting is a single DNS record:
+
+            1. Choose a mailbox or a reporting service that will receive the reports. They are compressed JSON files, so a service that reads them is easier to work with than a mailbox.
+            2. Sign in to the control panel for the provider that hosts the zone and open the DNS records for the domain.
+            3. Add a `TXT` record named `_smtp._tls` with the value `v=TLSRPTv1; rua=mailto:tls-reports@lunalectric.com`.
+            4. Save the zone.
+        - id: cli
+          desc: |
+            To confirm that the record is published:
+
+            ```bash
+            dig +short TXT _smtp._tls.lunalectric.com
+            ```
+
+            The command must return one record that starts with `v=TLSRPTv1`.
+        - id: terraform
+          desc: |
+            To publish the record with Terraform:
+
+            ```hcl
+            resource "aws_route53_record" "tls_reporting" {
+              zone_id = aws_route53_zone.primary.zone_id
+              name    = "_smtp._tls.lunalectric.com"
+              type    = "TXT"
+              ttl     = 3600
+              records = ["v=TLSRPTv1; rua=mailto:tls-reports@lunalectric.com"]
+            }
+            ```
+    refs:
+      - url: https://datatracker.ietf.org/doc/html/rfc8460
+        title: RFC 8460 SMTP TLS Reporting
