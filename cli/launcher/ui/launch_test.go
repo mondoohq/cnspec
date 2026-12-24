@@ -6,6 +6,7 @@ package ui
 import (
 	"fmt"
 	"go.mondoo.com/cnspec/cli/launcher/agent"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -109,12 +110,13 @@ func TestArgvDashes(t *testing.T) {
 // mongo allows, goes through the inventory too, and results hide it.
 func TestURIPasswordOffTheCommandLine(t *testing.T) {
 	f := newForm(connector(t, "mongo"), nil)
-	set(t, f, "host", "mongodb://admin:hunter%402@db.example:27017/x")
+	uri := (&url.URL{Scheme: "mongodb", User: url.UserPassword("admin", "hunter@2"), Host: "db.example:27017", Path: "/x"}).String()
+	set(t, f, "host", uri)
 	c := build(t, f)
 	assert.True(t, c.secrets)
 	assert.Equal(t, []string{"hunter%402", "hunter@2"}, c.secretValues)
 	assert.Equal(t, "mongodb://db.example:27017/x", c.values["host"], "a rescan's form has no password")
-	assert.Equal(t, "mongodb://admin:hunter%402@db.example:27017/x", string(c.typed["host"].Value), "the scan does")
+	assert.Equal(t, uri, string(c.typed["host"].Value), "the scan does")
 
 	f = newForm(connector(t, "mongo"), nil)
 	set(t, f, "host", "mongodb://db.example")
