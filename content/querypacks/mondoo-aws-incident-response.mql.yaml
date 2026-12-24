@@ -4,7 +4,7 @@
 packs:
   - uid: mondoo-incident-response-aws
     name: AWS Incident Response Pack
-    version: 1.1.1
+    version: 1.1.2
     license: BUSL-1.1
     require:
       - provider: aws
@@ -18,7 +18,7 @@ packs:
     summary: Gather AWS evidence for security incident response
     docs:
       desc: |
-        Collects AWS evidence for incident investigation: account identity, enabled regions, IAM users and their access, identities holding administrative or full-access policies, internet-facing EC2 instances, and publicly accessible S3 buckets.
+        Collects AWS evidence for incident investigation: account identity, enabled regions, IAM users and their access, identities holding administrative or full-access policies, EC2 instances with a public IPv4 or an IPv6 address, and publicly accessible S3 buckets.
 
         Enable this query pack in [Mondoo Platform](https://mondoo.com/platform) to automatically gather this evidence from your AWS accounts, or scan an account manually with cnspec:
 
@@ -116,7 +116,7 @@ queries:
     filters: asset.platform == "aws"
     mql: |
       aws.iam.attachedPolicies.
-        where(arn == "arn:aws:iam::aws:policy/AdministratorAccess") {
+        where(arn == /^arn:aws[a-z-]*:iam::aws:policy\/AdministratorAccess$/) {
           attachedUsers
           attachedGroups
           attachedRoles
@@ -127,7 +127,7 @@ queries:
     filters: |
       asset.platform == "aws-iam-user" &&
       aws.iam.attachedPolicies
-        .where(arn == "arn:aws:iam::aws:policy/AdministratorAccess")
+        .where(arn == /^arn:aws[a-z-]*:iam::aws:policy\/AdministratorAccess$/)
         .any(attachedUsers
           .contains(
             arn.in(asset.ids)
@@ -152,7 +152,7 @@ queries:
     filters: |
       asset.platform == "aws-iam-group" &&
       aws.iam.attachedPolicies
-        .where(arn == "arn:aws:iam::aws:policy/AdministratorAccess")
+        .where(arn == /^arn:aws[a-z-]*:iam::aws:policy\/AdministratorAccess$/)
         .any(attachedGroups
           .contains(
             arn.in(asset.ids)
@@ -184,20 +184,26 @@ queries:
         }
 
   - uid: mondoo-incident-response-aws-ec2-instances-public-ip
-    title: EC2 instances that have a public IP address
+    title: EC2 instances that have a public IPv4 or an IPv6 address
     docs:
-      desc: Internet-reachable instances with security group rules.
+      desc: |
+        Instances with a public address and security group rules.
+
+        Every IPv6 address in a VPC is globally unique, so an instance is listed for one
+        even when its subnet has no inbound route from the internet.
     variants:
       - uid: mondoo-incident-response-aws-ec2-instances-public-ip-all
       - uid: mondoo-incident-response-aws-ec2-instances-public-ip-single
   - uid: mondoo-incident-response-aws-ec2-instances-public-ip-all
     docs:
-      desc: All instances with a public IP and their network exposure.
+      desc: All instances with a public IPv4 or an IPv6 address.
     filters: asset.platform == "aws"
     mql: |
       aws.ec2.instances.
-        where(publicIp != empty) {
+        where(publicIp != empty || ipv6Address != empty) {
           arn
+          publicIp
+          ipv6Address
           instanceId
           region
           state
@@ -216,11 +222,13 @@ queries:
     docs:
       desc: Network exposure detail for a single EC2 instance.
     filters: |
-      asset.platform == "aws-ec2-instance" &&
-      aws.ec2.instance.publicIp != empty
+      asset.platform == "aws-ec2-instance" && aws.ec2.instance.publicIp != empty ||
+      asset.platform == "aws-ec2-instance" && aws.ec2.instance.ipv6Address != empty
     mql: |
       aws.ec2.instance {
         arn
+        publicIp
+        ipv6Address
         instanceId
         region
         state
