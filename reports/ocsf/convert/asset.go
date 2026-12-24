@@ -8,8 +8,6 @@
 package convert
 
 import (
-	"maps"
-	"slices"
 	"strings"
 
 	"go.mondoo.com/cnspec/reports/ocsf"
@@ -32,8 +30,8 @@ func buildResource(asset *inventory.Asset) ocsf.ResourceDetails {
 		}
 		res.Version = asset.Platform.Version
 	}
-	for _, key := range slices.Sorted(maps.Keys(asset.Labels)) {
-		res.Labels = append(res.Labels, key+"="+asset.Labels[key])
+	for key, value := range cappedValues(asset.Labels, "label") {
+		res.Labels = append(res.Labels, key+"="+value)
 	}
 	if arn, ok := awsARN(asset); ok {
 		res.CloudPartition = arn.partition
