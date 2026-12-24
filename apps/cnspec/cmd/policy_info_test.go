@@ -77,6 +77,18 @@ queries:
 	viper.Set("file", path)
 	t.Cleanup(func() { viper.Set("file", previousFile) })
 
+	output := captureStdout(t, func() {
+		require.NoError(t, policyInfoCmd.RunE(policyInfoCmd, []string{"demo-profile"}))
+	})
+	assert.Contains(t, output, "Checks:      5\n")
+	assert.Contains(t, output, "Queries:     2\n")
+	assert.Contains(t, output, "Policies:    2\n")
+}
+
+// captureStdout returns what run prints to os.Stdout. The output has to fit in
+// the buffer of a pipe.
+func captureStdout(t *testing.T, run func()) string {
+	t.Helper()
 	read, write, err := os.Pipe()
 	require.NoError(t, err)
 	previousStdout := os.Stdout
@@ -87,13 +99,9 @@ queries:
 		write.Close()
 	}()
 
-	err = policyInfoCmd.RunE(policyInfoCmd, []string{"demo-profile"})
-	require.NoError(t, err)
+	run()
 	require.NoError(t, write.Close())
-	os.Stdout = previousStdout
 	output, err := io.ReadAll(read)
 	require.NoError(t, err)
-	assert.Contains(t, string(output), "Checks:      5\n")
-	assert.Contains(t, string(output), "Queries:     2\n")
-	assert.Contains(t, string(output), "Policies:    2\n")
+	return string(output)
 }

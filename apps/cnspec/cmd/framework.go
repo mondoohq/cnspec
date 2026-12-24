@@ -13,6 +13,7 @@ import (
 	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
+	"go.mondoo.com/cnspec/internal/termtext"
 	"go.mondoo.com/cnspec/policy"
 	cnspec_upstream "go.mondoo.com/cnspec/upstream"
 	mondoogql "go.mondoo.com/mondoo-go"
@@ -118,12 +119,12 @@ var frameworkListCmd = &cobra.Command{
 			if len(extraInfo) > 0 {
 				extraInfoStr = " (" + strings.Join(extraInfo, ", ") + ")"
 			}
-			fmt.Println(framework.Name + " " + framework.Version + extraInfoStr)
+			fmt.Println(termtext.Line(framework.Name+" "+framework.Version) + extraInfoStr)
 			id := framework.Uid
 			if framework.Mrn != "" {
 				id = framework.Mrn
 			}
-			fmt.Println(termenv.String("  " + id).Foreground(theme.DefaultTheme.Colors.Disabled))
+			fmt.Println(termenv.String("  " + termtext.Line(id)).Foreground(theme.DefaultTheme.Colors.Disabled))
 		}
 		return nil
 	},
