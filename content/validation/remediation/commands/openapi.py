@@ -657,6 +657,15 @@ API_PROVIDERS = {
             # that requires the server's own timestamps is a modelling
             # artifact, not a payload anyone sends.
             ("PUT", "/accounts/{account_id}"): "required",
+            # Creating a ruleset reuses the response schema too: its `required`
+            # is ['id', 'version', 'last_updated'], and the spec marks all
+            # three readOnly.
+            ("POST", "/zones/{zone_id}/rulesets"): "required",
+            # The rule is a union expressed only as a discriminator mapping
+            # on `action`, with no oneOf listing the members. This validator
+            # does not read mappings, so the one property it knows is
+            # `position`.
+            ("POST", "/zones/{zone_id}/rulesets/{ruleset_id}/rules"): "body",
         },
         "path_hook": _cloudflare_path_hook,
     },
