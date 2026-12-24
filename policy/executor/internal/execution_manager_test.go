@@ -49,7 +49,8 @@ func TestExecutionManagerReportsPanics(t *testing.T) {
 		em.Start()
 		em.runQueue <- runQueueItem{} // panics, it has no code bundle
 		select {
-		case <-em.Err():
+		case err := <-em.Err():
+			require.Error(t, err)
 		case <-time.After(5 * time.Second):
 			t.Fatal("expected an error")
 		}
