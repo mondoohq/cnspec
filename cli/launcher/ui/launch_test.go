@@ -6,6 +6,7 @@ package ui
 import (
 	"fmt"
 	"go.mondoo.com/cnspec/cli/launcher/agent"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -34,7 +35,7 @@ func TestMain(m *testing.M) {
 			fmt.Println("no inventory")
 			os.Exit(1)
 		}
-		b, err := os.ReadFile(args[i+1])
+		b, err := io.ReadAll(os.Stdin)
 		if err != nil {
 			fmt.Println("read:", err)
 			os.Exit(1)
@@ -72,9 +73,6 @@ func hermetic(m *testing.M) int {
 // A scan with secrets gets its inventory through a pipe: the secrets are
 // never on the command line, nor in a file.
 func TestInventoryThroughPipe(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows passes a 0600 file")
-	}
 	const secret = "hunter2secret"
 	prev := inventoryOf
 	inventoryOf = func(command) ([]byte, error) { return []byte("password: " + secret + "\n"), nil }
@@ -91,7 +89,7 @@ func TestInventoryThroughPipe(t *testing.T) {
 	done := <-r.done
 	require.NoError(t, done.err, r.out.String())
 	out := r.out.String()
-	assert.Regexp(t, `^path=/dev/fd/\d+\n`, out)
+	assert.True(t, strings.HasPrefix(out, "path=-\n"), out)
 	assert.Contains(t, out, "password: "+secret, "the child read it")
 	ents, _ := os.ReadDir(r.dir)
 	assert.Empty(t, ents, "no file holds it")
@@ -124,9 +122,6 @@ func TestURIPasswordOffTheCommandLine(t *testing.T) {
 	assert.False(t, c.secrets)
 	assert.Empty(t, c.secretValues)
 
-	if runtime.GOOS == "windows" {
-		return // it runs the child, as TestInventoryThroughPipe
-	}
 	prev := inventoryOf
 	inventoryOf = func(command) ([]byte, error) { return []byte("x\n"), nil }
 	t.Cleanup(func() { inventoryOf = prev })
