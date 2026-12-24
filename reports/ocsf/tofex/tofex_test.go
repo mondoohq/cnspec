@@ -155,6 +155,26 @@ func TestDetectionFindingOptions(t *testing.T) {
 	assert.Equal(t, affects, got.Affects)
 }
 
+func TestDetectionFindingSourceURL(t *testing.T) {
+	for raw, want := range map[string]string{
+		"https://example.com/a": "https://example.com/a",
+		"ftp://example.com/x":   "",
+		"see the console":       "",
+		"":                      "",
+	} {
+		f := loadFixture(t, "reverse-shell.json")
+		f.FindingInfo.SrcURL = raw
+		got, err := DetectionFinding(f, Options{})
+		require.NoError(t, err)
+		assert.Equal(t, want, got.Source.GetUrl())
+		kept := ""
+		if want == "" {
+			kept = raw
+		}
+		assert.Equal(t, kept, got.Details.Properties["ocsf/finding_info.src_url"])
+	}
+}
+
 func TestDetectionFindingStatus(t *testing.T) {
 	for _, tc := range []struct {
 		statusID int

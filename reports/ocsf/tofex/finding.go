@@ -4,6 +4,7 @@
 package tofex
 
 import (
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -106,7 +107,7 @@ func DetectionFinding(f *ocsf.DetectionFinding, opts Options) (*fex.FindingExcha
 		FirstSeenAt: timestamp(first(info.FirstSeenTime, info.CreatedTime, f.Time)),
 		LastSeenAt:  timestamp(first(info.LastSeenTime, info.ModifiedTime, f.Time)),
 		Status:      status,
-		Source:      &fex.Source{Name: source, Url: info.SrcURL},
+		Source:      &fex.Source{Name: source, Url: webURL(info.SrcURL)},
 		Affects:     opts.Affects,
 	}
 	if out.Affects == nil {
@@ -131,6 +132,16 @@ func refOf(info ocsf.FindingInfo) string {
 	return info.Title
 }
 
+// webURL returns raw if it is an http or https URL, or "". Source.Url is shown as
+// a link; any other value is kept as a property.
+func webURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return ""
+	}
+	return raw
+}
+
 func findingProperties(f *ocsf.DetectionFinding) map[string]string {
 	props := map[string]string{}
 	set := func(k, v string) {
@@ -143,6 +154,9 @@ func findingProperties(f *ocsf.DetectionFinding) map[string]string {
 	if a := info.Analytic; a != nil {
 		set(PropertyPrefix+"finding_info.analytic.uid", a.UID)
 		set(PropertyPrefix+"finding_info.analytic.name", a.Name)
+	}
+	if webURL(info.SrcURL) == "" {
+		set(PropertyPrefix+"finding_info.src_url", info.SrcURL)
 	}
 	set(PropertyPrefix+"finding_info.types", strings.Join(info.Types, ","))
 	set(PropertyPrefix+"metadata.product.vendor_name", f.Metadata.Product.VendorName)
