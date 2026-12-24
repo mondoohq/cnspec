@@ -11,7 +11,7 @@
 policies:
   - uid: mondoo-openai-security
     name: Mondoo OpenAI Security
-    version: 0.1.0
+    version: 0.1.1
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -41,15 +41,6 @@ policies:
         ```
 
         Have suggestions for new checks in this policy? Visit our [cnspec repository](https://github.com/mondoohq/cnspec).
-    props:
-      - uid: mondooOpenaiMaxOrgOwners
-        title: Maximum number of organization owners permitted
-        mql: |
-          return 3
-      - uid: mondooOpenaiMaxApiKeyAgeDays
-        title: Maximum API key age in days before rotation is expected
-        mql: |
-          return 90
     groups:
       - title: Identity and Access Management
         filters: asset.family.contains("openai")
@@ -78,7 +69,13 @@ queries:
     impact: 70
     props:
       - uid: mondooOpenaiMaxOrgOwners
+        title: Maximum number of organization owners permitted
+        mql: |
+          return 3
     mql: |
+      // Every organization has an owner, so an empty list means that the key may
+      // not list users.
+      openai.users != empty
       openai.users.where(role == "owner").length <= props.mondooOpenaiMaxOrgOwners
     docs:
       desc: |
@@ -101,7 +98,7 @@ queries:
         1. Open the OpenAI dashboard and go to **Settings > Members**.
         2. Count the members whose role is **Owner**.
 
-        A passing result shows the owner count at or below the approved threshold; a failing result shows more owners than permitted.
+        A passing result shows the owner count at or below the approved threshold; a failing result shows more owners than permitted. The check also fails when the API key may not list members.
       remediation:
         - id: console
           desc: |
@@ -117,6 +114,9 @@ queries:
     title: Ensure no pending invitations grant owner access
     impact: 60
     mql: |
+      // An empty invitation list confirms nothing when the key may not read the
+      // members of the organization either.
+      openai.invites != empty || openai.users != empty
       openai.invites.where(status == "pending" && role == "owner").length == 0
     docs:
       desc: |
@@ -139,7 +139,7 @@ queries:
         1. Open **Settings > Members** in the OpenAI dashboard.
         2. Review the **Pending invitations** list for any with the **Owner** role.
 
-        A passing result shows no pending owner invitations; a failing result shows one or more.
+        A passing result shows no pending owner invitations; a failing result shows one or more. The check also fails when the API key may not list members.
       remediation:
         - id: console
           desc: |
@@ -152,6 +152,9 @@ queries:
     title: Ensure project service accounts do not hold the owner role
     impact: 70
     mql: |
+      // Every organization has a default project, so an empty list means that the
+      // key may not list projects.
+      openai.projects != empty
       openai.projects.all(serviceAccounts.all(role != "owner"))
     docs:
       desc: |
@@ -174,7 +177,7 @@ queries:
         1. Open the OpenAI dashboard and select each project under **Settings > Projects**.
         2. Open **Service accounts** and review each account's role.
 
-        A passing result shows every service account at the **Member** role; a failing result shows a service account with **Owner**.
+        A passing result shows every service account at the **Member** role; a failing result shows a service account with **Owner**. The check also fails when the API key may not list projects.
       remediation:
         - id: console
           desc: |
@@ -187,6 +190,9 @@ queries:
     title: Ensure archived projects do not retain active API keys
     impact: 80
     mql: |
+      // Every organization has a default project, so an empty list means that the
+      // key may not list projects.
+      openai.projects != empty
       openai.projects.where(status == "archived").all(apiKeys.length == 0)
     docs:
       desc: |
@@ -209,7 +215,7 @@ queries:
         1. Open **Settings > Projects** in the OpenAI dashboard and filter to **Archived**.
         2. For each archived project, open **API keys** and confirm the list is empty.
 
-        A passing result shows no API keys in any archived project; a failing result shows one or more.
+        A passing result shows no API keys in any archived project; a failing result shows one or more. The check also fails when the API key may not list projects.
       remediation:
         - id: console
           desc: |
@@ -223,7 +229,13 @@ queries:
     impact: 60
     props:
       - uid: mondooOpenaiMaxApiKeyAgeDays
+        title: Maximum API key age in days before rotation is expected
+        mql: |
+          return 90
     mql: |
+      // Every organization has a default project, so an empty list means that the
+      // key may not list projects.
+      openai.projects != empty
       openai.projects.all(
         apiKeys.all(createdAt > time.now - props.mondooOpenaiMaxApiKeyAgeDays * time.day)
       )
@@ -247,7 +259,7 @@ queries:
         1. Open each project's **API keys** page in the OpenAI dashboard.
         2. Review the **Created** date of each key against your rotation window.
 
-        A passing result shows every key created within the approved window; a failing result shows a key older than it.
+        A passing result shows every key created within the approved window; a failing result shows a key older than it. The check also fails when the API key may not list projects.
       remediation:
         - id: console
           desc: |
