@@ -39,14 +39,14 @@ func printScore(score *policy.Score, mrn string, excepted bool, exception report
 		}
 	}
 
-	_ = out.WriteString(prefix + llx.PrettyPrintString(mrn) +
+	_ = out.WriteString(prefix + jsonString(mrn) +
 		":{\"score\":" + strconv.FormatUint(uint64(score.Value), 10) + "," +
 		"\"riskScore\":" + strconv.FormatUint(uint64(100-score.Value), 10) + "," +
 		"\"status\":\"" + status + "\"")
 	if excepted {
 		_ = out.WriteString(",\"excepted\":true")
 		if exception != reportdoc.ExceptionUnknown {
-			_ = out.WriteString(",\"exception\":" + llx.PrettyPrintString(string(exception)))
+			_ = out.WriteString(",\"exception\":" + jsonString(string(exception)))
 		}
 	}
 	if len(score.ErrorDetails) != 0 {
@@ -170,7 +170,7 @@ func ConvertToJSON(data *policy.ReportCollection, out iox.OutputHelper) error {
 		"{")
 	pre := ""
 	for id, report := range data.Reports {
-		_ = out.WriteString(pre + llx.PrettyPrintString(id) + ":{")
+		_ = out.WriteString(pre + jsonString(id) + ":{")
 		pre = ","
 
 		resolved, ok := data.ResolvedPolicies[id]
@@ -195,7 +195,7 @@ func ConvertToJSON(data *policy.ReportCollection, out iox.OutputHelper) error {
 					}
 				}
 
-				_ = out.WriteString(pre2 + llx.PrettyPrintString(mrn) + ":")
+				_ = out.WriteString(pre2 + jsonString(mrn) + ":")
 				pre2 = ","
 
 				err := cr.CodeBundleToJSON(query.Code, results, out)
@@ -212,7 +212,7 @@ func ConvertToJSON(data *policy.ReportCollection, out iox.OutputHelper) error {
 		"{")
 	pre = ""
 	for id, report := range data.Reports {
-		_ = out.WriteString(pre + llx.PrettyPrintString(id) + ":{")
+		_ = out.WriteString(pre + jsonString(id) + ":{")
 		pre = ","
 
 		resolved, ok := data.ResolvedPolicies[id]
@@ -257,7 +257,7 @@ func ConvertToJSON(data *policy.ReportCollection, out iox.OutputHelper) error {
 		"{")
 	pre = ""
 	for id, err := range data.Errors {
-		_ = out.WriteString(pre + llx.PrettyPrintString(id) + ":" + llx.PrettyPrintString(err))
+		_ = out.WriteString(pre + jsonString(id) + ":" + jsonString(err))
 		pre = ","
 	}
 	_ = out.WriteString("}")
@@ -279,7 +279,7 @@ func ConvertToJSON(data *policy.ReportCollection, out iox.OutputHelper) error {
 			if i != 0 {
 				_ = out.WriteString(",")
 			}
-			_ = out.WriteString(llx.PrettyPrintString(id) + ":" + string(raw))
+			_ = out.WriteString(jsonString(id) + ":" + string(raw))
 		}
 		_ = out.WriteString("}")
 	}
