@@ -169,7 +169,11 @@ the first prompt's error to the session's.
   and work as before. Measured on codex-cli 0.174.0 against a local model
   server, with models that call the tools directly (`gpt-5.5`) and through
   Codex's JavaScript tool (`gpt-6.2-sol`), and in a sub-agent. Codex before
-  0.154 ignores the setting.
+  0.154 ignores the setting (checked on 0.140, 0.150 to 0.153), so the
+  adapter refuses to open a `GatedTools` session with it, or with a Codex whose
+  version it cannot read. The version comes from Codex's answer to
+  `initialize`. `NoTools` sessions, which `cnspec agent` uses, still run with
+  older releases.
 - 2026-12-24: Codex sessions have no sub-agents (`agents.enabled=false` and
   `features.multi_agent_v2=false`, beside `features.multi_agent=false`). Most
   models in Codex's list ask for sub-agents themselves, which the features do

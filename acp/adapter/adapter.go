@@ -87,6 +87,7 @@ const (
 	NoTools Tools = iota
 	// GatedTools turns on the CLI's file, search and shell tools. Each call
 	// is asked of the client with session/request_permission before it runs.
+	// Codex must be 0.154.0 or newer.
 	GatedTools
 )
 

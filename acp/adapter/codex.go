@@ -11,11 +11,13 @@ import (
 	"maps"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/Masterminds/semver"
 	acp "github.com/coder/acp-go-sdk"
 )
 
@@ -58,8 +60,34 @@ var codexShellOff = []string{"shell_tool", "unified_exec"}
 // outside the sandbox. Without a terminal a command's input is closed, and
 // write_stdin can only wait for it or interrupt it. Measured on codex-cli
 // 0.174.0, where unified_exec=false keeps both tools as they are. Codex before
-// 0.154 ignores the setting.
+// 0.154 ignores the setting, so GatedTools needs codexGatedMin.
 var codexTerminalOff = []string{"unified_exec_tty"}
+
+// codexGatedMin is the oldest Codex release that runs with GatedTools.
+var codexGatedMin = semver.MustParse("0.154.0")
+
+// codexUserAgent matches the start of the user agent that the app server
+// answers initialize with: the client's name, then Codex's own version, as in
+// "cnspec/0.174.0 (Ubuntu 24.4.0; x86_64) linux (cnspec; 14.1.0)".
+var codexUserAgent = regexp.MustCompile(`^[^(]*/(\d+\.\d+\.\d+[^ /(]*) \(`)
+
+// checkGatedVersion returns an error unless the app server's user agent names
+// a Codex release that GatedTools can run with. A version that cannot be read
+// is an error too.
+func checkGatedVersion(userAgent string) error {
+	m := codexUserAgent.FindStringSubmatch(userAgent)
+	if m == nil {
+		return fmt.Errorf("cannot read the codex version from %q; sessions with file and shell tools need codex %s or newer", userAgent, codexGatedMin)
+	}
+	v, err := semver.NewVersion(m[1])
+	if err != nil {
+		return fmt.Errorf("cannot read the codex version %q: %w", m[1], err)
+	}
+	if v.LessThan(codexGatedMin) {
+		return fmt.Errorf("codex %s is too old: sessions with file and shell tools need codex %s or newer; update codex and try again", v, codexGatedMin)
+	}
+	return nil
+}
 
 // codexAgentFields are the agent definition fields the Codex adapter applies:
 // the prompt becomes the thread's developer instructions. Codex has no tool
@@ -84,9 +112,10 @@ var codexAgentFields = []string{"name", "prompt", "model", "outputSchema"}
 // including the ones it classes as safe, and before every file change, and
 // the adapter forwards each question as session/request_permission. Commands
 // get no terminal, so that none takes input nobody was asked about
-// (codexTerminalOff). The sandbox stays as a second wall. With NoTools, the shell is off, and threads
-// run in the read-only sandbox with approval policy "never", so the patch
-// tool is refused without a question.
+// (codexTerminalOff); a Codex too old for that is refused (codexGatedMin).
+// The sandbox stays as a second wall. With NoTools, the shell is off, and
+// threads run in the read-only sandbox with approval policy "never", so the
+// patch tool is refused without a question.
 //
 // Codex asks no approval for an MCP tool call this adapter could forward, so
 // the session's MCP servers need Options.TrustMCP; their tools are
@@ -466,8 +495,16 @@ func (s *codexSession) startServer(ctx context.Context) error {
 	srv.proc = p
 	s.srv = srv
 	init := map[string]any{"clientInfo": map[string]any{"name": c.opts.name(), "title": c.opts.name() + " ACP adapter", "version": c.opts.version()}}
-	if err := srv.call(initCtx, "initialize", init, nil); err != nil {
+	var resp struct {
+		UserAgent string `json:"userAgent"`
+	}
+	if err := srv.call(initCtx, "initialize", init, &resp); err != nil {
 		return fmt.Errorf("initialize codex app-server: %w%s", err, p.stderrNote())
+	}
+	if c.opts.Tools == GatedTools {
+		if err := checkGatedVersion(resp.UserAgent); err != nil {
+			return err
+		}
 	}
 	return srv.notify("initialized", nil)
 }

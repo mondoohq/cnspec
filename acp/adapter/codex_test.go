@@ -4,6 +4,7 @@
 package adapter
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -27,6 +28,9 @@ const envCodexServers = "ACP_FAKE_CODEX_SERVERS"
 // envCodexOldAgents makes the fake refuse agents.enabled, as Codex before
 // 0.145 does.
 const envCodexOldAgents = "ACP_FAKE_CODEX_OLD_AGENTS"
+
+// envCodexVersion is the version the fake reports instead of 0.174.0.
+const envCodexVersion = "ACP_FAKE_CODEX_VERSION"
 
 // fakeCodex stands in for `codex mcp list --json` and `codex app-server`, as
 // codex-cli 0.174.0 speaks them. A prompt "block" waits for turn/interrupt;
@@ -93,7 +97,8 @@ func fakeCodex() {
 		}
 		switch method {
 		case "initialize":
-			_ = enc.Encode(map[string]any{"id": id, "result": map[string]any{"userAgent": "fake"}})
+			_ = enc.Encode(map[string]any{"id": id, "result": map[string]any{
+				"userAgent": "mondoo-acp/" + cmp.Or(os.Getenv(envCodexVersion), "0.174.0") + " (Ubuntu 24.4.0; x86_64) linux (mondoo-acp; 1.0.0)"}})
 		case "thread/start", "thread/resume":
 			_ = enc.Encode(map[string]any{"id": id, "result": map[string]any{"thread": map[string]any{"id": thread}}})
 		case "turn/start":
@@ -384,6 +389,49 @@ type askClient struct {
 func (c *askClient) RequestPermission(_ context.Context, p acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
 	c.calls = append(c.calls, p.ToolCall)
 	return acp.RequestPermissionResponse{Outcome: acp.NewRequestPermissionOutcomeSelected(p.Options[0].OptionId)}, nil
+}
+
+func TestCheckGatedVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name, userAgent, err string
+	}{
+		// Measured: codex-cli 0.140.0 to 0.174.0, Linux, 2026-12-24.
+		{"0.140", "cnspec/0.140.0 (Ubuntu 24.4.0; x86_64) linux (cnspec; 14.1.0)", "codex 0.140.0 is too old"},
+		{"0.153", "cnspec/0.153.0 (Ubuntu 24.4.0; x86_64) linux (cnspec; 14.1.0)", "codex 0.153.0 is too old"},
+		{"0.154", "cnspec/0.154.0 (Ubuntu 24.4.0; x86_64) linux (cnspec; 14.1.0)", ""},
+		{"0.174", "cnspec/0.174.0 (Ubuntu 24.4.0; x86_64) linux (cnspec; 14.1.0)", ""},
+		{"a version in the client's name", "my app/9.9.9/0.153.0 (Ubuntu 24.4.0; x86_64) linux (my app/9.9.9; 14.1.0)", "codex 0.153.0 is too old"},
+		// Synthetic: not seen with a release.
+		{"prerelease of the minimum", "cnspec/0.154.0-alpha.1 (Ubuntu 24.4.0; x86_64) linux", "too old"},
+		{"newer major", "cnspec/1.0.0 (Mac OS 26.1.0; arm64) unknown", ""},
+		{"no version", "cnspec (Ubuntu 24.4.0; x86_64) linux (x/0.174.0 (y))", "cannot read the codex version"},
+		{"empty", "", "cannot read the codex version"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkGatedVersion(tc.userAgent)
+			if tc.err == "" {
+				assert.NoError(t, err)
+				return
+			}
+			assert.ErrorContains(t, err, tc.err)
+		})
+	}
+}
+
+// A Codex too old for GatedTools gets no thread; without tools it still runs.
+func TestCodexGatedMinimum(t *testing.T) {
+	t.Setenv(envCodexVersion, "0.153.0")
+	s := serve(t, CodexCLI, Options{Tools: GatedTools})
+	_, err := s.conn.NewSession(context.Background(), acp.NewSessionRequest{Cwd: t.TempDir(), McpServers: []acp.McpServer{}})
+	assert.ErrorContains(t, err, "need codex 0.154.0 or newer")
+	_, err = s.conn.ResumeSession(context.Background(), acp.ResumeSessionRequest{SessionId: "01a24a1c-0000-7000-8000-000000000001", Cwd: t.TempDir()})
+	assert.ErrorContains(t, err, "need codex 0.154.0 or newer")
+	rec := s.recorded()
+	assert.NotContains(t, rec, "thread/start {")
+	assert.NotContains(t, rec, "thread/resume {")
+
+	s = serve(t, CodexCLI, Options{})
+	s.newSession(t, t.TempDir(), nil, nil)
 }
 
 func TestCodexAgentDefinition(t *testing.T) {
