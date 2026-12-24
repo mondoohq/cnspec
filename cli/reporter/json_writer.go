@@ -47,6 +47,7 @@ func (w *jsonWriter) Write(p []byte) (int, error) {
 	for _, c := range p {
 		if w.lead {
 			w.lead = false
+			// After 0xC2 the second byte is the code point.
 			if c >= 0x80 && c < 0xa0 {
 				buf = fmt.Appendf(buf, "\\u%04x", c)
 				continue
