@@ -150,11 +150,11 @@ func TestConvertStatusAndMappings(t *testing.T) {
 }
 
 func TestConvertCSVInvalidUTF8(t *testing.T) {
-	docs, err := defectdojo.Convert([]byte("Title,Severity,Description\nLogin,High,caf\xe9\n"))
+	docs, err := defectdojo.Convert([]byte("Title,Severity,Description\nLogin,High,men\xfc\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := docs[0].GetFex().GetDetails().GetDescription(); got != "caf\uFFFD" {
+	if got := docs[0].GetFex().GetDetails().GetDescription(); got != "men\uFFFD" {
 		t.Errorf("description = %q", got)
 	}
 	if _, err := protojson.Marshal(docs[0]); err != nil {
