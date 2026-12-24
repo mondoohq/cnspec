@@ -116,7 +116,7 @@ var policyPublishCmd = &cobra.Command{
 		if !noLint {
 			runtime := providers.DefaultRuntime()
 			result, err := bundle.Lint(runtime.Schema(), bundle.LintOptions{
-				SkipProviderDownload: autoUpdate,
+				AutoUpdateProviders: autoUpdate,
 			}, files...)
 			if err != nil {
 				log.Fatal().Err(err).Msg("could not lint bundle files")
