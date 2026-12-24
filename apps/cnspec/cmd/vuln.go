@@ -16,9 +16,11 @@ import (
 	"go.mondoo.com/cnspec/internal/scandump"
 	"go.mondoo.com/cnspec/upload"
 	"go.mondoo.com/mql/cli/config"
+	cr "go.mondoo.com/mql/cli/reporter"
 	"go.mondoo.com/mql/providers"
 	"go.mondoo.com/mql/providers-sdk/v1/plugin"
 	"go.mondoo.com/mql/providers-sdk/v1/upstream/fex"
+	"go.mondoo.com/mql/sbom"
 	"go.mondoo.com/mql/sbom/generator"
 )
 
@@ -97,12 +99,10 @@ var vulnCmdRun = func(cmd *cobra.Command, runtime *providers.Runtime, cliRes *pl
 		scandump.JSON(dumpCtx, "sbom-report", data)
 	}
 
-	boms := generator.GenerateBom(cnspecReport.ToCnqueryReport())
-
-	if len(boms) != 1 {
-		log.Fatal().Msg("received data for more than one asset, this is not supported yet.")
+	bom, err := vulnBom(cnspecReport.ToCnqueryReport())
+	if err != nil {
+		log.Fatal().Msg(err.Error())
 	}
-	bom := boms[0]
 
 	ctx := cmd.Context()
 
@@ -131,6 +131,31 @@ var vulnCmdRun = func(cmd *cobra.Command, runtime *providers.Runtime, cliRes *pl
 	if doUpload, _ := cmd.Flags().GetBool("upload"); doUpload {
 		uploadVulnFindings(ctx, opts, vex)
 	}
+}
+
+// vulnBom generates the SBOM that is analysed. An asset that could not be
+// scanned is an error: its SBOM would have no packages, and the analysis of that
+// reads as "no vulnerabilities".
+func vulnBom(report *cr.Report) (*sbom.Sbom, error) {
+	collected, failures := withoutFailedAssets(report)
+	boms := []*sbom.Sbom{}
+	for _, bom := range generator.GenerateBom(collected) {
+		if bom.Status == sbom.Status_STATUS_FAILED {
+			failures = append(failures, bomFailure{Asset: bom.GetAsset().GetName(), Reason: bom.ErrorMessage})
+			continue
+		}
+		boms = append(boms, bom)
+	}
+	if err := bomFailuresError("SBOM", failures, len(boms)); err != nil {
+		return nil, fmt.Errorf("no vulnerabilities were analysed: %w", err)
+	}
+	switch len(boms) {
+	case 0:
+		return nil, errors.New("no asset was scanned, so no vulnerabilities were analysed")
+	case 1:
+		return boms[0], nil
+	}
+	return nil, errors.New("received data for more than one asset, this is not supported yet")
 }
 
 // vulnAnalysisError says why the platform did not analyse the SBOM. Every case
