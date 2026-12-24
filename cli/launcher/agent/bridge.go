@@ -14,6 +14,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -22,7 +23,8 @@ import (
 // To reach the tools of the running launcher, it starts this cnspec binary
 // with the hidden bridge command, which relays stdio to a unix socket the
 // launcher listens on. The socket lives in a private temporary directory
-// (0700, socket 0600), and the bridge has to present a random token first,
+// (0700, socket 0600), under a parent no other user can write to where there
+// is one (listenParents), and the bridge has to present a random token first,
 // which it reads from a file in that directory (0600): the token is never
 // on a command line or in an environment another process can list. The
 // directory also holds the configs cnspec generates for the agents, and
@@ -70,7 +72,53 @@ func writePrivate(path string, data []byte) error {
 
 // Listen starts serving srv for bridges that know the token.
 func Listen(ctx context.Context, srv *MCPServer) (*Listener, error) {
-	dir, err := os.MkdirTemp("", "cnspec-agent-mcp-")
+	var l *Listener
+	var err error
+	for _, parent := range listenParents() {
+		if l, err = listenIn(ctx, parent, srv); err == nil {
+			return l, nil // else e.g. the path is too long for a socket
+		}
+	}
+	return nil, err
+}
+
+// listenParents are the directories to create the listener's directory in, in
+// order. Agents look for instruction files (AGENTS.md, GEMINI.md) in the
+// parents of their working directory, so a parent that only the user writes to
+// comes before a temporary directory that all users share: the user's runtime
+// directory, then the user's cache directory. The temporary directory ("") is
+// the last resort, and the only one where it is the user's own (macOS,
+// Windows).
+func listenParents() []string {
+	if runtime.GOOS == "windows" || onlyMine(os.TempDir()) {
+		return []string{""}
+	}
+	var out []string
+	if dir := os.Getenv("XDG_RUNTIME_DIR"); filepath.IsAbs(dir) && onlyMine(dir) {
+		out = append(out, dir)
+	}
+	// A home that is not the user's (sudo keeps HOME) gets no files.
+	if home, err := os.UserHomeDir(); err == nil && onlyMine(home) {
+		if cache, err := os.UserCacheDir(); err == nil {
+			dir := filepath.Join(cache, "cnspec")
+			if os.MkdirAll(dir, 0o700) == nil && onlyMine(dir) {
+				out = append(out, dir)
+			}
+		}
+	}
+	return append(out, "")
+}
+
+// onlyMine tells whether dir is a directory of the user that no one else can
+// write to.
+func onlyMine(dir string) bool {
+	fi, err := os.Stat(dir)
+	return err == nil && fi.IsDir() && fi.Mode().Perm()&0o022 == 0 && isMine(fi)
+}
+
+// listenIn is Listen with its directory in parent.
+func listenIn(ctx context.Context, parent string, srv *MCPServer) (*Listener, error) {
+	dir, err := os.MkdirTemp(parent, "cnspec-agent-mcp-")
 	if err != nil {
 		return nil, err
 	}

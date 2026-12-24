@@ -6,6 +6,7 @@ package agent
 import (
 	"fmt"
 	"strings"
+	"unicode"
 )
 
 // Finding is one check result as the results show it.
@@ -49,7 +50,9 @@ func FindingPrompt(f Finding, question string) string {
 }
 
 // Details are the finding's facts: its result, asset, failing resources,
-// description, remediation and MQL. Empty parts are left out.
+// description, remediation and MQL. Empty parts are left out. What comes from
+// the asset stays apart from the rest: its name and platform on one line, its
+// error and failing resources in a code block.
 func (f Finding) Details() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Check: %s\n", f.Title)
@@ -67,9 +70,9 @@ func (f Finding) Details() string {
 	}
 	fmt.Fprintf(&b, "Result: %s\n", result)
 	if f.Asset != "" {
-		asset := f.Asset
+		asset := oneLine(f.Asset)
 		if f.Platform != "" {
-			asset += " (" + f.Platform + ")"
+			asset += " (" + oneLine(f.Platform) + ")"
 		}
 		fmt.Fprintf(&b, "Asset: %s\n", asset)
 	}
@@ -80,8 +83,8 @@ func (f Finding) Details() string {
 		if text = strings.TrimSpace(text); text == "" {
 			return
 		}
-		if lang != "" || title == "Failing resources" {
-			text = "```" + lang + "\n" + text + "\n```"
+		if lang != "" || title == "Failing resources" || title == "Error" {
+			text = fenced(lang, text)
 		}
 		fmt.Fprintf(&b, "\n%s:\n%s\n", title, text)
 	}
@@ -92,4 +95,21 @@ func (f Finding) Details() string {
 	block("Remediation", f.Remediation, "")
 	block("MQL query", f.MQL, "mql")
 	return b.String()
+}
+
+// fenced is text in a Markdown code block, whose fence is longer than any run
+// of backticks in text.
+func fenced(lang, text string) string {
+	fence := "```"
+	for strings.Contains(text, fence) {
+		fence += "`"
+	}
+	return fence + lang + "\n" + text + "\n" + fence
+}
+
+// oneLine is s without line breaks and other control characters.
+func oneLine(s string) string {
+	return strings.Join(strings.FieldsFunc(s, func(r rune) bool {
+		return unicode.IsControl(r) || r == '\u2028' || r == '\u2029'
+	}), " ")
 }

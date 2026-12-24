@@ -5,7 +5,13 @@
 
 package agent
 
-import "os/exec"
+import (
+	"os"
+	"os/exec"
+)
+
+// isMine is true: the directories cnspec asks about are the user's own.
+func isMine(os.FileInfo) bool { return true }
 
 func ownGroup(*exec.Cmd) {}
 
