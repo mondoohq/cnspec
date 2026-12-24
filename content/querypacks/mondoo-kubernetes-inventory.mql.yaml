@@ -4,7 +4,7 @@
 packs:
   - uid: mondoo-kubernetes-inventory
     name: Kubernetes Inventory Pack
-    version: 1.7.1
+    version: 1.7.2
     license: BUSL-1.1
     require:
       - provider: k8s
@@ -144,18 +144,25 @@ packs:
             title: Service accounts and workload identity bindings
             docs:
               desc: |
-                Service accounts, their annotations, and RBAC capabilities.
+                Service accounts, cloud identities, and RBAC capabilities.
 
                 Join `namespace` and `name` to the `Pod owners and service
                 accounts` query in this group to reach the pods running under
                 each service account, and join the role ARN to the AWS inventory
                 pack's `IAM roles with attached policy permissions` query to
                 reach the permissions an internet-exposed pod can exercise.
+
+                Annotations are listed by name. Values are collected only for
+                the ones that bind the service account to a cloud identity.
             mql: |
               k8s.serviceaccounts {
                 namespace
                 name
-                annotations
+                annotations.keys
+                annotations["eks.amazonaws.com/role-arn"]
+                annotations["iam.gke.io/gcp-service-account"]
+                annotations["azure.workload.identity/client-id"]
+                annotations["azure.workload.identity/tenant-id"]
                 automountServiceAccountToken
                 isClusterAdmin
                 canEscalatePrivileges
@@ -267,93 +274,494 @@ packs:
           - uid: k8s-deployment-container
             title: Container information
             docs:
-              desc: Containers defined in the deployment, with configuration.
+              desc: |
+                Containers defined in the deployment, with configuration.
+
+                Environment variables are listed by name only, and commands,
+                probes, and hooks without their arguments.
             mql: |
-              k8s.deployment.containers { * }
+              k8s.deployment.containers {
+                uid name imageName containerImage imagePullPolicy
+                command.first workingDir
+                env.map(_["name"]) envFrom
+                ports volumeMounts volumeDevices resources resizePolicy
+                restartPolicy
+                securityContext privileged allowPrivilegeEscalation
+                runAsNonRoot runAsUser runAsGroup readOnlyRootFilesystem
+                addedCapabilities droppedCapabilities seccompProfileType
+                seccompProfileOciReference seccompProfileOciBaseProfileType
+                appArmorProfileType procMount seLinuxType seLinuxLevel
+                hostCgroupNamespace cgroupMountMode
+                livenessProbe["httpGet"]["port"]
+                livenessProbe["tcpSocket"]["port"]
+                livenessProbe["grpc"]["port"]
+                livenessProbe["exec"]["command"].first
+                readinessProbe["httpGet"]["port"]
+                readinessProbe["tcpSocket"]["port"]
+                readinessProbe["grpc"]["port"]
+                readinessProbe["exec"]["command"].first
+                startupProbe["httpGet"]["port"]
+                startupProbe["tcpSocket"]["port"]
+                startupProbe["grpc"]["port"]
+                startupProbe["exec"]["command"].first
+                lifecycle["postStart"]["httpGet"]["port"]
+                lifecycle["postStart"]["exec"]["command"].first
+                lifecycle["preStop"]["httpGet"]["port"]
+                lifecycle["preStop"]["exec"]["command"].first
+                tty stdin stdinOnce terminationMessagePath
+                terminationMessagePolicy
+              }
       - title: CronJobs inventory
         filters: asset.platform == "k8s-cronjob"
         queries:
           - uid: k8s-cronjob
             title: CronJob information
             docs:
-              desc: CronJob schedule, job template, spec, and status.
+              desc: |
+                CronJob schedule, settings, status, and security posture.
+
+                Annotations are listed by name only, and the manifest itself is
+                not collected.
             mql: |
-              k8s.cronjob { * }
+              k8s.cronjob {
+                id uid resourceVersion kind namespace name labels
+                annotations.keys created deletionTimestamp generation
+                finalizers ownerReferences managedFields
+                serviceAccountName serviceAccount
+                automountServiceAccountToken
+                hostNetwork hostPID hostIPC hostUsers hostAliases
+                usesHostNamespaces usesHostPath
+                securityContext runsPrivileged allowsPrivilegeEscalation
+                runsAsRoot hasWritableRootFilesystem dropsAllCapabilities
+                addedCapabilities usesUnconfinedSeccomp hasSeccompProfile
+                usesUnconfinedAppArmor hasUnsafeSysctls
+                usesUnmaskedProcMount podSecurityStandard
+                meetsPodSecurityBaseline meetsPodSecurityRestricted
+                hasCpuLimit hasMemoryLimit hasCpuRequest hasMemoryRequest
+                hasResourceLimits hasResourceRequests
+                initContainers containers containerImages unpinnedImages
+                imageRegistries usesImageDigest usesLatestTag
+                usesAlwaysImagePullPolicy risksStaleImage
+                volumes usesSecretsAsEnv mountsSecretVolumes consumedSecrets
+                secrets configMaps
+                podSpec["restartPolicy"] podSpec["nodeSelector"]
+                podSpec["tolerations"] podSpec["priorityClassName"]
+                podSpec["runtimeClassName"] podSpec["imagePullSecrets"]
+                schedule timeZone concurrencyPolicy startingDeadlineSeconds
+                successfulJobsHistoryLimit failedJobsHistoryLimit suspend
+                active lastScheduleTime lastSuccessfulTime activeJobs jobs
+                services events
+              }
           - uid: k8s-cronjob-container
             title: Container information
             docs:
-              desc: Containers defined in the CronJob, with configuration.
+              desc: |
+                Containers defined in the CronJob, with configuration.
+
+                Environment variables are listed by name only, and commands,
+                probes, and hooks without their arguments.
             mql: |
-              k8s.cronjob.containers { * }
+              k8s.cronjob.containers {
+                uid name imageName containerImage imagePullPolicy
+                command.first workingDir
+                env.map(_["name"]) envFrom
+                ports volumeMounts volumeDevices resources resizePolicy
+                restartPolicy
+                securityContext privileged allowPrivilegeEscalation
+                runAsNonRoot runAsUser runAsGroup readOnlyRootFilesystem
+                addedCapabilities droppedCapabilities seccompProfileType
+                seccompProfileOciReference seccompProfileOciBaseProfileType
+                appArmorProfileType procMount seLinuxType seLinuxLevel
+                hostCgroupNamespace cgroupMountMode
+                livenessProbe["httpGet"]["port"]
+                livenessProbe["tcpSocket"]["port"]
+                livenessProbe["grpc"]["port"]
+                livenessProbe["exec"]["command"].first
+                readinessProbe["httpGet"]["port"]
+                readinessProbe["tcpSocket"]["port"]
+                readinessProbe["grpc"]["port"]
+                readinessProbe["exec"]["command"].first
+                startupProbe["httpGet"]["port"]
+                startupProbe["tcpSocket"]["port"]
+                startupProbe["grpc"]["port"]
+                startupProbe["exec"]["command"].first
+                lifecycle["postStart"]["httpGet"]["port"]
+                lifecycle["postStart"]["exec"]["command"].first
+                lifecycle["preStop"]["httpGet"]["port"]
+                lifecycle["preStop"]["exec"]["command"].first
+                tty stdin stdinOnce terminationMessagePath
+                terminationMessagePolicy
+              }
       - title: Jobs inventory
         filters: asset.platform == "k8s-job"
         queries:
           - uid: k8s-job
             title: Job information
             docs:
-              desc: Returns the Job's spec and status.
+              desc: |
+                Job settings, status, and pod security posture.
+
+                Annotations are listed by name only, and the manifest itself is
+                not collected.
             mql: |
-              k8s.job { * }
+              k8s.job {
+                id uid resourceVersion kind namespace name labels
+                annotations.keys created deletionTimestamp generation
+                finalizers ownerReferences managedFields
+                serviceAccountName serviceAccount
+                automountServiceAccountToken
+                hostNetwork hostPID hostIPC hostUsers hostAliases
+                usesHostNamespaces usesHostPath
+                securityContext runsPrivileged allowsPrivilegeEscalation
+                runsAsRoot hasWritableRootFilesystem dropsAllCapabilities
+                addedCapabilities usesUnconfinedSeccomp hasSeccompProfile
+                usesUnconfinedAppArmor hasUnsafeSysctls
+                usesUnmaskedProcMount podSecurityStandard
+                meetsPodSecurityBaseline meetsPodSecurityRestricted
+                hasCpuLimit hasMemoryLimit hasCpuRequest hasMemoryRequest
+                hasResourceLimits hasResourceRequests
+                initContainers containers containerImages unpinnedImages
+                imageRegistries usesImageDigest usesLatestTag
+                usesAlwaysImagePullPolicy risksStaleImage
+                volumes usesSecretsAsEnv mountsSecretVolumes consumedSecrets
+                secrets configMaps
+                podSpec["restartPolicy"] podSpec["nodeSelector"]
+                podSpec["tolerations"] podSpec["priorityClassName"]
+                podSpec["runtimeClassName"] podSpec["imagePullSecrets"]
+                parallelism completions backoffLimit backoffLimitPerIndex
+                maxFailedIndexes completionMode activeDeadlineSeconds
+                ttlSecondsAfterFinished suspend podReplacementPolicy
+                podFailurePolicyRules selector active succeeded failed ready
+                terminating completedIndexes failedIndexes startTime
+                completionTime conditions cronJob pods services
+                podDisruptionBudgets events
+              }
           - uid: k8s-job-container
             title: Container information
             docs:
-              desc: Containers defined in the Job, with configuration.
+              desc: |
+                Containers defined in the Job, with configuration.
+
+                Environment variables are listed by name only, and commands,
+                probes, and hooks without their arguments.
             mql: |
-              k8s.job.containers { * }
+              k8s.job.containers {
+                uid name imageName containerImage imagePullPolicy
+                command.first workingDir
+                env.map(_["name"]) envFrom
+                ports volumeMounts volumeDevices resources resizePolicy
+                restartPolicy
+                securityContext privileged allowPrivilegeEscalation
+                runAsNonRoot runAsUser runAsGroup readOnlyRootFilesystem
+                addedCapabilities droppedCapabilities seccompProfileType
+                seccompProfileOciReference seccompProfileOciBaseProfileType
+                appArmorProfileType procMount seLinuxType seLinuxLevel
+                hostCgroupNamespace cgroupMountMode
+                livenessProbe["httpGet"]["port"]
+                livenessProbe["tcpSocket"]["port"]
+                livenessProbe["grpc"]["port"]
+                livenessProbe["exec"]["command"].first
+                readinessProbe["httpGet"]["port"]
+                readinessProbe["tcpSocket"]["port"]
+                readinessProbe["grpc"]["port"]
+                readinessProbe["exec"]["command"].first
+                startupProbe["httpGet"]["port"]
+                startupProbe["tcpSocket"]["port"]
+                startupProbe["grpc"]["port"]
+                startupProbe["exec"]["command"].first
+                lifecycle["postStart"]["httpGet"]["port"]
+                lifecycle["postStart"]["exec"]["command"].first
+                lifecycle["preStop"]["httpGet"]["port"]
+                lifecycle["preStop"]["exec"]["command"].first
+                tty stdin stdinOnce terminationMessagePath
+                terminationMessagePolicy
+              }
       - title: DaemonSets inventory
         filters: asset.platform == "k8s-daemonset"
         queries:
           - uid: k8s-daemonset
             title: DaemonSet information
             docs:
-              desc: Returns the DaemonSet's spec and status.
+              desc: |
+                DaemonSet settings, status, and pod security posture.
+
+                Annotations are listed by name only, and the manifest itself is
+                not collected.
             mql: |
-              k8s.daemonset { * }
+              k8s.daemonset {
+                id uid resourceVersion kind namespace name labels
+                annotations.keys created deletionTimestamp generation
+                finalizers ownerReferences managedFields
+                serviceAccountName serviceAccount
+                automountServiceAccountToken
+                hostNetwork hostPID hostIPC hostUsers hostAliases
+                usesHostNamespaces usesHostPath
+                securityContext runsPrivileged allowsPrivilegeEscalation
+                runsAsRoot hasWritableRootFilesystem dropsAllCapabilities
+                addedCapabilities usesUnconfinedSeccomp hasSeccompProfile
+                usesUnconfinedAppArmor hasUnsafeSysctls
+                usesUnmaskedProcMount podSecurityStandard
+                meetsPodSecurityBaseline meetsPodSecurityRestricted
+                hasCpuLimit hasMemoryLimit hasCpuRequest hasMemoryRequest
+                hasResourceLimits hasResourceRequests
+                initContainers containers containerImages unpinnedImages
+                imageRegistries usesImageDigest usesLatestTag
+                usesAlwaysImagePullPolicy risksStaleImage
+                volumes usesSecretsAsEnv mountsSecretVolumes consumedSecrets
+                secrets configMaps
+                podSpec["restartPolicy"] podSpec["nodeSelector"]
+                podSpec["tolerations"] podSpec["priorityClassName"]
+                podSpec["runtimeClassName"] podSpec["imagePullSecrets"]
+                selector updateStrategy revisionHistoryLimit minReadySeconds
+                currentNumberScheduled numberMisscheduled
+                desiredNumberScheduled numberReady updatedNumberScheduled
+                numberAvailable numberUnavailable observedGeneration
+                collisionCount conditions pods exposures services
+                podDisruptionBudgets events
+              }
           - uid: k8s-daemonset-container
             title: Container information
             docs:
-              desc: Containers defined in the DaemonSet, with configuration.
+              desc: |
+                Containers defined in the DaemonSet, with configuration.
+
+                Environment variables are listed by name only, and commands,
+                probes, and hooks without their arguments.
             mql: |
-              k8s.daemonset.containers { * }
+              k8s.daemonset.containers {
+                uid name imageName containerImage imagePullPolicy
+                command.first workingDir
+                env.map(_["name"]) envFrom
+                ports volumeMounts volumeDevices resources resizePolicy
+                restartPolicy
+                securityContext privileged allowPrivilegeEscalation
+                runAsNonRoot runAsUser runAsGroup readOnlyRootFilesystem
+                addedCapabilities droppedCapabilities seccompProfileType
+                seccompProfileOciReference seccompProfileOciBaseProfileType
+                appArmorProfileType procMount seLinuxType seLinuxLevel
+                hostCgroupNamespace cgroupMountMode
+                livenessProbe["httpGet"]["port"]
+                livenessProbe["tcpSocket"]["port"]
+                livenessProbe["grpc"]["port"]
+                livenessProbe["exec"]["command"].first
+                readinessProbe["httpGet"]["port"]
+                readinessProbe["tcpSocket"]["port"]
+                readinessProbe["grpc"]["port"]
+                readinessProbe["exec"]["command"].first
+                startupProbe["httpGet"]["port"]
+                startupProbe["tcpSocket"]["port"]
+                startupProbe["grpc"]["port"]
+                startupProbe["exec"]["command"].first
+                lifecycle["postStart"]["httpGet"]["port"]
+                lifecycle["postStart"]["exec"]["command"].first
+                lifecycle["preStop"]["httpGet"]["port"]
+                lifecycle["preStop"]["exec"]["command"].first
+                tty stdin stdinOnce terminationMessagePath
+                terminationMessagePolicy
+              }
       - title: StatefulSets inventory
         filters: asset.platform == "k8s-statefulset"
         queries:
           - uid: k8s-statefulset
             title: StatefulSet information
             docs:
-              desc: Returns the StatefulSet's spec and status.
+              desc: |
+                StatefulSet settings, status, and pod security posture.
+
+                Annotations are listed by name only, and the manifest itself is
+                not collected.
             mql: |
-              k8s.statefulset { * }
+              k8s.statefulset {
+                id uid resourceVersion kind namespace name labels
+                annotations.keys created deletionTimestamp generation
+                finalizers ownerReferences managedFields
+                serviceAccountName serviceAccount
+                automountServiceAccountToken
+                hostNetwork hostPID hostIPC hostUsers hostAliases
+                usesHostNamespaces usesHostPath
+                securityContext runsPrivileged allowsPrivilegeEscalation
+                runsAsRoot hasWritableRootFilesystem dropsAllCapabilities
+                addedCapabilities usesUnconfinedSeccomp hasSeccompProfile
+                usesUnconfinedAppArmor hasUnsafeSysctls
+                usesUnmaskedProcMount podSecurityStandard
+                meetsPodSecurityBaseline meetsPodSecurityRestricted
+                hasCpuLimit hasMemoryLimit hasCpuRequest hasMemoryRequest
+                hasResourceLimits hasResourceRequests
+                initContainers containers containerImages unpinnedImages
+                imageRegistries usesImageDigest usesLatestTag
+                usesAlwaysImagePullPolicy risksStaleImage
+                volumes usesSecretsAsEnv mountsSecretVolumes consumedSecrets
+                secrets configMaps
+                podSpec["restartPolicy"] podSpec["nodeSelector"]
+                podSpec["tolerations"] podSpec["priorityClassName"]
+                podSpec["runtimeClassName"] podSpec["imagePullSecrets"]
+                desiredReplicas selector serviceName governingService
+                podManagementPolicy updateStrategy revisionHistoryLimit
+                persistentVolumeClaimRetentionPolicy volumeClaimTemplates
+                minReadySeconds ordinalsStart replicas readyReplicas
+                currentReplicas updatedReplicas availableReplicas
+                observedGeneration currentRevision updateRevision
+                collisionCount conditions pods exposures services
+                horizontalPodAutoscalers podDisruptionBudgets events
+              }
           - uid: k8s-statefulset-container
             title: Container information
             docs:
-              desc: Containers defined in the StatefulSet, with configuration.
+              desc: |
+                Containers defined in the StatefulSet, with configuration.
+
+                Environment variables are listed by name only, and commands,
+                probes, and hooks without their arguments.
             mql: |
-              k8s.statefulset.containers { * }
+              k8s.statefulset.containers {
+                uid name imageName containerImage imagePullPolicy
+                command.first workingDir
+                env.map(_["name"]) envFrom
+                ports volumeMounts volumeDevices resources resizePolicy
+                restartPolicy
+                securityContext privileged allowPrivilegeEscalation
+                runAsNonRoot runAsUser runAsGroup readOnlyRootFilesystem
+                addedCapabilities droppedCapabilities seccompProfileType
+                seccompProfileOciReference seccompProfileOciBaseProfileType
+                appArmorProfileType procMount seLinuxType seLinuxLevel
+                hostCgroupNamespace cgroupMountMode
+                livenessProbe["httpGet"]["port"]
+                livenessProbe["tcpSocket"]["port"]
+                livenessProbe["grpc"]["port"]
+                livenessProbe["exec"]["command"].first
+                readinessProbe["httpGet"]["port"]
+                readinessProbe["tcpSocket"]["port"]
+                readinessProbe["grpc"]["port"]
+                readinessProbe["exec"]["command"].first
+                startupProbe["httpGet"]["port"]
+                startupProbe["tcpSocket"]["port"]
+                startupProbe["grpc"]["port"]
+                startupProbe["exec"]["command"].first
+                lifecycle["postStart"]["httpGet"]["port"]
+                lifecycle["postStart"]["exec"]["command"].first
+                lifecycle["preStop"]["httpGet"]["port"]
+                lifecycle["preStop"]["exec"]["command"].first
+                tty stdin stdinOnce terminationMessagePath
+                terminationMessagePolicy
+              }
       - title: ReplicaSets inventory
         filters: asset.platform == "k8s-replicaset"
         queries:
           - uid: k8s-replicaset
             title: ReplicaSet information
             docs:
-              desc: Returns the ReplicaSet's spec and status.
+              desc: |
+                ReplicaSet settings, status, and pod security posture.
+
+                Annotations are listed by name only, and the manifest itself is
+                not collected.
             mql: |
-              k8s.replicaset { * }
+              k8s.replicaset {
+                id uid resourceVersion kind namespace name labels
+                annotations.keys created deletionTimestamp generation
+                finalizers ownerReferences managedFields
+                serviceAccountName serviceAccount
+                automountServiceAccountToken
+                hostNetwork hostPID hostIPC hostUsers hostAliases
+                usesHostNamespaces usesHostPath
+                securityContext runsPrivileged allowsPrivilegeEscalation
+                runsAsRoot hasWritableRootFilesystem dropsAllCapabilities
+                addedCapabilities usesUnconfinedSeccomp hasSeccompProfile
+                usesUnconfinedAppArmor hasUnsafeSysctls
+                usesUnmaskedProcMount podSecurityStandard
+                meetsPodSecurityBaseline meetsPodSecurityRestricted
+                hasCpuLimit hasMemoryLimit hasCpuRequest hasMemoryRequest
+                hasResourceLimits hasResourceRequests
+                initContainers containers containerImages unpinnedImages
+                imageRegistries usesImageDigest usesLatestTag
+                usesAlwaysImagePullPolicy risksStaleImage
+                volumes usesSecretsAsEnv mountsSecretVolumes consumedSecrets
+                secrets configMaps
+                podSpec["restartPolicy"] podSpec["nodeSelector"]
+                podSpec["tolerations"] podSpec["priorityClassName"]
+                podSpec["runtimeClassName"] podSpec["imagePullSecrets"]
+                desiredReplicas selector minReadySeconds replicas
+                fullyLabeledReplicas readyReplicas availableReplicas
+                observedGeneration conditions deployment pods exposures
+                services horizontalPodAutoscalers podDisruptionBudgets
+                events
+              }
           - uid: k8s-replicaset-container
             title: Container information
             docs:
-              desc: Containers defined in the ReplicaSet, with configuration.
+              desc: |
+                Containers defined in the ReplicaSet, with configuration.
+
+                Environment variables are listed by name only, and commands,
+                probes, and hooks without their arguments.
             mql: |
-              k8s.replicaset.containers { * }
+              k8s.replicaset.containers {
+                uid name imageName containerImage imagePullPolicy
+                command.first workingDir
+                env.map(_["name"]) envFrom
+                ports volumeMounts volumeDevices resources resizePolicy
+                restartPolicy
+                securityContext privileged allowPrivilegeEscalation
+                runAsNonRoot runAsUser runAsGroup readOnlyRootFilesystem
+                addedCapabilities droppedCapabilities seccompProfileType
+                seccompProfileOciReference seccompProfileOciBaseProfileType
+                appArmorProfileType procMount seLinuxType seLinuxLevel
+                hostCgroupNamespace cgroupMountMode
+                livenessProbe["httpGet"]["port"]
+                livenessProbe["tcpSocket"]["port"]
+                livenessProbe["grpc"]["port"]
+                livenessProbe["exec"]["command"].first
+                readinessProbe["httpGet"]["port"]
+                readinessProbe["tcpSocket"]["port"]
+                readinessProbe["grpc"]["port"]
+                readinessProbe["exec"]["command"].first
+                startupProbe["httpGet"]["port"]
+                startupProbe["tcpSocket"]["port"]
+                startupProbe["grpc"]["port"]
+                startupProbe["exec"]["command"].first
+                lifecycle["postStart"]["httpGet"]["port"]
+                lifecycle["postStart"]["exec"]["command"].first
+                lifecycle["preStop"]["httpGet"]["port"]
+                lifecycle["preStop"]["exec"]["command"].first
+                tty stdin stdinOnce terminationMessagePath
+                terminationMessagePolicy
+              }
       - title: Ingresses inventory
         filters: asset.platform == "k8s-ingress"
         queries:
           - uid: k8s-ingress
             title: Ingress information
             docs:
-              desc: Returns the Ingress rules and backend service configuration.
+              desc: |
+                Ingress rules, TLS hosts, and backend services.
+
+                Annotations are listed by name only, and the manifest itself is
+                not collected.
             mql: |
-              k8s.ingress { * }
+              k8s.ingress {
+                id uid resourceVersion kind namespace name labels
+                annotations.keys created deletionTimestamp generation
+                finalizers ownerReferences managedFields
+                ingressClassName ingressClass
+                defaultBackend {
+                  service { name portName portNumber }
+                  resourceRef { apiGroup kind name }
+                }
+                rules {
+                  host
+                  httpPaths {
+                    path
+                    pathType
+                    backend {
+                      service { name portName portNumber }
+                      resourceRef { apiGroup kind name }
+                    }
+                  }
+                }
+                tls { hosts secretName }
+                tlsHosts loadBalancerIngress controllerServices pods
+                networkExposures
+              }
       - title: Services inventory
         filters: asset.platform == "k8s-service"
         queries:
@@ -368,5 +776,25 @@ packs:
                 load balancer with no Ingress object involved, so without this
                 query those workloads, and the nodes they run on, cannot be tied
                 back to the load balancer that publishes them.
+
+                Annotations are listed by name only, and the manifest itself is
+                not collected.
             mql: |
-              k8s.service { * }
+              k8s.service {
+                id uid resourceVersion kind namespace name labels
+                annotations.keys created deletionTimestamp generation
+                finalizers ownerReferences managedFields
+                type clusterIP clusterIPs externalIPs externalName
+                externalTrafficPolicy internalTrafficPolicy ipFamilies
+                ipFamilyPolicy
+                loadBalancerClass loadBalancerSourceRanges loadBalancerIP
+                loadBalancerIngress allocateLoadBalancerNodePorts
+                healthCheckNodePort
+                sessionAffinity sessionAffinityConfig
+                publishNotReadyAddresses
+                selector ports
+                endpointSlices externalEndpoints routesToPublicEndpoint
+                networkExposures pods
+                ingresses httpRoutes grpcRoutes tlsRoutes tcpRoutes
+                udpRoutes
+              }
