@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -254,6 +255,28 @@ func TestCodexPassEnv(t *testing.T) {
 	assert.Equal(t, map[string]string{"TOKEN": "t", "SHARED": "same", "LANG": "C"},
 		passEnv(servers, []string{"PATH=/bin", "LANG=C"}))
 	assert.Empty(t, passEnv(nil, []string{"PATH=/bin"}))
+}
+
+// The commands Codex runs do not get the variables added for a server, and
+// keep the ones they had before.
+func TestCodexSetPassEnv(t *testing.T) {
+	for _, tc := range []struct {
+		tools Tools
+		pass  map[string]string
+		args  []string
+	}{
+		{GatedTools, map[string]string{"TOKEN": "t", "PATH": "/bin"}, []string{"codex", "-c", `shell_environment_policy={set={"TOKEN"=""}}`}},
+		{GatedTools, map[string]string{"PATH": "/bin"}, []string{"codex"}},
+		{NoTools, map[string]string{"TOKEN": "t"}, []string{"codex"}},
+	} {
+		cmd := &exec.Cmd{Args: []string{"codex"}, Env: []string{"PATH=/bin"}}
+		(&Codex{opts: Options{Tools: tc.tools}}).setPassEnv(cmd, tc.pass)
+		assert.Equal(t, tc.args, cmd.Args)
+		assert.Contains(t, cmd.Env, "PATH=/bin")
+		if tc.pass["TOKEN"] != "" {
+			assert.Contains(t, cmd.Env, "TOKEN=t")
+		}
+	}
 }
 
 // A permission request names all an approval covers: the host of a

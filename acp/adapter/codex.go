@@ -306,19 +306,28 @@ func passEnv(servers []acp.McpServerStdio, environ []string) map[string]string {
 }
 
 // setPassEnv adds pass to the environment of Codex. With GatedTools it also
-// blanks those variables for the commands Codex runs, which would otherwise
-// inherit them.
+// blanks the ones it adds for the commands Codex runs, which would otherwise
+// inherit them. A variable that Codex has anyway, such as a PATH that a server
+// repeats, stays as it is.
 func (c *Codex) setPassEnv(cmd *exec.Cmd, pass map[string]string) {
 	if len(pass) == 0 {
 		return
 	}
 	cmd.Env = cmd.Environ()
+	has := map[string]bool{}
+	for _, kv := range cmd.Env {
+		k, _, _ := strings.Cut(kv, "=")
+		has[strings.ToUpper(k)] = true
+	}
 	var blank []string
 	for _, k := range slices.Sorted(maps.Keys(pass)) {
+		if has[strings.ToUpper(k)] {
+			continue // passEnv takes it only with the same value
+		}
 		cmd.Env = append(cmd.Env, k+"="+pass[k])
 		blank = append(blank, tomlString(k)+`=""`)
 	}
-	if c.opts.Tools == GatedTools {
+	if c.opts.Tools == GatedTools && len(blank) > 0 {
 		cmd.Args = append(cmd.Args, "-c", "shell_environment_policy={set={"+strings.Join(blank, ",")+"}}")
 	}
 }
