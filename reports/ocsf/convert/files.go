@@ -119,11 +119,11 @@ func (c *classFiles) writerFor(class string) (ocsf.Writer, error) {
 	// Not os.Create: the eight class filenames are fixed and public, so anyone who
 	// can write the output directory can pre-place a symlink at one of them and
 	// have a scan -- frequently running as root -- truncate and overwrite its
-	// target with the findings. reportfile.Create fails on a symlink instead of
+	// target with the findings. reportfile.CreatePrivate fails on a symlink instead of
 	// following it, and creates the file 0600 for the same reason the directory is
 	// 0700: it carries account ids, MQL source, observed values and, under
 	// IncludeData, the raw output of every data query.
-	f, err := reportfile.Create(path)
+	f, err := reportfile.CreatePrivate(path)
 	if err != nil {
 		return nil, err
 	}
