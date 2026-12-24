@@ -4,7 +4,9 @@
 package ui
 
 import (
+	"context"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -219,6 +221,69 @@ func TestLocalCommands(t *testing.T) {
 		require.NotNil(t, cmd)
 		assert.IsType(t, tea.QuitMsg{}, cmd())
 	})
+}
+
+// slowAgent answers initialize only once it is told to.
+type slowAgent struct {
+	fakeAgent
+	answer chan struct{}
+	closed atomic.Bool
+}
+
+func (s *slowAgent) Initialize(ctx context.Context, r acp.InitializeRequest) (acp.InitializeResponse, error) {
+	<-s.answer
+	return s.fakeAgent.Initialize(ctx, r)
+}
+
+func (s *slowAgent) Close() error { s.closed.Store(true); return nil }
+
+// Switching agents while one starts gives that start up: the next question
+// goes to the new agent only.
+func TestSwitchWhileStarting(t *testing.T) {
+	m, second := agentModel(t)
+	a := m.agent
+	first := &slowAgent{answer: make(chan struct{})}
+	a.found = []agent.Found{{Spec: agent.Spec{ID: "one", Name: "One"}}, {Spec: agent.Spec{ID: "two", Name: "Two"}}}
+	open := a.open
+	a.open = func(f agent.Found, dir string, sink agent.Sink) (agent.Agent, error) {
+		if f.ID == "one" {
+			first.sink = sink
+			return first, nil
+		}
+		return open(f, dir, sink)
+	}
+	start := a.ask("for one")
+	ctxDone := make(chan tea.Msg, 1)
+	go func() { ctxDone <- start() }()
+	m.slash("/agent two")
+	next := a.ask("for two")
+	require.NotNil(t, next)
+	select { // the start was cancelled: it ends though the agent never answers
+	case msg := <-ctxDone:
+		assert.Nil(t, a.ready(msg.(agentReadyMsg)))
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first start still runs")
+	}
+	close(first.answer)
+	assert.Nil(t, a.session)
+	assert.True(t, a.starting, "the second start goes on")
+	assert.Equal(t, "for two", a.pending)
+
+	// a session that was ready just before the switch is closed
+	late, err := agent.Start(context.Background(), func(agent.Found, string, agent.Sink) (agent.Agent, error) { return first, nil },
+		a.found[0], t.TempDir(), agent.StdioServer{})
+	require.NoError(t, err)
+	first.closed.Store(false)
+	assert.Nil(t, a.ready(agentReadyMsg{session: late, start: a.starts - 1}))
+	assert.True(t, first.closed.Load())
+	assert.Nil(t, a.session)
+
+	pump(t, m, next)
+	require.NotNil(t, a.session)
+	assert.Equal(t, "two", a.session.Agent.ID)
+	assert.Empty(t, first.prompts)
+	require.Len(t, second.prompts, 1)
+	assert.Contains(t, second.prompts[0], "for two")
 }
 
 func TestUnknownCommand(t *testing.T) {

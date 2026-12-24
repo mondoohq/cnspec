@@ -4,6 +4,7 @@
 package ui
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -97,6 +98,23 @@ func TestTableCells(t *testing.T) {
 	assert.Equal(t, []string{"a  b", "c  d"}, md("| a | b |\n| c | d |", 40))
 	// ragged rows are padded
 	assert.Equal(t, []string{"a  b", "─  ─", "c"}, md("| a | b |\n|---|---|\n| c |", 40))
+}
+
+// One very wide row does not make every short row as wide: such a table shows
+// as its source lines.
+func TestTableLimits(t *testing.T) {
+	wide := "|" + strings.Repeat("a|", 5_000)
+	lines := append([]string{wide}, slices.Repeat([]string{"|b|"}, 2_000)...)
+	out := table(lines, 80, "  ")
+	assert.Equal(t, "  |b|", out[len(out)-1])
+	assert.Equal(t, wide, strings.ReplaceAll(strings.Join(out[:len(out)-2_000], ""), "  ", ""), "all of it")
+
+	lines = append([]string{"|" + strings.Repeat("a|", 100)}, slices.Repeat([]string{"|b|"}, 10_000)...)
+	out = table(lines, 80, "")
+	assert.Equal(t, "|b|", out[len(out)-1], "mostly filled in")
+
+	long := slices.Repeat([]string{"|a|b|c|d|e|f|"}, 10_000)
+	assert.Equal(t, "a  b  c  d  e  f", ansi.Strip(table(long, 80, "")[0]), "a long table stays one")
 }
 
 // A word too long for its column breaks where a reader sees a boundary: a
