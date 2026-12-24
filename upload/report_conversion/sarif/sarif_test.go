@@ -181,3 +181,56 @@ func TestConvertNoneLevelKeepsSeverity(t *testing.T) {
 		t.Errorf("level none → %v, want SEVERITY_RATING_NONE (not dropped)", sev.GetRating())
 	}
 }
+
+func convertOne(t *testing.T, rule, result string) *fex.FindingExchange {
+	t.Helper()
+	docs, err := sarif.Convert([]byte(`{"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "tool", "rules": [` + rule + `]}}, "results": [` + result + `]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return docs[0].GetFex()
+}
+
+func TestConvertSuppressionStatus(t *testing.T) {
+	const affected, notAffected = fex.Status_STATUS_AFFECTED, fex.Status_STATUS_NOT_AFFECTED
+	for suppressions, want := range map[string]fex.Status{
+		`[]`:                     affected,
+		`[{"kind": "inSource"}]`: notAffected,
+		`[{"kind": "external", "status": "accepted"}]`:                                                notAffected,
+		`[{"kind": "external", "status": "underReview"}]`:                                             affected,
+		`[{"kind": "external", "status": "rejected"}]`:                                                affected,
+		`[{"kind": "external", "status": "accepted"}, {"kind": "external", "status": "underReview"}]`: affected,
+		`[{"kind": "inSource"}, {"kind": "external", "status": "rejected"}]`:                          affected,
+	} {
+		f := convertOne(t, `{"id": "r"}`, `{"ruleId": "r", "message": {"text": "m"}, "suppressions": `+suppressions+`}`)
+		if f.GetStatus() != want {
+			t.Errorf("%s: status = %v, want %v", suppressions, f.GetStatus(), want)
+		}
+	}
+}
+
+func TestConvertHelpURIText(t *testing.T) {
+	f := convertOne(t, `{"id": "r", "helpUri": "ftp://example.com/x"}`, `{"ruleId": "r", "message": {"text": "m"}}`)
+	refs := f.GetDetails().GetReferences()
+	if len(refs) != 1 || refs[0].GetUrl() != "" || refs[0].GetName() != "ftp://example.com/x" {
+		t.Errorf("references = %+v", refs)
+	}
+}
+
+func TestConvertFixMarkdown(t *testing.T) {
+	fix := func(uri, deleted, inserted string) string {
+		f := convertOne(t, `{"id": "r"}`, `{"ruleId": "r", "message": {"text": "m"}, "fixes": [{"artifactChanges": [{`+
+			`"artifactLocation": {"uri": "`+uri+`"}, "replacements": [{"deletedRegion": {"snippet": {"text": "`+deleted+`"}}, `+
+			`"insertedContent": {"text": "`+inserted+`"}}]}]}]}`)
+		return f.GetRemediations()[0].GetDetails()
+	}
+	want := "### Automated fix\n\nFile: `a.go`\n\n```diff\n- old\n+ new\n```\n\n"
+	if got := fix("a.go", "old", "new"); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	// A fence in the snippet does not end the block, and a path is one line of code.
+	want = "### Automated fix\n\nFile: `` a`b # c` ``\n\n`````diff\n- x\n````\n# title\n+ new\n`````\n\n"
+	if got := fix("a`b\\n# c`", "x\\n````\\n# title", "new"); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}

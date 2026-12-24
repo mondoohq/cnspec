@@ -4,12 +4,14 @@
 package burp_test
 
 import (
+	"encoding/base64"
 	"strings"
 	"testing"
 
 	rc "go.mondoo.com/cnspec/upload/report_conversion"
 	"go.mondoo.com/cnspec/upload/report_conversion/burp"
 	"go.mondoo.com/mql/providers-sdk/v1/upstream/fex"
+	"google.golang.org/protobuf/encoding/protojson"
 )
 
 func TestConvert(t *testing.T) {
@@ -131,4 +133,44 @@ func TestConvertNotBurp(t *testing.T) {
 
 func containsHTMLTag(s string) bool {
 	return strings.Contains(s, "<") && strings.Contains(s, ">")
+}
+
+func convertExchange(t *testing.T, request, response []byte) *fex.HttpRequest {
+	t.Helper()
+	report := `<issues><issue><type>1</type><name>n</name><host>https://example.com</host><path>/</path><requestresponse>` +
+		`<request base64="true">` + base64.StdEncoding.EncodeToString(request) + `</request>` +
+		`<response base64="true">` + base64.StdEncoding.EncodeToString(response) + `</response>` +
+		`</requestresponse></issue></issues>`
+	docs, err := burp.Convert([]byte(report))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := protojson.Marshal(docs[0]); err != nil {
+		t.Fatalf("the document cannot be uploaded: %v", err)
+	}
+	return docs[0].GetFex().GetEvidences()[0].GetHttpRequest()
+}
+
+func TestConvertBinaryResponse(t *testing.T) {
+	got := convertExchange(t, []byte("GET / HTTP/1.1\r\n\r\n"), []byte("HTTP/1.1 200 OK\r\n\r\nok \xff\xfe end"))
+	if want := "HTTP/1.1 200 OK\r\n\r\nok \uFFFD end"; got.GetResponse() != want {
+		t.Errorf("response = %q, want %q", got.GetResponse(), want)
+	}
+}
+
+func TestConvertMasksCredentialHeaders(t *testing.T) {
+	got := convertExchange(t,
+		[]byte("POST /x HTTP/1.1\r\nHost: example.com\r\nauthorization: Bearer s3cret\r\nProxy-Authorization: s3cret\r\n"+
+			"Cookie: sid=s3cret; theme=s3cret=\r\nX-Api-Key: s3cret\r\nAccept: */*\r\n\r\nCookie: q=payload"),
+		[]byte("HTTP/1.1 200 OK\nSet-Cookie: sid=s3cret; Path=/; HttpOnly\nServer: x\n\nbody"))
+
+	wantRequest := "POST /x HTTP/1.1\r\nHost: example.com\r\nauthorization: Bearer <redacted>\r\nProxy-Authorization: <redacted>\r\n" +
+		"Cookie: sid=<redacted>; theme=<redacted>\r\nX-Api-Key: <redacted>\r\nAccept: */*\r\n\r\nCookie: q=payload"
+	if got.GetRequest() != wantRequest {
+		t.Errorf("request = %q, want %q", got.GetRequest(), wantRequest)
+	}
+	wantResponse := "HTTP/1.1 200 OK\nSet-Cookie: sid=<redacted>; Path=/; HttpOnly\nServer: x\n\nbody"
+	if got.GetResponse() != wantResponse {
+		t.Errorf("response = %q, want %q", got.GetResponse(), wantResponse)
+	}
 }

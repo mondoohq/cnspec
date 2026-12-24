@@ -62,14 +62,46 @@ type burpData struct {
 }
 
 // decode returns the payload, base64-decoding it when Burp marked it encoded.
-// If decoding fails, the raw value is returned unchanged.
+// If decoding fails, the raw value is returned unchanged. Bytes that are not
+// valid UTF-8 are replaced: protojson rejects them, and one binary response
+// would fail the upload of the whole report.
 func (d burpData) decode() string {
 	if d.Base64 {
 		if decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(d.Value)); err == nil {
-			return string(decoded)
+			return strings.ToValidUTF8(string(decoded), "\uFFFD")
 		}
 	}
 	return d.Value
+}
+
+const maskedValue = "<redacted>"
+
+var (
+	headEndRe     = regexp.MustCompile(`\r?\n\r?\n`)
+	credentialRe  = regexp.MustCompile(`(?im)^((?:proxy-)?authorization[ \t]*:[ \t]*(?:[a-z0-9-]+[ \t]+)?)[^\r\n]+`)
+	keyHeaderRe   = regexp.MustCompile(`(?im)^((?:x-)?(?:api-key|apikey|auth-token|access-token|amz-security-token)[ \t]*:[ \t]*)[^\r\n]+`)
+	cookieRe      = regexp.MustCompile(`(?im)^cookie[ \t]*:[^\r\n]*`)
+	cookieValueRe = regexp.MustCompile(`=[^;\r\n]*`)
+	setCookieRe   = regexp.MustCompile(`(?im)^(set-cookie[ \t]*:[^=;\r\n]*=)[^;\r\n]*`)
+)
+
+// maskCredentials replaces the values of the headers that authenticate a
+// request (authorization, cookies, API keys) in a raw HTTP message. A captured
+// session can still be valid when the report is uploaded. What the evidence
+// needs stays: the header and cookie names, the authorization scheme, the
+// attributes of a Set-Cookie header, and the body.
+func maskCredentials(msg string) string {
+	head, body := msg, ""
+	if loc := headEndRe.FindStringIndex(msg); loc != nil {
+		head, body = msg[:loc[0]], msg[loc[0]:]
+	}
+	head = credentialRe.ReplaceAllString(head, "${1}"+maskedValue)
+	head = keyHeaderRe.ReplaceAllString(head, "${1}"+maskedValue)
+	head = setCookieRe.ReplaceAllString(head, "${1}"+maskedValue)
+	head = cookieRe.ReplaceAllStringFunc(head, func(line string) string {
+		return cookieValueRe.ReplaceAllString(line, "="+maskedValue)
+	})
+	return head + body
 }
 
 var (
@@ -160,8 +192,8 @@ func httpEvidence(iss burpIssue) []*fex.Evidence {
 		out = append(out, &fex.Evidence{Details: &fex.Evidence_HttpRequest{HttpRequest: &fex.HttpRequest{
 			Url:      url,
 			Param:    param,
-			Request:  rr.Request.decode(),
-			Response: rr.Response.decode(),
+			Request:  maskCredentials(rr.Request.decode()),
+			Response: maskCredentials(rr.Response.decode()),
 		}}})
 	}
 	// No captured request/response: still surface the URL context if we have one.
@@ -250,6 +282,8 @@ func confidence(c string) fex.Confidence {
 }
 
 // clean strips the HTML Burp wraps text fields in and unescapes entities.
+// The result is plain text: a "<" that was an entity stays, because a payload
+// quoted in the report is evidence. What shows it has to escape it.
 func clean(s string) string {
 	s = tagRe.ReplaceAllString(s, "")
 	return strings.TrimSpace(html.UnescapeString(s))

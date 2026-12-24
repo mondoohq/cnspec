@@ -131,21 +131,22 @@ func convertResult(result *gosarif.Result, source *fex.Source, runTime *time.Tim
 	return f
 }
 
-// resultStatus maps SARIF suppressions onto the finding status. A result with any
-// suppression is treated as not affected (the scanner/user has suppressed it).
+// resultStatus maps SARIF suppressions onto the finding status. As SARIF 2.1.0
+// section 3.27.23 defines it, a result is suppressed when it has suppressions
+// and none of them is under review or rejected. A suppression without a status
+// counts as accepted.
 func resultStatus(result *gosarif.Result) fex.Status {
+	status := fex.Status_STATUS_AFFECTED
 	for _, s := range result.Suppressions {
 		if s == nil {
 			continue
 		}
-		// A suppression with an explicit "rejected" status is not actually
-		// suppressed; anything else (accepted / under review / unset) is.
-		if s.Status != nil && strings.EqualFold(*s.Status, "rejected") {
-			continue
+		if s.Status != nil && !strings.EqualFold(*s.Status, "accepted") {
+			return fex.Status_STATUS_AFFECTED
 		}
-		return fex.Status_STATUS_NOT_AFFECTED
+		status = fex.Status_STATUS_NOT_AFFECTED
 	}
-	return fex.Status_STATUS_AFFECTED
+	return status
 }
 
 // resultConfidence maps a SARIF "precision" property (on the result, then the
@@ -180,7 +181,7 @@ func ruleReferences(rule *gosarif.ReportingDescriptor) []*fex.Reference {
 		if rule.Name != nil && *rule.Name != "" {
 			name = *rule.Name
 		}
-		refs = append(refs, &fex.Reference{Name: name, Url: *rule.HelpURI})
+		refs = append(refs, rc.NewReference(name, *rule.HelpURI))
 	}
 	for _, tag := range ruleTags(rule) {
 		lower := strings.ToLower(tag)
@@ -335,17 +336,18 @@ func convertRemediations(result *gosarif.Result) []*fex.Remediation {
 		b.WriteString("### Automated fix\n\n")
 		for _, change := range fix.ArtifactChanges {
 			if change.ArtifactLocation.URI != nil {
-				fmt.Fprintf(&b, "File: %s\n\n", *change.ArtifactLocation.URI)
+				fmt.Fprintf(&b, "File: %s\n\n", codeSpan(*change.ArtifactLocation.URI))
 			}
 			for _, r := range change.Replacements {
-				b.WriteString("```diff\n")
+				var diff strings.Builder
 				if r.DeletedRegion.Snippet != nil && r.DeletedRegion.Snippet.Text != nil {
-					fmt.Fprintf(&b, "- %s\n", *r.DeletedRegion.Snippet.Text)
+					fmt.Fprintf(&diff, "- %s\n", *r.DeletedRegion.Snippet.Text)
 				}
 				if r.InsertedContent != nil && r.InsertedContent.Text != nil {
-					fmt.Fprintf(&b, "+ %s\n", *r.InsertedContent.Text)
+					fmt.Fprintf(&diff, "+ %s\n", *r.InsertedContent.Text)
 				}
-				b.WriteString("```\n\n")
+				fence := backticks(diff.String(), 3)
+				b.WriteString(fence + "diff\n" + diff.String() + fence + "\n\n")
 			}
 		}
 		out = append(out, &fex.Remediation{
@@ -356,6 +358,34 @@ func convertRemediations(result *gosarif.Result) []*fex.Remediation {
 		})
 	}
 	return out
+}
+
+// backticks returns a run of at least atLeast backticks that is longer than any
+// run in s, so s cannot end a code block or code span delimited by it.
+func backticks(s string, atLeast int) string {
+	longest, run := 0, 0
+	for _, r := range s {
+		if r != '`' {
+			run = 0
+			continue
+		}
+		run++
+		longest = max(longest, run)
+	}
+	return strings.Repeat("`", max(longest+1, atLeast))
+}
+
+// codeSpan renders s as inline markdown code on one line.
+func codeSpan(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if s == "" {
+		return ""
+	}
+	delim := backticks(s, 1)
+	if strings.HasPrefix(s, "`") || strings.HasSuffix(s, "`") {
+		s = " " + s + " " // markdown strips one space on each side
+	}
+	return delim + s + delim
 }
 
 func stringProps(p gosarif.Properties) map[string]string {

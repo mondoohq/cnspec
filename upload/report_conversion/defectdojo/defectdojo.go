@@ -137,7 +137,9 @@ func parseCSV(data []byte) ([]finding, error) {
 	}
 	get := func(row []string, name string) string {
 		if i, ok := col[name]; ok && i < len(row) {
-			return strings.TrimSpace(row[i])
+			// protojson rejects a string that is not valid UTF-8, and one such
+			// cell would fail the upload of the whole report.
+			return strings.TrimSpace(strings.ToValidUTF8(row[i], "\uFFFD"))
 		}
 		return ""
 	}
@@ -357,7 +359,7 @@ func references(f finding) []*fex.Reference {
 		out = append(out, &fex.Reference{Type: "CWE", Name: fmt.Sprintf("CWE-%d", f.CWE)})
 	}
 	if f.References != "" {
-		out = append(out, &fex.Reference{Name: "reference", Url: f.References})
+		out = append(out, rc.NewReference("reference", f.References))
 	}
 	return out
 }

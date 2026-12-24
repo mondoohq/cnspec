@@ -9,6 +9,7 @@ import (
 	rc "go.mondoo.com/cnspec/upload/report_conversion"
 	"go.mondoo.com/cnspec/upload/report_conversion/defectdojo"
 	"go.mondoo.com/mql/providers-sdk/v1/upstream/fex"
+	"google.golang.org/protobuf/encoding/protojson"
 )
 
 func TestConvertJSON(t *testing.T) {
@@ -145,5 +146,29 @@ func TestConvertStatusAndMappings(t *testing.T) {
 	}
 	if a.GetId() == "" || a.GetId() == b.GetId() {
 		t.Errorf("expected distinct ids, got %q and %q", a.GetId(), b.GetId())
+	}
+}
+
+func TestConvertCSVInvalidUTF8(t *testing.T) {
+	docs, err := defectdojo.Convert([]byte("Title,Severity,Description\nLogin,High,caf\xe9\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := docs[0].GetFex().GetDetails().GetDescription(); got != "caf\uFFFD" {
+		t.Errorf("description = %q", got)
+	}
+	if _, err := protojson.Marshal(docs[0]); err != nil {
+		t.Errorf("the document cannot be uploaded: %v", err)
+	}
+}
+
+func TestConvertReferenceText(t *testing.T) {
+	docs, err := defectdojo.Convert([]byte("Title,Severity,Description,References\nLogin,High,text,see the wiki\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs := docs[0].GetFex().GetDetails().GetReferences()
+	if len(refs) != 1 || refs[0].GetName() != "see the wiki" || refs[0].GetUrl() != "" {
+		t.Errorf("references = %+v", refs)
 	}
 }

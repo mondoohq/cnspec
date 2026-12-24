@@ -194,7 +194,7 @@ func references(a zapAlert) []*fex.Reference {
 		out = append(out, &fex.Reference{Type: "CWE", Name: fmt.Sprintf("CWE-%d", n)})
 	}
 	for _, url := range splitLines(clean(a.Reference)) {
-		out = append(out, &fex.Reference{Name: "reference", Url: url})
+		out = append(out, rc.NewReference("reference", url))
 	}
 	return out
 }
@@ -253,6 +253,8 @@ func confidence(c string) fex.Confidence {
 var tagRe = regexp.MustCompile(`<[^>]*>`)
 
 // clean strips the simple HTML ZAP wraps some fields in and unescapes entities.
+// The result is plain text: a "<" that was an entity stays, because a payload
+// quoted in the report is evidence. What shows it has to escape it.
 func clean(s string) string {
 	s = tagRe.ReplaceAllString(s, "")
 	return strings.TrimSpace(html.UnescapeString(s))
