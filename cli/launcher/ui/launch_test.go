@@ -140,6 +140,15 @@ func TestURIPasswordOffTheCommandLine(t *testing.T) {
 	assert.NotContains(t, strings.Join(r.argv, " "), "hunter2")
 }
 
+// An error text can hold many URIs in one word: the time it takes grows with
+// its length only.
+func TestNoUserinfoLongChain(t *testing.T) {
+	chain := strings.Repeat("a://h/", 50_000)
+	start := time.Now()
+	assert.Equal(t, chain+"a://h", noUserinfo(chain+"a://u:pw@h"))
+	assert.Less(t, time.Since(start), 5*time.Second)
+}
+
 // User info in URIs (a password, a token) never reaches the agent or a
 // notice.
 func TestNoUserinfo(t *testing.T) {

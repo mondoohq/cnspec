@@ -117,7 +117,10 @@ func targetLabel(c command) string {
 
 // userinfo is a URI's scheme and what follows it up to the last @, e.g. in
 // mongodb://admin:hunter2@db or https://user:token@repo.
-var userinfo = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)(\S*)@`)
+var (
+	userinfo  = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://\S*@`)
+	uriScheme = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://`)
+)
 
 // noUserinfo drops the user info of URIs in s.
 func noUserinfo(s string) string { return cutUserinfo(s, func(string) {}) }
@@ -128,13 +131,23 @@ func noUserinfo(s string) string { return cutUserinfo(s, func(string) {}) }
 // a port, as in https://host/image@v1, is not one.
 func cutUserinfo(s string, found func(info string)) string {
 	return userinfo.ReplaceAllStringFunc(s, func(match string) string {
-		m := userinfo.FindStringSubmatch(match)
-		scheme, info := m[1], m[2]
-		if i := strings.IndexAny(info, "/?#"); i >= 0 && !strings.ContainsAny(info[:i], ":@") {
-			return scheme + cutUserinfo(info+"@", found)
+		var out strings.Builder
+		rest := strings.TrimSuffix(match, "@")
+		for {
+			at := uriScheme.FindStringIndex(rest)
+			if at == nil {
+				return out.String() + rest + "@"
+			}
+			out.WriteString(rest[:at[1]])
+			rest = rest[at[1]:]
+			i := strings.IndexAny(rest, "/?#")
+			if i < 0 || strings.ContainsAny(rest[:i], ":@") {
+				found(rest)
+				return out.String()
+			}
+			out.WriteString(rest[:i])
+			rest = rest[i:] // another URI can follow in the same word
 		}
-		found(info)
-		return scheme
 	})
 }
 
