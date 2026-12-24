@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -47,7 +48,8 @@ var codexAgentFields = []string{"name", "prompt", "model", "outputSchema"}
 // servers.
 //
 // The user's Codex setup is kept out with config overrides: the features in
-// codexFeaturesOff and web search are off, and every MCP server Codex would
+// codexFeaturesOff and web search are off, the AGENTS.md files of the project
+// are not read, and every MCP server Codex would
 // load (`codex mcp list`) is switched off by name, since an empty mcp_servers
 // table merges instead of replacing. The session's MCP servers are added in
 // the same override (serverArgs).
@@ -207,7 +209,9 @@ func (c *Codex) configArgs() []string {
 	for _, f := range off {
 		args = append(args, "-c", "features."+f+"=false")
 	}
-	args = append(args, "-c", `web_search="disabled"`)
+	// Codex reads AGENTS.md from the project's root down to the session's
+	// directory; 0 bytes turns that off.
+	args = append(args, "-c", `web_search="disabled"`, "-c", "project_doc_max_bytes=0")
 	if c.opts.Ephemeral {
 		args = append(args, "-c", `history.persistence="none"`)
 	}
@@ -220,7 +224,11 @@ func (c *Codex) configArgs() []string {
 // server whose name holds a dot cannot be named in the key; the value is
 // parsed as TOML and merged into the configuration key by key, so a quoted
 // key there names any server.
-func serverArgs(servers []acp.McpServerStdio, others []string) []string {
+//
+// The values of the servers' environments stay off the command line where
+// they can: passEnv decides, and the override then only names the variable
+// (env_vars), which Codex passes on from its own environment.
+func serverArgs(servers []acp.McpServerStdio, others []string, pass map[string]string) []string {
 	var entries []string
 	for _, name := range others {
 		if slices.ContainsFunc(servers, func(s acp.McpServerStdio) bool { return s.Name == name }) {
@@ -234,22 +242,85 @@ func serverArgs(servers []acp.McpServerStdio, others []string) []string {
 			quoted[i] = tomlString(a)
 		}
 		env := envMap(s.Env)
-		var kv []string
+		var kv, vars []string
 		for _, k := range slices.Sorted(maps.Keys(env)) {
+			if v, ok := pass[k]; ok && v == env[k] {
+				vars = append(vars, tomlString(k))
+				continue
+			}
 			kv = append(kv, tomlString(k)+"="+tomlString(env[k]))
 		}
-		entries = append(entries, tomlString(s.Name)+"={"+strings.Join([]string{
+		fields := []string{
 			"command=" + tomlString(s.Command),
 			"args=[" + strings.Join(quoted, ",") + "]",
 			"env={" + strings.Join(kv, ",") + "}",
 			// trusted: their calls need no approval
 			`default_tools_approval_mode="approve"`,
-		}, ",")+"}")
+		}
+		if len(vars) > 0 {
+			fields = append(fields, "env_vars=["+strings.Join(vars, ",")+"]")
+		}
+		entries = append(entries, tomlString(s.Name)+"={"+strings.Join(fields, ",")+"}")
 	}
 	if len(entries) == 0 {
 		return nil
 	}
 	return []string{"-c", "mcp_servers={" + strings.Join(entries, ",") + "}"}
+}
+
+// codexReads are prefixes of the variables Codex, its launcher or the dynamic
+// linker read: set for an MCP server, they must not reach Codex itself.
+var codexReads = []string{"CODEX_", "OPENAI_BASE", "OPENAI_ORG", "OPENAI_PROJECT", "RUST_", "NODE_", "SSL_", "LD_", "DYLD_",
+	"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"}
+
+// passEnv are the variables of the servers' environments that Codex can get in
+// its own environment, environ, and pass on. A variable stays out when Codex
+// would act on it, when environ has another value for it, or when two servers
+// disagree about it: those keep their value in the override.
+func passEnv(servers []acp.McpServerStdio, environ []string) map[string]string {
+	current := map[string]string{}
+	for _, kv := range environ {
+		k, v, _ := strings.Cut(kv, "=")
+		current[strings.ToUpper(k)] = v
+	}
+	pass, differ := map[string]string{}, map[string]bool{}
+	for _, s := range servers {
+		for k, v := range envMap(s.Env) {
+			up := strings.ToUpper(k)
+			if have, ok := current[up]; ok && have != v {
+				differ[k] = true
+			}
+			if have, ok := pass[k]; ok && have != v {
+				differ[k] = true
+			}
+			if slices.ContainsFunc(codexReads, func(p string) bool { return strings.HasPrefix(up, p) }) {
+				differ[k] = true
+			}
+			pass[k] = v
+		}
+	}
+	for k := range differ {
+		delete(pass, k)
+	}
+	return pass
+}
+
+// setPassEnv adds pass to the environment of Codex. With GatedTools it also
+// blanks those variables for the commands Codex runs, which would otherwise
+// inherit them.
+func (c *Codex) setPassEnv(cmd *exec.Cmd, pass map[string]string) {
+	if len(pass) == 0 {
+		return
+	}
+	cmd.Env = cmd.Environ()
+	var blank []string
+	for _, k := range slices.Sorted(maps.Keys(pass)) {
+		cmd.Env = append(cmd.Env, k+"="+pass[k])
+		blank = append(blank, tomlString(k)+`=""`)
+	}
+	if c.opts.Tools == GatedTools {
+		cmd.Args = append(cmd.Args, "-c", "shell_environment_policy={set={"+strings.Join(blank, ",")+"}}")
+	}
 }
 
 // tomlString is s as a TOML basic string. A JSON string is one: TOML has
@@ -339,12 +410,14 @@ func (s *codexSession) startServer(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	mcp := serverArgs(s.servers, others)
 	argv := append(c.opts.command("codex"), "app-server")
 	argv = append(argv, c.configArgs()...)
-	argv = append(argv, mcp...)
+	cmd := c.opts.exec(argv, s.cwd)
+	pass := passEnv(s.servers, cmd.Environ())
+	cmd.Args = append(cmd.Args, serverArgs(s.servers, others, pass)...)
+	c.setPassEnv(cmd, pass)
 	srv := &codexServer{session: s, pending: map[int64]chan codexMessage{}}
-	p, err := startProc(c.opts.exec(argv, s.cwd), c.opts.Trace, srv.dispatch, srv.exited)
+	p, err := startProc(cmd, c.opts.Trace, srv.dispatch, srv.exited)
 	if err != nil {
 		return err
 	}
@@ -620,20 +693,14 @@ func (s *codexSession) markStreamed(itemID string) bool {
 // handleRequest answers a request from the app server: approvals become
 // session/request_permission; everything else is declined.
 func (s *codexSession) handleRequest(srv *codexServer, m codexMessage) {
-	var p struct {
-		ItemID  string `json:"itemId"`
-		Command string `json:"command"`
-		Network *struct {
-			Host string `json:"host"`
-		} `json:"networkApprovalContext"`
-	}
+	var p codexApproval
 	_ = json.Unmarshal(m.Params, &p)
 	switch m.Method {
 	case "item/commandExecution/requestApproval":
-		allow := s.askCommand(p.ItemID, p.Command, p.Network != nil)
+		allow := s.askCommand(p)
 		srv.respond(m.ID, map[string]any{"decision": decision(allow, "accept", "decline")})
 	case "item/fileChange/requestApproval":
-		allow := s.askFileChange(p.ItemID)
+		allow := s.askFileChange(p)
 		srv.respond(m.ID, map[string]any{"decision": decision(allow, "accept", "decline")})
 	case "item/permissions/requestApproval":
 		// Asks for more filesystem or network access than the sandbox gives:
@@ -649,6 +716,24 @@ func (s *codexSession) handleRequest(srv *codexServer, m codexMessage) {
 	default:
 		srv.respondError(m.ID, -32601, "not supported by this ACP adapter: "+m.Method)
 	}
+}
+
+// codexApproval is a command or file change approval request: the call, and
+// what an approval covers.
+type codexApproval struct {
+	ItemID  string `json:"itemId"`
+	Kind    string `json:"kind"` // command (also when empty) or writeStdin
+	Command string `json:"command"`
+	Cwd     string `json:"cwd"`
+	Reason  string `json:"reason"` // why the call needs more than the sandbox gives
+	// Network is the connection an approval allows.
+	Network *struct {
+		Host     string `json:"host"`
+		Protocol string `json:"protocol"`
+	} `json:"networkApprovalContext"`
+	// GrantRoot is a directory an approved file change may write under from
+	// then on.
+	GrantRoot string `json:"grantRoot"`
 }
 
 func decision(allow bool, yes, no string) string {
@@ -925,22 +1010,48 @@ func (s *codexSession) reportItem(it codexItem, completed bool) {
 }
 
 // askCommand asks the client whether a command may run. A command that needs
-// network access is asked as a fetch.
-func (s *codexSession) askCommand(itemID, command string, network bool) bool {
+// network access is asked as a fetch from its host. A request that names
+// neither a command nor a host, or is of a kind the adapter does not know, is
+// refused: the client could not tell what it allows.
+func (s *codexSession) askCommand(p codexApproval) bool {
+	itemID, command := p.ItemID, p.Command
 	s.mu.Lock()
 	it, ok := s.items[itemID]
 	s.mu.Unlock()
 	if command == "" && ok {
 		command = it.Command
 	}
-	raw, _ := json.Marshal(map[string]any{"command": command})
-	kind := acp.ToolKindExecute
-	if network {
-		kind = acp.ToolKindFetch
+	title := firstLine(command)
+	input := map[string]any{"command": command}
+	if p.Cwd != "" {
+		input["cwd"] = p.Cwd
 	}
+	if p.Reason != "" {
+		input["reason"] = p.Reason
+	}
+	switch p.Kind {
+	case "", "command":
+	case "writeStdin":
+		title = "Type into: " + title
+		input["kind"] = p.Kind
+	default:
+		return false
+	}
+	kind := acp.ToolKindExecute
+	if p.Network != nil {
+		if p.Network.Host == "" {
+			return false
+		}
+		kind = acp.ToolKindFetch
+		input["network"] = p.Network
+		title = strings.TrimSuffix("Connect to "+p.Network.Host+": "+title, ": ")
+	} else if command == "" {
+		return false
+	}
+	raw, _ := json.Marshal(input)
 	allow, _ := ask(s.life, s.owner.conn(), s.id, acp.ToolCallUpdate{
 		ToolCallId: acp.ToolCallId(itemID),
-		Title:      acp.PatchSet(firstLine(command)),
+		Title:      acp.PatchSet(title),
 		Name:       acp.PatchSet("shell"),
 		Kind:       acp.PatchSet(kind),
 		Status:     acp.PatchSet(acp.ToolCallStatusPending),
@@ -951,8 +1062,10 @@ func (s *codexSession) askCommand(itemID, command string, network bool) bool {
 
 // askFileChange asks the client whether the file change the item started
 // with may be applied. A change the adapter has not seen is refused: the
-// client cannot judge it without its paths.
-func (s *codexSession) askFileChange(itemID string) bool {
+// client cannot judge it without its paths. A directory the approval opens for
+// later changes is one of the request's locations.
+func (s *codexSession) askFileChange(p codexApproval) bool {
+	itemID := p.ItemID
 	s.mu.Lock()
 	it, ok := s.items[itemID]
 	s.mu.Unlock()
@@ -960,6 +1073,19 @@ func (s *codexSession) askFileChange(itemID string) bool {
 		return false
 	}
 	info, raw, name := s.codexToolInfo(it)
+	if p.GrantRoot != "" || p.Reason != "" {
+		input := map[string]any{"changes": it.Changes}
+		if p.Reason != "" {
+			input["reason"] = p.Reason
+		}
+		if p.GrantRoot != "" {
+			root := absPath(p.GrantRoot, s.cwd)
+			input["grantRoot"] = root
+			info.title += ", and allow changes under " + root
+			info.locations = append(info.locations, acp.ToolCallLocation{Path: root})
+		}
+		raw, _ = json.Marshal(input)
+	}
 	allow, _ := ask(s.life, s.owner.conn(), s.id, acp.ToolCallUpdate{
 		ToolCallId: acp.ToolCallId(itemID),
 		Title:      acp.PatchSet(info.title),

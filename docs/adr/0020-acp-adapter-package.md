@@ -145,6 +145,17 @@ the first prompt's error to the session's.
   what a client may rely on when a CLI streams a tool call: the first update
   can lack the call's input, and every permission request describes the call
   in full; the tests check the latter for all three adapters.
+- 2026-12-24: the values of an MCP server's environment are no longer on
+  Codex's command line. The override names the variables (`env_vars`), and
+  Codex passes them on from its own environment; the commands Codex runs get
+  them blank. A variable that Codex itself reads, or that has another value in
+  the adapter's environment or for another server, still has its value in the
+  override. Codex sessions read no project `AGENTS.md`
+  (`project_doc_max_bytes=0`), as pi sessions read no context files. For
+  Claude Code, a skill's `SKILL.md` keeps only the frontmatter that describes
+  it, the shell commands it embeds do not run, and a `NoTools` session does
+  not read the files a prompt mentions as `@path`. Measured on codex-cli
+  0.174.0 and Claude Code 2.1.357.
 
 ## Alternatives considered
 

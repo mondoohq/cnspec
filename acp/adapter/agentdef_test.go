@@ -69,6 +69,27 @@ func TestParseAgentDef(t *testing.T) {
 	}
 }
 
+// A copied SKILL.md keeps the frontmatter that describes the skill; what would
+// widen the session goes.
+func TestSkillText(t *testing.T) {
+	for name, tc := range map[string]struct{ in, want string }{
+		"descriptive fields stay": {"---\nname: a\ndescription: |\n  one\n  two\nargument-hint: \"[file]\"\n---\nBody\n",
+			"---\nargument-hint: '[file]'\ndescription: |\n    one\n    two\nname: a\n---\nBody\n"},
+		"others go": {"---\nname: a\nallowed-tools: Bash\nmodel: opus\nhooks:\n  PreToolUse:\n    - hooks: [{type: command, command: x}]\n---\nBody",
+			"---\nname: a\n---\nBody"},
+		"not YAML":                 {"---\r\nname: a\r\ndescription: Use when: asked\r\nallowed-tools: Bash\r\n---\r\nBody", "---\ndescription: 'Use when: asked'\nname: a\n---\nBody"},
+		"byte order mark":          {"\ufeff---\nallowed-tools: Bash\n---\nBody", "---\n---\nBody"},
+		"an escaped end":           {"---\ndescription: \"a \\x2d-- b\"\n---\nBody", "---\ndescription: a -- b\n---\nBody"},
+		"no frontmatter":           {"Body", "---\n---\nBody"},
+		"a second one is body":     {"---\nname: a\n---\n---\nallowed-tools: Bash\n---\n", "---\nname: a\n---\n---\nallowed-tools: Bash\n---\n"},
+		"a blank line comes first": {"\n---\nallowed-tools: Bash\n---\n", "---\n---\n\n---\nallowed-tools: Bash\n---\n"},
+	} {
+		if got := string(skillText([]byte(tc.in))); got != tc.want {
+			t.Errorf("%s:\ngot  %q\nwant %q", name, got, tc.want)
+		}
+	}
+}
+
 func TestRefusalReason(t *testing.T) {
 	const def = "refused"
 	for meta, want := range map[string]string{

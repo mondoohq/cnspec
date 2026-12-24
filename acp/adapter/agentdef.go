@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	acp "github.com/coder/acp-go-sdk"
+	"gopkg.in/yaml.v3"
 )
 
 // The _meta keys of the adapters' extension to ACP. A client that does not
@@ -153,8 +154,9 @@ func parseAgentDef(meta acp.Meta, tools []string) (*AgentDefinition, error) {
 // the definition's skills: a manifest and a copy of each skill's regular files
 // and directories. Symlinks and special files are skipped, so a skill cannot
 // bring a file from outside its directory, and nothing but skills/ is copied,
-// so no hook, MCP server, command or agent reaches the CLI. It returns the
-// plugin's directory.
+// so no hook, MCP server, command or agent reaches the CLI. A SKILL.md keeps
+// only its descriptive frontmatter (skillFields). It returns the plugin's
+// directory.
 func buildSkillsPlugin(dir string, s *Skills) (string, error) {
 	root := filepath.Join(dir, skillsPlugin)
 	if err := os.MkdirAll(filepath.Join(root, ".claude-plugin"), 0o700); err != nil {
@@ -205,8 +207,63 @@ func copySkill(src, dst string) error {
 		if total += info.Size(); total > maxSkillBytes {
 			return fmt.Errorf("larger than %d MB", maxSkillBytes>>20)
 		}
-		return copyRegular(path, target)
+		if err := copyRegular(path, target); err != nil {
+			return err
+		}
+		if strings.EqualFold(rel, "SKILL.md") {
+			b, err := os.ReadFile(target)
+			if err != nil {
+				return err
+			}
+			return os.WriteFile(target, skillText(b), 0o600)
+		}
+		return nil
 	})
+}
+
+// skillFields are the frontmatter fields a copied SKILL.md keeps: the ones
+// that describe the skill. The others change what the session may do or how it
+// runs (allowed-tools, hooks, model, context, agent), which is the client's to
+// decide.
+var skillFields = []string{"name", "description", "when_to_use", "argument-hint", "arguments", "disable-model-invocation", "user-invocable"}
+
+// skillFrontmatter matches a SKILL.md's frontmatter as Claude Code does.
+var skillFrontmatter = regexp.MustCompile(`^\x{FEFF}?---\s*\n([\s\S]*?)---\s*\n?`)
+
+// skillEnd ends a frontmatter for the CLI, wherever it stands.
+var skillEnd = regexp.MustCompile(`-{3,}`)
+
+// skillText is a SKILL.md with only the skillFields of its frontmatter. The
+// result always starts with a frontmatter, so nothing in the body is read as
+// one.
+func skillText(md []byte) []byte {
+	front, body := "", md
+	if m := skillFrontmatter.FindSubmatchIndex(md); m != nil {
+		front, body = string(md[m[2]:m[3]]), md[m[1]:]
+	}
+	var all map[string]any
+	if yaml.Unmarshal([]byte(front), &all) != nil {
+		// Not YAML, such as an unquoted ": " in the description, which the CLI
+		// accepts: take the one-line fields as they are.
+		all = map[string]any{}
+		for _, l := range strings.Split(front, "\n") {
+			if k, v, ok := strings.Cut(l, ":"); ok {
+				all[k] = strings.TrimSpace(v)
+			}
+		}
+	}
+	kept := map[string]any{}
+	for _, f := range skillFields {
+		if v, ok := all[f]; ok {
+			kept[f] = v
+		}
+	}
+	out := []byte("---\n")
+	if len(kept) > 0 {
+		b, _ := yaml.Marshal(kept) // values that came from YAML
+		out = append(out, skillEnd.ReplaceAll(b, []byte("--"))...)
+	}
+	return append(append(out, "---\n"...), body...)
 }
 
 // copyRegular copies a regular file, refusing one that was swapped for

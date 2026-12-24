@@ -477,6 +477,20 @@ type toolInfo struct {
 	locations []acp.ToolCallLocation
 }
 
+// absPath resolves a tool's path argument as the CLIs do: ~ is the home
+// directory, and a relative path is relative to cwd.
+func absPath(p, cwd string) string {
+	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
+		if home, err := os.UserHomeDir(); err == nil {
+			p = filepath.Join(home, p[1:])
+		}
+	}
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(cwd, p)
+	}
+	return filepath.Clean(p)
+}
+
 // allowOptions are the options every permission request offers.
 var allowOptions = []acp.PermissionOption{
 	{OptionId: "allow", Name: "Allow", Kind: acp.PermissionOptionKindAllowOnce},
