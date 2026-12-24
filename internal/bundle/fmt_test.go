@@ -6,6 +6,7 @@ package bundle
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -336,9 +337,11 @@ func TestFormatRecursive_LeavesSymlinksAlone(t *testing.T) {
 	link, file := filepath.Join(dir, "link.mql.yaml"), filepath.Join(dir, "file.mql.yaml")
 	require.NoError(t, os.WriteFile(other, []byte(doc), 0o600))
 	require.NoError(t, os.WriteFile(file, []byte(doc), 0o600))
-	if err := os.Symlink(other, link); err != nil {
+	err := os.Symlink(other, link)
+	if err != nil && runtime.GOOS == "windows" {
 		t.Skip("cannot create a symlink:", err)
 	}
+	require.NoError(t, err)
 	read := func(path string) string {
 		data, err := os.ReadFile(path)
 		require.NoError(t, err)
