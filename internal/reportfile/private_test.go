@@ -31,6 +31,17 @@ func writePrivate(t *testing.T, path, content string) {
 	}
 }
 
+// symlink creates a link. Windows allows that only to some accounts, so a test
+// is skipped there if it fails; on every other platform it has to work.
+func symlink(t *testing.T, target, link string) {
+	t.Helper()
+	err := os.Symlink(target, link)
+	if err != nil && runtime.GOOS == "windows" {
+		t.Skip("this account cannot create a symlink: ", err)
+	}
+	require.NoError(t, err)
+}
+
 func TestCreatePrivate_NewFile(t *testing.T) {
 	writePrivate(t, filepath.Join(t.TempDir(), "report"), "new")
 }
@@ -64,14 +75,38 @@ func TestCreatePrivate_ReplacesFileOfAnotherUser(t *testing.T) {
 	assert.Equal(t, "old", string(buf), "the other user's file did not get the report")
 }
 
+// Covers the replacement for accounts that cannot run the test above.
+func TestReplace_LeavesTheOldFileUnchanged(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("an open file cannot be removed")
+	}
+	path := filepath.Join(t.TempDir(), "report")
+	require.NoError(t, os.WriteFile(path, []byte("old"), 0o666))
+	reader, err := os.Open(path)
+	require.NoError(t, err)
+	defer reader.Close()
+
+	f, err := replace(path)
+	require.NoError(t, err)
+	defer f.Close()
+	_, err = f.WriteString("new")
+	require.NoError(t, err)
+
+	info, err := f.Stat()
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	buf := make([]byte, 3)
+	_, err = reader.Read(buf)
+	require.NoError(t, err)
+	assert.Equal(t, "old", string(buf))
+}
+
 func TestCreatePrivate_RefusesSymlink(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "target")
 	require.NoError(t, os.WriteFile(target, []byte("keep"), 0o600))
 	link := filepath.Join(dir, "report")
-	if err := os.Symlink(target, link); err != nil {
-		t.Skip("cannot create a symlink here: ", err)
-	}
+	symlink(t, target, link)
 	_, err := CreatePrivate(link)
 	assert.Error(t, err)
 	got, err := os.ReadFile(target)
@@ -86,9 +121,7 @@ func TestSameFile_RefusesFileThatIsNotAtPath(t *testing.T) {
 	target := filepath.Join(dir, "target")
 	require.NoError(t, os.WriteFile(target, []byte("keep"), 0o600))
 	link := filepath.Join(dir, "report")
-	if err := os.Symlink(target, link); err != nil {
-		t.Skip("cannot create a symlink here: ", err)
-	}
+	symlink(t, target, link)
 	f, err := os.OpenFile(link, os.O_WRONLY, 0)
 	require.NoError(t, err)
 	defer f.Close()
