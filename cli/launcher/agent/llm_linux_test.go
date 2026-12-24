@@ -6,7 +6,6 @@ package agent
 import (
 	"net"
 	"os"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -39,9 +38,7 @@ func TestListenerUIDs(t *testing.T) {
 	require.NoError(t, err)
 	defer ln.Close()
 	tcp, err := os.ReadFile("/proc/net/tcp")
-	if err != nil || strings.TrimSpace(string(tcp)) == "" {
-		t.Skip("no /proc/net/tcp")
-	}
+	require.NoError(t, err)
 	assert.Equal(t, []int{os.Geteuid()}, listenerUIDs(string(tcp), "", ln.Addr().(*net.TCPAddr).Port))
 	assert.False(t, othersServer(ln.Addr().(*net.TCPAddr).Port))
 }
