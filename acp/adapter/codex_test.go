@@ -249,8 +249,8 @@ func TestCodexPassEnv(t *testing.T) {
 		return s
 	}
 	servers := []acp.McpServerStdio{
-		server("TOKEN", "t", "SHARED", "same", "MODE", "a", "PATH", "/srv/bin", "LANG", "C"),
-		server("SHARED", "same", "MODE", "b", "CODEX_HOME", "/x", "https_proxy", "http://p"),
+		server("TOKEN", "t", "SHARED", "same", "MODE", "a", "PATH", "/srv/bin", "LANG", "C", "Key", "1"),
+		server("SHARED", "same", "MODE", "b", "CODEX_HOME", "/x", "https_proxy", "http://p", "KEY", "2"),
 	}
 	assert.Equal(t, map[string]string{"TOKEN": "t", "SHARED": "same", "LANG": "C"},
 		passEnv(servers, []string{"PATH=/bin", "LANG=C"}))

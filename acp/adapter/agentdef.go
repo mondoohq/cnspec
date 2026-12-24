@@ -230,7 +230,8 @@ var skillFields = []string{"name", "description", "when_to_use", "argument-hint"
 // skillFrontmatter matches a SKILL.md's frontmatter as Claude Code does.
 var skillFrontmatter = regexp.MustCompile(`^\x{FEFF}?---\s*\n([\s\S]*?)---\s*\n?`)
 
-// skillEnd ends a frontmatter for the CLI, wherever it stands.
+// skillEnd ends a frontmatter for the CLI, wherever it stands, also in the
+// middle of a line (see skillFrontmatter).
 var skillEnd = regexp.MustCompile(`-{3,}`)
 
 // skillText is a SKILL.md with only the skillFields of its frontmatter. The

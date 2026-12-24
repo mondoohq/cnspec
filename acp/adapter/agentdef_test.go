@@ -79,6 +79,7 @@ func TestSkillText(t *testing.T) {
 			"---\nname: a\n---\nBody"},
 		"not YAML":                 {"---\r\nname: a\r\ndescription: Use when: asked\r\nallowed-tools: Bash\r\n---\r\nBody", "---\ndescription: 'Use when: asked'\nname: a\n---\nBody"},
 		"byte order mark":          {"\ufeff---\nallowed-tools: Bash\n---\nBody", "---\n---\nBody"},
+		"an end within a line":     {"---\ndescription: a --- b\n---\nBody", "---\ndescription: a\n---\nb\n---\nBody"},
 		"an escaped end":           {"---\ndescription: \"a \\x2d-- b\"\n---\nBody", "---\ndescription: a -- b\n---\nBody"},
 		"no frontmatter":           {"Body", "---\n---\nBody"},
 		"a second one is body":     {"---\nname: a\n---\n---\nallowed-tools: Bash\n---\n", "---\nname: a\n---\n---\nallowed-tools: Bash\n---\n"},

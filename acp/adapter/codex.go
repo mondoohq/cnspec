@@ -283,25 +283,25 @@ func passEnv(servers []acp.McpServerStdio, environ []string) map[string]string {
 		k, v, _ := strings.Cut(kv, "=")
 		current[strings.ToUpper(k)] = v
 	}
-	pass, differ := map[string]string{}, map[string]bool{}
+	// Names are compared without case, as Windows does. seen has each name's
+	// value, and differ the names with more than one.
+	pass, seen, differ := map[string]string{}, map[string]string{}, map[string]bool{}
 	for _, s := range servers {
 		for k, v := range envMap(s.Env) {
 			up := strings.ToUpper(k)
 			if have, ok := current[up]; ok && have != v {
-				differ[k] = true
+				differ[up] = true
 			}
-			if have, ok := pass[k]; ok && have != v {
-				differ[k] = true
+			if have, ok := seen[up]; ok && have != v {
+				differ[up] = true
 			}
 			if slices.ContainsFunc(codexReads, func(p string) bool { return strings.HasPrefix(up, p) }) {
-				differ[k] = true
+				differ[up] = true
 			}
-			pass[k] = v
+			seen[up], pass[k] = v, v
 		}
 	}
-	for k := range differ {
-		delete(pass, k)
-	}
+	maps.DeleteFunc(pass, func(k, _ string) bool { return differ[strings.ToUpper(k)] })
 	return pass
 }
 
