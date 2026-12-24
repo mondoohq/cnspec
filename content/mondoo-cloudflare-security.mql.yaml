@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-cloudflare-security
     name: Mondoo Cloudflare Security
-    version: 1.2.2
+    version: 1.2.3
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -732,76 +732,106 @@ queries:
           mondoo.com/filter-icon: terraform
     docs:
       desc: |
-        This check verifies that Cloudflare's previous-generation managed web application firewall is switched on for the zone.
+        This check verifies that at least one managed WAF ruleset is deployed on the zone and enforced.
 
-        This check reads the legacy `waf` zone setting, the on and off switch for the managed rule sets that shipped before Cloudflare's current WAF. Zones still on that generation expose it under Security > WAF > Managed rules. Zones that have been migrated to the current WAF no longer show the toggle at all, and their protection comes from deployed rulesets such as the **Cloudflare Managed Ruleset** instead. In Terraform the setting is the `waf` entry of a `cloudflare_zone_setting` resource.
+        Cloudflare's WAF runs a managed ruleset only when a rule in the zone's `http_request_firewall_managed` phase executes it. The dashboard lists these deployments under Security > WAF > Managed rules, and in Terraform each one is a rule with the `execute` action in a `cloudflare_ruleset` resource. The check requires an enabled deployment whose ruleset-wide override does not disable the ruleset, reduce every rule to logging, or set the sensitivity to `eoff`. The older `waf` zone setting is not considered, because Cloudflare replaced that generation of the WAF and the current one has no global on and off switch.
 
         **Why this matters**
 
         The managed rule sets are the layer that recognizes an attack payload before the origin has to parse it. Without them, SQL injection strings, path traversal sequences, cross-site scripting payloads, and template injection attempts arrive at the application unfiltered, and whether they succeed depends entirely on how carefully every input path in the codebase was written.
 
-        The response speed to new vulnerabilities is the other half. When a widely used framework or plugin gets a critical remote code execution disclosure, Cloudflare pushes a rule to the edge within hours, which stops exploitation across every zone that has the rule set enabled while the origin is still waiting for a vendor patch and a maintenance window. A zone with the firewall off gets none of that head start.
+        The response speed to new vulnerabilities is the other half. When a widely used framework or plugin gets a critical remote code execution disclosure, Cloudflare pushes a rule to the edge, which stops exploitation across every zone that has the ruleset deployed while the origin is still waiting for a vendor patch and a maintenance window. A zone without a deployment gets none of that head start.
 
         Managed rules also absorb the constant background of automated scanning that maps an application's endpoints and framework versions, so the reconnaissance an attacker can complete before a targeted attempt is far less complete.
 
-        Because this check reads the legacy setting, a zone that has migrated to the current WAF and is fully protected by managed rulesets will still be reported as failing. On a migrated zone, confirm the deployed rulesets under Security > WAF before treating the result as an actual gap. Terraform configurations that never declare the `waf` setting are not failed here, because the check has nothing to read.
+        Only deployments on the zone itself are considered. An Enterprise account can deploy managed rulesets for its zones at the account level, so confirm the account's WAF configuration before treating a failure on such a zone as a gap. The Cloudflare Managed Ruleset requires a paid plan, while the Cloudflare Free Managed Ruleset is available on every plan. Terraform configurations that do not manage the `http_request_firewall_managed` phase are not failed here, because the check has nothing to read.
       audit: |
         ### Audit via Dashboard
 
-        This check reads the previous-generation `waf` zone setting. Zones migrated to the current WAF no longer expose this toggle in the dashboard; the API audit below is authoritative for this check.
-
         1. Log in to the Cloudflare dashboard and select the zone.
         2. Navigate to **Security** > **WAF** > **Managed rules**.
-        3. On zones still running the previous-generation WAF, verify the WAF toggle is enabled. On migrated zones, verify that the **Cloudflare Managed Ruleset** is deployed.
+        3. Verify that at least one managed ruleset, such as the **Cloudflare Managed Ruleset**, is deployed and enabled.
+        4. Open the deployment and verify that its ruleset action is not **Log** and its ruleset status is not **Disabled**.
 
-        A passing zone has the legacy `waf` setting enabled. A failing zone has it disabled, even when managed rulesets provide protection on a migrated zone.
+        A passing zone has at least one enabled deployment that enforces its rules. A failing zone has no deployment, or only deployments that are disabled or log without acting.
 
         ### Audit via API
 
-        1. Retrieve the `waf` zone setting:
+        1. Retrieve the rules that deploy managed rulesets on the zone:
 
         ```bash
-        curl -s -X GET "https://api.cloudflare.com/client/v4/zones/<zone-id>/settings/waf" \
+        curl -s -X GET "https://api.cloudflare.com/client/v4/zones/<zone-id>/rulesets/phases/http_request_firewall_managed/entrypoint" \
           -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN"
         ```
 
-        A passing zone returns `"value": "on"`. A failing zone returns `"value": "off"`.
+        A passing zone returns a rule with `"action": "execute"` and `"enabled": true`, and any `action_parameters.overrides` on it does not set `"enabled": false`, `"action": "log"`, or `"sensitivity_level": "eoff"`. A failing zone returns no such rule, or a `404` because nothing is deployed.
       remediation:
         - id: console
           desc: |
-            The zone setting this check inspects is the previous-generation WAF toggle. Zones migrated to the current WAF no longer expose this toggle in the dashboard; protection there is configured through managed rulesets:
+            To deploy a managed ruleset using the Cloudflare dashboard:
 
             1. Log in and select the affected zone.
             2. Navigate to **Security** > **WAF** > **Managed rules**.
             3. Deploy the **Cloudflare Managed Ruleset** and review its configuration.
-            4. Configure any necessary exceptions for legitimate traffic that may be flagged.
-            5. Monitor WAF activity under **Security** > **Events** to tune rules and reduce false positives.
-
-            On zones that still run the previous-generation WAF, also use the API or Terraform method to set the legacy `waf` zone setting to `on` so the setting reflects the active protection.
+            4. If the ruleset is already deployed, enable it and remove a ruleset action of **Log** or a ruleset status of **Disabled**.
+            5. Configure any necessary exceptions for legitimate traffic that may be flagged.
+            6. Monitor WAF activity under **Security** > **Events** to tune rules and reduce false positives.
         - id: cli
           desc: |
-            To fix this on the command line using the Cloudflare API, enable the legacy `waf` zone setting. This call succeeds only on zones that still carry the previous-generation WAF entitlement; migrated zones reject changes to this setting:
+            To deploy the Cloudflare Managed Ruleset using the Cloudflare API, first retrieve the ruleset that holds the zone's managed rule deployments and note its `id`:
 
             ```bash
-            curl -X PATCH "https://api.cloudflare.com/client/v4/zones/<zone-id>/settings/waf" \
+            curl -s -X GET "https://api.cloudflare.com/client/v4/zones/<zone-id>/rulesets/phases/http_request_firewall_managed/entrypoint" \
+              -H "Authorization: Bearer <api-token>"
+            ```
+
+            If the request returns a ruleset, add a deployment rule to it:
+
+            ```bash
+            curl -X POST "https://api.cloudflare.com/client/v4/zones/<zone-id>/rulesets/<ruleset-id>/rules" \
               -H "Authorization: Bearer <api-token>" \
               -H "Content-Type: application/json" \
-              --data '{"value":"on"}'
+              --data '{"action":"execute","expression":"true","description":"Execute the Cloudflare Managed Ruleset","enabled":true,"action_parameters":{"id":"efb7b8c949ac4650a09736fc376e9aee"}}'
+            ```
+
+            If it returns `404`, create the ruleset with the deployment rule in it:
+
+            ```bash
+            curl -X POST "https://api.cloudflare.com/client/v4/zones/<zone-id>/rulesets" \
+              -H "Authorization: Bearer <api-token>" \
+              -H "Content-Type: application/json" \
+              --data '{"name":"Managed WAF rulesets","kind":"zone","phase":"http_request_firewall_managed","rules":[{"action":"execute","expression":"true","description":"Execute the Cloudflare Managed Ruleset","enabled":true,"action_parameters":{"id":"efb7b8c949ac4650a09736fc376e9aee"}}]}'
             ```
         - id: terraform
           desc: |
-            To enable the legacy WAF with Terraform, manage the zone's `waf` setting with the `cloudflare_zone_setting` resource and set `value` to `on`. This applies only on zones that still carry the previous-generation WAF entitlement:
+            To deploy the Cloudflare Managed Ruleset with Terraform, manage the zone's `http_request_firewall_managed` phase with the `cloudflare_ruleset` resource. Terraform takes over every rule in the phase, so import an existing ruleset first and include the rules you want to keep:
 
             ```hcl
-            resource "cloudflare_zone_setting" "waf" {
-              zone_id    = var.zone_id
-              setting_id = "waf"
-              value      = "on"
+            resource "cloudflare_ruleset" "managed_waf" {
+              zone_id = var.zone_id
+              name    = "Managed WAF rulesets"
+              kind    = "zone"
+              phase   = "http_request_firewall_managed"
+
+              rules = [
+                {
+                  ref         = "execute_cloudflare_managed_ruleset"
+                  description = "Execute the Cloudflare Managed Ruleset"
+                  expression  = "true"
+                  action      = "execute"
+                  enabled     = true
+                  action_parameters = {
+                    id = "efb7b8c949ac4650a09736fc376e9aee"
+                  }
+                }
+              ]
             }
             ```
     refs:
       - url: https://developers.cloudflare.com/waf/
         title: Cloudflare Web Application Firewall
+      - url: https://developers.cloudflare.com/waf/managed-rules/deploy-api/
+        title: Deploy managed rulesets via API
   - uid: mondoo-cloudflare-security-security-level-not-off
     title: Ensure security level is not set to essentially off
     impact: 70
@@ -3397,33 +3427,85 @@ queries:
     filters: |
       asset.platform == "cloudflare-zone"
     mql: |
-      cloudflare.zone { settings.waf == "on" }
+      cloudflare.zone.wafRules.any(
+        rulesetPhase == "http_request_firewall_managed" &&
+        action == "execute" &&
+        enabled == true &&
+        overrideEnabled != false &&
+        overrideAction != "log" &&
+        overrideSensitivityLevel != "eoff"
+      )
+  # Provider v5 writes the rules as a list attribute, v4 as nested blocks.
+  # In plan and state, action_parameters and overrides are objects in v5 and
+  # lists in v4; [x].flat reads both.
   - uid: mondoo-cloudflare-security-waf-enabled-terraform-hcl
     filters: |
-      asset.platform == 'terraform-hcl' && terraform.resources.contains(nameLabel == 'cloudflare_zone_setting')
+      asset.platform == 'terraform-hcl' && terraform.resources.contains(nameLabel == 'cloudflare_ruleset')
     mql: |
-      terraform.resources('cloudflare_zone_setting').where(arguments['setting_id'] == 'waf').all(
-        arguments['value'] == 'on'
-      )
+      terraform.resources('cloudflare_ruleset')
+        .where(arguments['phase'] == 'http_request_firewall_managed')
+        .all(
+          arguments['rules'].any(
+            _['action'] == 'execute' &&
+            _['enabled'] != false &&
+            [_['action_parameters']].flat.all(
+              [_['overrides']].flat.all(
+                _['enabled'] != false &&
+                _['action'] != 'log' &&
+                _['sensitivity_level'] != 'eoff'
+              )
+            )
+          ) || blocks.where(type == 'rules').any(
+            arguments['action'] == 'execute' &&
+            arguments['enabled'] != false &&
+            blocks.where(type == 'action_parameters').all(
+              blocks.where(type == 'overrides').all(
+                arguments['enabled'] != false &&
+                arguments['action'] != 'log' &&
+                arguments['sensitivity_level'] != 'eoff'
+              )
+            )
+          )
+        )
   - uid: mondoo-cloudflare-security-waf-enabled-terraform-plan
     filters: |
-      asset.platform == 'terraform-plan' && terraform.plan.resourceChanges.contains(type == 'cloudflare_zone_setting')
+      asset.platform == 'terraform-plan' && terraform.plan.resourceChanges.contains(type == 'cloudflare_ruleset')
     mql: |
       terraform.plan.resourceChanges
-        .where(type == 'cloudflare_zone_setting')
-        .where(change.after['setting_id'] == 'waf')
+        .where(type == 'cloudflare_ruleset')
+        .where(change.after['phase'] == 'http_request_firewall_managed')
         .all(
-          change.after['value'] == 'on'
+          change.after['rules'].any(
+            _['action'] == 'execute' &&
+            _['enabled'] != false &&
+            [_['action_parameters']].flat.all(
+              [_['overrides']].flat.all(
+                _['enabled'] != false &&
+                _['action'] != 'log' &&
+                _['sensitivity_level'] != 'eoff'
+              )
+            )
+          )
         )
   - uid: mondoo-cloudflare-security-waf-enabled-terraform-state
     filters: |
-      asset.platform == 'terraform-state' && terraform.state.resources.contains(type == 'cloudflare_zone_setting')
+      asset.platform == 'terraform-state' && terraform.state.resources.contains(type == 'cloudflare_ruleset')
     mql: |
       terraform.state.resources
-        .where(type == 'cloudflare_zone_setting')
-        .where(values['setting_id'] == 'waf')
+        .where(type == 'cloudflare_ruleset')
+        .where(values['phase'] == 'http_request_firewall_managed')
         .all(
-          values['value'] == 'on'
+          values['rules'].any(
+            _['action'] == 'execute' &&
+            _['enabled'] != false &&
+            [_['action_parameters']].flat.all(
+              [_['overrides']].flat.all(
+                _['enabled'] != false &&
+                _['action'] != 'log' &&
+                _['sensitivity_level'] != 'eoff'
+              )
+            )
+          )
         )
   - uid: mondoo-cloudflare-security-security-level-not-off-cloudflare
     filters: |
