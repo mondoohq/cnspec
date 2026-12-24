@@ -64,3 +64,25 @@ func TestDedupeAndCap(t *testing.T) {
 		assert.Equal(t, strings.Repeat("x", MaxLen-1), out[0])
 	})
 }
+
+func TestDedupeAndCap_LeavesOutCredentials(t *testing.T) {
+	for in, want := range map[string]string{
+		"the 'os' provider crashed (resource=user, field=name): EOF":              "",
+		"the 'os' provider crashed (resource=secret, field=token): missing token": "",
+		"cannot read token: unexpected EOF":                                       "cannot read token: <redacted> EOF",
+		"dial https://user:s3cret@host/a?sig=s3cret failed":                       "dial https://<redacted>@host/a?<redacted> failed",
+		`get "https://host/a?sig=s3cret": EOF`:                                    `get "https://host/a?<redacted>": EOF`,
+		"Authorization: Bearer s3cret.s3cret":                                     "Authorization: Bearer <redacted>",
+		"password=s3cret, retry":                                                  "password=<redacted>, retry",
+		`{"api_key": "s3cret s3cret", "a": 1}`:                                    `{"api_key": <redacted>, "a": 1}`,
+		"run cmd --password s3cret --verbose":                                     "run cmd --password <redacted> --verbose",
+		"run cmd -Token 's3cret s3cret' -x":                                       "run cmd -Token <redacted> -x",
+		"run cmd --ask-password --verbose":                                        "",
+		strings.Repeat("x", MaxLen-14) + " password=s3cret":                       strings.Repeat("x", MaxLen-14) + " password=<red",
+	} {
+		if want == "" {
+			want = in
+		}
+		assert.Equal(t, []string{want}, DedupeAndCap([]error{errors.New(in)}))
+	}
+}

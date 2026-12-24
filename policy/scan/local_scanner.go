@@ -23,6 +23,7 @@ import (
 	"go.mondoo.com/cnspec/cli/progress"
 	"go.mondoo.com/cnspec/internal/datalakes/inmemory"
 	"go.mondoo.com/cnspec/internal/datalakes/sqlite"
+	"go.mondoo.com/cnspec/internal/errorreport"
 	"go.mondoo.com/cnspec/internal/scandump"
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/cnspec/policy/executor"
@@ -89,6 +90,9 @@ type LocalScanner struct {
 	// vulnResultsTimeout bounds the per-asset wait for the upstream's
 	// vulnerability result. Zero skips the wait.
 	vulnResultsTimeout time.Duration
+	// scanClaimedAssets scans the assets that the server could take over from
+	// an earlier scan, because the caller judges the result.
+	scanClaimedAssets bool
 }
 
 const (
@@ -136,6 +140,15 @@ func WithReportType(reportType ReportType) ScannerOption {
 func WithAutoUpdate(onoff bool) ScannerOption {
 	return func(s *LocalScanner) {
 		s.autoUpdate = onoff
+	}
+}
+
+// WithClaimedAssetsScanned scans every asset, also one that the server would take
+// over from an earlier scan. The result has no scores for an asset that was taken
+// over, so a caller that judges the scores needs all of them scanned.
+func WithClaimedAssetsScanned(onoff bool) ScannerOption {
+	return func(s *LocalScanner) {
+		s.scanClaimedAssets = onoff
 	}
 }
 
@@ -506,6 +519,10 @@ func (s *LocalScanner) distributeJob(job *Job, ctx context.Context, upstream *up
 	// and the admission-review and queue paths.
 	s.stampScanSource(job)
 
+	if upstream.GetIncognito() {
+		ctx = errorreport.Disable(ctx)
+	}
+
 	// With MONDOO_UPSTREAM_RETRY, every Mondoo Platform call of this scan shares
 	// one retry policy, so an outage that outlasts one call's wait is not waited
 	// out again by the next. Without it, each call runs as before.
@@ -587,7 +604,9 @@ func (s *LocalScanner) distributeJob(job *Job, ctx context.Context, upstream *up
 	// start the progress bar
 	scanGroups := sync.WaitGroup{}
 	scanGroups.Go(func() {
-		defer health.ReportPanic("cnspec", cnspec.Version, cnspec.Build)
+		if errorreport.Enabled(ctx) {
+			defer health.ReportPanic("cnspec", cnspec.Version, cnspec.Build)
+		}
 
 		if err := multiprogress.Open(); err != nil {
 			log.Error().Err(err).Msg("failed to open progress bar")
@@ -652,7 +671,7 @@ func (s *LocalScanner) distributeJob(job *Job, ctx context.Context, upstream *up
 	batcher := newSyncBatcher(dispatcher, services, spaceMrn, s.recording, multiprogress, s.activityTrigger)
 
 	scanCtx := &scanContext{
-		claimLane:          newClaimLaneState(scanParams, services, os.Getenv(claimAssetsEnvVar)),
+		claimLane:          s.newClaimLane(scanParams, services),
 		services:           services,
 		spaceMrn:           spaceMrn,
 		explorer:           explorer,
@@ -1384,6 +1403,7 @@ func (s *LocalScanner) runMotorizedAsset(job *AssetJob) (*AssetReport, error) {
 			Runtime:          job.runtime,
 			ProgressReporter: job.ProgressReporter,
 			exceptions:       s.exceptions,
+			autoUpdate:       s.autoUpdate,
 		}
 		log.Debug().Str("asset", job.Asset.Name).Msg("run scan")
 		res, policyErr = scanner.run()
@@ -1576,6 +1596,8 @@ type localAssetScanner struct {
 	// exceptions is the scanner's exception handling; nil when exceptions
 	// come only from the asset's own context config.
 	exceptions *exceptionsConfig
+	// autoUpdate is the scanner's setting for installing providers.
+	autoUpdate bool
 	// compiledQueries are the queries of the asset's compiled bundle, set
 	// when the bundle is compiled locally; they translate excepted check UIDs.
 	compiledQueries []*policy.Mquery
@@ -1724,7 +1746,7 @@ func (s *localAssetScanner) prepareAsset() error {
 	// Ensure any required providers declared in the bundle are installed
 	// before we try to compile it. This handles bundles with Require metadata.
 	if bundle.HasRequirements() {
-		if err := bundle.EnsureRequirements(true); err != nil {
+		if err := bundle.EnsureRequirements(s.autoUpdate); err != nil {
 			log.Warn().Err(err).Msg("failed to ensure some policy requirements, continuing with available providers")
 		}
 	}
@@ -1848,42 +1870,94 @@ func getAssetDetectBundle() *llx.CodeBundle {
 
 func (s *localAssetScanner) fetchPublicRegistryBundle() error {
 	features := mql.GetFeatures(s.job.Ctx)
-	_, res, err := executor.ExecuteQuery(s.Runtime, getAssetDetectBundle(), nil, features)
+	_, res, err := executor.ExecuteQueryWithContext(s.job.Ctx, s.Runtime, getAssetDetectBundle(), nil, features)
 	if err != nil {
 		return errors.Wrap(err, "failed to run asset detection query")
 	}
 
-	// FIXME: remove hardcoded lookup and use embedded datastructures instead
-	data := res["IA0bVPKFxIh8Z735sqDh7bo/FNIYUQ/B4wLijN+YhiBZePu1x2sZCMcHoETmWM9jocdWbwGykKvNom/7QSm8ew=="].Data.Value.(map[string]any)
-	kind := data["1oxYPIhW1eZ+14s234VsQ0Q7p9JSmUaT/RTWBtDRG1ZwKr8YjMcXz76x10J9iu13AcMmGZd43M1NNqPXZtTuKQ=="].(*llx.RawData).Value.(string)
-	platform := data["W+8HW/v60Fx0nqrVz+yTIQjImy4ki4AiqxcedooTPP3jkbCESy77ptEhq9PlrKjgLafHFn8w4vrimU4bwCi6aQ=="].(*llx.RawData).Value.(string)
-	runtime := data["a3RMPjrhk+jqkeXIISqDSi7EEP8QybcXCeefqNJYVUNcaDGcVDdONFvcTM2Wts8qTRXL3akVxpskitXWuI/gdA=="].(*llx.RawData).Value.(string)
-	version := data["5d4FZxbPkZu02MQaHp3C356NJ9TeVsJBw8Enu+TDyBGdWlZM/AE+J5UT/TQ72AmDViKZe97Hxz1Jt3MjcEH/9Q=="].(*llx.RawData).Value.(string)
-	fraw := data["l/aGjrixdNHvCxu5ib4NwkYb0Qrh3sKzcrGTkm7VxNWfWaaVbOxOEoGEMnjGJTo31jhYNeRm39/zpepZaSbUIw=="].(*llx.RawData).Value.([]any)
-	family := make([]string, len(fraw))
-	for i := range fraw {
-		family[i] = fraw[i].(string)
+	req, err := defaultPoliciesRequest(res)
+	if err != nil {
+		return err
 	}
 
 	var hub policy.PolicyHub = s.services
-	urls, err := hub.DefaultPolicies(s.job.Ctx, &policy.DefaultPoliciesReq{
-		Kind:     kind,
-		Platform: platform,
-		Runtime:  runtime,
-		Version:  version,
-		Family:   family,
-	})
+	urls, err := hub.DefaultPolicies(s.job.Ctx, req)
 	if err != nil {
 		return err
 	}
 
 	if len(urls.Urls) == 0 {
-		return errors.New("cannot find any default policies for this asset (" + platform + ")")
+		return errors.New("cannot find any default policies for this asset (" + req.Platform + ")")
 	}
 
 	conf := s.services.NewCompilerConfig()
 	s.job.Bundle, err = s.fetcher.fetchBundles(s.job.Ctx, conf, urls.Urls...)
 	return err
+}
+
+// defaultPoliciesRequest reads the results of the asset detection query.
+func defaultPoliciesRequest(res map[string]*llx.RawResult) (*policy.DefaultPoliciesReq, error) {
+	// FIXME: remove hardcoded lookup and use embedded datastructures instead
+	asset := res["IA0bVPKFxIh8Z735sqDh7bo/FNIYUQ/B4wLijN+YhiBZePu1x2sZCMcHoETmWM9jocdWbwGykKvNom/7QSm8ew=="]
+	if asset == nil || asset.Data == nil {
+		return nil, errors.New("the asset detection query has no result")
+	}
+	if asset.Data.Error != nil {
+		return nil, errors.Wrap(asset.Data.Error, "failed to detect the asset")
+	}
+	data, ok := asset.Data.Value.(map[string]any)
+	if !ok {
+		return nil, errors.New("the asset detection query has no result")
+	}
+
+	req := &policy.DefaultPoliciesReq{}
+	for _, field := range []struct {
+		name, checksum string
+		value          *string
+	}{
+		{"kind", "1oxYPIhW1eZ+14s234VsQ0Q7p9JSmUaT/RTWBtDRG1ZwKr8YjMcXz76x10J9iu13AcMmGZd43M1NNqPXZtTuKQ==", &req.Kind},
+		{"platform", "W+8HW/v60Fx0nqrVz+yTIQjImy4ki4AiqxcedooTPP3jkbCESy77ptEhq9PlrKjgLafHFn8w4vrimU4bwCi6aQ==", &req.Platform},
+		{"runtime", "a3RMPjrhk+jqkeXIISqDSi7EEP8QybcXCeefqNJYVUNcaDGcVDdONFvcTM2Wts8qTRXL3akVxpskitXWuI/gdA==", &req.Runtime},
+		{"version", "5d4FZxbPkZu02MQaHp3C356NJ9TeVsJBw8Enu+TDyBGdWlZM/AE+J5UT/TQ72AmDViKZe97Hxz1Jt3MjcEH/9Q==", &req.Version},
+	} {
+		value, err := detectedField[string](data, field.name, field.checksum)
+		if err != nil {
+			return nil, err
+		}
+		*field.value = value
+	}
+
+	family, err := detectedField[[]any](data, "family", "l/aGjrixdNHvCxu5ib4NwkYb0Qrh3sKzcrGTkm7VxNWfWaaVbOxOEoGEMnjGJTo31jhYNeRm39/zpepZaSbUIw==")
+	if err != nil {
+		return nil, err
+	}
+	for i := range family {
+		if name, ok := family[i].(string); ok {
+			req.Family = append(req.Family, name)
+		}
+	}
+	return req, nil
+}
+
+// detectedField returns a field of the asset detection query. A field that the
+// asset does not have is the zero value.
+func detectedField[T any](data map[string]any, name, checksum string) (T, error) {
+	var value T
+	raw, _ := data[checksum].(*llx.RawData)
+	if raw == nil {
+		return value, errors.New("the asset detection query has no result for " + name)
+	}
+	if raw.Error != nil {
+		return value, errors.Wrap(raw.Error, "failed to detect the "+name+" of the asset")
+	}
+	if raw.Value == nil {
+		return value, nil
+	}
+	value, ok := raw.Value.(T)
+	if !ok {
+		return value, errors.New("the asset detection query has an unexpected result for " + name)
+	}
+	return value, nil
 }
 
 // compilesTheSameBundleOften says whether the asset belongs to a scan that

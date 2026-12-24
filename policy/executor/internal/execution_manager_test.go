@@ -30,3 +30,34 @@ func TestExecutionManagerRecoversPanic(t *testing.T) {
 
 	em.Stop()
 }
+
+func TestExecutionManagerReportsPanics(t *testing.T) {
+	original := reportRecoveredPanicFn
+	defer func() { reportRecoveredPanicFn = original }()
+
+	for _, disabled := range []bool{false, true} {
+		reports := 0
+		reportRecoveredPanicFn = func(string, string, string, any, []byte, map[string]string) { reports++ }
+
+		builder := NewBuilder()
+		if disabled {
+			builder.WithoutErrorReports()
+		}
+		ge, err := builder.Build(nil, "")
+		require.NoError(t, err)
+		em := ge.executionManager
+		em.Start()
+		em.runQueue <- runQueueItem{} // panics, it has no code bundle
+		select {
+		case <-em.Err():
+		case <-time.After(5 * time.Second):
+			t.Fatal("expected an error")
+		}
+		em.Stop()
+		if disabled {
+			require.Zero(t, reports)
+		} else {
+			require.Equal(t, 1, reports)
+		}
+	}
+}

@@ -38,6 +38,12 @@ func SetMemDebug(on bool) {
 	memDebug.Store(on)
 }
 
+// reportRecoveredPanicFn is replaced in tests, which have no service account to
+// report with.
+var reportRecoveredPanicFn = func(product, version, build string, r any, stack []byte, tags map[string]string) {
+	health.ReportRecoveredPanic(product, version, build, r, stack, tags)
+}
+
 type executionManager struct {
 	runtime llx.Runtime
 	// runQueue is the channel the execution manager will read
@@ -57,6 +63,8 @@ type executionManager struct {
 	wg       sync.WaitGroup
 
 	dumpDatapoints bool
+	// noErrorReports keeps panics from being reported to Mondoo Platform
+	noErrorReports bool
 }
 
 type runQueueItem struct {
@@ -106,7 +114,9 @@ func (em *executionManager) Start() {
 				tags = health.QueryPanicTags(current.CodeV2.GetId(), current.Source)
 			}
 			stack := debug.Stack()
-			health.ReportRecoveredPanic("cnspec", cnspec.Version, cnspec.Build, r, stack, tags)
+			if !em.noErrorReports {
+				reportRecoveredPanicFn("cnspec", cnspec.Version, cnspec.Build, r, stack, tags)
+			}
 			log.Error().
 				Str("stacktrace", string(stack)).
 				Msgf("recovered from panic during query execution: %v", r)
