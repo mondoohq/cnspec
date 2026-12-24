@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -290,9 +291,9 @@ func (a *agentUI) restart() tea.Cmd {
 var secretish = regexp.MustCompile(`(?i)((?:key|token|secret|password|passwd|authorization|bearer)\S*[=:]\s*)\S+|\b[A-Za-z0-9_\-]{24,}\b`)
 
 // hideSecrets hides what looks like a secret in text cnspec did not
-// write, and drops its control characters.
+// write, the user info of its URIs too, and drops its control characters.
 func hideSecrets(s string) string {
-	return clean(secretish.ReplaceAllStringFunc(s, func(m string) string {
+	return clean(secretish.ReplaceAllStringFunc(noUserinfo(s), func(m string) string {
 		if i := strings.IndexAny(m, "=:"); i >= 0 && i < len(m)-1 {
 			return m[:i+1] + " ••••"
 		}
@@ -1012,8 +1013,13 @@ func (m *model) withTarget(text string) string {
 	name := "none: no target is connected"
 	if c := m.shell.active; c != nil {
 		name = c.name()
-		if l := targetLabel(c.cmd); l != name {
-			name += " (" + l + ")"
+		label := nameLine(targetLabel(c.cmd))
+		if !(c.local && name == localLabel) && name != label {
+			// what the target calls itself, not words of cnspec or the user
+			name = strconv.Quote(name)
+		}
+		if label != c.name() {
+			name += " (" + label + ")"
 		}
 		name += fmt.Sprintf(", connection %d", c.id)
 	}

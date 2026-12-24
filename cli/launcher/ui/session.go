@@ -5,6 +5,7 @@ package ui
 
 import (
 	"fmt"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -54,7 +55,12 @@ func (m *model) keep(c command, s agent.Scan, size int) int {
 		s.ID = m.scans[n-1].ID + 1
 	}
 	s.Time, s.Connector, s.Target = time.Now(), c.conn.Name, targetLabel(c)
-	m.scans = append(m.scans, sessionScan{Scan: s, conn: c.conn, values: c.values, connID: m.setTarget(c).id, size: size})
+	// the target may be disconnected by now, or another one active: both stay
+	connID := 0
+	if conn := m.connTo(c); conn != nil {
+		connID = conn.id
+	}
+	m.scans = append(m.scans, sessionScan{Scan: s, conn: c.conn, values: c.values, connID: connID, size: size})
 	total := 0
 	for _, x := range m.scans {
 		total += x.size
@@ -109,12 +115,50 @@ func targetLabel(c command) string {
 	return strings.TrimSpace(titleOf(c.conn) + " " + strings.Join(args, " "))
 }
 
-// userinfo is the user and password part of a URI, e.g. in
+// userinfo is a URI's scheme and what follows it up to the last @, e.g. in
 // mongodb://admin:hunter2@db or https://user:token@repo.
-var userinfo = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^/@\s]+@`)
+var userinfo = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)(\S*)@`)
 
 // noUserinfo drops the user info of URIs in s.
-func noUserinfo(s string) string { return userinfo.ReplaceAllString(s, "$1") }
+func noUserinfo(s string) string { return cutUserinfo(s, func(string) {}) }
+
+// cutUserinfo drops the user info of URIs in s, and hands each to found. A
+// password typed as it is can hold an @ or a /, so user info goes up to the
+// last @ of the word; only an @ in the path of a URI with neither a user nor
+// a port, as in https://host/image@v1, is not one.
+func cutUserinfo(s string, found func(info string)) string {
+	return userinfo.ReplaceAllStringFunc(s, func(match string) string {
+		m := userinfo.FindStringSubmatch(match)
+		scheme, info := m[1], m[2]
+		if i := strings.IndexAny(info, "/?#"); i >= 0 && !strings.ContainsAny(info[:i], ":@") {
+			return scheme + cutUserinfo(info+"@", found)
+		}
+		found(info)
+		return scheme
+	})
+}
+
+// uriSecrets are the credentials in the URIs of s: their passwords, as
+// written and decoded, and a user name long enough to be a token.
+func uriSecrets(s string) []string {
+	var out []string
+	cutUserinfo(s, func(info string) {
+		user, password, _ := strings.Cut(info, ":")
+		if len(user) < 20 {
+			user = ""
+		}
+		for _, v := range []string{user, password} {
+			if v == "" {
+				continue
+			}
+			out = append(out, v)
+			if d, err := url.PathUnescape(v); err == nil && d != v {
+				out = append(out, d)
+			}
+		}
+	})
+	return out
+}
 
 func (m *model) scanByID(id int) *sessionScan {
 	if id == reportID {

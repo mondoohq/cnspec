@@ -42,8 +42,8 @@ type command struct {
 	// for when the command has to go through an inventory file.
 	typed   map[string]*llx.Primitive
 	secrets bool
-	// secretValues are what the user typed into secret fields: the MQL
-	// shell hides them in results.
+	// secretValues are what the user typed into secret fields, and the
+	// credentials in URIs: the MQL shell hides them in results.
 	secretValues []string
 	// values are the form's values by flag or label, secret fields left
 	// out, to fill the form in again for a rescan.
@@ -83,8 +83,8 @@ func (c command) bundleFlags() []string {
 	return out
 }
 
-// buildCommand turns a form's values into a command. Secret values are kept
-// off the command line; see inventoryYAML.
+// buildCommand turns a form's values into a command. Secret values, and URIs
+// with a password in them, are kept off the command line; see inventoryYAML.
 func buildCommand(c forms.Connector, fields []forms.Field, values []string, visible func(int) bool) (command, error) {
 	out := command{conn: c, typed: map[string]*llx.Primitive{}, values: map[string]string{}}
 	declared := map[string]plugin.Flag{}
@@ -117,6 +117,11 @@ func buildCommand(c forms.Connector, fields []forms.Field, values []string, visi
 				key = fd.Label
 			}
 			out.values[key] = v
+			if creds := uriSecrets(v); len(creds) > 0 { // such as mongodb --host
+				out.secrets = true
+				out.secretValues = append(out.secretValues, creds...)
+				out.values[key] = noUserinfo(v)
+			}
 		}
 		switch {
 		case fd.Special != "":
