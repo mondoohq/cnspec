@@ -264,7 +264,8 @@ func getServeConfig(runtimeEnv *execruntime.RuntimeEnv, explicitInventory bool) 
 // discoverInventoryFile points the global "inventory-file" viper key at the
 // inventory.yml sitting next to mondoo.yml, unless the operator pinned a
 // source themselves (explicitInventory), in which case their value is left
-// alone.
+// alone. A configuration without a file, from MONDOO_CONFIG_BASE64, has no
+// directory to look in, so nothing is discovered for it.
 //
 // This runs before every parse rather than once at startup, and that is the
 // whole point: config.InventoryPath only reports a path when the file already
@@ -283,7 +284,10 @@ func discoverInventoryFile(explicitInventory bool) {
 		return
 	}
 
-	path, ok := config.InventoryPath(viper.ConfigFileUsed())
+	path, ok := "", false
+	if configFile := viper.ConfigFileUsed(); configFile != "" {
+		path, ok = config.InventoryPath(configFile)
+	}
 	if !ok {
 		if previous := viper.GetString("inventory-file"); previous != "" {
 			log.Info().Str("path", previous).Msg("inventory file is gone, falling back to the local asset")
