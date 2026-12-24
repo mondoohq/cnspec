@@ -33,6 +33,30 @@ const redactedErrorMax = 512
 // TestRedactError_RedactsURLMidMessage is the regression test for that.
 var signedURLQueryRe = regexp.MustCompile(`(https?://[^\s"?]*)\?[^\s"]*`)
 
+// redactedError is an error that prints without the URL of the request. The
+// cause stays reachable, so errors.Is, errors.As and ClassifyFailure see it.
+type redactedError struct {
+	msg   string
+	cause error
+}
+
+func (e *redactedError) Error() string { return e.msg }
+func (e *redactedError) Unwrap() error { return e.cause }
+
+// withoutURL returns err with the message RedactError gives it, for errors of a
+// signed upload that callers log or return.
+func withoutURL(err error) error {
+	if err == nil {
+		return nil
+	}
+	cause := err
+	// Unwrapping to the *url.Error would hand out the URL again.
+	if urlErr, ok := errors.AsType[*url.Error](err); ok {
+		cause = urlErr.Err
+	}
+	return &redactedError{msg: RedactError(err), cause: cause}
+}
+
 // RedactError renders err for reporting to the platform with any URL removed.
 //
 // Transport errors from net/http arrive wrapped in *url.Error, which embeds the
