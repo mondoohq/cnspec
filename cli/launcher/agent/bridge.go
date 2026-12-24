@@ -168,6 +168,13 @@ func (l *Listener) accept(ctx context.Context, srv *MCPServer) {
 			_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 			line, err := r.ReadString('\n')
 			if err != nil || subtle.ConstantTimeCompare([]byte(strings.TrimSpace(line)), []byte(l.token)) != 1 {
+				// Closing with unread input resets the connection, and the
+				// bridge reports an error instead of the end. Let it leave
+				// first; the read deadline still applies.
+				if c, ok := conn.(*net.UnixConn); ok {
+					_ = c.CloseWrite()
+					_, _ = io.Copy(io.Discard, r)
+				}
 				return
 			}
 			_ = conn.SetReadDeadline(time.Time{})
