@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"go.mondoo.com/cnspec/cli/launcher/agent"
@@ -90,7 +91,12 @@ func (h *host) Propose(p agent.Proposal) error {
 	if err != nil {
 		return err
 	}
-	send(agentFormMsg{openFormMsg{conn: p.Connector, values: p.Values, reason: p.Reason, byAgent: true, connect: p.Connect(), mode: p.Mode, bundles: bundles}})
+	for k, v := range p.Values {
+		if strings.ContainsFunc(v, func(r rune) bool { return unicode.IsControl(r) || hiddenRune(r) }) {
+			return fmt.Errorf("the value of %q has line breaks or characters that do not show: the user could not review it", k)
+		}
+	}
+	send(agentFormMsg{openFormMsg{conn: p.Connector, values: p.Values, reason: strings.Join(strings.Fields(clean(p.Reason)), " "), byAgent: true, connect: p.Connect(), mode: p.Mode, bundles: bundles}})
 	return nil
 }
 

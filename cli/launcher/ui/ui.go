@@ -482,6 +482,7 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 			m.form.connectFirst = msg.connect
 			m.form.focusStart()
 		}
+		m.form.proposed = msg.byAgent
 		m.proposal, m.agentForm = msg.reason, msg.byAgent
 		if msg.reason == "" && msg.byAgent {
 			m.proposal = "proposed in the chat"
@@ -718,6 +719,7 @@ func (m *model) scanMsg(msg tea.Msg) tea.Cmd {
 		return start
 	case scanStartedMsg:
 		if msg.err != nil {
+			msg.err = errors.New(clean(noUserinfo(mqlshell.Hide(msg.err.Error(), m.secrets()))))
 			if m.screen == screenForm {
 				m.form.err = msg.err.Error()
 			} else {
@@ -738,7 +740,7 @@ func (m *model) scanMsg(msg tea.Msg) tea.Cmd {
 			m.closeDetails() // the chat shows the scan, not the pane over it
 		}
 		m.scanEntryStart(msg.run)
-		msg.run.conn = m.setTarget(msg.run.cmd)
+		msg.run.conn = m.connTo(msg.run.cmd)
 		m.syncSession()
 		m.agent.host.setScanning(true)
 		return tea.Batch(msg.run.wait(), m.spinner.Tick)
