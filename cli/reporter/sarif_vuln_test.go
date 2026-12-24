@@ -6,11 +6,13 @@ package reporter
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.mondoo.com/cnspec/internal/reportfixture"
+	"go.mondoo.com/mql/providers-sdk/v1/upstream/fex"
 	"go.mondoo.com/mql/utils/iox"
 )
 
@@ -32,6 +34,16 @@ func sarifVulnRun(t *testing.T) map[string]any {
 	runs := sarifVulnDoc(t)["runs"].([]any)
 	require.Len(t, runs, 1, "a vuln report covers one target, so it is one run")
 	return runs[0].(map[string]any)
+}
+
+func TestSarifVulnMarkdownShowsPackageTextAsIs(t *testing.T) {
+	const name = "[a](https://example.com)"
+	res := vexResult("target", fex.VulnRow{
+		ID: "CVE-1", AffectedName: name, AffectedVersion: name, FixedVersion: name, Summary: name,
+	})
+	assert.Equal(t, 4, strings.Count(*res.Message.Markdown, "\\[a\\](https://example.com)"))
+	assert.NotContains(t, *res.Message.Markdown, name)
+	assert.Equal(t, 4, strings.Count(*res.Message.Text, name))
 }
 
 func TestSarifVulnReportShape(t *testing.T) {
