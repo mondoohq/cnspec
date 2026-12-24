@@ -148,12 +148,12 @@ func TestCodexGatedTurn(t *testing.T) {
 
 	rec := s.recorded()
 	assert.Contains(t, rec, "mcp list --json", "the user's servers are listed")
-	for _, want := range []string{"app-server", "features.hooks=false", "features.plugins=false", "features.computer_use=false",
+	for _, want := range []string{"app-server", "features.hooks=false", "features.plugins=false", "features.computer_use=false", "features.unified_exec_tty=false",
 		`web_search="disabled"`, "project_doc_max_bytes=0", `mcp_servers={"node_repl"={enabled=false},"computer-use"={enabled=false}}`,
 		`"approvalPolicy":"untrusted"`, `"sandbox":"workspace-write"`} {
 		assert.Contains(t, rec, want)
 	}
-	for _, unwanted := range []string{"features.shell_tool=false", "developerInstructions", "outputSchema", "ephemeral", "history.persistence"} {
+	for _, unwanted := range []string{"features.shell_tool=false", "features.unified_exec=false", "developerInstructions", "outputSchema", "ephemeral", "history.persistence"} {
 		assert.NotContains(t, rec, unwanted)
 	}
 

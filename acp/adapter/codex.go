@@ -36,6 +36,14 @@ var codexFeaturesOff = []string{"hooks", "apps", "plugins", "browser_use", "brow
 // patch tool cannot be turned off: the read-only sandbox refuses it.
 var codexShellOff = []string{"shell_tool", "unified_exec"}
 
+// codexTerminalOff are the features off for GatedTools: commands that run in
+// a terminal. Codex keeps such a command's input open, and what the model
+// types into it (the write_stdin tool) is asked only for a command that runs
+// outside the sandbox. Without a terminal a command's input is closed, and
+// write_stdin can only wait for it or interrupt it. Measured on codex-cli
+// 0.174.0, where unified_exec=false keeps both tools as they are.
+var codexTerminalOff = []string{"unified_exec_tty"}
+
 // codexAgentFields are the agent definition fields the Codex adapter applies:
 // the prompt becomes the thread's developer instructions. Codex has no tool
 // list, turn limit or skills of this kind, so those are not applied and the
@@ -57,8 +65,9 @@ var codexAgentFields = []string{"name", "prompt", "model", "outputSchema"}
 // With GatedTools, threads run with approval policy "untrusted" in the
 // workspace-write sandbox without network: Codex asks before every command,
 // including the ones it classes as safe, and before every file change, and
-// the adapter forwards each question as session/request_permission. The
-// sandbox stays as a second wall. With NoTools, the shell is off, and threads
+// the adapter forwards each question as session/request_permission. Commands
+// get no terminal, so that none takes input nobody was asked about
+// (codexTerminalOff). The sandbox stays as a second wall. With NoTools, the shell is off, and threads
 // run in the read-only sandbox with approval policy "never", so the patch
 // tool is refused without a question.
 //
@@ -202,7 +211,9 @@ func (c *Codex) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptResp
 // configArgs are the -c overrides of every app-server and `mcp list` call.
 func (c *Codex) configArgs() []string {
 	off := slices.Clone(codexFeaturesOff)
-	if c.opts.Tools != GatedTools {
+	if c.opts.Tools == GatedTools {
+		off = append(off, codexTerminalOff...)
+	} else {
 		off = append(off, codexShellOff...)
 	}
 	var args []string

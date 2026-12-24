@@ -156,6 +156,19 @@ the first prompt's error to the session's.
   it, the shell commands it embeds do not run, and a `NoTools` session does
   not read the files a prompt mentions as `@path`. Measured on codex-cli
   0.174.0 and Claude Code 2.1.357.
+- 2026-12-24: with `GatedTools`, commands that Codex runs get no terminal
+  (`features.unified_exec_tty=false`). Codex keeps the input of a command in a
+  terminal open, and inside the sandbox it sends no approval request for what
+  the model types into it: after an approved `python3 -i`, a line typed
+  into it ran unasked. Without a terminal the input is closed: `python3 -i` or `bash`
+  ends at once, a request for a terminal gets an error that says so, and text
+  sent to a running command is refused. Commands are asked and run as before,
+  and Codex can still wait for a long one or interrupt it. What is lost is
+  interactive use: REPLs, debuggers, prompts for input and programs that need a
+  terminal. `features.unified_exec=false` is no alternative: both tools stay
+  and work as before. Measured on codex-cli 0.174.0 against a local model
+  server, with models that call the tools directly (`gpt-5.5`) and through
+  Codex's JavaScript tool (`gpt-6.2-sol`), and in a sub-agent.
 
 ## Alternatives considered
 
