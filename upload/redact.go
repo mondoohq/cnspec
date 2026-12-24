@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"strings"
 )
 
 // redactedErrorMax bounds a reported error message. Mirrors the 512-byte cap
@@ -66,4 +67,38 @@ func RedactError(err error) string {
 		msg = msg[:redactedErrorMax] + "…"
 	}
 	return msg
+}
+
+// withoutURLQuery removes the query string from the URL of the *url.Error in
+// err, so the error can be shown in a report or a log. The type and the cause of
+// the error stay as they are.
+func withoutURLQuery(err error) error {
+	if urlErr, ok := errors.AsType[*url.Error](err); ok {
+		urlErr.URL, _, _ = strings.Cut(urlErr.URL, "?")
+	}
+	return err
+}
+
+var (
+	storageErrorCodeRe    = regexp.MustCompile(`<Code>\s*([^<]*?)\s*</Code>`)
+	storageErrorMessageRe = regexp.MustCompile(`<Message>\s*([^<]*?)\s*</Message>`)
+	queryRe               = regexp.MustCompile(`\?[^\s"'<>]*`)
+	signatureParamRe      = regexp.MustCompile(`(?i)\b((?:x-(?:goog|amz)-[a-z-]+|signature|sig)["']?\s*[=:]\s*)[^\s&<>]+`)
+)
+
+// SummarizeErrorBody renders the body of a storage service's error response for
+// reporting to the platform. Of the XML document that storage services answer
+// with it keeps the error code and message: other elements, such as the
+// StringToSign of a signature mismatch, repeat parts of the signed request. Of
+// any other text it drops query strings and signature parameters.
+func SummarizeErrorBody(body string) string {
+	if code := storageErrorCodeRe.FindStringSubmatch(body); code != nil {
+		msg := storageErrorMessageRe.FindStringSubmatch(body)
+		body = code[1]
+		if msg != nil {
+			body += ": " + msg[1]
+		}
+	}
+	body = queryRe.ReplaceAllString(body, "?<redacted>")
+	return signatureParamRe.ReplaceAllString(body, "$1<redacted>")
 }

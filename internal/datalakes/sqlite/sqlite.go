@@ -5,7 +5,9 @@ package sqlite
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"time"
@@ -167,10 +169,13 @@ func WithServices(ctx context.Context, runtime llx.Runtime, asset *inventory.Ass
 	return nil
 }
 
+// scanDatabasePattern names the files of scan databases.
+const scanDatabasePattern = "cnspec-scan-*.db"
+
 func withSqliteDataStore(ctx context.Context, assetMrn string, enableChecksums bool, f func(scanDataStore *scandb.SqliteScanDataStore) error) error {
 	// When the scan ctx carries an output dir (set via WithOutputDir from the
-	// `cnspec scan --output-scan-db` flag), write the scan db there and keep
-	// it after upload. Otherwise create a temp file we delete.
+	// `cnspec scan --output-scan-db` flag), a copy of the scan db is kept there.
+	// The scan itself always writes, and uploads, a temp file we delete.
 	dir := outputDirFromCtx(ctx)
 	keep := dir != ""
 	if keep {
@@ -180,7 +185,7 @@ func withSqliteDataStore(ctx context.Context, assetMrn string, enableChecksums b
 		}
 	}
 
-	tmpFile, err := os.CreateTemp(dir, "cnspec-scan-*.db")
+	tmpFile, err := os.CreateTemp("", scanDatabasePattern)
 	if err != nil {
 		log.Error().Err(err).Msg("failed to create file for scan data store")
 		return err
@@ -192,8 +197,11 @@ func withSqliteDataStore(ctx context.Context, assetMrn string, enableChecksums b
 	}
 	defer func() {
 		if keep {
-			log.Info().Str("path", tmpFile.Name()).Msg("scan database saved")
-			return
+			if path, err := saveScanDatabase(tmpFile.Name(), dir); err != nil {
+				log.Error().Err(err).Str("dir", dir).Msg("failed to save the scan database")
+			} else {
+				log.Info().Str("path", path).Msg("scan database saved")
+			}
 		}
 		if debugMem {
 			if info, err := os.Stat(tmpFile.Name()); err == nil {
@@ -217,6 +225,29 @@ func withSqliteDataStore(ctx context.Context, assetMrn string, enableChecksums b
 	defer scanDataStore.Close()
 
 	return f(scanDataStore)
+}
+
+// saveScanDatabase copies the scan database at src to a new file in dir, which
+// only the current user can read, and returns its path.
+func saveScanDatabase(src, dir string) (path string, err error) {
+	in, err := os.Open(src)
+	if err != nil {
+		return "", err
+	}
+	defer in.Close()
+
+	out, err := os.CreateTemp(dir, scanDatabasePattern)
+	if err != nil {
+		return "", err
+	}
+	defer func() {
+		err = errors.Join(err, out.Close())
+		if err != nil {
+			_ = os.Remove(out.Name())
+		}
+	}()
+	_, err = io.Copy(out, in)
+	return out.Name(), err
 }
 
 // fileSizeBytes returns the size of the file at path, or 0 if it cannot be stat'd.
