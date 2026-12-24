@@ -144,20 +144,10 @@ func (c *averageScoreCalculator) Add(score *Score, impact *Impact) {
 		c.hasErrors = true
 
 		if c.featureFlagFailErrors {
-			// This case is the same as ScoreType_Result. Once the feature flag
-			// is removed, this case can be merged with the ScoreType_Result
-			c.dataCompletion += score.DataCompletion * score.DataTotal
-			c.dataTotal += score.DataTotal
-			c.weight += score.Weight
-
-			c.scoreCompletion += score.ScoreCompletion
-			c.scoreTotal++
-
-			if score.ScoreCompletion != 0 {
-				c.scoreCnt++
-				c.value += score.Value
-			}
-			c.hasResults = true
+			// Counts like a result with the value of the error.
+			result := score.CloneVT()
+			result.Type = ScoreType_Result
+			c.Add(result, impact)
 		} else {
 			// This case is the same as ScoreType_Unscored. Once the feature flag
 			// is removed, this case can be removed
@@ -264,20 +254,10 @@ func (c *weightedScoreCalculator) Add(score *Score, impact *Impact) {
 	case ScoreType_Error:
 		c.hasErrors = true
 		if c.featureFlagFailErrors {
-			// This case is the same as ScoreType_Result. Once the feature flag
-			// is removed, this case can be merged with the ScoreType_Result
-			c.dataCompletion += score.DataCompletion * score.DataTotal
-			c.dataTotal += score.DataTotal
-			c.weight += score.Weight
-
-			c.scoreCompletion += score.ScoreCompletion
-			c.scoreTotal++
-
-			if score.ScoreCompletion != 0 {
-				c.scoreCnt += score.Weight
-				c.value += score.Value * score.Weight
-			}
-			c.hasResults = true
+			// Counts like a result with the value of the error.
+			result := score.CloneVT()
+			result.Type = ScoreType_Result
+			c.Add(result, impact)
 		} else {
 			// This case is the same as ScoreType_Unscored. Once the feature flag
 			// is removed, this case can be removed
@@ -381,19 +361,10 @@ func (c *worstScoreCalculator) Add(score *Score, impact *Impact) {
 		c.hasErrors = true
 
 		if c.featureFlagFailErrors {
-			// This case is the same as ScoreType_Result. Once the feature flag
-			// is removed, this case can be merged with the ScoreType_Result
-			c.dataCompletion += score.DataCompletion * score.DataTotal
-			c.dataTotal += score.DataTotal
-			c.weight += score.Weight
-
-			c.scoreTotal++
-			c.scoreCompletion += score.ScoreCompletion
-
-			if score.ScoreCompletion != 0 && score.Weight != 0 && score.Value < c.value {
-				c.value = score.Value
-			}
-			c.hasResults = true
+			// Counts like a result with the value of the error.
+			result := score.CloneVT()
+			result.Type = ScoreType_Result
+			c.Add(result, impact)
 		} else {
 			// This case is the same as ScoreType_Unscored. Once the feature flag
 			// is removed, this case can be removed

@@ -615,7 +615,7 @@ func TestScoreMechanisms(t *testing.T) {
 // score like a failed check of the same impact.
 func TestErrorsAsFailuresCountLikeFailedChecks(t *testing.T) {
 	impact := &Impact{Value: &ImpactValue{Value: 100}}
-	for _, system := range []ScoringSystem{ScoringSystem_BANDED, ScoringSystem_DECAYED} {
+	for _, system := range []ScoringSystem{ScoringSystem_AVERAGE, ScoringSystem_WEIGHTED, ScoringSystem_WORST, ScoringSystem_BANDED, ScoringSystem_DECAYED} {
 		score := func(scoreType uint32, errImpact *Impact) *Score {
 			calc, err := NewScoreCalculator(system, WithScoreCalculatorFeatureFlagFailErrors())
 			require.NoError(t, err)
