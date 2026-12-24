@@ -26,3 +26,14 @@ func TestIsNotApplicable(t *testing.T) {
 	assert.False(t, policy.IsNotApplicable(errors.New("connection refused")))
 	assert.False(t, policy.IsNotApplicable(nil))
 }
+
+func TestIsNotApplicableMessage(t *testing.T) {
+	none := policy.NewAssetMatchError("//assets/x", "policies", "no-matching-policy", nil, nil)
+	assert.True(t, policy.IsNotApplicableMessage(none.Error()))
+	assert.True(t, policy.IsNotApplicableMessage(fmt.Errorf("ResolveAndUpdateJobs (after 1 attempt(s)): %w", none).Error()), "wrapped by the retry")
+
+	assert.False(t, policy.IsNotApplicableMessage("could not connect: the host says: asset doesn't support any policies"))
+	assert.False(t, policy.IsNotApplicableMessage("could not connect: "+none.Error()))
+	assert.False(t, policy.IsNotApplicableMessage(none.Error()+": connection refused"))
+	assert.False(t, policy.IsNotApplicableMessage(""))
+}

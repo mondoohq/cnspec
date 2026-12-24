@@ -5,6 +5,7 @@ package policy
 
 import (
 	"errors"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -17,6 +18,9 @@ import (
 // notApplicablePrefix starts the message of the error for an asset nothing
 // applies to; the object type (policies, querypacks) follows.
 const notApplicablePrefix = "asset doesn't support any "
+
+var notApplicableMessage = regexp.MustCompile(
+	`^(?:\w+ \(after \d+ attempt\(s\)\): )*rpc error: code = InvalidArgument desc = ` + regexp.QuoteMeta(notApplicablePrefix) + `\w+$`)
 
 type ErrorStatusCode uint32
 
@@ -100,7 +104,9 @@ func IsNotApplicable(err error) bool {
 }
 
 // IsNotApplicableMessage tells the same from an error's text. Reports keep
-// asset errors as text, so whoever prints one has only that.
+// asset errors as text, so whoever prints one has only that. The whole text has
+// to be that error, as it comes from the resolver or from the retry around it:
+// an error with another cause can contain the same words.
 func IsNotApplicableMessage(msg string) bool {
-	return strings.Contains(msg, notApplicablePrefix)
+	return notApplicableMessage.MatchString(msg)
 }
