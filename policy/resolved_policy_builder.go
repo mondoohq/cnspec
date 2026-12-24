@@ -58,11 +58,12 @@ func buildResolvedPolicy(ctx context.Context, bundleMrn string, bundle *Bundle, 
 		disabledQuery:        disabledQuery,
 		riskDataQueryInfos:   map[string][]riskDataQueryRef{},
 		foldedOverrideMql:    map[string]string{},
+		addedPolicies:        map[string]bool{},
 	}
 
-	builder.gatherGlobalInfoFromPolicy(policyObj)
+	builder.gatherGlobalInfoFromPolicies(policyObj)
 	builder.gatherGlobalInfoFromFramework(frameworkObj)
-	builder.collectQueryTypes(bundleMrn, builder.queryTypes)
+	builder.collectQueryTypes(bundleMrn, builder.queryTypes, map[string]struct{}{})
 
 	builder.addPolicy(policyObj)
 
@@ -276,8 +277,10 @@ type resolvedPolicyBuilder struct {
 	// foldedOverrideMql records the replacement MQL each override folded onto a
 	// check, keyed by check MRN. Only used to spot two overlays replacing the
 	// same check's implementation, which is last-writer-wins and otherwise
-	// silent. See the fold in gatherGlobalInfoFromPolicy.
+	// silent. See the fold in gatherGlobalInfoFromGroup.
 	foldedOverrideMql map[string]string
+	// addedPolicies has the result of addPolicy for each policy, by MRN
+	addedPolicies map[string]bool
 }
 
 type riskDataQueryRef struct {
@@ -607,11 +610,16 @@ const (
 // collectQueryTypes collects the query types for each query in the policy. A query can be a scoring query, a data query,
 // or both. We analyze all matching policies to determine the query type. If a query shows up in checks, it is a scoring query.
 // If it shows up in data queries, it is a data query. If it shows up in both, it is set to both.
-func (b *resolvedPolicyBuilder) collectQueryTypes(policyMrn string, acc map[string]queryType) {
+// visited has the MRNs of the policies that are done.
+func (b *resolvedPolicyBuilder) collectQueryTypes(policyMrn string, acc map[string]queryType, visited map[string]struct{}) {
 	policy := b.bundleMap.Policies[policyMrn]
 	if policy == nil {
 		return
 	}
+	if _, ok := visited[policyMrn]; ok {
+		return
+	}
+	visited[policyMrn] = struct{}{}
 
 	var accumulate func(queryMrn string, t queryType)
 	accumulate = func(queryMrn string, t queryType) {
@@ -650,7 +658,7 @@ func (b *resolvedPolicyBuilder) collectQueryTypes(policyMrn string, acc map[stri
 
 		for _, pRef := range g.Policies {
 			// recursively collect query types from referenced policies
-			b.collectQueryTypes(pRef.Mrn, acc)
+			b.collectQueryTypes(pRef.Mrn, acc, visited)
 		}
 	}
 
@@ -694,145 +702,167 @@ func (b *resolvedPolicyBuilder) gatherGlobalInfoFromFramework(framework *Framewo
 	}
 }
 
-// gatherGlobalInfoFromPolicy gathers the action, impact, scoring system, and risk magnitude overrides from the policy. We
-// apply this information in a second pass when building the nodes
-func (b *resolvedPolicyBuilder) gatherGlobalInfoFromPolicy(policy *Policy) {
-	actions := b.actionOverrides
-	impacts := b.impactOverrides
-	scoringSystems := b.policyScoringSystems
-	riskMagnitudes := b.riskMagnitudes
-
-	for _, g := range policy.Groups {
-		if !b.isGroupMatching(g) {
-			continue
+// gatherGlobalInfoFromPolicies gathers the overrides of the policy and of all the policies that it uses. The entry
+// that comes last wins, and a policy comes after the policies that it uses. A policy that is used in several places
+// counts once, at the last place, which gives the same result as gathering it at each of them.
+func (b *resolvedPolicyBuilder) gatherGlobalInfoFromPolicies(policy *Policy) {
+	// Going backwards, the last place of a policy is the first that is found.
+	steps := []func(){}
+	seen := map[*Policy]struct{}{}
+	var visit func(policy *Policy)
+	visit = func(policy *Policy) {
+		if _, ok := seen[policy]; ok {
+			return
 		}
-		for _, pRef := range g.Policies {
-			p := b.bundleMap.Policies[pRef.Mrn]
+		seen[policy] = struct{}{}
 
-			b.gatherGlobalInfoFromPolicy(p)
-
-			action := normalizeAction(g.Type, pRef.Action, pRef.Impact)
-			if action != Action_UNSPECIFIED && action != Action_MODIFY {
-				actions[pRef.Mrn] = action
+		steps = append(steps, func() { b.gatherGlobalInfoFromRiskFactors(policy) })
+		for _, g := range slices.Backward(policy.Groups) {
+			if !b.isGroupMatching(g) {
+				continue
 			}
-
-			if pRef.Impact != nil {
-				impacts[pRef.Mrn] = pRef.Impact
-			}
-			scoringSystem := pRef.ScoringSystem
-
-			if scoringSystem != ScoringSystem_SCORING_UNSPECIFIED {
-				scoringSystems[pRef.Mrn] = pRef.ScoringSystem
-			} else {
-				if p, ok := b.bundleMap.Policies[pRef.Mrn]; ok {
-					scoringSystems[pRef.Mrn] = p.ScoringSystem
-				}
-			}
-		}
-
-		// We always want to select the worst impact that we find
-		getWorstImpact := func(impact1 *Impact, impact2 *Impact) *Impact {
-			if impact1 == nil {
-				return impact2
-			}
-			if impact2 == nil {
-				return impact1
-			}
-
-			if impact1.Value.GetValue() > impact2.Value.GetValue() {
-				return impact1
-			}
-			return impact2
-		}
-
-		for _, c := range g.Checks {
-			// Fold an override's own content onto the check it references.
-			// Mquery.Merge is already overlay-on-base - set fields win, unset
-			// ones fall back - and gatherLocalAssetFilters and UpdateChecksums
-			// both apply it to group checks already. addPolicy is the one place
-			// that used to throw the group entry away and run the referenced
-			// check verbatim, which is why an override supplying replacement
-			// MQL had no effect (mondoohq/server#20175).
-			//
-			// Folding here rather than in addPolicy keeps it ahead of
-			// collectQueryTypes and addQuery, which both read bundleMap.
-			//
-			// The merged result goes back into bundleMap, which is shared by
-			// the whole resolution tree, so several overlays overriding the
-			// same check compound in policy-visit order: the second one folds
-			// onto the first one's result, not onto the original base. For
-			// impact that is a no-op, since AddBase only fills unset fields;
-			// for replacement MQL the later overlay inherits the earlier
-			// replacement rather than the base implementation. Isolating them
-			// would mean giving each policy its own view of the query map.
-			if base, ok := b.bundleMap.Queries[c.Mrn]; ok && base != nil && isOverride(c.Action, g.Type) {
-				merged := c.Merge(base)
-				if c.Mql != "" {
-					// The override states an implementation, so the base's
-					// variants must not be inherited: addQuery prefers variants
-					// over MQL and would pick a variant's code id instead of
-					// the replacement the author wrote.
-					merged.Variants = nil
-
-					// Two overlays replacing the same implementation is
-					// last-writer-wins, and the loser leaves no trace in the
-					// report. Say so, since the only other symptom is a check
-					// running MQL its author did not write.
-					if prev, ok := b.foldedOverrideMql[c.Mrn]; ok && prev != c.Mql {
-						log.Warn().
-							Str("mrn", c.Mrn).
-							Str("policy", policy.Mrn).
-							Msg("multiple overrides replace the same check's mql, only the last one applies")
-					}
-					b.foldedOverrideMql[c.Mrn] = c.Mql
-				}
-				b.bundleMap.Queries[c.Mrn] = merged
-			}
-
-			impact := c.Impact
-			if qBundle, ok := b.bundleMap.Queries[c.Mrn]; ok {
-				// Check the impact defined on the query
-				impact = getWorstImpact(impact, qBundle.Impact)
-			}
-
-			impact = getWorstImpact(impact, impacts[c.Mrn])
-
-			action := normalizeAction(g.Type, c.Action, impact)
-			if action != Action_UNSPECIFIED && action != Action_MODIFY {
-				actions[c.Mrn] = action
-
-				// If the action is ignore, then the check is snoozed
-				if action == Action_IGNORE {
-					if impact == nil {
-						impact = &Impact{}
-					}
-					impact.Scoring = ScoringSystem_IGNORE_SCORE
-					impact.Action = Action_IGNORE
-				}
-			}
-
-			if impact != nil {
-				impacts[c.Mrn] = impact
-			}
-		}
-
-		for _, q := range g.Queries {
-			if q.Action != Action_UNSPECIFIED {
-				action := normalizeAction(g.Type, q.Action, q.Impact)
-				if action != Action_UNSPECIFIED && action != Action_MODIFY {
-					actions[q.Mrn] = action
-				}
+			steps = append(steps, func() { b.gatherGlobalInfoFromGroup(policy, g) })
+			for _, pRef := range slices.Backward(g.Policies) {
+				steps = append(steps, func() { b.gatherGlobalInfoFromPolicyRef(g, pRef) })
+				visit(b.bundleMap.Policies[pRef.Mrn])
 			}
 		}
 	}
+	visit(policy)
 
+	for _, step := range slices.Backward(steps) {
+		step()
+	}
+}
+
+func (b *resolvedPolicyBuilder) gatherGlobalInfoFromPolicyRef(g *PolicyGroup, pRef *PolicyRef) {
+	action := normalizeAction(g.Type, pRef.Action, pRef.Impact)
+	if action != Action_UNSPECIFIED && action != Action_MODIFY {
+		b.actionOverrides[pRef.Mrn] = action
+	}
+
+	if pRef.Impact != nil {
+		b.impactOverrides[pRef.Mrn] = pRef.Impact
+	}
+
+	if pRef.ScoringSystem != ScoringSystem_SCORING_UNSPECIFIED {
+		b.policyScoringSystems[pRef.Mrn] = pRef.ScoringSystem
+	} else if p, ok := b.bundleMap.Policies[pRef.Mrn]; ok {
+		b.policyScoringSystems[pRef.Mrn] = p.ScoringSystem
+	}
+}
+
+// gatherGlobalInfoFromGroup gathers the overrides of the checks and queries of the group. We apply this information in
+// a second pass when building the nodes
+func (b *resolvedPolicyBuilder) gatherGlobalInfoFromGroup(policy *Policy, g *PolicyGroup) {
+	actions := b.actionOverrides
+	impacts := b.impactOverrides
+
+	// We always want to select the worst impact that we find
+	getWorstImpact := func(impact1 *Impact, impact2 *Impact) *Impact {
+		if impact1 == nil {
+			return impact2
+		}
+		if impact2 == nil {
+			return impact1
+		}
+
+		if impact1.Value.GetValue() > impact2.Value.GetValue() {
+			return impact1
+		}
+		return impact2
+	}
+
+	for _, c := range g.Checks {
+		// Fold an override's own content onto the check it references.
+		// Mquery.Merge is already overlay-on-base - set fields win, unset
+		// ones fall back - and gatherLocalAssetFilters and UpdateChecksums
+		// both apply it to group checks already. addPolicy is the one place
+		// that used to throw the group entry away and run the referenced
+		// check verbatim, which is why an override supplying replacement
+		// MQL had no effect (mondoohq/server#20175).
+		//
+		// Folding here rather than in addPolicy keeps it ahead of
+		// collectQueryTypes and addQuery, which both read bundleMap.
+		//
+		// The merged result goes back into bundleMap, which is shared by
+		// the whole resolution tree, so several overlays overriding the
+		// same check compound in policy-visit order: the second one folds
+		// onto the first one's result, not onto the original base. For
+		// impact that is a no-op, since AddBase only fills unset fields;
+		// for replacement MQL the later overlay inherits the earlier
+		// replacement rather than the base implementation. Isolating them
+		// would mean giving each policy its own view of the query map.
+		if base, ok := b.bundleMap.Queries[c.Mrn]; ok && base != nil && isOverride(c.Action, g.Type) {
+			merged := c.Merge(base)
+			if c.Mql != "" {
+				// The override states an implementation, so the base's
+				// variants must not be inherited: addQuery prefers variants
+				// over MQL and would pick a variant's code id instead of
+				// the replacement the author wrote.
+				merged.Variants = nil
+
+				// Two overlays replacing the same implementation is
+				// last-writer-wins, and the loser leaves no trace in the
+				// report. Say so, since the only other symptom is a check
+				// running MQL its author did not write.
+				if prev, ok := b.foldedOverrideMql[c.Mrn]; ok && prev != c.Mql {
+					log.Warn().
+						Str("mrn", c.Mrn).
+						Str("policy", policy.Mrn).
+						Msg("multiple overrides replace the same check's mql, only the last one applies")
+				}
+				b.foldedOverrideMql[c.Mrn] = c.Mql
+			}
+			b.bundleMap.Queries[c.Mrn] = merged
+		}
+
+		impact := c.Impact
+		if qBundle, ok := b.bundleMap.Queries[c.Mrn]; ok {
+			// Check the impact defined on the query
+			impact = getWorstImpact(impact, qBundle.Impact)
+		}
+
+		impact = getWorstImpact(impact, impacts[c.Mrn])
+
+		action := normalizeAction(g.Type, c.Action, impact)
+		if action != Action_UNSPECIFIED && action != Action_MODIFY {
+			actions[c.Mrn] = action
+
+			// If the action is ignore, then the check is snoozed
+			if action == Action_IGNORE {
+				if impact == nil {
+					impact = &Impact{}
+				}
+				impact.Scoring = ScoringSystem_IGNORE_SCORE
+				impact.Action = Action_IGNORE
+			}
+		}
+
+		if impact != nil {
+			impacts[c.Mrn] = impact
+		}
+	}
+
+	for _, q := range g.Queries {
+		if q.Action != Action_UNSPECIFIED {
+			action := normalizeAction(g.Type, q.Action, q.Impact)
+			if action != Action_UNSPECIFIED && action != Action_MODIFY {
+				actions[q.Mrn] = action
+			}
+		}
+	}
+}
+
+// gatherGlobalInfoFromRiskFactors gathers the magnitudes and actions of the risk factors of the policy
+func (b *resolvedPolicyBuilder) gatherGlobalInfoFromRiskFactors(policy *Policy) {
 	for _, r := range policy.RiskFactors {
 		if r.Magnitude != nil {
-			riskMagnitudes[r.Mrn] = r.Magnitude
+			b.riskMagnitudes[r.Mrn] = r.Magnitude
 		}
 
 		if r.Action != Action_UNSPECIFIED && r.Action != Action_MODIFY {
-			actions[r.Mrn] = r.Action
+			b.actionOverrides[r.Mrn] = r.Action
 		}
 	}
 }
@@ -843,6 +873,7 @@ func canRun(action Action) bool {
 
 type group interface {
 	GetReviewStatus() ReviewStatus
+	GetStartDate() int64
 	GetEndDate() int64
 }
 
@@ -857,7 +888,7 @@ type groupWithValidity interface {
 }
 
 // isGroupMatching checks if the policy group is matching. A policy group is matching if it is not rejected,
-// and it is not expired. If it has filters, it must have at least one filter that matches the asset filters
+// it has started, and it is not expired. If it has filters, it must have at least one filter that matches the asset filters
 func (b *resolvedPolicyBuilder) isGroupMatching(group group) bool {
 	if group.GetReviewStatus() == ReviewStatus_REJECTED {
 		return false
@@ -865,12 +896,19 @@ func (b *resolvedPolicyBuilder) isGroupMatching(group group) bool {
 
 	if groupWithValidity, ok := group.(groupWithValidity); ok && groupWithValidity.GetValid() != nil {
 		valid := groupWithValidity.GetValid()
+		if valid.From != nil && time.Unix(valid.From.GetSeconds(), 0).After(b.now) {
+			return false
+		}
 		if valid.Until != nil {
 			validTime := time.Unix(valid.Until.GetSeconds(), 0)
 			if validTime.Before(b.now) {
 				return false
 			}
 		}
+	}
+
+	if group.GetStartDate() != 0 && time.Unix(group.GetStartDate(), 0).After(b.now) {
+		return false
 	}
 
 	if group.GetEndDate() != 0 {
@@ -897,8 +935,18 @@ func (b *resolvedPolicyBuilder) isGroupMatching(group group) bool {
 	return false
 }
 
-// addPolicy recurses a policy and adds all the nodes and edges to the graph. It will add the policy, its dependent policies, checks, and queries
+// addPolicy recurses a policy and adds all the nodes and edges to the graph. It will add the policy, its dependent policies, checks, and queries.
+// A policy that is used in several places is added once.
 func (b *resolvedPolicyBuilder) addPolicy(policy *Policy) bool {
+	added, ok := b.addedPolicies[policy.Mrn]
+	if !ok {
+		added = b.addPolicyOnce(policy)
+		b.addedPolicies[policy.Mrn] = added
+	}
+	return added
+}
+
+func (b *resolvedPolicyBuilder) addPolicyOnce(policy *Policy) bool {
 	action := b.actionOverrides[policy.Mrn]
 
 	// Check if we can run this policy. If not, then we do not add it to the graph
@@ -1059,7 +1107,7 @@ func (b *resolvedPolicyBuilder) addQuery(query *Mquery) (string, bool) {
 				log.Warn().Str("mrn", v.Mrn).Msg("variant not found in bundle")
 				continue
 			}
-			// A variant is not listed in any group, so gatherGlobalInfoFromPolicy
+			// A variant is not listed in any group, so gatherGlobalInfoFromGroup
 			// never records an impact for it, and its own score would rate a
 			// failing variant as critical whatever its check says. Carry the
 			// check's impact value down, as on the check -> policy edge. Scoring

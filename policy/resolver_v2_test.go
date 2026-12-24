@@ -5,6 +5,7 @@ package policy_test
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"testing"
 	"time"
@@ -3071,4 +3072,110 @@ policies:
 	_, err := b.Compile(context.Background(), testutils.LinuxMock().Schema(), nil)
 	require.ErrorContains(t, err, "failed to compile property")
 	require.ErrorContains(t, err, "invalid escape sequence")
+}
+
+// Policies can share policies and list one twice. The work grows with the number
+// of policies, not with the number of ways to reach one.
+func TestResolveV2_SharedPolicies(t *testing.T) {
+	const depth = 40
+	doc := "owner_mrn: //test.sth\npolicies:\n"
+	for i := range depth {
+		doc += fmt.Sprintf("  - {uid: policy%d, groups: [{type: chapter, policies: [{uid: policy%d}, {uid: policy%d}]}]}\n", i, i+1, i+1)
+	}
+	doc += fmt.Sprintf("  - {uid: policy%d, groups: [{type: chapter, filters: 'true', checks: [{uid: check, mql: 1 == 1}]}]}\n", depth)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		b := parseBundle(t, doc)
+		srv := initResolver(t, []*testAsset{{asset: "asset1", policies: []string{policyMrn("policy0")}}}, []*policy.Bundle{b})
+		rp, err := srv.Resolve(context.Background(), &policy.ResolveReq{
+			PolicyMrn:    policyMrn("policy0"),
+			AssetFilters: []*policy.Mquery{{Mql: "true"}},
+		})
+		if assert.NoError(t, err) {
+			assert.Len(t, rp.ExecutionJob.Queries, 1)
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("resolving does not end")
+	}
+}
+
+// When a shared policy and another one set the same thing, the last of all the
+// places wins, also when the shared policy is listed before the other one too.
+func TestResolveV2_SharedPolicyOverrides(t *testing.T) {
+	b := parseBundle(t, `
+owner_mrn: //test.sth
+policies:
+  - uid: root
+    groups:
+      - type: chapter
+        policies: [{uid: base}, {uid: first}, {uid: second}, {uid: user}] # in the order of their names
+  - uid: user
+    groups:
+      - type: chapter
+        policies: [{uid: first}]
+  - uid: base
+    groups:
+      - filters: "true"
+        checks: [{uid: check, mql: 1 == 1}]
+  - uid: first
+    groups:
+      - type: override
+        filters: "true"
+        checks: [{uid: check, action: modify, mql: 1 == 2}]
+  - uid: second
+    groups:
+      - type: override
+        filters: "true"
+        checks: [{uid: check, action: modify, mql: 1 == 3}]
+`)
+	srv := initResolver(t, []*testAsset{{asset: "asset1", policies: []string{policyMrn("root")}}}, []*policy.Bundle{b})
+	rp, err := srv.Resolve(context.Background(), &policy.ResolveReq{
+		PolicyMrn:    policyMrn("root"),
+		AssetFilters: []*policy.Mquery{{Mql: "true"}},
+	})
+	require.NoError(t, err)
+	require.Len(t, rp.ExecutionJob.Queries, 1)
+	for _, q := range rp.ExecutionJob.Queries {
+		assert.Equal(t, "1 == 2", q.Query)
+	}
+}
+
+func TestResolveV2_ValidFrom(t *testing.T) {
+	start := time.Date(2025, 9, 1, 0, 0, 0, 0, time.UTC)
+	doc := `
+owner_mrn: //test.sth
+policies:
+  - uid: example1
+    groups:
+      - filters: "true"
+        checks: [{uid: always, mql: 1 == 1}]
+      - filters: "true"
+        checks: [{uid: later, mql: 1 == 2}]
+`
+	for name, setStart := range map[string]func(g *policy.PolicyGroup){
+		"valid from": func(g *policy.PolicyGroup) {
+			g.Valid = &policy.Validity{From: &policy.HumanTime{Seconds: start.Unix()}}
+		},
+		"start date": func(g *policy.PolicyGroup) { g.StartDate = start.Unix() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			for now, queries := range map[time.Time]int{start.Add(-time.Hour): 1, start: 2, start.Add(time.Hour): 2} {
+				b := parseBundle(t, doc)
+				setStart(b.Policies[0].Groups[1])
+				srv := initResolver(t, []*testAsset{{asset: "asset1", policies: []string{policyMrn("example1")}}}, []*policy.Bundle{b})
+				srv.NowProvider = func() time.Time { return now }
+				rp, err := srv.Resolve(context.Background(), &policy.ResolveReq{
+					PolicyMrn:    policyMrn("example1"),
+					AssetFilters: []*policy.Mquery{{Mql: "true"}},
+				})
+				require.NoError(t, err)
+				assert.Len(t, rp.ExecutionJob.Queries, queries, "at %s", now)
+			}
+		})
+	}
 }
