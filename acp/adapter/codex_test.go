@@ -6,10 +6,12 @@ package adapter
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +24,10 @@ import (
 // envCodexServers lists the MCP servers the fake's `mcp list` reports.
 const envCodexServers = "ACP_FAKE_CODEX_SERVERS"
 
+// envCodexOldAgents makes the fake refuse agents.enabled, as Codex before
+// 0.145 does.
+const envCodexOldAgents = "ACP_FAKE_CODEX_OLD_AGENTS"
+
 // fakeCodex stands in for `codex mcp list --json` and `codex app-server`, as
 // codex-cli 0.174.0 speaks them. A prompt "block" waits for turn/interrupt;
 // any other prompt streams a message, runs `echo hi` and writes out.txt, each
@@ -29,6 +35,11 @@ const envCodexServers = "ACP_FAKE_CODEX_SERVERS"
 func fakeCodex() {
 	logLine("ARGV " + strings.Join(os.Args[1:], " "))
 	logLine("ENV SCANNER_TOKEN_FILE=" + os.Getenv("SCANNER_TOKEN_FILE"))
+	if os.Getenv(envCodexOldAgents) != "" && slices.Contains(os.Args, "agents.enabled=false") {
+		// Measured: codex-cli 0.144.0.
+		fmt.Fprintln(os.Stderr, "Error: failed to load configuration\n\nCaused by:\n    invalid type: boolean `false`, expected struct AgentRoleToml\n    in `agents`")
+		os.Exit(1)
+	}
 	if len(os.Args) > 3 && os.Args[len(os.Args)-3] == "mcp" && os.Args[len(os.Args)-2] == "list" {
 		list := []map[string]any{}
 		for _, n := range strings.Split(os.Getenv(envCodexServers), ",") {
@@ -149,6 +160,7 @@ func TestCodexGatedTurn(t *testing.T) {
 	rec := s.recorded()
 	assert.Contains(t, rec, "mcp list --json", "the user's servers are listed")
 	for _, want := range []string{"app-server", "features.hooks=false", "features.plugins=false", "features.computer_use=false", "features.unified_exec_tty=false",
+		"agents.enabled=false", "features.multi_agent=false", "features.multi_agent_v2=false",
 		`web_search="disabled"`, "project_doc_max_bytes=0", `mcp_servers={"node_repl"={enabled=false},"computer-use"={enabled=false}}`,
 		`"approvalPolicy":"untrusted"`, `"sandbox":"workspace-write"`} {
 		assert.Contains(t, rec, want)
@@ -189,6 +201,7 @@ func TestCodexMCPSession(t *testing.T) {
 	s.newSession(t, t.TempDir(), testServers(), nil)
 	rec := s.recorded()
 	for _, want := range []string{"features.shell_tool=false", "features.unified_exec=false", `history.persistence="none"`,
+		"agents.enabled=false", "features.multi_agent=false", "features.multi_agent_v2=false",
 		`mcp_servers={"node_repl"={enabled=false},"scanner"={command="/opt/scanner",args=["mcp"],env={},default_tools_approval_mode="approve",env_vars=["SCANNER_TOKEN_FILE"]}}`,
 		"ENV SCANNER_TOKEN_FILE=/run/private/token",
 		`"approvalPolicy":"never"`, `"sandbox":"read-only"`, `"ephemeral":true`} {
@@ -214,6 +227,25 @@ func TestCodexMCPSession(t *testing.T) {
 	s.newSession(t, t.TempDir(), nil, nil)
 	assert.Contains(t, s.recorded(),
 		`mcp_servers={"my.server"={enabled=false},"sp ace"={enabled=false},"q\"uote"={enabled=false},"back\\slash"={enabled=false},"e=q"={enabled=false}}`)
+}
+
+// Codex before 0.145 does not start with agents.enabled: the session goes on
+// without it, and with every other override.
+func TestCodexOldAgents(t *testing.T) {
+	t.Setenv(envCodexOldAgents, "1")
+	t.Setenv(envCodexServers, "node_repl")
+	s := serve(t, CodexCLI, Options{})
+	s.newSession(t, t.TempDir(), nil, nil)
+	var server string
+	for l := range strings.Lines(s.recorded()) {
+		if strings.HasPrefix(l, "ARGV app-server ") {
+			server = l
+		}
+	}
+	assert.NotContains(t, server, "agents.enabled")
+	for _, want := range []string{"features.multi_agent=false", "features.multi_agent_v2=false", "features.shell_tool=false", `"node_repl"={enabled=false}`} {
+		assert.Contains(t, server, want)
+	}
 }
 
 // serverArgs' override is one inline table, which codex-cli 0.174.0 merges

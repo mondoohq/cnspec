@@ -168,7 +168,23 @@ the first prompt's error to the session's.
   terminal. `features.unified_exec=false` is no alternative: both tools stay
   and work as before. Measured on codex-cli 0.174.0 against a local model
   server, with models that call the tools directly (`gpt-5.5`) and through
-  Codex's JavaScript tool (`gpt-6.2-sol`), and in a sub-agent.
+  Codex's JavaScript tool (`gpt-6.2-sol`), and in a sub-agent. Codex before
+  0.154 ignores the setting.
+- 2026-12-24: Codex sessions have no sub-agents (`agents.enabled=false` and
+  `features.multi_agent_v2=false`, beside `features.multi_agent=false`). Most
+  models in Codex's list ask for sub-agents themselves, which the features do
+  not change, and `multi_agent_v2 = true` in the user's configuration wins over
+  `agents.enabled`, so both are needed. A sub-agent had the session's tools,
+  sandbox and approval policy, also with another model or with a role that asks
+  for more, and its commands were asked. But the adapter did not report its
+  tool calls, refused its file changes without a question, and after
+  `session/cancel` the sub-agent went on and could start new calls until the
+  session closed. Reporting and interrupting sub-agent threads would keep them;
+  that is more to get right for each Codex release than the use so far
+  justifies. Measured on codex-cli 0.174.0 with all 14 models of its list, and
+  with some of them on releases up to 0.180.0. Codex before 0.145 does not
+  start with `agents.enabled`, so the adapter leaves it out there; on 0.144 some
+  models then keep sub-agents.
 
 ## Alternatives considered
 

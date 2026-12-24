@@ -26,11 +26,27 @@ const codexInitTimeout = 60 * time.Second
 // codexFeaturesOff are the Codex features off in every session: hooks, apps,
 // plugins, the bundled browser and computer-use tools (they bring MCP servers
 // whose calls go through neither command nor file approval), image
-// generation and viewing (a file read without approval), subagents and
-// memories. Measured on codex-cli 0.174.0: with these, no hook runs and no
-// bundled MCP server starts.
+// generation and viewing (a file read without approval), and memories.
+// Measured on codex-cli 0.174.0: with these, no hook runs and no bundled MCP
+// server starts. multi_agent and multi_agent_v2 are for sub-agents, which
+// also need codexAgentsOff.
 var codexFeaturesOff = []string{"hooks", "apps", "plugins", "browser_use", "browser_use_external", "computer_use",
-	"in_app_browser", "image_generation", "view_image", "multi_agent", "memories"}
+	"in_app_browser", "image_generation", "view_image", "multi_agent", "multi_agent_v2", "memories"}
+
+// codexAgentsOff turns sub-agents off for the models whose entry in Codex's
+// model list asks for them, whatever the features say. A sub-agent is a
+// thread of its own: the adapter does not report its tool calls, and it goes
+// on when the client cancels the session's turn. The features in
+// codexFeaturesOff are needed as well: multi_agent_v2=true in the user's
+// configuration wins over this setting. Measured on codex-cli 0.174.0 with
+// every model of its list and with models it does not know.
+//
+// Codex before 0.145 takes "enabled" for the name of an agent role and does
+// not start (codexOldAgents is in its error). It gets the features only, which
+// is enough for all models but a few of 0.144's.
+var codexAgentsOff = []string{"-c", "agents.enabled=false"}
+
+const codexOldAgents = "AgentRoleToml"
 
 // codexShellOff are the features that run commands; off for NoTools. The
 // patch tool cannot be turned off: the read-only sandbox refuses it.
@@ -41,7 +57,8 @@ var codexShellOff = []string{"shell_tool", "unified_exec"}
 // types into it (the write_stdin tool) is asked only for a command that runs
 // outside the sandbox. Without a terminal a command's input is closed, and
 // write_stdin can only wait for it or interrupt it. Measured on codex-cli
-// 0.174.0, where unified_exec=false keeps both tools as they are.
+// 0.174.0, where unified_exec=false keeps both tools as they are. Codex before
+// 0.154 ignores the setting.
 var codexTerminalOff = []string{"unified_exec_tty"}
 
 // codexAgentFields are the agent definition fields the Codex adapter applies:
@@ -354,9 +371,9 @@ func tomlString(s string) string {
 }
 
 // otherServers lists the MCP servers Codex would load in cwd with the
-// session's overrides: the user's and the project's.
-func (c *Codex) otherServers(ctx context.Context, cwd string) ([]string, error) {
-	argv := append(c.opts.command("codex"), c.configArgs()...)
+// session's overrides, config: the user's and the project's.
+func (c *Codex) otherServers(ctx context.Context, cwd string, config []string) ([]string, error) {
+	argv := append(c.opts.command("codex"), config...)
 	argv = append(argv, "mcp", "list", "--json")
 	cmd := c.opts.exec(argv, cwd)
 	stderr := &tail{max: 4 << 10}
@@ -426,12 +443,17 @@ func (s *codexSession) startServer(ctx context.Context) error {
 	c := s.owner
 	initCtx, cancel := context.WithTimeout(ctx, codexInitTimeout)
 	defer cancel()
-	others, err := c.otherServers(initCtx, s.cwd)
+	config := append(c.configArgs(), codexAgentsOff...)
+	others, err := c.otherServers(initCtx, s.cwd, config)
+	if err != nil && strings.Contains(err.Error(), codexOldAgents) {
+		config = c.configArgs()
+		others, err = c.otherServers(initCtx, s.cwd, config)
+	}
 	if err != nil {
 		return err
 	}
 	argv := append(c.opts.command("codex"), "app-server")
-	argv = append(argv, c.configArgs()...)
+	argv = append(argv, config...)
 	cmd := c.opts.exec(argv, s.cwd)
 	pass := passEnv(s.servers, cmd.Environ())
 	cmd.Args = append(cmd.Args, serverArgs(s.servers, others, pass)...)
