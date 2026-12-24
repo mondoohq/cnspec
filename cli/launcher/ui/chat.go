@@ -1046,7 +1046,7 @@ func (m *model) withTarget(text string) string {
 	if c := m.shell.active; c != nil {
 		name = c.name()
 		label := nameLine(targetLabel(c.cmd))
-		if !(c.local && name == localLabel) && name != label {
+		if (!c.local || name != localLabel) && name != label {
 			// what the target calls itself, not words of cnspec or the user
 			name = strconv.Quote(name)
 		}
