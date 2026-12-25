@@ -58,6 +58,9 @@ func GenerateAiBom(r *cr.Report) []*aibom.AiBom {
 		var allGCPRunServices []GCPCloudRunService
 		var allAzureFuncApps []AzureFunctionApp
 		var allGCPIAMBindings []GCPIAMBinding
+		// Model endpoints arrive in data points of their own, one per agent,
+		// and are attached to the agent components once all are read.
+		endpointsByAgent := map[string][]*aibom.ModelEndpoint{}
 
 		keys := sortx.Keys(dataPoints.Values)
 		for _, k := range keys {
@@ -240,14 +243,22 @@ func GenerateAiBom(r *cr.Report) []*aibom.AiBom {
 				"opencode":         fields.OpenCode,
 				"pi":               fields.Pi,
 				"qwen.code":        fields.QwenCode,
+				"aider":            fields.Aider,
 			}
 			for _, name := range sortx.Keys(agentMap) {
 				agent := agentMap[name]
-				if agent != nil && agent.ConfigPath != "" {
+				if agent == nil {
+					continue
+				}
+				if agent.ConfigPath != "" {
 					bom.Agents = append(bom.Agents, codingAgentToComponent(name, agent))
+				} else if len(agent.ModelEndpoints) > 0 {
+					endpointsByAgent[name] = append(endpointsByAgent[name], modelEndpointsToAibom(agent.ModelEndpoints)...)
 				}
 			}
 		}
+
+		attachModelEndpoints(bom, endpointsByAgent)
 
 		// Classify AI dependencies from discovered software packages
 		bom.AIDependencies = classifyAIDependencies(allNpm, allPython)
@@ -1654,8 +1665,53 @@ func codingAgentToComponent(name string, a *CodingAgent) *aibom.AgentComponent {
 	if a.Provider != "" {
 		ac.Labels["ai_provider"] = a.Provider
 	}
+	ac.ModelEndpoints = modelEndpointsToAibom(a.ModelEndpoints)
 
 	return ac
+}
+
+func modelEndpointsToAibom(eps []CodingAgentModelEndpoint) []*aibom.ModelEndpoint {
+	if len(eps) == 0 {
+		return nil
+	}
+	out := make([]*aibom.ModelEndpoint, 0, len(eps))
+	for _, e := range eps {
+		out = append(out, &aibom.ModelEndpoint{
+			Provider:   e.Provider,
+			Category:   e.Category,
+			Url:        e.URL,
+			Host:       e.Host,
+			Region:     e.Region,
+			Geography:  e.Geography,
+			AuthMethod: e.AuthMethod,
+			Source:     e.Source,
+			Models:     e.Models,
+			IsDefault:  e.IsDefault,
+		})
+	}
+	return out
+}
+
+// attachModelEndpoints adds each local agent's model endpoints to its
+// component. Each agent resource has one instance per asset, so the agent name
+// identifies the component. An agent whose only data is its endpoints (Aider
+// has no inventory query of its own here) gets a component of its own.
+func attachModelEndpoints(bom *aibom.AiBom, endpointsByAgent map[string][]*aibom.ModelEndpoint) {
+	for _, name := range sortx.Keys(endpointsByAgent) {
+		eps := endpointsByAgent[name]
+		var target *aibom.AgentComponent
+		for _, a := range bom.Agents {
+			if a.Name == name && a.Provider == "local" {
+				target = a
+				break
+			}
+		}
+		if target == nil {
+			target = &aibom.AgentComponent{Name: name, Provider: "local", Labels: map[string]string{}}
+			bom.Agents = append(bom.Agents, target)
+		}
+		target.ModelEndpoints = append(target.ModelEndpoints, eps...)
+	}
 }
 
 func mcpServerToPurl(m CodingAgentMcp) string {

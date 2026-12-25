@@ -456,6 +456,9 @@ func agentToComponent(a *AgentComponent) cyclonedx.Component {
 	for k, v := range a.Labels {
 		props = append(props, cyclonedx.Property{Name: "mondoo:agent:label:" + k, Value: v})
 	}
+	for i, e := range a.ModelEndpoints {
+		props = append(props, modelEndpointProperties(i, e)...)
+	}
 
 	// Nested components: plugins + MCP servers form the agent's SBOM
 	var nested []cyclonedx.Component
@@ -622,4 +625,33 @@ func knowledgeBaseToComponent(kb *KnowledgeBase) cyclonedx.Component {
 	}
 	c.Properties = &props
 	return c
+}
+
+// modelEndpointProperties renders the i-th model endpoint of an agent as
+// properties named mondoo:agent:modelEndpoint:<i>:<field>, so the fields of
+// one endpoint stay together.
+func modelEndpointProperties(i int, e *ModelEndpoint) []cyclonedx.Property {
+	prefix := fmt.Sprintf("mondoo:agent:modelEndpoint:%d:", i)
+	props := []cyclonedx.Property{
+		{Name: prefix + "provider", Value: e.Provider},
+		{Name: prefix + "category", Value: e.Category},
+	}
+	add := func(name, value string) {
+		if value != "" {
+			props = append(props, cyclonedx.Property{Name: prefix + name, Value: value})
+		}
+	}
+	add("host", e.Host)
+	add("url", e.Url)
+	add("region", e.Region)
+	add("geography", e.Geography)
+	add("authMethod", e.AuthMethod)
+	add("source", e.Source)
+	for _, m := range e.Models {
+		add("model", m)
+	}
+	if e.IsDefault {
+		add("default", "true")
+	}
+	return props
 }

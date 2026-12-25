@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-elasticsearch-security
     name: Mondoo Elasticsearch Security
-    version: 1.0.3
+    version: 1.0.5
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -139,12 +139,17 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-3
       compliance/vda-isa-5: vda-isa-5-4-2-1
     mql: |
+      // With security off, Elasticsearch leaves the anonymous setting out of its
+      // usage report, so it reads as false while every request is unauthenticated.
+      elasticsearch.cluster.security.enabled == true
       elasticsearch.cluster.security.anonymousAccessEnabled == false
     docs:
       desc: |
         This check verifies that Elasticsearch rejects requests arriving without credentials rather than serving them as an anonymous user.
 
-        Elasticsearch can be given an anonymous role through the `xpack.security.authc.anonymous` settings in `elasticsearch.yml`. Any request with no authorization header is then executed with whatever privileges that role carries. This check requires that no such fallback is in effect, so an unauthenticated request is answered with `401` instead of data. Setting `xpack.security.authc.anonymous.authz_exception: true` forces that rejection, and removing the anonymous `roles` setting removes the anonymous identity altogether.
+        Elasticsearch can be given an anonymous role through the `xpack.security.authc.anonymous` settings in `elasticsearch.yml`. Any request with no authorization header is then executed with whatever privileges that role carries. This check requires that no such fallback is in effect, so an unauthenticated request is answered with `401` instead of data. Removing the anonymous `roles` setting removes the anonymous identity. The `xpack.security.authc.anonymous.authz_exception` setting does not: it only selects whether an anonymous request that its roles do not permit is answered with `403` or `401`.
+
+        The check also fails when the security features are off. A cluster with `xpack.security.enabled: false` authenticates nobody, so every request is served without credentials whatever the anonymous settings say.
 
         **Why this matters**
 
@@ -170,18 +175,19 @@ queries:
            grep xpack.security.authc.anonymous /etc/elasticsearch/elasticsearch.yml
            ```
 
-        If the unauthenticated request returns `401`, anonymous access is disabled and the check passes. If it returns `200`, anonymous access is enabled and the check fails.
+        If the unauthenticated request returns `401`, anonymous access is disabled and the check passes. If it returns `200`, either anonymous access is enabled or the security features are off, and the check fails.
       remediation:
         - id: config
           desc: |-
             To disable anonymous access:
 
-            1. Remove any `xpack.security.authc.anonymous.roles` setting from `elasticsearch.yml`, or force unauthenticated requests to be rejected with a `401` instead of falling back to the anonymous role:
+            1. Remove every `xpack.security.authc.anonymous` setting from `elasticsearch.yml` on each node. Anonymous access stays on for as long as `xpack.security.authc.anonymous.roles` names a role, whatever the other anonymous settings say.
+            2. If the security features are off, turn them on, because the anonymous settings have no effect without them:
 
                ```yaml
-               xpack.security.authc.anonymous.authz_exception: true
+               xpack.security.enabled: true
                ```
-            2. Restart Elasticsearch on each node so the change takes effect.
+            3. Restart Elasticsearch on each node so the change takes effect.
     refs:
       - url: https://www.elastic.co/docs/deploy-manage/users-roles/cluster-or-deployment-auth/anonymous-access
         title: Enabling anonymous access
@@ -291,6 +297,8 @@ queries:
 
         Audit logging is turned on with `xpack.security.audit.enabled: true` in `elasticsearch.yml` on each node. Once on, the cluster writes an entry for each authentication success, authentication failure, access grant, and access denial, and `xpack.security.audit.logfile.events.include` narrows or widens that set. The setting is off by default, so a cluster nobody has explicitly configured keeps no security record at all.
 
+        Audit logging also needs a paid or trial license. On the free Basic license Elasticsearch accepts the setting and still reports it as on, but writes no audit events. The check reads the setting and not the license, so confirm the license type separately before relying on a pass.
+
         **Why this matters**
 
         Without the audit log there is no way to answer the question that matters after a credential leaks: what did the holder of that credential read. The cluster keeps slow-query and indexing logs, but neither names the authenticated user or the source address, so an investigation can establish that an API key existed and not what it touched. The practical result is that a scoped incident becomes an unscoped one, and every index the key could reach has to be treated as exposed and every downstream secret in those indices rotated.
@@ -315,11 +323,17 @@ queries:
            grep xpack.security.audit.enabled /etc/elasticsearch/elasticsearch.yml
            ```
 
-        If the usage API returns `true` (or `xpack.security.audit.enabled: true` is set), the check passes. If it returns `false`, the check fails.
+        3. Confirm that the license includes audit logging:
+
+           ```bash
+           curl -s -u USER:PASS https://HOST:9200/_license | jq -r .license.type
+           ```
+
+        If the usage API returns `true` (or `xpack.security.audit.enabled: true` is set), the check passes. If it returns `false`, the check fails. If the license type is `basic`, no audit events are recorded even when the check passes.
       remediation:
         - id: config
           desc: |-
-            To enable audit logging:
+            To enable audit logging on a cluster whose license includes it:
 
             1. On every node, set the following in `elasticsearch.yml`:
 
@@ -335,3 +349,5 @@ queries:
     refs:
       - url: https://www.elastic.co/docs/deploy-manage/security/logging-configuration/enabling-audit-logs
         title: Enable audit logging
+      - url: https://www.elastic.co/subscriptions
+        title: Elastic Stack subscriptions

@@ -174,8 +174,7 @@ To manually configure a policy, use this:
 		}
 		return []string{}, cobra.ShellCompDirectiveNoFileComp
 	},
-	// we have to initialize an empty run so it shows up as a runnable command in --help
-	Run: func(cmd *cobra.Command, args []string) {},
+	Run: noDefaultTarget,
 }
 
 var scanCmdRun = func(cmd *cobra.Command, runtime *providers.Runtime, cliRes *plugin.ParseCLIRes) {

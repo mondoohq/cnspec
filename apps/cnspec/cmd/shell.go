@@ -37,6 +37,7 @@ below it are offered for selection once it is connected:
 		_ = viper.BindPFlag("platform-id", cmd.Flags().Lookup("platform-id"))
 		bindInventoryFlags(cmd)
 	},
+	Run: noDefaultTarget,
 }
 
 var shellRun = func(cmd *cobra.Command, runtime *providers.Runtime, cliRes *plugin.ParseCLIRes) {

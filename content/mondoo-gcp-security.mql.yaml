@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-gcp-security
     name: Mondoo Google Cloud (GCP) Security
-    version: 11.3.2
+    version: 11.3.3
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -3180,7 +3180,7 @@ queries:
             gcloud sql instances describe INSTANCE_NAME
             ```
         2.  Inspect the output and locate the `settings.ipConfiguration` section.
-        3.  Ensure the value for `sslMode` is set to `ENCRYPTED_ONLY`.
+        3.  Ensure the value for `sslMode` is set to `ENCRYPTED_ONLY` or `TRUSTED_CLIENT_CERTIFICATE_REQUIRED`, which also requires a valid client certificate.
 
             Example relevant output snippet:
             ```yaml
@@ -3247,13 +3247,14 @@ queries:
   - uid: mondoo-gcp-security-cloud-sql-mysql-connections-require-ssl-tls-gcp
     filters: asset.platform == 'gcp-sql-mysql'
     mql: |
-      gcp.sql.instance.settings.ipConfiguration.sslMode == "ENCRYPTED_ONLY"
+      gcp.sql.instance.settings.ipConfiguration.sslMode == "ENCRYPTED_ONLY" ||
+      gcp.sql.instance.settings.ipConfiguration.sslMode == "TRUSTED_CLIENT_CERTIFICATE_REQUIRED"
   - uid: mondoo-gcp-security-cloud-sql-mysql-connections-require-ssl-tls-terraform-hcl
     filters: |
       asset.platform == 'terraform-hcl' &&
         terraform.resources('google_sql_database_instance') != empty
     mql: |
-      # Check that ip_configuration block with ssl_mode exists and ssl_mode is set to ENCRYPTED_ONLY on all MySQL instances
+      # Check that ip_configuration block with ssl_mode exists and ssl_mode is set to a mode that requires TLS on all MySQL instances
       terraform.resources('google_sql_database_instance')
         .where(arguments['database_version'].contains('MYSQL'))
         .all(
@@ -3261,7 +3262,8 @@ queries:
           blocks.where(type == 'settings').all(blocks.where(type == 'ip_configuration') != empty) &&
           blocks.where(type == 'settings').all(
             blocks.where(type == 'ip_configuration').all(
-              arguments.ssl_mode == "ENCRYPTED_ONLY"
+              arguments.ssl_mode == "ENCRYPTED_ONLY" ||
+              arguments.ssl_mode == "TRUSTED_CLIENT_CERTIFICATE_REQUIRED"
             )
           )
         )
@@ -3274,7 +3276,8 @@ queries:
         .all(
           change.after['settings'].all(
             _['ip_configuration'].all(
-              _['ssl_mode'] == 'ENCRYPTED_ONLY'
+              _['ssl_mode'] == 'ENCRYPTED_ONLY' ||
+              _['ssl_mode'] == 'TRUSTED_CLIENT_CERTIFICATE_REQUIRED'
             )
           )
         )
@@ -3287,7 +3290,8 @@ queries:
         .all(
           values['settings'].all(
             _['ip_configuration'].all(
-              _['ssl_mode'] == 'ENCRYPTED_ONLY'
+              _['ssl_mode'] == 'ENCRYPTED_ONLY' ||
+              _['ssl_mode'] == 'TRUSTED_CLIENT_CERTIFICATE_REQUIRED'
             )
           )
         )
@@ -5827,7 +5831,7 @@ queries:
             gcloud sql instances describe INSTANCE_NAME
             ```
         2.  Inspect the output and locate the `settings.ipConfiguration` section.
-        3.  Ensure the value for `sslMode` is set to `ENCRYPTED_ONLY`.
+        3.  Ensure the value for `sslMode` is set to `ENCRYPTED_ONLY` or `TRUSTED_CLIENT_CERTIFICATE_REQUIRED`, which also requires a valid client certificate.
 
             Example relevant output snippet:
             ```yaml
@@ -5895,13 +5899,14 @@ queries:
     filters: |
       asset.platform == 'gcp-sql-postgresql'
     mql: |
-      gcp.sql.instance.settings.ipConfiguration.sslMode == "ENCRYPTED_ONLY"
+      gcp.sql.instance.settings.ipConfiguration.sslMode == "ENCRYPTED_ONLY" ||
+      gcp.sql.instance.settings.ipConfiguration.sslMode == "TRUSTED_CLIENT_CERTIFICATE_REQUIRED"
   - uid: mondoo-gcp-security-cloud-sql-postgres-connections-require-ssl-tls-terraform-hcl
     filters: |
       asset.platform == 'terraform-hcl' &&
         terraform.resources('google_sql_database_instance').where(arguments['database_version'].contains('POSTGRES')) != empty
     mql: |
-      # Check that ip_configuration block with ssl_mode exists and is set to ENCRYPTED_ONLY on all PostgreSQL instances
+      # Check that ip_configuration block with ssl_mode exists and is set to a mode that requires TLS on all PostgreSQL instances
       terraform.resources('google_sql_database_instance')
         .where(arguments['database_version'].contains('POSTGRES'))
         .all(
@@ -5909,7 +5914,8 @@ queries:
           blocks.where(type == 'settings').all(blocks.where(type == 'ip_configuration') != empty) &&
           blocks.where(type == 'settings').all(
             blocks.where(type == 'ip_configuration').all(
-              arguments.ssl_mode == "ENCRYPTED_ONLY"
+              arguments.ssl_mode == "ENCRYPTED_ONLY" ||
+              arguments.ssl_mode == "TRUSTED_CLIENT_CERTIFICATE_REQUIRED"
             )
           )
         )
@@ -5924,7 +5930,8 @@ queries:
         .all(
           change.after['settings'].all(
             _['ip_configuration'].all(
-              _['ssl_mode'] == 'ENCRYPTED_ONLY'
+              _['ssl_mode'] == 'ENCRYPTED_ONLY' ||
+              _['ssl_mode'] == 'TRUSTED_CLIENT_CERTIFICATE_REQUIRED'
             )
           )
         )
@@ -5937,7 +5944,8 @@ queries:
         .all(
           values['settings'].all(
             _['ip_configuration'].all(
-              _['ssl_mode'] == 'ENCRYPTED_ONLY'
+              _['ssl_mode'] == 'ENCRYPTED_ONLY' ||
+              _['ssl_mode'] == 'TRUSTED_CLIENT_CERTIFICATE_REQUIRED'
             )
           )
         )
@@ -14890,7 +14898,7 @@ queries:
       desc: |
         This check verifies that the persistent disks backing a Dataproc cluster are encrypted under a key the organization holds in Cloud KMS.
 
-        Dataproc encrypts node disks with Google-managed keys unless a customer-managed encryption key (CMEK) is supplied. The check requires the `gcePdKmsKeyName` field in the cluster encryption configuration to be populated, shown as **Customer-managed encryption key** under **Encryption** on the cluster **Configuration** tab and set at creation with `gcloud dataproc clusters create CLUSTER_NAME --region=REGION --gce-pd-kms-key=projects/PROJECT/locations/LOCATION/keyRings/RING/cryptoKeys/KEY`.
+        Dataproc encrypts node disks with Google-managed keys unless a customer-managed encryption key (CMEK) is supplied. The check requires the `gcePdKmsKeyName` or `kmsKey` field in the cluster encryption configuration to be populated. `kmsKey` covers job arguments as well as the disks. The key is shown as **Customer-managed encryption key** under **Encryption** on the cluster **Configuration** tab and set at creation with `gcloud dataproc clusters create CLUSTER_NAME --region=REGION --gce-pd-kms-key=projects/PROJECT/locations/LOCATION/keyRings/RING/cryptoKeys/KEY`.
 
         **Why this matters**
 
@@ -14922,10 +14930,10 @@ queries:
         ```bash
         gcloud dataproc clusters describe CLUSTER_NAME \
           --region=REGION \
-          --format="value(config.encryptionConfig.gcePdKmsKeyName)"
+          --format="value(config.encryptionConfig.gcePdKmsKeyName, config.encryptionConfig.kmsKey)"
         ```
 
-        A passing cluster returns a non-empty Cloud KMS key resource name. A failing cluster returns an empty or absent `gcePdKmsKeyName` value.
+        A passing cluster returns a non-empty Cloud KMS key resource name. A failing cluster returns neither a `gcePdKmsKeyName` nor a `kmsKey` value.
       remediation:
         - id: terraform
           desc: |
@@ -14989,7 +14997,8 @@ queries:
   - uid: mondoo-gcp-security-dataproc-cluster-encryption-configured-gcp
     filters: asset.platform == 'gcp-dataproc-cluster'
     mql: |
-      gcp.project.dataprocService.cluster.config.encryption['gcePdKmsKeyName'] != empty
+      gcp.project.dataprocService.cluster.config.encryption['gcePdKmsKeyName'] != empty ||
+      gcp.project.dataprocService.cluster.config.encryption['kmsKey'] != empty
   - uid: mondoo-gcp-security-dataproc-cluster-encryption-configured-terraform-hcl
     filters: |
       asset.platform == 'terraform-hcl' && terraform.resources.contains(nameLabel == 'google_dataproc_cluster')
@@ -41765,7 +41774,7 @@ queries:
       desc: |
         This check verifies that a Cloud Run service authorizes invocation only for identities the organization has named.
 
-        Invocation is controlled by `roles/run.invoker` on the service IAM policy. Bound to `allUsers`, the service answers unauthenticated requests from anyone on the internet; bound to `allAuthenticatedUsers`, it answers any holder of a Google account regardless of their relationship to the organization. The check requires that neither principal appear in the policy shown on the **Security** tab of the service in the Google Cloud console.
+        Invocation is controlled by `roles/run.invoker` on the service IAM policy. Bound to `allUsers`, the service answers unauthenticated requests from anyone on the internet; bound to `allAuthenticatedUsers`, it answers any holder of a Google account regardless of their relationship to the organization. Turning off the Cloud Run Invoker IAM check has the same effect without any binding, because Cloud Run then skips the policy. The check requires that neither principal appear in the policy shown on the **Security** tab of the service in the Google Cloud console, and that the Invoker IAM check is on unless Identity-Aware Proxy authenticates callers or ingress keeps internet traffic out.
 
         **Why this matters**
 
@@ -41777,16 +41786,17 @@ queries:
 
         These bindings are almost never a deliberate architectural decision. They are the residue of a broad script or a convenience click during testing, yet the exposure they create is immediate and total.
 
-        Remove them with `gcloud run services remove-iam-policy-binding SERVICE_NAME --region=REGION --member=allUsers --role=roles/run.invoker` and repeat for `allAuthenticatedUsers`, then grant the invoker role to the specific service accounts, users, or groups that must call the service. Applying the `constraints/iam.allowedPolicyMemberDomains` organization policy prevents these bindings from reappearing across every project in the organization.
+        Remove them with `gcloud run services remove-iam-policy-binding SERVICE_NAME --region=REGION --member=allUsers --role=roles/run.invoker` and repeat for `allAuthenticatedUsers`, turn the Invoker IAM check back on with `gcloud run services update SERVICE_NAME --region=REGION --invoker-iam-check`, then grant the invoker role to the specific service accounts, users, or groups that must call the service. Applying the `constraints/iam.allowedPolicyMemberDomains` organization policy prevents these bindings from reappearing across every project in the organization.
       audit: |
         ### Audit via Console
 
         1. Open the [Google Cloud Console](https://console.cloud.google.com/) and navigate to **Cloud Run**.
         2. Select the service and open the **Security** tab (or the **Permissions** panel).
         3. Confirm that neither `allUsers` nor `allAuthenticatedUsers` is granted the **Cloud Run Invoker** role.
-        4. Open the **Networking** settings and review the **Ingress** control.
+        4. On the same tab, confirm that the service requires authentication and does not allow public access.
+        5. Open the **Networking** settings and review the **Ingress** control.
 
-        A passing service grants `roles/run.invoker` only to specific principals and restricts ingress. A failing service grants the invoker role to `allUsers` or `allAuthenticatedUsers` with ingress open to all traffic.
+        A passing service grants `roles/run.invoker` only to specific principals, requires authentication, and restricts ingress. A failing service grants the invoker role to `allUsers` or `allAuthenticatedUsers`, or has the Invoker IAM check turned off, with ingress open to all traffic.
 
         ### Audit via CLI
 
@@ -41799,7 +41809,15 @@ queries:
           | jq '.bindings[] | select(.role == "roles/run.invoker") | select(.members[] | test("^allUsers$|^allAuthenticatedUsers$"))'
         ```
 
-        2. Check the ingress setting:
+        2. Check whether the Invoker IAM check is turned off:
+
+        ```bash
+        gcloud run services describe SERVICE_NAME \
+          --region=REGION \
+          --format=export | grep invoker-iam-disabled
+        ```
+
+        3. Check the ingress setting:
 
         ```bash
         gcloud run services describe SERVICE_NAME \
@@ -41807,7 +41825,7 @@ queries:
           --format="value(metadata.annotations['run.googleapis.com/ingress'])"
         ```
 
-        A passing service returns no output from the `jq` filter and reports a restricted ingress value such as `internal` or `internal-and-cloud-load-balancing`. A failing service returns a `roles/run.invoker` binding that includes `allUsers` or `allAuthenticatedUsers`.
+        A passing service returns no output from the `jq` filter, and does not report `invoker-iam-disabled` as `true` unless Identity-Aware Proxy is on or it reports a restricted ingress value such as `internal` or `internal-and-cloud-load-balancing`. A failing service returns a `roles/run.invoker` binding that includes `allUsers` or `allAuthenticatedUsers`, or reports `invoker-iam-disabled` as `true` with ingress open to all traffic and no Identity-Aware Proxy.
       remediation:
         - id: terraform
           desc: |
@@ -41856,6 +41874,9 @@ queries:
   - uid: mondoo-gcp-security-cloud-run-no-public-invocation-gcp
     filters: asset.platform == 'gcp-cloudrun-service'
     mql: |
+      gcp.project.cloudRunService.service.invokerIamDisabled == false ||
+      gcp.project.cloudRunService.service.iapEnabled == true ||
+      gcp.project.cloudRunService.service.ingress != "INGRESS_TRAFFIC_ALL"
       gcp.project.cloudRunService.service.publicInvocable == false
   - uid: mondoo-gcp-security-cloud-run-no-public-invocation-terraform-hcl
     filters: |
