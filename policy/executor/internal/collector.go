@@ -125,15 +125,26 @@ func NewBufferedCollector(ctx context.Context, collector *PolicyServiceCollector
 	return c
 }
 
-func (c *BufferedCollector) consumeRisk(score *policy.Score, risks map[string]bool) bool {
+// riskOutcome is what the scan's checks of one risk factor said.
+type riskOutcome struct {
+	// detected: a check passed, so the factor applies.
+	detected bool
+	// errored: a check errored. It only matters while no check detected the
+	// factor: then the scan cannot say whether the factor applies.
+	errored bool
+}
+
+func (c *BufferedCollector) consumeRisk(score *policy.Score, risks map[string]riskOutcome) bool {
 	riskMRNs, ok := c.riskMRNs[score.QrId]
 	if !ok {
 		return false
 	}
 
 	for _, riskMRN := range riskMRNs {
-		isDetected := score.Value == 100
-		risks[riskMRN] = risks[riskMRN] || isDetected
+		cur := risks[riskMRN]
+		cur.detected = cur.detected || score.Value == 100
+		cur.errored = cur.errored || score.Type == policy.ScoreType_Error
+		risks[riskMRN] = cur
 	}
 	return true
 }
@@ -145,7 +156,7 @@ func (c *BufferedCollector) run() {
 		done := false
 		results := []*llx.RawResult{}
 		scores := []*policy.Score{}
-		risksIdx := map[string]bool{}
+		risksIdx := map[string]riskOutcome{}
 		for {
 
 			c.lock.Lock()
@@ -180,7 +191,7 @@ func (c *BufferedCollector) run() {
 				c.collector.updateRiskScores(c.resolvedPolicy, scores, risks)
 				c.collector.Sink(c.ctx, nil, scores, risks, done)
 				scores = scores[:0]
-				risksIdx = map[string]bool{}
+				risksIdx = map[string]riskOutcome{}
 			}
 
 			if done {
@@ -199,13 +210,18 @@ func (c *BufferedCollector) run() {
 	})
 }
 
-func listScoredRisks(risksIdx map[string]bool) []*policy.ScoredRiskFactor {
+// listScoredRisks turns the checks' outcomes into the risk factors the scan
+// reports. A factor no check detected and one check errored on is reported
+// errored, and still not detected: a server that predates is_errored reads it
+// exactly as before, and one that knows the flag keeps its stored state.
+func listScoredRisks(risksIdx map[string]riskOutcome) []*policy.ScoredRiskFactor {
 	risks := make([]*policy.ScoredRiskFactor, len(risksIdx))
 	ri := 0
-	for mrn, isDetected := range risksIdx {
+	for mrn, outcome := range risksIdx {
 		risks[ri] = &policy.ScoredRiskFactor{
 			Mrn:        mrn,
-			IsDetected: isDetected,
+			IsDetected: outcome.detected,
+			IsErrored:  outcome.errored && !outcome.detected,
 		}
 		ri++
 	}

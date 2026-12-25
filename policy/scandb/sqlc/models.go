@@ -53,4 +53,5 @@ type ScoredRiskFactor struct {
 	IsToxic    bool    `json:"is_toxic"`
 	IsDetected bool    `json:"is_detected"`
 	Checksum   int64   `json:"checksum"`
+	IsErrored  bool    `json:"is_errored"`
 }
