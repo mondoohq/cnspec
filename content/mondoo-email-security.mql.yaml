@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-email-security
     name: Mondoo Email Security
-    version: 1.5.1
+    version: 1.5.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -1065,7 +1065,7 @@ queries:
       - url: https://en.wikipedia.org/wiki/DMARC
         title: DMARC
   - uid: mondoo-email-security-dmarc-policy
-    title: Ensure DMARC policy is set to quarantine or reject and not in test mode
+    title: Ensure DMARC policy is set to quarantine or reject and takes effect
     impact: 80
     tags:
       compliance/bsi-sys-1-5: false
@@ -1083,18 +1083,17 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-1-3-1
       compliance/soc2-2017: soc2-control-cc6-6-4
       compliance/vda-isa-5: vda-isa-5-5-1-2
-    # The test mode condition reads the raw record, because released versions of
-    # the network provider have no field for the t tag. The policy condition
-    # comes first and fails on a domain without a record, where the text is null
-    # and `!=` alone would pass.
+    # Test mode lowers the policy by one level (RFC 9989), so a tested reject still
+    # quarantines and passes, and a tested quarantine does nothing and fails. The
+    # condition reads the raw record, because released versions of the network
+    # provider have no field for the t tag.
     mql: |
-      dns.dmarc.policy == /^(quarantine|reject)$/i
-      dns.dmarc.dnsTxt != /;\s*t\s*=\s*y\s*(;|$)/i
+      dns.dmarc.policy == /^reject$/i || dns.dmarc.policy == /^quarantine$/i && dns.dmarc.dnsTxt != /;\s*t\s*=\s*y\s*(;|$)/i
     docs:
       desc: |
         This check verifies that the DMARC policy is set to enforce rather than monitor.
 
-        The `p` tag decides what receivers do with mail that fails DMARC evaluation. The check requires `quarantine`, which directs failing mail to the spam folder, or `reject`, which refuses it at the SMTP transaction. It fails on `p=none`, and on a record that sets the test mode tag `t=y`, whatever its policy.
+        The `p` tag decides what receivers do with mail that fails DMARC evaluation. The check requires `quarantine`, which directs failing mail to the spam folder, or `reject`, which refuses it at the SMTP transaction. It fails on `p=none`, and on `p=quarantine` with the test mode tag `t=y`, which receivers handle as `none`.
 
         **Why this matters**
 
@@ -1104,7 +1103,7 @@ queries:
 
         The difference in outcome is the whole value of the protocol. Under `p=none` a phishing message wearing your domain reaches the target. Under `p=reject` the receiving server refuses it during the SMTP transaction and it is never delivered.
 
-        Test mode undoes part of that. RFC 9989 defines `t=y` as a request to act one level below the published policy: `quarantine` is handled as `none`, so nothing is stopped, and `reject` only as `quarantine`. The record looks enforcing, and the domain does not get the protection it states. The tag is meant for the rollout and has to go when the rollout ends.
+        Test mode undoes part of that. RFC 9989 defines `t=y` as a request to act one level below the published policy: `quarantine` is handled as `none`, so nothing is stopped, and `reject` only as `quarantine`, which this check still accepts. The record looks enforcing, and the domain does not get the protection it states. The tag is meant for the rollout and has to go when the rollout ends.
 
         Move through the stages deliberately: run `p=none` long enough to identify every legitimate sender in the aggregate reports, fix the ones failing alignment, then `p=quarantine`, then `p=reject`. Publishing `t=y` with a stricter policy is a way to test the next step. Do not use the `pct` tag for a gradual rollout: RFC 9989 removed it, so some receivers apply the policy to all failing mail and others still to a fraction. Skipping the report-reading stage is how legitimate mail gets blocked, which is what causes an enforcement rollout to be reverted.
 
@@ -1112,7 +1111,7 @@ queries:
       audit: |
         Run the `dig +short TXT _dmarc.<domain>` command and inspect the `p=` and `t=` tags in the DMARC record.
 
-        If the policy is set to `p=quarantine` or `p=reject` and the record has no `t=y` tag, the check passes. If the policy is `p=none` or absent, or the record contains `t=y`, the check fails.
+        If the policy is `p=reject`, or `p=quarantine` without a `t=y` tag, the check passes. If the policy is `p=none` or absent, or `p=quarantine` together with `t=y`, the check fails.
       remediation:
         - id: console
           desc: |
@@ -1132,7 +1131,7 @@ queries:
             dig +short TXT _dmarc.lunalectric.com
             ```
 
-            The returned record must contain `p=quarantine` or `p=reject`. `p=none` is monitoring only and does not satisfy this check. Neither does a record that contains `t=y`.
+            The returned record must contain `p=quarantine` or `p=reject`. `p=none` is monitoring only and does not satisfy this check. Neither does `p=quarantine` together with `t=y`.
         - id: terraform
           desc: |
             To publish an enforcing policy with Terraform:
