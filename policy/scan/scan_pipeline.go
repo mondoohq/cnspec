@@ -167,6 +167,9 @@ type scanDispatcher struct {
 	// vulnerability result; RunAssetJob gets it on the AssetJob.
 	vulnHints vulnResultHints
 
+	// bundleCache reuses the compiled bundle across the assets of one scan.
+	bundleCache *bundleCompileCache
+
 	// held are the assets whose runtime stays open after their scan, until
 	// release: a node scanned before its children, which connect through it.
 	heldMu sync.Mutex
@@ -260,6 +263,13 @@ func newScanDispatcher(
 	scannedAssets *atomic.Int64,
 	resourceTracker *scanstats.ResourceTracker,
 ) *scanDispatcher {
+	// The cache keys on the bundle object, so it only helps when the assets
+	// share the job's bundle. Without one, each asset fetches its own bundle.
+	var bundleCache *bundleCompileCache
+	if job.Bundle != nil {
+		bundleCache = newBundleCompileCache()
+	}
+
 	return &scanDispatcher{
 		scanSem:         make(chan struct{}, parallelism),
 		connSem:         connSem,
@@ -274,6 +284,7 @@ func newScanDispatcher(
 		scannedAssets:   scannedAssets,
 		resourceTracker: resourceTracker,
 		providers:       newJobProviders(job, up, scanner.autoUpdate),
+		bundleCache:     bundleCache,
 	}
 }
 
@@ -364,18 +375,19 @@ func (d *scanDispatcher) scanSingleAsset(ctx context.Context, tracked *discovery
 	d.scannedAssets.Add(1)
 	p := &progress.MultiProgressAdapter{Key: asset.PlatformIds[0], Multi: d.multiprogress}
 	d.scanner.RunAssetJob(&AssetJob{
-		DoRecord:         d.job.DoRecord,
-		UpstreamConfig:   d.upstream,
-		Asset:            asset,
-		Bundle:           d.job.Bundle,
-		Props:            d.job.Props,
-		PolicyFilters:    preprocessPolicyFilters(d.job.PolicyFilters),
-		Ctx:              ctx,
-		Reporter:         d.reporter,
-		ProgressReporter: p,
-		runtime:          runtime,
-		providers:        d.providers,
-		vulnResult:       d.vulnHints.take(asset.Mrn),
+		DoRecord:           d.job.DoRecord,
+		UpstreamConfig:     d.upstream,
+		Asset:              asset,
+		Bundle:             d.job.Bundle,
+		Props:              d.job.Props,
+		PolicyFilters:      preprocessPolicyFilters(d.job.PolicyFilters),
+		Ctx:                ctx,
+		Reporter:           d.reporter,
+		ProgressReporter:   p,
+		runtime:            runtime,
+		providers:          d.providers,
+		vulnResult:         d.vulnHints.take(asset.Mrn),
+		bundleCompileCache: d.bundleCache,
 	})
 
 	// Surface any recovered provider panics/crashes without treating the
