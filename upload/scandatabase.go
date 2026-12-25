@@ -1,7 +1,7 @@
 // Copyright Mondoo, Inc. 2024, 2026
 // SPDX-License-Identifier: BUSL-1.1
 
-package sqlite
+package upload
 
 import (
 	"context"
@@ -9,94 +9,115 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
+	"os"
 	"time"
 
 	"github.com/rs/zerolog/log"
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/cnspec/policy/scanstats"
-	"go.mondoo.com/cnspec/upload"
 	"go.mondoo.com/mql/providers-sdk/v1/upstream"
 	"google.golang.org/protobuf/types/known/anypb"
 )
 
-// uploadResolver is the slice of the upstream policy service the scan-database
-// upload needs. *policy.Services satisfies it; a fake stands in for tests.
-//
-// upload/findings.go declares an equivalent interface, but it is unexported and
-// in a different package, so this is a deliberate duplicate rather than a shared
-// type.
-type uploadResolver interface {
+// ScanDatabaseResolver is the slice of the policy service the scan-database
+// upload needs. *policy.Services and *policy.PolicyResolverClient satisfy it; a
+// fake stands in for tests.
+type ScanDatabaseResolver interface {
 	GetUploadURL(ctx context.Context, in *policy.GetUploadURLReq) (*policy.GetUploadURLResp, error)
 	ReportUploadCompleted(ctx context.Context, in *policy.ReportUploadCompletedReq) (*policy.Empty, error)
 }
 
-// scanUploadOutcome is what doScanUpload observed, so the caller can decide what
-// to report without doScanUpload touching the health package. Keeping telemetry
-// at the edge is what makes the retry logic testable without a global.
-type scanUploadOutcome struct {
-	sessionID string
-	// attempts is the number of attempts actually made, not the budget. 1 on a
+// ScanDatabaseOutcome is what a scan-database upload observed, so the caller
+// can decide what to report. Keeping telemetry at the edge is what makes the
+// retry logic testable without a global.
+type ScanDatabaseOutcome struct {
+	SessionID string
+	// Attempts is the number of attempts actually made, not the budget. 1 on a
 	// permanent error that failed fast; DefaultRetryAttempts when the budget was
 	// spent.
-	attempts int
-	// last* describe the most recent FAILED attempt, and stay set even when a
+	Attempts int
+	// Last* describe the most recent FAILED attempt, and stay set even when a
 	// later attempt succeeds — that is what a recovery report describes.
-	lastKind   upload.FailureKind
-	lastStatus int
-	lastRes    upload.Result
-	lastBody   string
-	lastErrMsg string
-	// okRes is the successful attempt, used for the upload stats.
-	okRes      upload.Result
-	bytesTotal int64
+	LastKind   FailureKind
+	LastStatus int
+	LastResult Result
+	LastBody   string
+	LastErrMsg string
+	// Result is the successful attempt, used for the upload stats.
+	Result     Result
+	BytesTotal int64
 }
 
-// recovered reports whether the upload succeeded only after failing at least
+// Recovered reports whether the upload succeeded only after failing at least
 // once. Callers use it to pick between the failure and recovery reports.
-func (o scanUploadOutcome) recovered() bool { return o.attempts > 1 }
+func (o ScanDatabaseOutcome) Recovered() bool { return o.Attempts > 1 }
 
-// doScanUpload runs the signed-URL upload handshake with bounded retries:
+// UploadScanDatabase uploads the scan database at path for the asset it was
+// written for, with the service-account credentials opts selects. The upload is
+// scoped to the asset, not to the space: assetMrn is the MRN the platform gave
+// the asset. stats, when set, receives the upload metrics and is sent with the
+// completion report. Returns ErrNoCredentials when no config is found (check
+// with IsNoCredentials).
+func UploadScanDatabase(ctx context.Context, opts Opts, assetMrn, path string, stats *scanstats.Collector) (ScanDatabaseOutcome, error) {
+	creds, _, err := LoadCredentials(opts)
+	if err != nil {
+		return ScanDatabaseOutcome{}, err
+	}
+	plugin, err := upstream.NewServiceAccountRangerPlugin(creds)
+	if err != nil {
+		return ScanDatabaseOutcome{}, fmt.Errorf("create auth plugin: %w", err)
+	}
+	resolver, err := policy.NewPolicyResolverClient(creds.ApiEndpoint, resolverHTTPClient(opts.HTTPClient), plugin)
+	if err != nil {
+		return ScanDatabaseOutcome{}, fmt.Errorf("create policy resolver client: %w", err)
+	}
+	return UploadScanDatabaseWith(ctx, resolver, path, assetMrn, stats)
+}
+
+// UploadScanDatabaseWith runs the signed-URL upload handshake with bounded retries:
 // request a URL, PUT the scan database, then report completion.
 //
 // GetUploadURL and the PUT share one retry block because signed URLs expire
 // quickly (X-Goog-Expires=299) — reusing a URL across a backoff window would PUT
 // against an expired URL and 403. A fresh URL per attempt avoids that, and the
 // PUT is idempotent (same object key, same content) so repeating it is safe.
-// This mirrors upload/findings.go doUpload.
-func doScanUpload(ctx context.Context, resolver uploadResolver, scanDataPath, assetMrn string, stats *scanstats.Collector) (scanUploadOutcome, error) {
-	out := scanUploadOutcome{bytesTotal: fileSizeBytes(scanDataPath)}
+// This mirrors doUpload.
+func UploadScanDatabaseWith(ctx context.Context, resolver ScanDatabaseResolver, scanDataPath, assetMrn string, stats *scanstats.Collector) (ScanDatabaseOutcome, error) {
+	out := ScanDatabaseOutcome{}
+	if info, err := os.Stat(scanDataPath); err == nil {
+		out.BytesTotal = info.Size()
+	}
 
 	if err := upstream.WithRetry(ctx, "upload scan data", func() (bool, time.Duration, error) {
-		out.attempts++
+		out.Attempts++
 
 		urlResp, err := resolver.GetUploadURL(ctx, &policy.GetUploadURLReq{
 			Kind:     policy.UploadURLKind_UPLOAD_URL_KIND_SCAN_DATABASE_V0,
 			ScopeMrn: assetMrn,
 		})
 		if err != nil {
-			out.lastKind = upload.FailureURLRequest
-			out.lastErrMsg = "upload failed: could not get upload URL: " + upload.RedactError(err)
+			out.LastKind = FailureURLRequest
+			out.LastErrMsg = "upload failed: could not get upload URL: " + RedactError(err)
 			// Unauthenticated and PermissionDenied are permanent: fail fast
 			// rather than spending the budget re-asking the same question.
 			return upstream.RetryableRPCError(err), 0, err
 		}
-		out.sessionID = urlResp.UploadSessionId
+		out.SessionID = urlResp.UploadSessionId
 
 		uploadURL := urlResp.UploadUrl
 		if uploadURL == nil {
-			out.lastKind = upload.FailureURLRequest
-			out.lastErrMsg = "upload failed: no upload URL for scan data store"
+			out.LastKind = FailureURLRequest
+			out.LastErrMsg = "upload failed: no upload URL for scan data store"
 			// A server that returns no URL is broken, not busy.
 			return false, 0, errors.New("no upload URL for scan data store")
 		}
 
-		res, err := upload.UploadFile(ctx, uploadURL.Url, uploadURL.Headers, scanDataPath, "application/octet-stream")
+		res, err := UploadFile(ctx, uploadURL.Url, uploadURL.Headers, scanDataPath, "application/octet-stream")
 		if err != nil {
-			out.lastKind = upload.ClassifyFailure(err)
-			out.lastStatus = 0
-			out.lastRes = res
-			out.lastErrMsg = "upload failed: " + upload.RedactError(err)
+			out.LastKind = ClassifyFailure(err)
+			out.LastStatus = 0
+			out.LastResult = res
+			out.LastErrMsg = "upload failed: " + RedactError(err)
 			// Transport failure — the connection_reset/wsasend/dial-timeout
 			// class. Always worth another attempt.
 			return true, 0, err
@@ -107,17 +128,17 @@ func doScanUpload(ctx context.Context, resolver uploadResolver, scanDataPath, as
 			// Truncate to 512 bytes to avoid leaking sensitive details. The
 			// deferred drain consumes whatever is left.
 			body, _ := io.ReadAll(io.LimitReader(res.Response.Body, 512))
-			out.lastKind = upload.FailureHTTPStatus
-			out.lastStatus = res.Response.StatusCode
-			out.lastRes = res
-			out.lastBody = string(body)
-			out.lastErrMsg = fmt.Sprintf("upload failed with status %d", res.Response.StatusCode)
+			out.LastKind = FailureHTTPStatus
+			out.LastStatus = res.Response.StatusCode
+			out.LastResult = res
+			out.LastBody = string(body)
+			out.LastErrMsg = fmt.Sprintf("upload failed with status %d", res.Response.StatusCode)
 			return upstream.RetryableHTTPStatus(res.Response.StatusCode),
 				upstream.RetryAfter(res.Response.Header),
 				fmt.Errorf("upload failed with status %d", res.Response.StatusCode)
 		}
 
-		out.okRes = res
+		out.Result = res
 		return false, 0, nil
 	}); err != nil {
 		return out, err
@@ -127,14 +148,14 @@ func doScanUpload(ctx context.Context, resolver uploadResolver, scanDataPath, as
 	// compared against the normal distribution. Records the successful attempt,
 	// not the sum across retries.
 	if stats != nil {
-		stats.AddDuration(scanstats.MetricUploadDuration, out.okRes.Duration)
-		if secs := out.okRes.Duration.Seconds(); secs > 0 {
-			stats.AddDouble(scanstats.MetricUploadThroughput, "bps", float64(out.okRes.BytesSent*8)/secs)
+		stats.AddDuration(scanstats.MetricUploadDuration, out.Result.Duration)
+		if secs := out.Result.Duration.Seconds(); secs > 0 {
+			stats.AddDouble(scanstats.MetricUploadThroughput, "bps", float64(out.Result.BytesSent*8)/secs)
 		}
 	}
 
 	req := &policy.ReportUploadCompletedReq{
-		UploadSessionId: out.sessionID,
+		UploadSessionId: out.SessionID,
 		ScopeMrn:        assetMrn,
 	}
 	if stats != nil {
@@ -154,8 +175,8 @@ func doScanUpload(ctx context.Context, resolver uploadResolver, scanDataPath, as
 		_, err := resolver.ReportUploadCompleted(ctx, req)
 		return err
 	}); err != nil {
-		out.lastKind = upload.FailureReportRPC
-		out.lastErrMsg = "upload failed: could not report completion: " + upload.RedactError(err)
+		out.LastKind = FailureReportRPC
+		out.LastErrMsg = "upload failed: could not report completion: " + RedactError(err)
 		return out, err
 	}
 
@@ -171,27 +192,4 @@ func doScanUpload(ctx context.Context, resolver uploadResolver, scanDataPath, as
 func drainAndClose(body io.ReadCloser) {
 	_, _ = io.Copy(io.Discard, body)
 	_ = body.Close()
-}
-
-// uploadReportKind selects which client report an outcome becomes. The values
-// are read by the platform's error-report handler to pick the record type, so
-// they are part of the wire contract — do not change them casually.
-type uploadReportKind string
-
-const (
-	uploadReportKindFailure   uploadReportKind = "upload_failure"
-	uploadReportKindRecovered uploadReportKind = "upload_recovered"
-)
-
-// uploadOutcomeTags builds the health.SendError tags for an upload outcome.
-// Both report kinds carry the same fields — a recovery describes the last
-// failure before success, so "what was it fighting" survives either way.
-func uploadOutcomeTags(kind uploadReportKind, out scanUploadOutcome, assetMrn string) map[string]string {
-	tags := uploadFailureTags(out.sessionID, assetMrn, out.lastKind, out.lastStatus, out.lastRes, out.bytesTotal)
-	tags["reportKind"] = string(kind)
-	tags["attempts"] = strconv.Itoa(out.attempts)
-	if out.lastBody != "" {
-		tags["responseBody"] = out.lastBody
-	}
-	return tags
 }
