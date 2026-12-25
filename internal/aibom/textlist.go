@@ -128,6 +128,25 @@ func (f *TextListFormatter) Render(w io.Writer, bom *AiBom) error {
 		tw.Flush()
 	}
 
+	// Model endpoints
+	if hasModelEndpoints(bom) {
+		renderSection(w, "Model Endpoints", "Where agents send model requests")
+		tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(tw, "  AGENT\tPROVIDER\tCATEGORY\tHOST / REGION\tSOURCE\tMODELS")
+		fmt.Fprintln(tw, "  -----\t--------\t--------\t-------------\t------\t------")
+		for _, a := range bom.Agents {
+			for _, e := range a.ModelEndpoints {
+				where := e.Host
+				if where == "" {
+					where = e.Region
+				}
+				fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\t%s\t%s\n",
+					a.Name, e.Provider, e.Category, where, e.Source, strings.Join(e.Models, ", "))
+			}
+		}
+		tw.Flush()
+	}
+
 	// Skills
 	if len(allSkills) > 0 {
 		renderSection(w, "Skills", "Registered capabilities that extend agent behavior")
@@ -259,4 +278,13 @@ func (f *TextListFormatter) Render(w io.Writer, bom *AiBom) error {
 
 func renderSection(w io.Writer, title, description string) {
 	fmt.Fprintf(w, "\n%s %s\n", headerStyle.Render("▌ "+title), dimStyle.Render("— "+description))
+}
+
+func hasModelEndpoints(bom *AiBom) bool {
+	for _, a := range bom.Agents {
+		if len(a.ModelEndpoints) > 0 {
+			return true
+		}
+	}
+	return false
 }

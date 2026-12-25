@@ -4,6 +4,10 @@
 
 
 if [ "$1" = "remove" ]; then
+    # install.sh -u enable creates this job, so the package does not own it. Left
+    # behind, its next run finds no cnspec and installs it again.
+    rm -f /etc/cron.weekly/mondoo-update
+
     if [ "$(cat /proc/1/comm)" = "init" ]
     then
       echo " -> Stop cnspec service (init)"

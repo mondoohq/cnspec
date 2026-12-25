@@ -378,6 +378,23 @@ type CodingAgent struct {
 	Connectors       []CodingAgentConn    `json:"connectors,omitempty"`
 	Accounts         []CodingAgentAccount `json:"accounts,omitempty"`
 	ExtensionNames   []string             `json:"extensions_str,omitempty"`
+	// ModelEndpoints are the endpoints the agent sends model requests to,
+	// from the agent's model-endpoints query.
+	ModelEndpoints []CodingAgentModelEndpoint `json:"modelEndpoints,omitempty"`
+}
+
+// CodingAgentModelEndpoint is one ai.modelEndpoint of a coding agent.
+type CodingAgentModelEndpoint struct {
+	Provider   string   `json:"provider,omitempty"`
+	Category   string   `json:"category,omitempty"`
+	Host       string   `json:"host,omitempty"`
+	URL        string   `json:"url,omitempty"`
+	Region     string   `json:"region,omitempty"`
+	Geography  string   `json:"geography,omitempty"`
+	AuthMethod string   `json:"authMethod,omitempty"`
+	Source     string   `json:"source,omitempty"`
+	Models     []string `json:"models,omitempty"`
+	IsDefault  bool     `json:"isDefault,omitempty"`
 }
 
 type CodingAgentSkill struct {
@@ -619,6 +636,7 @@ type AiBomFields struct {
 	OpenCode                *CodingAgent                    `json:"opencode,omitempty"`
 	Pi                      *CodingAgent                    `json:"pi,omitempty"`
 	QwenCode                *CodingAgent                    `json:"qwen.code,omitempty"`
+	Aider                   *CodingAgent                    `json:"aider,omitempty"`
 	LambdaFunctions         []AWSLambdaFunction             `json:"aws.lambda.functions,omitempty"`
 	GCPCloudFunctions       []GCPCloudFunction              `json:"gcp.project.cloudFunctions,omitempty"`
 	GCPCloudRunServices     []GCPCloudRunService            `json:"gcp.project.cloudRunService.services,omitempty"`

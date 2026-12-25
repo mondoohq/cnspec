@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-clickhousedb-security
     name: Mondoo ClickHouse Security
-    version: 1.0.4
+    version: 1.0.6
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -53,12 +53,19 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-4
       compliance/vda-isa-5: vda-isa-5-4-1-1
     mql: |
+      // The scan signed in with an account, so an empty list means that the
+      // account may not read system.users.
+      clickhousedb.instance.users != empty
+      // hasPassword is null for a plaintext password in a users file, which the
+      // server reports the same way when it is empty. Comparing with true fails it.
       clickhousedb.instance.users.all(hasPassword == true)
     docs:
       desc: |
         This check verifies that every ClickHouse account requires a credential to authenticate.
 
-        ClickHouse accounts come from two places and both can define an account with none. A SQL-managed account is created with a `CREATE USER` or `ALTER USER` statement, and one written without an `IDENTIFIED WITH` clause authenticates with nothing at all. A file-managed account is defined under `users.xml` or a file in `users.d/`, and an entry carrying an empty password element does the same. Both forms report an authentication type of `no_password` in the `system.users` table, and this check requires that no account is in that state.
+        ClickHouse accounts come from two places and both can define an account with none. A SQL-managed account is created with a `CREATE USER` or `ALTER USER` statement, and one written without an `IDENTIFIED WITH` clause authenticates with nothing at all. A file-managed account is defined under `users.xml` or a file in `users.d/`, and an entry with a `no_password` element or an empty `password` element does the same.
+
+        The `system.users` table reports an authentication type of `no_password` for the SQL-managed form and for the `no_password` element. An empty `password` element is reported as `plaintext_password`, exactly like a real password in that element, so the server gives no way to tell the two apart. The check therefore fails on `no_password` and also on `plaintext_password` for an account whose storage is `users_xml`, even when that account does have a password. Storing the password as a hash resolves it. The check also fails when the accounts cannot be read.
 
         **Why this matters**
 
@@ -75,10 +82,12 @@ queries:
         1. List accounts and whether they require a password by querying the `system.users` table:
 
            ```sql
-           SELECT name, auth_type FROM system.users;
+           SELECT name, storage, auth_type FROM system.users;
            ```
 
-        If no account reports `no_password`, the check passes. If any account allows password-less authentication, the check fails.
+        2. For each account with the storage `users_xml` and the type `plaintext_password`, open its entry in `users.xml` or `users.d/` and see whether the `password` element is empty.
+
+        If no account reports `no_password`, and no `users_xml` account reports `plaintext_password`, the check passes. If any account does, or the query is refused, the check fails.
       remediation:
         - id: cli
           desc: |-
@@ -89,7 +98,7 @@ queries:
             ```
         - id: config
           desc: |-
-            To require passwords through server configuration, define each account under `users.xml` (or a file in `users.d/`) with a `password_sha256_hex` (or `password`) element rather than an empty `<password></password>`, then reload:
+            To require passwords through server configuration, define each account under `users.xml` or a file in `users.d/` with a `password_sha256_hex` element, and remove its `password` or `no_password` element. Then reload the configuration:
 
             ```xml
             <users>
@@ -121,12 +130,14 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: |
+      // The port reads as null when the scan account may not run getServerPort.
+      clickhousedb.instance.tcpPortSecure != empty
       clickhousedb.instance.tcpPortSecure != 0
     docs:
       desc: |
         This check verifies that ClickHouse offers its native protocol over TLS.
 
-        The native protocol has two listeners. `tcp_port` is the plain one, conventionally 9000, and `tcp_port_secure` is the encrypted one, conventionally 9440. Setting `tcp_port_secure` to a non-zero port in `config.xml` or a file in `config.d/`, alongside an `openSSL` block naming a `certificateFile` and a `privateKeyFile`, brings the encrypted listener up. This check reads the port the server reports for `tcp_port_secure` and requires it to be non-zero.
+        The native protocol has two listeners. `tcp_port` is the plain one, conventionally 9000, and `tcp_port_secure` is the encrypted one, conventionally 9440. Setting `tcp_port_secure` to a non-zero port in `config.xml` or a file in `config.d/`, alongside an `openSSL` block naming a `certificateFile` and a `privateKeyFile`, brings the encrypted listener up. This check reads the port the server reports for `tcp_port_secure` and requires it to be non-zero. The check also fails when the scan account may not read the port, because the listener cannot be confirmed.
 
         **Why this matters**
 
@@ -146,7 +157,7 @@ queries:
            SELECT getServerPort('tcp_port_secure');
            ```
 
-        If the query returns a port, the check passes. If it raises an exception because the port is not configured, the check fails.
+        If the query returns a port, the check passes. If it raises an exception because the port is not configured, or the account may not run the function, the check fails.
       remediation:
         - id: config
           desc: |-

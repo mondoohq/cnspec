@@ -86,7 +86,7 @@ Examples:
 			log.Fatal().Msg("unsupported output format: " + format + ". Supported formats: " + aibom.AllFormats())
 		}
 	},
-	Run: func(cmd *cobra.Command, args []string) {},
+	Run: noDefaultTarget,
 }
 
 var aibomCmdRun = func(cmd *cobra.Command, runtime *providers.Runtime, cliRes *plugin.ParseCLIRes) {

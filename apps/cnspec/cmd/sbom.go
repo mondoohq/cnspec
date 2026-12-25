@@ -97,8 +97,7 @@ the others.
 			log.Fatal().Msg("unsupported output format: " + format + ". Supported formats: " + sbom.AllFormats())
 		}
 	},
-	// we have to initialize an empty run so it shows up as a runnable command in --help
-	Run: func(cmd *cobra.Command, args []string) {},
+	Run: noDefaultTarget,
 }
 
 var sbomCmdRun = func(cmd *cobra.Command, runtime *providers.Runtime, cliRes *plugin.ParseCLIRes) {

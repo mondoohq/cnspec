@@ -51,7 +51,7 @@ require (
 	github.com/xeipuuv/gojsonschema v1.2.0
 	github.com/zclconf/go-cty v1.20.1
 	go.mondoo.com/mondoo-go v0.0.0-20261219000638-5446ab715ca4
-	go.mondoo.com/mql v0.0.0-20261221065723-e23b97b9f5cf
+	go.mondoo.com/mql v0.0.0-20261222070050-24abc1490a6a
 	go.mondoo.com/ranger-rpc v0.8.4
 	gocloud.dev v0.50.0
 	golang.org/x/sync v0.25.0
@@ -316,7 +316,7 @@ require (
 	github.com/skeema/knownhosts v1.3.3 // indirect
 	github.com/sourcegraph/jsonrpc2 v0.2.3 // indirect
 	github.com/spdx/tools-golang v0.5.7 // indirect
-	github.com/spf13/cast v1.10.0 // indirect
+	github.com/spf13/cast v1.11.0 // indirect
 	github.com/spiffe/go-spiffe/v2 v2.9.0 // indirect
 	github.com/sqlc-dev/doubleclick v1.0.0 // indirect
 	github.com/sqlc-dev/sqlc v1.31.1 // indirect

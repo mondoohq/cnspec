@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-mysql-security
     name: Mondoo MySQL Security
-    version: 1.2.2
+    version: 1.2.3
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -4733,7 +4733,7 @@ queries:
         title: MySQL Encrypted Connections
   - uid: mondoo-mysql-security-server-accounts-have-passwords
     filters: asset.platform == "mysqldb"
-    title: Ensure every account on the running server has a password or is locked
+    title: Ensure every account on the server requires authentication or is locked
     impact: 90
     tags:
       compliance/bsi-sys-1-5: false
@@ -4751,10 +4751,25 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-4
       compliance/vda-isa-5: vda-isa-5-4-1-1
     mql: |
-      mysqldb.instance.users.all(hasPassword == true || accountLocked == true)
+      // The scan signed in with an account, so an empty list means that the
+      // account may not read mysql.user.
+      mysqldb.instance.users != empty
+      // Socket, PAM and LDAP plugins check the credential outside the server, so
+      // their accounts store none: MySQL, then Percona Server, then MariaDB names.
+      mysqldb.instance.users.all(
+        hasPassword == true ||
+        accountLocked == true ||
+        authPlugin.in([
+          "auth_socket", "authentication_pam", "authentication_ldap_simple", "authentication_ldap_sasl",
+          "auth_pam", "auth_pam_compat",
+          "unix_socket", "pam"
+        ])
+      )
     docs:
       desc: |-
-        This check ensures that every account on the server either has a password set or is locked. An unlocked account with an empty authentication string lets anyone who matches its host connect without presenting any credential.
+        This check ensures that every account on the server has a password set, signs in through a socket, PAM or LDAP plugin, or is locked. An unlocked account that uses a password plugin and has an empty authentication string lets anyone who matches its host connect without presenting any credential.
+
+        Accounts that use a socket plugin are matched to the operating system user, and PAM and LDAP accounts are checked by the external service. The server stores no password for them, so an empty authentication string is expected there. The check fails when the accounts cannot be read, because their state cannot be confirmed.
 
         **Why this matters**
 
@@ -4764,18 +4779,18 @@ queries:
 
         **Risk mitigation**
 
-        - **Credential enforcement:** Every usable account must prove identity with a password.
+        - **Credential enforcement:** Every usable account must prove identity with a password or through an external authentication service.
         - **Reduced exposure:** Locked accounts cannot be used to connect, shrinking the set of reachable logins.
       audit: |-
         ### Audit via the mysql client
 
-        1. Connect with the `mysql` client and list every account with its authentication string and lock state:
+        1. Connect with the `mysql` client and list every account with its plugin, authentication string and lock state:
 
            ```sql
-           SELECT user, host, authentication_string, account_locked FROM mysql.user;
+           SELECT user, host, plugin, authentication_string, account_locked FROM mysql.user;
            ```
 
-        If no unlocked account (`account_locked = 'N'`) has an empty `authentication_string`, the check passes. If any unlocked account has an empty `authentication_string`, the check fails.
+        An empty `authentication_string` is expected for the plugins `auth_socket`, `unix_socket`, `authentication_pam`, `auth_pam`, `auth_pam_compat`, `pam`, `authentication_ldap_simple` and `authentication_ldap_sasl`. If no other unlocked account (`account_locked = 'N'`) has an empty `authentication_string`, the check passes. If any does, or the query is refused, the check fails.
       remediation:
         - id: cli
           desc: |-
@@ -4817,6 +4832,9 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-4
       compliance/vda-isa-5: vda-isa-5-4-1-1
     mql: |
+      // The scan signed in with an account, so an empty list means that the
+      // account may not read mysql.user.
+      mysqldb.instance.users != empty
       mysqldb.instance.users.all(isAnonymous == false)
     docs:
       desc: |-
@@ -4841,7 +4859,7 @@ queries:
            SELECT user, host FROM mysql.user WHERE user = '';
            ```
 
-        If the query returns zero rows, the check passes. If it returns any rows, the check fails.
+        If the query returns zero rows, the check passes. If it returns any rows, or the account running it may not read `mysql.user`, the check fails.
       remediation:
         - id: cli
           desc: |-
