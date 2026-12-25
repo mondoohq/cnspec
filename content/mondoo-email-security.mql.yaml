@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-email-security
     name: Mondoo Email Security
-    version: 1.5.0
+    version: 1.5.1
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -940,7 +940,7 @@ queries:
         Example output:
 
         ```text
-        _dmarc.lunalectric.com.  300 IN TXT "v=DMARC1; p=reject; pct=100; rua=mailto:dmarc-aggregate@lunalectric.com; ruf=mailto:dmarc-forensic@lunalectric.com; fo=1;"
+        _dmarc.lunalectric.com.  300 IN TXT "v=DMARC1; p=reject; rua=mailto:dmarc-aggregate@lunalectric.com; ruf=mailto:dmarc-forensic@lunalectric.com; fo=1;"
         ```
       remediation:
         - id: console
@@ -977,6 +977,8 @@ queries:
             }
             ```
     refs:
+      - url: https://www.rfc-editor.org/rfc/rfc9989
+        title: RFC 9989 Domain-based Message Authentication, Reporting, and Conformance (DMARC)
       - url: https://www.m3aawg.org/sites/default/files/legacy/m3aawg-email-authentication-recommended-best-practices-09-2020.pdf
         title: M3AAWG Email Authentication Recommended Best Practices (2020)
       - url: https://en.wikipedia.org/wiki/DMARC
@@ -1022,7 +1024,7 @@ queries:
         Example output:
 
         ```text
-        _dmarc.lunalectric.com.  300 IN TXT "v=DMARC1; p=reject; pct=100; rua=mailto:dmarc-aggregate@lunalectric.com; ruf=mailto:dmarc-forensic@lunalectric.com; fo=1;"
+        _dmarc.lunalectric.com.  300 IN TXT "v=DMARC1; p=reject; rua=mailto:dmarc-aggregate@lunalectric.com; ruf=mailto:dmarc-forensic@lunalectric.com; fo=1;"
         ```
       remediation:
         - id: console
@@ -1056,12 +1058,14 @@ queries:
             }
             ```
     refs:
+      - url: https://www.rfc-editor.org/rfc/rfc9989
+        title: RFC 9989 Domain-based Message Authentication, Reporting, and Conformance (DMARC)
       - url: https://www.m3aawg.org/sites/default/files/legacy/m3aawg-email-authentication-recommended-best-practices-09-2020.pdf
         title: M3AAWG Email Authentication Recommended Best Practices (2020)
       - url: https://en.wikipedia.org/wiki/DMARC
         title: DMARC
   - uid: mondoo-email-security-dmarc-policy
-    title: Ensure DMARC policy is set to quarantine or reject
+    title: Ensure DMARC policy is set to quarantine or reject and not in test mode
     impact: 80
     tags:
       compliance/bsi-sys-1-5: false
@@ -1079,12 +1083,18 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-1-3-1
       compliance/soc2-2017: soc2-control-cc6-6-4
       compliance/vda-isa-5: vda-isa-5-5-1-2
-    mql: dns.dmarc.policy == /quarantine|reject/
+    # The test mode condition reads the raw record, because released versions of
+    # the network provider have no field for the t tag. The policy condition
+    # comes first and fails on a domain without a record, where the text is null
+    # and `!=` alone would pass.
+    mql: |
+      dns.dmarc.policy == /^(quarantine|reject)$/i
+      dns.dmarc.dnsTxt != /;\s*t\s*=\s*y\s*(;|$)/i
     docs:
       desc: |
         This check verifies that the DMARC policy is set to enforce rather than monitor.
 
-        The `p` tag decides what receivers do with mail that fails DMARC evaluation. The check requires `quarantine`, which directs failing mail to the spam folder, or `reject`, which refuses it at the SMTP transaction. It fails on `p=none`.
+        The `p` tag decides what receivers do with mail that fails DMARC evaluation. The check requires `quarantine`, which directs failing mail to the spam folder, or `reject`, which refuses it at the SMTP transaction. It fails on `p=none`, and on a record that sets the test mode tag `t=y`, whatever its policy.
 
         **Why this matters**
 
@@ -1094,11 +1104,15 @@ queries:
 
         The difference in outcome is the whole value of the protocol. Under `p=none` a phishing message wearing your domain reaches the target. Under `p=reject` the receiving server refuses it during the SMTP transaction and it is never delivered.
 
-        Move through the stages deliberately: run `p=none` long enough to identify every legitimate sender in the aggregate reports, fix the ones failing alignment, then `p=quarantine`, then `p=reject`. Use the `pct` tag to ramp gradually if the sending estate is large. Skipping the report-reading stage is how legitimate mail gets blocked, which is what causes an enforcement rollout to be reverted.
-      audit: |
-        Run the `dig +short TXT _dmarc.<domain>` command and inspect the `p=` tag in the DMARC record.
+        Test mode undoes part of that. RFC 9989 defines `t=y` as a request to act one level below the published policy: `quarantine` is handled as `none`, so nothing is stopped, and `reject` only as `quarantine`. The record looks enforcing, and the domain does not get the protection it states. The tag is meant for the rollout and has to go when the rollout ends.
 
-        If the policy is set to `p=quarantine` or `p=reject`, the check passes. If the policy is `p=none` or absent, the check fails.
+        Move through the stages deliberately: run `p=none` long enough to identify every legitimate sender in the aggregate reports, fix the ones failing alignment, then `p=quarantine`, then `p=reject`. Publishing `t=y` with a stricter policy is a way to test the next step. Do not use the `pct` tag for a gradual rollout: RFC 9989 removed it, so some receivers apply the policy to all failing mail and others still to a fraction. Skipping the report-reading stage is how legitimate mail gets blocked, which is what causes an enforcement rollout to be reverted.
+
+        The policy also covers subdomains, unless the record sets `sp` for subdomains that exist or `np` for those that do not. This check does not evaluate either tag. With `sp=none`, mail that forges a subdomain is still delivered even under `p=reject`, so remove the tag or raise it once the subdomains that send mail are ready.
+      audit: |
+        Run the `dig +short TXT _dmarc.<domain>` command and inspect the `p=` and `t=` tags in the DMARC record.
+
+        If the policy is set to `p=quarantine` or `p=reject` and the record has no `t=y` tag, the check passes. If the policy is `p=none` or absent, or the record contains `t=y`, the check fails.
       remediation:
         - id: console
           desc: |
@@ -1107,8 +1121,9 @@ queries:
             1. Sign in to the control panel for the provider that hosts the zone and open the DNS records for the domain.
             2. Edit the `TXT` record named `_dmarc` and set `p=quarantine` (failing mail goes to spam) or `p=reject` (failing mail is blocked outright).
             3. Roll it out in stages to avoid losing legitimate mail: start at `p=none` with a `rua` address, review the aggregate reports, fix any legitimate sender failing SPF or DKIM alignment, move to `p=quarantine`, then to `p=reject`.
-            4. The optional `pct=` tag applies the policy to a fraction of mail during the transition.
-            5. Save the zone.
+            4. Remove `t=y` if the record has it. It asks receivers to act one level below the policy, so `p=quarantine` stops nothing. `t=n` is the default and needs no tag.
+            5. Remove an old `pct=` tag. RFC 9989 no longer defines it, and receivers do not agree on what it does.
+            6. Save the zone.
         - id: cli
           desc: |
             To confirm the policy is enforcing:
@@ -1117,7 +1132,7 @@ queries:
             dig +short TXT _dmarc.lunalectric.com
             ```
 
-            The returned record must contain `p=quarantine` or `p=reject`. `p=none` is monitoring only and does not satisfy this check.
+            The returned record must contain `p=quarantine` or `p=reject`. `p=none` is monitoring only and does not satisfy this check. Neither does a record that contains `t=y`.
         - id: terraform
           desc: |
             To publish an enforcing policy with Terraform:
@@ -1132,6 +1147,8 @@ queries:
             }
             ```
     refs:
+      - url: https://www.rfc-editor.org/rfc/rfc9989
+        title: RFC 9989 Domain-based Message Authentication, Reporting, and Conformance (DMARC)
       - url: https://www.m3aawg.org/sites/default/files/legacy/m3aawg-email-authentication-recommended-best-practices-09-2020.pdf
         title: M3AAWG Email Authentication Recommended Best Practices (2020)
       - url: https://en.wikipedia.org/wiki/DMARC
@@ -1206,6 +1223,8 @@ queries:
             }
             ```
     refs:
+      - url: https://www.rfc-editor.org/rfc/rfc9989
+        title: RFC 9989 Domain-based Message Authentication, Reporting, and Conformance (DMARC)
       - url: https://www.m3aawg.org/sites/default/files/legacy/m3aawg-email-authentication-recommended-best-practices-09-2020.pdf
         title: M3AAWG Email Authentication Recommended Best Practices (2020)
       - url: https://en.wikipedia.org/wiki/DMARC
@@ -1280,6 +1299,8 @@ queries:
             }
             ```
     refs:
+      - url: https://www.rfc-editor.org/rfc/rfc9989
+        title: RFC 9989 Domain-based Message Authentication, Reporting, and Conformance (DMARC)
       - url: https://www.m3aawg.org/sites/default/files/legacy/m3aawg-email-authentication-recommended-best-practices-09-2020.pdf
         title: M3AAWG Email Authentication Recommended Best Practices (2020)
   - uid: mondoo-email-security-dkim
