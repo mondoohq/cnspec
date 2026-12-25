@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-aws-security
     name: Mondoo AWS Security
-    version: 14.1.5
+    version: 14.2.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -183,6 +183,10 @@ policies:
           - uid: mondoo-aws-security-secgroup-restricted-memcached
           - uid: mondoo-aws-security-secgroup-restricted-elasticsearch
           - uid: mondoo-aws-security-secgroup-restricted-winrm
+          - uid: mondoo-aws-security-secgroup-restricted-ftp
+          - uid: mondoo-aws-security-secgroup-restricted-telnet
+          - uid: mondoo-aws-security-secgroup-restricted-mail
+          - uid: mondoo-aws-security-secgroup-restricted-rpc
           - uid: mondoo-aws-security-secgroup-restricted-docker-daemon
           - uid: mondoo-aws-security-secgroup-restricted-kubernetes-api
           - uid: mondoo-aws-security-secgroup-restricted-kubelet
@@ -72510,6 +72514,1086 @@ queries:
         properties['SecurityGroupIngress'] == empty ||
         properties['SecurityGroupIngress']
           .where(_['IpProtocol'] == "-1" || _['FromPort'] <= 5986 && _['ToPort'] >= 5985)
+          .none(_['CidrIp'] == "0.0.0.0/0" || _['CidrIpv6'] == "::/0")
+      )
+  - uid: mondoo-aws-security-secgroup-restricted-ftp
+    title: Ensure security groups restrict incoming FTP traffic
+    impact: 90
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
+      compliance/iso-27001-2022: iso-27001-2022-a-8-22
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-pr-ac-5
+      compliance/nist-csf-2: nist-csf-2-pr-ir-01
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-6
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-7
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-1-3-1
+      compliance/soc2-2017: soc2-control-cc6-6-4
+      compliance/vda-isa-5: vda-isa-5-5-2-7
+    variants:
+      - uid: mondoo-aws-security-secgroup-restricted-ftp-aws
+        tags:
+          mondoo.com/filter-title: AWS Security Group
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-secgroup-restricted-ftp-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-secgroup-restricted-ftp-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-secgroup-restricted-ftp-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-secgroup-restricted-ftp-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that no security group permits inbound access on ports `20` and `21` from `0.0.0.0/0` or `::/0`. Port 21 is the FTP control channel, where the client logs in and sends commands, and port 20 is the data channel of active mode FTP.
+
+        Rules are reviewed on the **Inbound rules** tab of a security group in the EC2 console. A rule fails when its port range covers one of the listed ports and its source is the whole IPv4 or IPv6 internet, whatever the protocol.
+
+        **Why this matters**
+
+        FTP has no encryption. The user name, the password and every file travel in clear text, so anyone on the network path between a client and the server reads the credentials and can log in with them afterwards.
+
+        An FTP server reachable from the whole internet is found by scanners within minutes and receives password guessing without a network-level limit. Servers that still allow the `anonymous` account hand their content to any visitor, and a writable anonymous directory is used to stage malware and stolen data.
+
+        FTP server software also has a long record of remotely exploitable flaws, among them the backdoored vsftpd 2.3.4 release and the ProFTPD `mod_copy` flaw CVE-2015-3306, which let an unauthenticated client copy files on the server.
+
+        Replace FTP with SFTP or FTPS, for example through AWS Transfer Family, and allow the ports only from the addresses of the parties that transfer files.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **EC2** console and select **Security Groups** under **Network & Security**.
+        2. For each security group, select the group and open the **Inbound rules** tab.
+        3. Look for any rule whose **Port range** covers ports `20` and `21` and whose **Source** is `0.0.0.0/0` or `::/0`.
+
+        A passing security group shows no inbound rule allowing any of these ports from `0.0.0.0/0` or `::/0`. A failing security group shows at least one such rule.
+
+        ### Audit via CLI
+
+        1. List security groups that allow unrestricted inbound traffic on ports 20 and 21:
+
+        ```bash
+        aws ec2 describe-security-groups \
+          --query "SecurityGroups[?IpPermissions[?((FromPort<=\`21\` && ToPort>=\`20\`)) && (IpRanges[?CidrIp=='0.0.0.0/0'] || Ipv6Ranges[?CidrIpv6=='::/0'])]].{GroupId:GroupId,GroupName:GroupName}" \
+          --output table
+        ```
+
+        A passing security group returns no results in the query output. A failing security group appears in the results with its `GroupId` listed.
+
+      remediation:
+        - id: console
+          desc: |
+            To restrict FTP access using the console:
+
+            1. Open the EC2 console and select **Security Groups**.
+            2. Identify any rule that allows ports 20 and 21 from `0.0.0.0/0` or `::/0`.
+            3. Edit the rule and replace the source with the specific partner or office CIDR that transfers files.
+        - id: cli
+          desc: |
+            To restrict FTP access using the AWS CLI, revoke the unrestricted rule:
+
+            ```bash
+            aws ec2 revoke-security-group-ingress \
+              --group-id <sg-id> \
+              --ip-permissions IpProtocol=tcp,FromPort=20,ToPort=21,IpRanges='[{CidrIp=0.0.0.0/0}]'
+            ```
+
+            Run a second `revoke-security-group-ingress` for the IPv6 rule, replacing `IpRanges` with `Ipv6Ranges='[{CidrIpv6=::/0}]'`, since the check also fails on an open `::/0` source.
+
+            The example revokes port 20. Repeat it for every other listed port that an open rule covers.
+
+            The port range in `--ip-permissions` must match the existing rule exactly. A wider rule that also covers the port, such as `0-65535`, is not removed by this command, so copy `IpProtocol`, `FromPort` and `ToPort` from the rule shown by `aws ec2 describe-security-groups --group-ids <sg-id>`.
+
+            Before revoking, add a rule for the sources that legitimately need the port with `aws ec2 authorize-security-group-ingress`, naming the client security group in `UserIdGroupPairs` or a VPN CIDR in `IpRanges`, so those clients keep access.
+        - id: terraform
+          desc: |
+            To restrict FTP access using Terraform, replace any `0.0.0.0/0` or `::/0` source with the specific partner or office CIDR that transfers files. The example shows port 20; apply the same source restriction to every rule that covers ports 20 and 21. The example uses the `aws_vpc_security_group_ingress_rule` resource; the same rule applies to inline `ingress` blocks on `aws_security_group`:
+
+            ```hcl
+            resource "aws_vpc_security_group_ingress_rule" "from_clients" {
+              security_group_id            = aws_security_group.workload.id
+              referenced_security_group_id = aws_security_group.clients.id
+              ip_protocol                  = "tcp"
+              from_port                    = 20
+              to_port                      = 21
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To restrict FTP access using CloudFormation, scope every `SecurityGroupIngress` rule that covers ports 20 and 21 to a specific source security group or IP range rather than `0.0.0.0/0` or `::/0`:
+
+            ```yaml
+            Resources:
+              ServiceSecurityGroup:
+                Type: AWS::EC2::SecurityGroup
+                Properties:
+                  GroupDescription: FTP access from client tier only
+                  VpcId: !Ref VpcId
+                  SecurityGroupIngress:
+                    - IpProtocol: tcp
+                      FromPort: 20
+                      ToPort: 21
+                      SourceSecurityGroupId: !Ref ClientSecurityGroup
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/transfer/latest/userguide/what-is-aws-transfer-family.html
+        title: What is AWS Transfer Family
+  - uid: mondoo-aws-security-secgroup-restricted-ftp-aws
+    filters: asset.platform == "aws-security-group"
+    mql: |
+      aws.ec2.securitygroup.ipPermissions.where(
+        portRangeStart <= 21 && portRangeEnd >= 20).none(
+          ipRanges.contains("0.0.0.0/0") || ipv6Ranges.contains("::/0")
+        )
+  - uid: mondoo-aws-security-secgroup-restricted-ftp-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.where(nameLabel == "aws_security_group" || nameLabel == "aws_security_group_rule" || nameLabel == "aws_vpc_security_group_ingress_rule") != empty
+    mql: |
+      terraform.resources("aws_security_group").all(
+        blocks.where(
+          type == "ingress" &&
+          arguments.protocol == "-1" ||
+          type == "ingress" &&
+          arguments.from_port <= 21 &&
+          arguments.to_port >= 20
+        ).none(
+          arguments.cidr_blocks.contains("0.0.0.0/0") || arguments.ipv6_cidr_blocks.contains("::/0")
+        )
+      ) &&
+      terraform.resources("aws_vpc_security_group_ingress_rule")
+        .where(
+          arguments.ip_protocol == "-1" ||
+          arguments.ip_protocol == "all" ||
+          arguments.from_port <= 21 &&
+          arguments.to_port >= 20
+        )
+        .all(
+          arguments.cidr_ipv4 != "0.0.0.0/0" && arguments.cidr_ipv6 != "::/0"
+        ) &&
+      terraform.resources("aws_security_group").all(
+        arguments["ingress"] == empty ||
+        arguments["ingress"]
+          .where(_["protocol"] == "-1" || _["from_port"] <= 21 && _["to_port"] >= 20)
+          .none(
+            _["cidr_blocks"].contains("0.0.0.0/0") || _["ipv6_cidr_blocks"].contains("::/0")
+          )
+      ) &&
+      terraform.resources("aws_security_group_rule")
+        .where(arguments["type"] == "ingress")
+        .where(
+          arguments["from_port"] != /^(var|local|module|data|each)\./ &&
+          arguments["to_port"] != /^(var|local|module|data|each)\./
+        )
+        .where(
+          arguments["protocol"] == "-1" ||
+          arguments["protocol"] == "all" ||
+          arguments["from_port"] <= 21 &&
+          arguments["to_port"] >= 20
+        )
+        .none(
+          arguments["cidr_blocks"].contains("0.0.0.0/0") || arguments["ipv6_cidr_blocks"].contains("::/0")
+        )
+  - uid: mondoo-aws-security-secgroup-restricted-ftp-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.where(type == "aws_security_group" || type == "aws_vpc_security_group_ingress_rule" || type == "aws_security_group_rule") != empty
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_security_group").all(
+        change.after["ingress"] == empty ||
+        change.after["ingress"]
+          .where(_["protocol"] == "-1" || _["from_port"] <= 21 && _["to_port"] >= 20)
+          .none(
+            _["cidr_blocks"].contains("0.0.0.0/0") || _["ipv6_cidr_blocks"].contains("::/0")
+          )
+      ) &&
+      terraform.plan.resourceChanges
+        .where(type == "aws_vpc_security_group_ingress_rule")
+        .where(
+          change.after["ip_protocol"] == "-1" ||
+          change.after["ip_protocol"] == "all" ||
+          change.after["from_port"] <= 21 &&
+          change.after["to_port"] >= 20
+        )
+        .all(
+          change.after["cidr_ipv4"] != "0.0.0.0/0" && change.after["cidr_ipv6"] != "::/0"
+        ) &&
+      terraform.plan.resourceChanges
+        .where(type == "aws_security_group_rule" && change.after["type"] == "ingress")
+        .where(
+          change.after["protocol"] == "-1" ||
+          change.after["protocol"] == "all" ||
+          change.after["from_port"] <= 21 &&
+          change.after["to_port"] >= 20
+        )
+        .none(
+          change.after["cidr_blocks"].contains("0.0.0.0/0") ||
+          change.after["ipv6_cidr_blocks"].contains("::/0")
+        )
+  - uid: mondoo-aws-security-secgroup-restricted-ftp-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.where(type == "aws_security_group" || type == "aws_vpc_security_group_ingress_rule" || type == "aws_security_group_rule") != empty
+    mql: |
+      terraform.state.resources.where(type == "aws_security_group").all(
+        values["ingress"] == empty ||
+        values["ingress"]
+          .where(_["protocol"] == "-1" || _["from_port"] <= 21 && _["to_port"] >= 20)
+          .none(
+            _["cidr_blocks"].contains("0.0.0.0/0") || _["ipv6_cidr_blocks"].contains("::/0")
+          )
+      ) &&
+      terraform.state.resources
+        .where(type == "aws_vpc_security_group_ingress_rule")
+        .where(
+          values["ip_protocol"] == "-1" ||
+          values["ip_protocol"] == "all" ||
+          values["from_port"] <= 21 &&
+          values["to_port"] >= 20
+        )
+        .all(
+          values["cidr_ipv4"] != "0.0.0.0/0" && values["cidr_ipv6"] != "::/0"
+        ) &&
+      terraform.state.resources
+        .where(type == "aws_security_group_rule" && values["type"] == "ingress")
+        .where(
+          values["protocol"] == "-1" ||
+          values["protocol"] == "all" ||
+          values["from_port"] <= 21 &&
+          values["to_port"] >= 20
+        )
+        .none(
+          values["cidr_blocks"].contains("0.0.0.0/0") || values["ipv6_cidr_blocks"].contains("::/0")
+        )
+  - uid: mondoo-aws-security-secgroup-restricted-ftp-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::EC2::SecurityGroup")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::EC2::SecurityGroup").all(
+        properties['SecurityGroupIngress'] == empty ||
+        properties['SecurityGroupIngress']
+          .where(_['IpProtocol'] == "-1" || _['FromPort'] <= 21 && _['ToPort'] >= 20)
+          .none(_['CidrIp'] == "0.0.0.0/0" || _['CidrIpv6'] == "::/0")
+      )
+  - uid: mondoo-aws-security-secgroup-restricted-telnet
+    title: Ensure security groups restrict incoming Telnet traffic
+    impact: 90
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
+      compliance/iso-27001-2022: iso-27001-2022-a-8-22
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-pr-ac-5
+      compliance/nist-csf-2: nist-csf-2-pr-ir-01
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-6
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-7
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-1-3-1
+      compliance/soc2-2017: soc2-control-cc6-6-4
+      compliance/vda-isa-5: vda-isa-5-5-2-7
+    variants:
+      - uid: mondoo-aws-security-secgroup-restricted-telnet-aws
+        tags:
+          mondoo.com/filter-title: AWS Security Group
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-secgroup-restricted-telnet-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-secgroup-restricted-telnet-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-secgroup-restricted-telnet-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-secgroup-restricted-telnet-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that no security group permits inbound access on port `23` from `0.0.0.0/0` or `::/0`. Port 23 is Telnet, a remote shell protocol from before encryption was common, still found on network appliances, embedded devices and legacy hosts.
+
+        Rules are reviewed on the **Inbound rules** tab of a security group in the EC2 console. A rule fails when its port range covers one of the listed ports and its source is the whole IPv4 or IPv6 internet, whatever the protocol.
+
+        **Why this matters**
+
+        Telnet sends the login and the whole session in clear text. Anyone on the network path reads the password as it is typed and every command and output that follows.
+
+        Port 23 is among the most scanned ports on the internet. The Mirai botnet and its successors spread by connecting to Telnet and trying a short list of factory default credentials, and a reachable device with such an account is taken over within minutes of going online.
+
+        A successful login is an interactive shell on the host, from which an attacker reads local credentials, queries the instance metadata service for the role of the instance and moves on into the VPC.
+
+        Use SSH or Systems Manager Session Manager for administration. Where a legacy device offers nothing but Telnet, reach it through a VPN or a bastion host and never from the internet.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **EC2** console and select **Security Groups** under **Network & Security**.
+        2. For each security group, select the group and open the **Inbound rules** tab.
+        3. Look for any rule whose **Port range** covers port `23` and whose **Source** is `0.0.0.0/0` or `::/0`.
+
+        A passing security group shows no inbound rule allowing port 23 from `0.0.0.0/0` or `::/0`. A failing security group shows at least one such rule.
+
+        ### Audit via CLI
+
+        1. List security groups that allow unrestricted inbound traffic on port 23:
+
+        ```bash
+        aws ec2 describe-security-groups \
+          --query "SecurityGroups[?IpPermissions[?((FromPort<=\`23\` && ToPort>=\`23\`)) && (IpRanges[?CidrIp=='0.0.0.0/0'] || Ipv6Ranges[?CidrIpv6=='::/0'])]].{GroupId:GroupId,GroupName:GroupName}" \
+          --output table
+        ```
+
+        A passing security group returns no results in the query output. A failing security group appears in the results with its `GroupId` listed.
+
+      remediation:
+        - id: console
+          desc: |
+            To restrict Telnet access using the console:
+
+            1. Open the EC2 console and select **Security Groups**.
+            2. Identify any rule that allows port 23 from `0.0.0.0/0` or `::/0`.
+            3. Edit the rule and replace the source with a bastion host security group or a specific VPN CIDR.
+        - id: cli
+          desc: |
+            To restrict Telnet access using the AWS CLI, revoke the unrestricted rule:
+
+            ```bash
+            aws ec2 revoke-security-group-ingress \
+              --group-id <sg-id> \
+              --ip-permissions IpProtocol=tcp,FromPort=23,ToPort=23,IpRanges='[{CidrIp=0.0.0.0/0}]'
+            ```
+
+            Run a second `revoke-security-group-ingress` for the IPv6 rule, replacing `IpRanges` with `Ipv6Ranges='[{CidrIpv6=::/0}]'`, since the check also fails on an open `::/0` source.
+
+            The port range in `--ip-permissions` must match the existing rule exactly. A wider rule that also covers the port, such as `0-65535`, is not removed by this command, so copy `IpProtocol`, `FromPort` and `ToPort` from the rule shown by `aws ec2 describe-security-groups --group-ids <sg-id>`.
+
+            Before revoking, add a rule for the sources that legitimately need the port with `aws ec2 authorize-security-group-ingress`, naming the client security group in `UserIdGroupPairs` or a VPN CIDR in `IpRanges`, so those clients keep access.
+        - id: terraform
+          desc: |
+            To restrict Telnet access using Terraform, replace any `0.0.0.0/0` or `::/0` source with a bastion host security group or a specific VPN CIDR. The example uses the `aws_vpc_security_group_ingress_rule` resource; the same rule applies to inline `ingress` blocks on `aws_security_group`:
+
+            ```hcl
+            resource "aws_vpc_security_group_ingress_rule" "from_clients" {
+              security_group_id            = aws_security_group.workload.id
+              referenced_security_group_id = aws_security_group.clients.id
+              ip_protocol                  = "tcp"
+              from_port                    = 23
+              to_port                      = 23
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To restrict Telnet access using CloudFormation, scope every `SecurityGroupIngress` rule that covers port 23 to a specific source security group or IP range rather than `0.0.0.0/0` or `::/0`:
+
+            ```yaml
+            Resources:
+              ServiceSecurityGroup:
+                Type: AWS::EC2::SecurityGroup
+                Properties:
+                  GroupDescription: Telnet access from client tier only
+                  VpcId: !Ref VpcId
+                  SecurityGroupIngress:
+                    - IpProtocol: tcp
+                      FromPort: 23
+                      ToPort: 23
+                      SourceSecurityGroupId: !Ref ClientSecurityGroup
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager.html
+        title: AWS Systems Manager Session Manager
+  - uid: mondoo-aws-security-secgroup-restricted-telnet-aws
+    filters: asset.platform == "aws-security-group"
+    mql: |
+      aws.ec2.securitygroup.ipPermissions.where(
+        portRangeStart <= 23 && portRangeEnd >= 23).none(
+          ipRanges.contains("0.0.0.0/0") || ipv6Ranges.contains("::/0")
+        )
+  - uid: mondoo-aws-security-secgroup-restricted-telnet-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.where(nameLabel == "aws_security_group" || nameLabel == "aws_security_group_rule" || nameLabel == "aws_vpc_security_group_ingress_rule") != empty
+    mql: |
+      terraform.resources("aws_security_group").all(
+        blocks.where(
+          type == "ingress" &&
+          arguments.protocol == "-1" ||
+          type == "ingress" &&
+          arguments.from_port <= 23 &&
+          arguments.to_port >= 23
+        ).none(
+          arguments.cidr_blocks.contains("0.0.0.0/0") || arguments.ipv6_cidr_blocks.contains("::/0")
+        )
+      ) &&
+      terraform.resources("aws_vpc_security_group_ingress_rule")
+        .where(
+          arguments.ip_protocol == "-1" ||
+          arguments.ip_protocol == "all" ||
+          arguments.from_port <= 23 &&
+          arguments.to_port >= 23
+        )
+        .all(
+          arguments.cidr_ipv4 != "0.0.0.0/0" && arguments.cidr_ipv6 != "::/0"
+        ) &&
+      terraform.resources("aws_security_group").all(
+        arguments["ingress"] == empty ||
+        arguments["ingress"]
+          .where(_["protocol"] == "-1" || _["from_port"] <= 23 && _["to_port"] >= 23)
+          .none(
+            _["cidr_blocks"].contains("0.0.0.0/0") || _["ipv6_cidr_blocks"].contains("::/0")
+          )
+      ) &&
+      terraform.resources("aws_security_group_rule")
+        .where(arguments["type"] == "ingress")
+        .where(
+          arguments["from_port"] != /^(var|local|module|data|each)\./ &&
+          arguments["to_port"] != /^(var|local|module|data|each)\./
+        )
+        .where(
+          arguments["protocol"] == "-1" ||
+          arguments["protocol"] == "all" ||
+          arguments["from_port"] <= 23 &&
+          arguments["to_port"] >= 23
+        )
+        .none(
+          arguments["cidr_blocks"].contains("0.0.0.0/0") || arguments["ipv6_cidr_blocks"].contains("::/0")
+        )
+  - uid: mondoo-aws-security-secgroup-restricted-telnet-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.where(type == "aws_security_group" || type == "aws_vpc_security_group_ingress_rule" || type == "aws_security_group_rule") != empty
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_security_group").all(
+        change.after["ingress"] == empty ||
+        change.after["ingress"]
+          .where(_["protocol"] == "-1" || _["from_port"] <= 23 && _["to_port"] >= 23)
+          .none(
+            _["cidr_blocks"].contains("0.0.0.0/0") || _["ipv6_cidr_blocks"].contains("::/0")
+          )
+      ) &&
+      terraform.plan.resourceChanges
+        .where(type == "aws_vpc_security_group_ingress_rule")
+        .where(
+          change.after["ip_protocol"] == "-1" ||
+          change.after["ip_protocol"] == "all" ||
+          change.after["from_port"] <= 23 &&
+          change.after["to_port"] >= 23
+        )
+        .all(
+          change.after["cidr_ipv4"] != "0.0.0.0/0" && change.after["cidr_ipv6"] != "::/0"
+        ) &&
+      terraform.plan.resourceChanges
+        .where(type == "aws_security_group_rule" && change.after["type"] == "ingress")
+        .where(
+          change.after["protocol"] == "-1" ||
+          change.after["protocol"] == "all" ||
+          change.after["from_port"] <= 23 &&
+          change.after["to_port"] >= 23
+        )
+        .none(
+          change.after["cidr_blocks"].contains("0.0.0.0/0") ||
+          change.after["ipv6_cidr_blocks"].contains("::/0")
+        )
+  - uid: mondoo-aws-security-secgroup-restricted-telnet-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.where(type == "aws_security_group" || type == "aws_vpc_security_group_ingress_rule" || type == "aws_security_group_rule") != empty
+    mql: |
+      terraform.state.resources.where(type == "aws_security_group").all(
+        values["ingress"] == empty ||
+        values["ingress"]
+          .where(_["protocol"] == "-1" || _["from_port"] <= 23 && _["to_port"] >= 23)
+          .none(
+            _["cidr_blocks"].contains("0.0.0.0/0") || _["ipv6_cidr_blocks"].contains("::/0")
+          )
+      ) &&
+      terraform.state.resources
+        .where(type == "aws_vpc_security_group_ingress_rule")
+        .where(
+          values["ip_protocol"] == "-1" ||
+          values["ip_protocol"] == "all" ||
+          values["from_port"] <= 23 &&
+          values["to_port"] >= 23
+        )
+        .all(
+          values["cidr_ipv4"] != "0.0.0.0/0" && values["cidr_ipv6"] != "::/0"
+        ) &&
+      terraform.state.resources
+        .where(type == "aws_security_group_rule" && values["type"] == "ingress")
+        .where(
+          values["protocol"] == "-1" ||
+          values["protocol"] == "all" ||
+          values["from_port"] <= 23 &&
+          values["to_port"] >= 23
+        )
+        .none(
+          values["cidr_blocks"].contains("0.0.0.0/0") || values["ipv6_cidr_blocks"].contains("::/0")
+        )
+  - uid: mondoo-aws-security-secgroup-restricted-telnet-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::EC2::SecurityGroup")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::EC2::SecurityGroup").all(
+        properties['SecurityGroupIngress'] == empty ||
+        properties['SecurityGroupIngress']
+          .where(_['IpProtocol'] == "-1" || _['FromPort'] <= 23 && _['ToPort'] >= 23)
+          .none(_['CidrIp'] == "0.0.0.0/0" || _['CidrIpv6'] == "::/0")
+      )
+  - uid: mondoo-aws-security-secgroup-restricted-mail
+    title: Ensure security groups restrict incoming SMTP, POP3 and IMAP traffic
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
+      compliance/iso-27001-2022: iso-27001-2022-a-8-22
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-pr-ac-5
+      compliance/nist-csf-2: nist-csf-2-pr-ir-01
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-6
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-7
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-1-3-1
+      compliance/soc2-2017: soc2-control-cc6-6-4
+      compliance/vda-isa-5: vda-isa-5-5-2-7
+    variants:
+      - uid: mondoo-aws-security-secgroup-restricted-mail-aws
+        tags:
+          mondoo.com/filter-title: AWS Security Group
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-secgroup-restricted-mail-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-secgroup-restricted-mail-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-secgroup-restricted-mail-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-secgroup-restricted-mail-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that no security group permits inbound access on ports `25`, `110` and `143` from `0.0.0.0/0` or `::/0`. Port 25 is SMTP, which mail servers use to hand messages to each other, port 110 is POP3 and port 143 is IMAP, the two protocols a mail client uses to read a mailbox. All three are the unencrypted forms of their protocol.
+
+        Rules are reviewed on the **Inbound rules** tab of a security group in the EC2 console. A rule fails when its port range covers one of the listed ports and its source is the whole IPv4 or IPv6 internet, whatever the protocol.
+
+        **Why this matters**
+
+        POP3 on 110 and IMAP on 143 carry the mailbox password in clear text unless the client upgrades the connection with STARTTLS, and an attacker on the network path can strip that upgrade. Both services also accept password guessing against every mailbox without a network-level limit.
+
+        An SMTP service that accepts mail from any address for any destination is an open relay. Spammers find such relays by scanning, send through them until the address of the instance is on the public block lists, and AWS may then restrict the account for abuse.
+
+        Mail server software is a frequent target in itself. The Exim flaw CVE-2019-10149 gave remote command execution as root to anyone who could reach port 25.
+
+        A mail server that receives from the internet needs port 25 open and is an accepted exception to this check. Every other workload should send through Amazon SES or a relay, and clients should read mail over the TLS ports 993 and 995 from known addresses.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **EC2** console and select **Security Groups** under **Network & Security**.
+        2. For each security group, select the group and open the **Inbound rules** tab.
+        3. Look for any rule whose **Port range** covers ports `25`, `110` and `143` and whose **Source** is `0.0.0.0/0` or `::/0`.
+
+        A passing security group shows no inbound rule allowing any of these ports from `0.0.0.0/0` or `::/0`. A failing security group shows at least one such rule.
+
+        ### Audit via CLI
+
+        1. List security groups that allow unrestricted inbound traffic on ports 25, 110 and 143:
+
+        ```bash
+        aws ec2 describe-security-groups \
+          --query "SecurityGroups[?IpPermissions[?((FromPort<=\`25\` && ToPort>=\`25\`) || (FromPort<=\`110\` && ToPort>=\`110\`) || (FromPort<=\`143\` && ToPort>=\`143\`)) && (IpRanges[?CidrIp=='0.0.0.0/0'] || Ipv6Ranges[?CidrIpv6=='::/0'])]].{GroupId:GroupId,GroupName:GroupName}" \
+          --output table
+        ```
+
+        A passing security group returns no results in the query output. A failing security group appears in the results with its `GroupId` listed.
+
+      remediation:
+        - id: console
+          desc: |
+            To restrict Mail access using the console:
+
+            1. Open the EC2 console and select **Security Groups**.
+            2. Identify any rule that allows ports 25, 110 and 143 from `0.0.0.0/0` or `::/0`.
+            3. Edit the rule and replace the source with the specific mail relay or client CIDR that needs the service.
+        - id: cli
+          desc: |
+            To restrict Mail access using the AWS CLI, revoke the unrestricted rule:
+
+            ```bash
+            aws ec2 revoke-security-group-ingress \
+              --group-id <sg-id> \
+              --ip-permissions IpProtocol=tcp,FromPort=25,ToPort=25,IpRanges='[{CidrIp=0.0.0.0/0}]'
+            ```
+
+            Run a second `revoke-security-group-ingress` for the IPv6 rule, replacing `IpRanges` with `Ipv6Ranges='[{CidrIpv6=::/0}]'`, since the check also fails on an open `::/0` source.
+
+            The example revokes port 25. Repeat it for every other listed port that an open rule covers.
+
+            The port range in `--ip-permissions` must match the existing rule exactly. A wider rule that also covers the port, such as `0-65535`, is not removed by this command, so copy `IpProtocol`, `FromPort` and `ToPort` from the rule shown by `aws ec2 describe-security-groups --group-ids <sg-id>`.
+
+            Before revoking, add a rule for the sources that legitimately need the port with `aws ec2 authorize-security-group-ingress`, naming the client security group in `UserIdGroupPairs` or a VPN CIDR in `IpRanges`, so those clients keep access.
+        - id: terraform
+          desc: |
+            To restrict Mail access using Terraform, replace any `0.0.0.0/0` or `::/0` source with the specific mail relay or client CIDR that needs the service. The example shows port 25; apply the same source restriction to every rule that covers ports 25, 110 and 143. The example uses the `aws_vpc_security_group_ingress_rule` resource; the same rule applies to inline `ingress` blocks on `aws_security_group`:
+
+            ```hcl
+            resource "aws_vpc_security_group_ingress_rule" "from_clients" {
+              security_group_id            = aws_security_group.workload.id
+              referenced_security_group_id = aws_security_group.clients.id
+              ip_protocol                  = "tcp"
+              from_port                    = 25
+              to_port                      = 25
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To restrict Mail access using CloudFormation, scope every `SecurityGroupIngress` rule that covers ports 25, 110 and 143 to a specific source security group or IP range rather than `0.0.0.0/0` or `::/0`:
+
+            ```yaml
+            Resources:
+              ServiceSecurityGroup:
+                Type: AWS::EC2::SecurityGroup
+                Properties:
+                  GroupDescription: Mail access from client tier only
+                  VpcId: !Ref VpcId
+                  SecurityGroupIngress:
+                    - IpProtocol: tcp
+                      FromPort: 25
+                      ToPort: 25
+                      SourceSecurityGroupId: !Ref ClientSecurityGroup
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/ses/latest/dg/smtp-connect.html
+        title: Connecting to an Amazon SES SMTP endpoint
+  - uid: mondoo-aws-security-secgroup-restricted-mail-aws
+    filters: asset.platform == "aws-security-group"
+    mql: |
+      aws.ec2.securitygroup.ipPermissions.where(
+        portRangeStart <= 25 && portRangeEnd >= 25 ||
+        portRangeStart <= 110 && portRangeEnd >= 110 ||
+        portRangeStart <= 143 && portRangeEnd >= 143).none(
+          ipRanges.contains("0.0.0.0/0") || ipv6Ranges.contains("::/0")
+        )
+  - uid: mondoo-aws-security-secgroup-restricted-mail-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.where(nameLabel == "aws_security_group" || nameLabel == "aws_security_group_rule" || nameLabel == "aws_vpc_security_group_ingress_rule") != empty
+    mql: |
+      terraform.resources("aws_security_group").all(
+        blocks.where(
+          type == "ingress" &&
+          arguments.protocol == "-1" ||
+          type == "ingress" &&
+          arguments.from_port <= 25 &&
+          arguments.to_port >= 25 ||
+          type == "ingress" &&
+          arguments.from_port <= 110 &&
+          arguments.to_port >= 110 ||
+          type == "ingress" &&
+          arguments.from_port <= 143 &&
+          arguments.to_port >= 143
+        ).none(
+          arguments.cidr_blocks.contains("0.0.0.0/0") || arguments.ipv6_cidr_blocks.contains("::/0")
+        )
+      ) &&
+      terraform.resources("aws_vpc_security_group_ingress_rule")
+        .where(
+          arguments.ip_protocol == "-1" ||
+          arguments.ip_protocol == "all" ||
+          arguments.from_port <= 25 &&
+          arguments.to_port >= 25 ||
+          arguments.from_port <= 110 &&
+          arguments.to_port >= 110 ||
+          arguments.from_port <= 143 &&
+          arguments.to_port >= 143
+        )
+        .all(
+          arguments.cidr_ipv4 != "0.0.0.0/0" && arguments.cidr_ipv6 != "::/0"
+        ) &&
+      terraform.resources("aws_security_group").all(
+        arguments["ingress"] == empty ||
+        arguments["ingress"]
+          .where(_["protocol"] == "-1" || _["from_port"] <= 25 && _["to_port"] >= 25 || _["from_port"] <= 110 && _["to_port"] >= 110 || _["from_port"] <= 143 && _["to_port"] >= 143)
+          .none(
+            _["cidr_blocks"].contains("0.0.0.0/0") || _["ipv6_cidr_blocks"].contains("::/0")
+          )
+      ) &&
+      terraform.resources("aws_security_group_rule")
+        .where(arguments["type"] == "ingress")
+        .where(
+          arguments["from_port"] != /^(var|local|module|data|each)\./ &&
+          arguments["to_port"] != /^(var|local|module|data|each)\./
+        )
+        .where(
+          arguments["protocol"] == "-1" ||
+          arguments["protocol"] == "all" ||
+          arguments["from_port"] <= 25 &&
+          arguments["to_port"] >= 25 ||
+          arguments["from_port"] <= 110 &&
+          arguments["to_port"] >= 110 ||
+          arguments["from_port"] <= 143 &&
+          arguments["to_port"] >= 143
+        )
+        .none(
+          arguments["cidr_blocks"].contains("0.0.0.0/0") || arguments["ipv6_cidr_blocks"].contains("::/0")
+        )
+  - uid: mondoo-aws-security-secgroup-restricted-mail-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.where(type == "aws_security_group" || type == "aws_vpc_security_group_ingress_rule" || type == "aws_security_group_rule") != empty
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_security_group").all(
+        change.after["ingress"] == empty ||
+        change.after["ingress"]
+          .where(_["protocol"] == "-1" || _["from_port"] <= 25 && _["to_port"] >= 25 || _["from_port"] <= 110 && _["to_port"] >= 110 || _["from_port"] <= 143 && _["to_port"] >= 143)
+          .none(
+            _["cidr_blocks"].contains("0.0.0.0/0") || _["ipv6_cidr_blocks"].contains("::/0")
+          )
+      ) &&
+      terraform.plan.resourceChanges
+        .where(type == "aws_vpc_security_group_ingress_rule")
+        .where(
+          change.after["ip_protocol"] == "-1" ||
+          change.after["ip_protocol"] == "all" ||
+          change.after["from_port"] <= 25 &&
+          change.after["to_port"] >= 25 ||
+          change.after["from_port"] <= 110 &&
+          change.after["to_port"] >= 110 ||
+          change.after["from_port"] <= 143 &&
+          change.after["to_port"] >= 143
+        )
+        .all(
+          change.after["cidr_ipv4"] != "0.0.0.0/0" && change.after["cidr_ipv6"] != "::/0"
+        ) &&
+      terraform.plan.resourceChanges
+        .where(type == "aws_security_group_rule" && change.after["type"] == "ingress")
+        .where(
+          change.after["protocol"] == "-1" ||
+          change.after["protocol"] == "all" ||
+          change.after["from_port"] <= 25 &&
+          change.after["to_port"] >= 25 ||
+          change.after["from_port"] <= 110 &&
+          change.after["to_port"] >= 110 ||
+          change.after["from_port"] <= 143 &&
+          change.after["to_port"] >= 143
+        )
+        .none(
+          change.after["cidr_blocks"].contains("0.0.0.0/0") ||
+          change.after["ipv6_cidr_blocks"].contains("::/0")
+        )
+  - uid: mondoo-aws-security-secgroup-restricted-mail-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.where(type == "aws_security_group" || type == "aws_vpc_security_group_ingress_rule" || type == "aws_security_group_rule") != empty
+    mql: |
+      terraform.state.resources.where(type == "aws_security_group").all(
+        values["ingress"] == empty ||
+        values["ingress"]
+          .where(_["protocol"] == "-1" || _["from_port"] <= 25 && _["to_port"] >= 25 || _["from_port"] <= 110 && _["to_port"] >= 110 || _["from_port"] <= 143 && _["to_port"] >= 143)
+          .none(
+            _["cidr_blocks"].contains("0.0.0.0/0") || _["ipv6_cidr_blocks"].contains("::/0")
+          )
+      ) &&
+      terraform.state.resources
+        .where(type == "aws_vpc_security_group_ingress_rule")
+        .where(
+          values["ip_protocol"] == "-1" ||
+          values["ip_protocol"] == "all" ||
+          values["from_port"] <= 25 &&
+          values["to_port"] >= 25 ||
+          values["from_port"] <= 110 &&
+          values["to_port"] >= 110 ||
+          values["from_port"] <= 143 &&
+          values["to_port"] >= 143
+        )
+        .all(
+          values["cidr_ipv4"] != "0.0.0.0/0" && values["cidr_ipv6"] != "::/0"
+        ) &&
+      terraform.state.resources
+        .where(type == "aws_security_group_rule" && values["type"] == "ingress")
+        .where(
+          values["protocol"] == "-1" ||
+          values["protocol"] == "all" ||
+          values["from_port"] <= 25 &&
+          values["to_port"] >= 25 ||
+          values["from_port"] <= 110 &&
+          values["to_port"] >= 110 ||
+          values["from_port"] <= 143 &&
+          values["to_port"] >= 143
+        )
+        .none(
+          values["cidr_blocks"].contains("0.0.0.0/0") || values["ipv6_cidr_blocks"].contains("::/0")
+        )
+  - uid: mondoo-aws-security-secgroup-restricted-mail-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::EC2::SecurityGroup")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::EC2::SecurityGroup").all(
+        properties['SecurityGroupIngress'] == empty ||
+        properties['SecurityGroupIngress']
+          .where(_['IpProtocol'] == "-1" || _['FromPort'] <= 25 && _['ToPort'] >= 25 || _['FromPort'] <= 110 && _['ToPort'] >= 110 || _['FromPort'] <= 143 && _['ToPort'] >= 143)
+          .none(_['CidrIp'] == "0.0.0.0/0" || _['CidrIpv6'] == "::/0")
+      )
+  - uid: mondoo-aws-security-secgroup-restricted-rpc
+    title: Ensure security groups restrict incoming Microsoft RPC traffic
+    impact: 90
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
+      compliance/iso-27001-2022: iso-27001-2022-a-8-22
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-pr-ac-5
+      compliance/nist-csf-2: nist-csf-2-pr-ir-01
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-6
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-7
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-1-3-1
+      compliance/soc2-2017: soc2-control-cc6-6-4
+      compliance/vda-isa-5: vda-isa-5-5-2-7
+    variants:
+      - uid: mondoo-aws-security-secgroup-restricted-rpc-aws
+        tags:
+          mondoo.com/filter-title: AWS Security Group
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-secgroup-restricted-rpc-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-secgroup-restricted-rpc-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-secgroup-restricted-rpc-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-secgroup-restricted-rpc-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that no security group permits inbound access on port `135` from `0.0.0.0/0` or `::/0`. Port 135 is the Microsoft RPC endpoint mapper, the directory that tells a client on which port a Windows service such as DCOM, WMI, the Task Scheduler or the Service Control Manager is listening.
+
+        Rules are reviewed on the **Inbound rules** tab of a security group in the EC2 console. A rule fails when its port range covers one of the listed ports and its source is the whole IPv4 or IPv6 internet, whatever the protocol.
+
+        **Why this matters**
+
+        The endpoint mapper answers without authentication. An attacker who can reach it lists the RPC interfaces of the host and learns which management services are present and on which ports.
+
+        Those services are the standard tools for remote code execution on Windows. With one valid account, an attacker starts processes through WMI or DCOM, creates scheduled tasks and installs services, and coercion techniques such as PetitPotam make a server authenticate to an attacker so that the authentication can be relayed.
+
+        The RPC runtime has also had flaws that need no account at all. The Blaster worm spread through the DCOM flaw CVE-2003-0352 on port 135, and CVE-2022-26809 was a remote code execution flaw in the RPC runtime itself.
+
+        No workload needs Windows RPC from the whole internet. Allow the port only from the management hosts inside the VPC and administer Windows instances through Systems Manager.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **EC2** console and select **Security Groups** under **Network & Security**.
+        2. For each security group, select the group and open the **Inbound rules** tab.
+        3. Look for any rule whose **Port range** covers port `135` and whose **Source** is `0.0.0.0/0` or `::/0`.
+
+        A passing security group shows no inbound rule allowing port 135 from `0.0.0.0/0` or `::/0`. A failing security group shows at least one such rule.
+
+        ### Audit via CLI
+
+        1. List security groups that allow unrestricted inbound traffic on port 135:
+
+        ```bash
+        aws ec2 describe-security-groups \
+          --query "SecurityGroups[?IpPermissions[?((FromPort<=\`135\` && ToPort>=\`135\`)) && (IpRanges[?CidrIp=='0.0.0.0/0'] || Ipv6Ranges[?CidrIpv6=='::/0'])]].{GroupId:GroupId,GroupName:GroupName}" \
+          --output table
+        ```
+
+        A passing security group returns no results in the query output. A failing security group appears in the results with its `GroupId` listed.
+
+      remediation:
+        - id: console
+          desc: |
+            To restrict RPC access using the console:
+
+            1. Open the EC2 console and select **Security Groups**.
+            2. Identify any rule that allows port 135 from `0.0.0.0/0` or `::/0`.
+            3. Edit the rule and replace the source with the security group of the management hosts or a specific VPN CIDR.
+        - id: cli
+          desc: |
+            To restrict RPC access using the AWS CLI, revoke the unrestricted rule:
+
+            ```bash
+            aws ec2 revoke-security-group-ingress \
+              --group-id <sg-id> \
+              --ip-permissions IpProtocol=tcp,FromPort=135,ToPort=135,IpRanges='[{CidrIp=0.0.0.0/0}]'
+            ```
+
+            Run a second `revoke-security-group-ingress` for the IPv6 rule, replacing `IpRanges` with `Ipv6Ranges='[{CidrIpv6=::/0}]'`, since the check also fails on an open `::/0` source.
+
+            The port range in `--ip-permissions` must match the existing rule exactly. A wider rule that also covers the port, such as `0-65535`, is not removed by this command, so copy `IpProtocol`, `FromPort` and `ToPort` from the rule shown by `aws ec2 describe-security-groups --group-ids <sg-id>`.
+
+            Before revoking, add a rule for the sources that legitimately need the port with `aws ec2 authorize-security-group-ingress`, naming the client security group in `UserIdGroupPairs` or a VPN CIDR in `IpRanges`, so those clients keep access.
+        - id: terraform
+          desc: |
+            To restrict RPC access using Terraform, replace any `0.0.0.0/0` or `::/0` source with the security group of the management hosts or a specific VPN CIDR. The example uses the `aws_vpc_security_group_ingress_rule` resource; the same rule applies to inline `ingress` blocks on `aws_security_group`:
+
+            ```hcl
+            resource "aws_vpc_security_group_ingress_rule" "from_clients" {
+              security_group_id            = aws_security_group.workload.id
+              referenced_security_group_id = aws_security_group.clients.id
+              ip_protocol                  = "tcp"
+              from_port                    = 135
+              to_port                      = 135
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To restrict RPC access using CloudFormation, scope every `SecurityGroupIngress` rule that covers port 135 to a specific source security group or IP range rather than `0.0.0.0/0` or `::/0`:
+
+            ```yaml
+            Resources:
+              ServiceSecurityGroup:
+                Type: AWS::EC2::SecurityGroup
+                Properties:
+                  GroupDescription: RPC access from client tier only
+                  VpcId: !Ref VpcId
+                  SecurityGroupIngress:
+                    - IpProtocol: tcp
+                      FromPort: 135
+                      ToPort: 135
+                      SourceSecurityGroupId: !Ref ClientSecurityGroup
+            ```
+    refs:
+      - url: https://learn.microsoft.com/en-us/windows/win32/rpc/rpc-start-page
+        title: Microsoft Remote Procedure Call documentation
+  - uid: mondoo-aws-security-secgroup-restricted-rpc-aws
+    filters: asset.platform == "aws-security-group"
+    mql: |
+      aws.ec2.securitygroup.ipPermissions.where(
+        portRangeStart <= 135 && portRangeEnd >= 135).none(
+          ipRanges.contains("0.0.0.0/0") || ipv6Ranges.contains("::/0")
+        )
+  - uid: mondoo-aws-security-secgroup-restricted-rpc-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.where(nameLabel == "aws_security_group" || nameLabel == "aws_security_group_rule" || nameLabel == "aws_vpc_security_group_ingress_rule") != empty
+    mql: |
+      terraform.resources("aws_security_group").all(
+        blocks.where(
+          type == "ingress" &&
+          arguments.protocol == "-1" ||
+          type == "ingress" &&
+          arguments.from_port <= 135 &&
+          arguments.to_port >= 135
+        ).none(
+          arguments.cidr_blocks.contains("0.0.0.0/0") || arguments.ipv6_cidr_blocks.contains("::/0")
+        )
+      ) &&
+      terraform.resources("aws_vpc_security_group_ingress_rule")
+        .where(
+          arguments.ip_protocol == "-1" ||
+          arguments.ip_protocol == "all" ||
+          arguments.from_port <= 135 &&
+          arguments.to_port >= 135
+        )
+        .all(
+          arguments.cidr_ipv4 != "0.0.0.0/0" && arguments.cidr_ipv6 != "::/0"
+        ) &&
+      terraform.resources("aws_security_group").all(
+        arguments["ingress"] == empty ||
+        arguments["ingress"]
+          .where(_["protocol"] == "-1" || _["from_port"] <= 135 && _["to_port"] >= 135)
+          .none(
+            _["cidr_blocks"].contains("0.0.0.0/0") || _["ipv6_cidr_blocks"].contains("::/0")
+          )
+      ) &&
+      terraform.resources("aws_security_group_rule")
+        .where(arguments["type"] == "ingress")
+        .where(
+          arguments["from_port"] != /^(var|local|module|data|each)\./ &&
+          arguments["to_port"] != /^(var|local|module|data|each)\./
+        )
+        .where(
+          arguments["protocol"] == "-1" ||
+          arguments["protocol"] == "all" ||
+          arguments["from_port"] <= 135 &&
+          arguments["to_port"] >= 135
+        )
+        .none(
+          arguments["cidr_blocks"].contains("0.0.0.0/0") || arguments["ipv6_cidr_blocks"].contains("::/0")
+        )
+  - uid: mondoo-aws-security-secgroup-restricted-rpc-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.where(type == "aws_security_group" || type == "aws_vpc_security_group_ingress_rule" || type == "aws_security_group_rule") != empty
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_security_group").all(
+        change.after["ingress"] == empty ||
+        change.after["ingress"]
+          .where(_["protocol"] == "-1" || _["from_port"] <= 135 && _["to_port"] >= 135)
+          .none(
+            _["cidr_blocks"].contains("0.0.0.0/0") || _["ipv6_cidr_blocks"].contains("::/0")
+          )
+      ) &&
+      terraform.plan.resourceChanges
+        .where(type == "aws_vpc_security_group_ingress_rule")
+        .where(
+          change.after["ip_protocol"] == "-1" ||
+          change.after["ip_protocol"] == "all" ||
+          change.after["from_port"] <= 135 &&
+          change.after["to_port"] >= 135
+        )
+        .all(
+          change.after["cidr_ipv4"] != "0.0.0.0/0" && change.after["cidr_ipv6"] != "::/0"
+        ) &&
+      terraform.plan.resourceChanges
+        .where(type == "aws_security_group_rule" && change.after["type"] == "ingress")
+        .where(
+          change.after["protocol"] == "-1" ||
+          change.after["protocol"] == "all" ||
+          change.after["from_port"] <= 135 &&
+          change.after["to_port"] >= 135
+        )
+        .none(
+          change.after["cidr_blocks"].contains("0.0.0.0/0") ||
+          change.after["ipv6_cidr_blocks"].contains("::/0")
+        )
+  - uid: mondoo-aws-security-secgroup-restricted-rpc-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.where(type == "aws_security_group" || type == "aws_vpc_security_group_ingress_rule" || type == "aws_security_group_rule") != empty
+    mql: |
+      terraform.state.resources.where(type == "aws_security_group").all(
+        values["ingress"] == empty ||
+        values["ingress"]
+          .where(_["protocol"] == "-1" || _["from_port"] <= 135 && _["to_port"] >= 135)
+          .none(
+            _["cidr_blocks"].contains("0.0.0.0/0") || _["ipv6_cidr_blocks"].contains("::/0")
+          )
+      ) &&
+      terraform.state.resources
+        .where(type == "aws_vpc_security_group_ingress_rule")
+        .where(
+          values["ip_protocol"] == "-1" ||
+          values["ip_protocol"] == "all" ||
+          values["from_port"] <= 135 &&
+          values["to_port"] >= 135
+        )
+        .all(
+          values["cidr_ipv4"] != "0.0.0.0/0" && values["cidr_ipv6"] != "::/0"
+        ) &&
+      terraform.state.resources
+        .where(type == "aws_security_group_rule" && values["type"] == "ingress")
+        .where(
+          values["protocol"] == "-1" ||
+          values["protocol"] == "all" ||
+          values["from_port"] <= 135 &&
+          values["to_port"] >= 135
+        )
+        .none(
+          values["cidr_blocks"].contains("0.0.0.0/0") || values["ipv6_cidr_blocks"].contains("::/0")
+        )
+  - uid: mondoo-aws-security-secgroup-restricted-rpc-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::EC2::SecurityGroup")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::EC2::SecurityGroup").all(
+        properties['SecurityGroupIngress'] == empty ||
+        properties['SecurityGroupIngress']
+          .where(_['IpProtocol'] == "-1" || _['FromPort'] <= 135 && _['ToPort'] >= 135)
           .none(_['CidrIp'] == "0.0.0.0/0" || _['CidrIpv6'] == "::/0")
       )
   - uid: mondoo-aws-security-secgroup-restricted-docker-daemon
