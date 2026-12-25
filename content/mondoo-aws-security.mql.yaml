@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-aws-security
     name: Mondoo AWS Security
-    version: 14.1.5
+    version: 14.2.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -347,6 +347,7 @@ policies:
           - uid: mondoo-aws-security-cloudwatch-vpc-change-alarm
           - uid: mondoo-aws-security-cloudwatch-org-change-alarm
           - uid: mondoo-aws-security-cloudwatch-log-destination-restrict-access
+          - uid: mondoo-aws-security-cloudwatch-log-resource-policy-not-public
       - title: AWS ELB Load Balancer
         filters: asset.platform == "aws-elb-loadbalancer" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
@@ -718,6 +719,7 @@ policies:
           - uid: mondoo-aws-security-glue-security-config-cmk-encryption
           - uid: mondoo-aws-security-glue-job-supported-version
           - uid: mondoo-aws-security-glue-connection-no-plaintext-credentials
+          - uid: mondoo-aws-security-glue-data-catalog-policy-not-public
       # AWS AppConfig: scoped out for this batch — AppConfig's public-exposure
       # surface largely overlaps existing IAM resource-policy checks and there
       # is no listener/protocol primitive distinct from those already covered.
@@ -956,6 +958,7 @@ policies:
         filters: asset.platform == "aws" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
           - uid: mondoo-aws-security-ses-configuration-set-require-tls
+          - uid: mondoo-aws-security-ses-identity-policy-not-public
       - title: Amazon AppFlow
         filters: asset.platform == "aws" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
@@ -2008,6 +2011,175 @@ queries:
       cloudformation.template.resources.where(type == "AWS::SES::ConfigurationSet").all(
         properties['DeliveryOptions'] != empty &&
         properties['DeliveryOptions']['TlsPolicy'] == "REQUIRE"
+      )
+  # No CloudFormation variant: SES identity policies have no CloudFormation resource type.
+  - uid: mondoo-aws-security-ses-identity-policy-not-public
+    title: Ensure SES identity policies do not allow public access
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-5-15
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-3
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-2
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-1
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    variants:
+      - uid: mondoo-aws-security-ses-identity-policy-not-public-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-ses-identity-policy-not-public-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-ses-identity-policy-not-public-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-ses-identity-policy-not-public-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+    docs:
+      desc: |
+        This check verifies that no Amazon SES identity has an authorization policy that lets everyone send from it.
+
+        A verified identity is a domain or an email address that the account may send mail from. An authorization policy on the identity delegates sending to other principals, and it is edited on the **Authorization** tab of an identity under **Identities** in the SES console. A policy is reported when a statement with the effect `Allow` names the principal `*`, or `*` as an AWS principal, and has no `Condition` element. A statement that grants a wildcard principal under a condition, such as `aws:SourceAccount` or `aws:PrincipalOrgID`, passes, and so does a grant to an AWS service principal.
+
+        **Why this matters**
+
+        An identity policy that allows `*` to call `ses:SendEmail` or `ses:SendRawEmail` lets any AWS account send mail as the domain. The messages are signed with the domain's DKIM keys and leave through SES, so they pass SPF, DKIM and DMARC at the recipient.
+
+        That is the ideal position for phishing and business email compromise: mail that is cryptographically the organization's own, sent to its customers, partners or staff.
+
+        The sending also counts against the account. Bounces and complaints from an attacker's campaign lower the sender reputation, and SES can pause sending for the whole account, which stops legitimate transactional mail.
+
+        Delegate sending to named accounts or roles, and restrict the policy further with conditions such as `ses:FromAddress` where only some addresses are meant to be used.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **Amazon SES** console and select **Identities**.
+        2. Select an identity and open the **Authorization** tab.
+        3. Review the `Principal` and `Condition` of every statement of every policy.
+
+        A passing identity has no policy, or policies that name account or role principals. A failing identity has an `Allow` statement with the principal `*` and no condition.
+
+        ### Audit via CLI
+
+        1. List the identities of the region:
+
+        ```bash
+        aws sesv2 list-email-identities --query "EmailIdentities[].IdentityName" --output text
+        ```
+
+        2. Print the authorization policies of an identity:
+
+        ```bash
+        aws sesv2 get-email-identity-policies --email-identity <identity-name> --query "Policies"
+        ```
+
+        A passing identity returns no policies or policies with named principals. A failing policy has an `Allow` statement with `"Principal": "*"` or `"Principal": {"AWS": "*"}` that lacks a `Condition`.
+      remediation:
+        - id: console
+          desc: |
+            To remove public access from an SES identity policy using the AWS Console:
+
+            1. Open the **Amazon SES** console and select **Identities**.
+            2. Select the identity and open the **Authorization** tab.
+            3. Select the policy and select **Edit**.
+            4. Replace the wildcard principal with the ARNs of the accounts or roles that are allowed to send, and select **Save changes**. If the policy is not needed, delete it instead.
+        - id: cli
+          desc: |
+            To remove public access from an SES identity policy using the AWS CLI:
+
+            1. Write a policy that names the principals that are allowed to send, then replace the policy:
+
+            ```bash
+            aws sesv2 update-email-identity-policy \
+              --email-identity <identity-name> \
+              --policy-name <policy-name> \
+              --policy file://policy.json
+            ```
+
+            2. If delegated sending is not needed, delete the policy:
+
+            ```bash
+            aws sesv2 delete-email-identity-policy \
+              --email-identity <identity-name> \
+              --policy-name <policy-name>
+            ```
+        - id: terraform
+          desc: |
+            To remove public access from an SES identity policy using Terraform, delegate sending to a named account instead of a wildcard principal:
+
+            ```hcl
+            resource "aws_ses_identity_policy" "example" {
+              identity = "example.com"
+              name     = "delegate-sending"
+
+              policy = jsonencode({
+                Version = "2012-10-17"
+                Statement = [{
+                  Effect    = "Allow"
+                  Principal = { AWS = "arn:aws:iam::444455556666:root" }
+                  Action    = ["ses:SendEmail", "ses:SendRawEmail"]
+                  Resource  = "arn:aws:ses:us-east-1:111122223333:identity/example.com"
+                }]
+              })
+            }
+            ```
+        # No CloudFormation remediation: SES identity policies have no CloudFormation resource type,
+        # so use the console, the CLI or Terraform.
+    refs:
+      - url: https://docs.aws.amazon.com/ses/latest/dg/sending-authorization-policies.html
+        title: Amazon SES sending authorization policies
+      - url: https://docs.aws.amazon.com/ses/latest/dg/sending-authorization-policy-examples.html
+        title: Amazon SES identity policy examples
+  - uid: mondoo-aws-security-ses-identity-policy-not-public-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.ses.identities.all(
+        policies.values.all(
+          _.json['Statement'].where(_['Effect'] == "Allow" && _['Condition'] == empty).none(
+            _['Principal'] == "*" || _['Principal']['AWS'] == "*" || _['Principal']['AWS'].contains("*")
+          )
+        )
+      )
+  - uid: mondoo-aws-security-ses-identity-policy-not-public-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_ses_identity_policy")
+    mql: |
+      terraform.resources("aws_ses_identity_policy")
+        .where(arguments["policy"].first["Statement"] != null)
+        .all(
+          arguments["policy"].first["Statement"].where(_["Effect"] == "Allow" && _["Condition"] == empty).none(
+            _["Principal"] == "*" || _["Principal"]["AWS"] == "*" || _["Principal"]["AWS"].contains("*")
+          )
+        )
+  - uid: mondoo-aws-security-ses-identity-policy-not-public-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_ses_identity_policy")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_ses_identity_policy").all(
+        change.after["policy"] == empty ||
+        change.after["policy"].json["Statement"].where(_["Effect"] == "Allow" && _["Condition"] == empty).none(
+          _["Principal"] == "*" || _["Principal"]["AWS"] == "*" || _["Principal"]["AWS"].contains("*")
+        )
+      )
+  - uid: mondoo-aws-security-ses-identity-policy-not-public-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_ses_identity_policy")
+    mql: |
+      terraform.state.resources.where(type == "aws_ses_identity_policy").all(
+        values["policy"] == empty ||
+        values["policy"].json["Statement"].where(_["Effect"] == "Allow" && _["Condition"] == empty).none(
+          _["Principal"] == "*" || _["Principal"]["AWS"] == "*" || _["Principal"]["AWS"].contains("*")
+        )
       )
   - uid: mondoo-aws-security-appflow-flow-cmk-encryption
     title: Ensure AppFlow flows use a customer-managed KMS key
@@ -65902,6 +66074,191 @@ queries:
         properties['DestinationPolicy'].contains('"*"') == false ||
         properties['DestinationPolicy'] == /aws:PrincipalOrg(ID|Paths)/
       )
+  - uid: mondoo-aws-security-cloudwatch-log-resource-policy-not-public
+    title: Ensure CloudWatch Logs resource policies do not allow public access
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-5-15
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-3
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-2
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-1
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    variants:
+      - uid: mondoo-aws-security-cloudwatch-log-resource-policy-not-public-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-cloudwatch-log-resource-policy-not-public-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-cloudwatch-log-resource-policy-not-public-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-cloudwatch-log-resource-policy-not-public-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-cloudwatch-log-resource-policy-not-public-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that no CloudWatch Logs resource policy grants access to everyone.
+
+        A CloudWatch Logs resource policy is an account-level policy, held per region, that lets other principals call CloudWatch Logs on the log groups it names. AWS services such as Route 53, OpenSearch Service and EventBridge need one to deliver logs. The policies are listed under **Settings**, then **Resource policies**, in the CloudWatch console, and with `aws logs describe-resource-policies`. A policy is reported when a statement with the effect `Allow` names the principal `*`, or `*` as an AWS principal, and has no `Condition` element. A statement that grants a wildcard principal under a condition, such as `aws:SourceAccount` or `aws:PrincipalOrgID`, passes, and so does a grant to an AWS service principal.
+
+        **Why this matters**
+
+        A resource policy is evaluated for callers outside the account, so a statement that allows `*` extends to every AWS account. Depending on the actions it lists, anyone can then write events into the log groups or read from them.
+
+        Write access lets an attacker inject forged entries into the logs that investigations and alerting rely on, bury real events in noise, and run up ingestion cost. Read access exposes whatever the applications log, which routinely includes internal host names, request payloads, user identifiers and tokens.
+
+        These policies are usually created by a console wizard or copied from a service integration guide and then never reviewed, and a wildcard principal is the common shortcut when a service principal or a source condition was meant.
+
+        Name the service principal that delivers the logs, and add `aws:SourceArn` and `aws:SourceAccount` conditions so that the service can only act on behalf of the account's own resources.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **CloudWatch** console and select **Settings**.
+        2. Open the **Logs** tab and review **Resource policies**.
+        3. Read the `Principal` and `Condition` of every statement of every policy.
+        4. Repeat for each region.
+
+        A passing policy names service principals or account principals, or restricts a wildcard principal with a condition. A failing policy has an `Allow` statement with the principal `*` and no condition.
+
+        ### Audit via CLI
+
+        1. Print the resource policies of the region:
+
+        ```bash
+        aws logs describe-resource-policies \
+          --query "resourcePolicies[].{name:policyName,document:policyDocument}"
+        ```
+
+        A passing policy document has no `Allow` statement with `"Principal": "*"` or `"Principal": {"AWS": "*"}` that lacks a `Condition`. A failing document has one.
+      remediation:
+        - id: console
+          desc: |
+            To remove public access from a CloudWatch Logs resource policy using the AWS Console:
+
+            1. Open the **CloudWatch** console and select **Settings**, then the **Logs** tab.
+            2. Under **Resource policies**, select the policy and select **Edit**.
+            3. Replace the wildcard principal with the service principal that delivers the logs, for example `route53.amazonaws.com`, and add `aws:SourceAccount` and `aws:SourceArn` conditions.
+            4. Select **Save changes**. If the policy is not needed, delete it instead.
+        - id: cli
+          desc: |
+            To remove public access from a CloudWatch Logs resource policy using the AWS CLI:
+
+            1. Write a policy document that names the delivering service and restricts it to the account, then replace the policy:
+
+            ```bash
+            aws logs put-resource-policy \
+              --policy-name <policy-name> \
+              --policy-document file://policy.json
+            ```
+
+            2. If the policy is not needed, delete it:
+
+            ```bash
+            aws logs delete-resource-policy --policy-name <policy-name>
+            ```
+        - id: terraform
+          desc: |
+            To remove public access from a CloudWatch Logs resource policy using Terraform, name the service principal and restrict it with a source condition:
+
+            ```hcl
+            resource "aws_cloudwatch_log_resource_policy" "example" {
+              policy_name = "example"
+
+              policy_document = jsonencode({
+                Version = "2012-10-17"
+                Statement = [{
+                  Effect    = "Allow"
+                  Principal = { Service = "route53.amazonaws.com" }
+                  Action    = ["logs:CreateLogStream", "logs:PutLogEvents"]
+                  Resource  = "arn:aws:logs:us-east-1:111122223333:log-group:/aws/route53/*"
+                  Condition = {
+                    StringEquals = { "aws:SourceAccount" = "111122223333" }
+                  }
+                }]
+              })
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To remove public access from a CloudWatch Logs resource policy using CloudFormation, name the service principal and restrict it with a source condition:
+
+            ```yaml
+            Resources:
+              ExampleLogPolicy:
+                Type: AWS::Logs::ResourcePolicy
+                Properties:
+                  PolicyName: example
+                  PolicyDocument: >-
+                    {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"route53.amazonaws.com"},"Action":["logs:CreateLogStream","logs:PutLogEvents"],"Resource":"arn:aws:logs:us-east-1:111122223333:log-group:/aws/route53/*","Condition":{"StringEquals":{"aws:SourceAccount":"111122223333"}}}]}
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/AWS-logs-and-resource-policy.html
+        title: Enabling logging from AWS services
+      - url: https://docs.aws.amazon.com/IAM/latest/UserGuide/confused-deputy.html
+        title: The confused deputy problem
+  - uid: mondoo-aws-security-cloudwatch-log-resource-policy-not-public-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.cloudwatch.resourcePolicies.all(
+        policyDocument == empty ||
+        policyDocument.json['Statement'].where(_['Effect'] == "Allow" && _['Condition'] == empty).none(
+          _['Principal'] == "*" || _['Principal']['AWS'] == "*" || _['Principal']['AWS'].contains("*")
+        )
+      )
+  - uid: mondoo-aws-security-cloudwatch-log-resource-policy-not-public-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_cloudwatch_log_resource_policy")
+    mql: |
+      terraform.resources("aws_cloudwatch_log_resource_policy")
+        .where(arguments["policy_document"].first["Statement"] != null)
+        .all(
+          arguments["policy_document"].first["Statement"].where(_["Effect"] == "Allow" && _["Condition"] == empty).none(
+            _["Principal"] == "*" || _["Principal"]["AWS"] == "*" || _["Principal"]["AWS"].contains("*")
+          )
+        )
+  - uid: mondoo-aws-security-cloudwatch-log-resource-policy-not-public-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_cloudwatch_log_resource_policy")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_cloudwatch_log_resource_policy").all(
+        change.after["policy_document"] == empty ||
+        change.after["policy_document"].json["Statement"].where(_["Effect"] == "Allow" && _["Condition"] == empty).none(
+          _["Principal"] == "*" || _["Principal"]["AWS"] == "*" || _["Principal"]["AWS"].contains("*")
+        )
+      )
+  - uid: mondoo-aws-security-cloudwatch-log-resource-policy-not-public-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_cloudwatch_log_resource_policy")
+    mql: |
+      terraform.state.resources.where(type == "aws_cloudwatch_log_resource_policy").all(
+        values["policy_document"] == empty ||
+        values["policy_document"].json["Statement"].where(_["Effect"] == "Allow" && _["Condition"] == empty).none(
+          _["Principal"] == "*" || _["Principal"]["AWS"] == "*" || _["Principal"]["AWS"].contains("*")
+        )
+      )
+  - uid: mondoo-aws-security-cloudwatch-log-resource-policy-not-public-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::Logs::ResourcePolicy")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::Logs::ResourcePolicy").all(
+        properties['PolicyDocument'].json['Statement'].where(_['Effect'] == "Allow" && _['Condition'] == empty).none(
+          _['Principal'] == "*" || _['Principal']['AWS'] == "*" || _['Principal']['AWS'].contains("*")
+        )
+      )
   # No Terraform variants: Allowed principals on a VPC endpoint service are managed through `aws_vpc_endpoint_service_allowed_principal` resources — one per principal — keyed by the service ID. Verifying that at least one principal exists and none equals `*` requires graph traversal across resources that the variant pattern does not express.
   - uid: mondoo-aws-security-vpc-endpoint-service-restrict-principals
     title: Ensure VPC endpoint services restrict allowed principals
@@ -80327,6 +80684,161 @@ queries:
       cloudformation.template.resources.where(type == "AWS::Glue::Connection").all(
         properties['ConnectionInput']['ConnectionProperties'] == null ||
         properties['ConnectionInput']['ConnectionProperties']['PASSWORD'] == null
+      )
+  # No CloudFormation variant: the Data Catalog resource policy has no CloudFormation resource type.
+  - uid: mondoo-aws-security-glue-data-catalog-policy-not-public
+    title: Ensure the Glue Data Catalog resource policy does not allow public access
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-5-15
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-3
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-2
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-1
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    variants:
+      - uid: mondoo-aws-security-glue-data-catalog-policy-not-public-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-glue-data-catalog-policy-not-public-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-glue-data-catalog-policy-not-public-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-glue-data-catalog-policy-not-public-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+    docs:
+      desc: |
+        This check verifies that the resource policy of the AWS Glue Data Catalog does not grant access to everyone.
+
+        The Data Catalog holds the databases, tables, partitions and connections that Athena, Redshift Spectrum, EMR and Glue jobs use to find data. Each region has one catalog, and its resource policy is edited under **Data Catalog**, then **Catalog settings**, in the Glue console. A policy is reported when a statement with the effect `Allow` names the principal `*`, or `*` as an AWS principal, and has no `Condition` element. A statement that grants a wildcard principal under a condition, such as `aws:SourceAccount` or `aws:PrincipalOrgID`, passes, and so does a grant to an AWS service principal.
+
+        **Why this matters**
+
+        The catalog resource policy is how other accounts are given access to metadata. A statement that allows `*` gives every AWS account the actions it lists on the catalog.
+
+        Read actions such as `glue:GetTables` and `glue:GetPartitions` reveal table names, column names and types, and the S3 locations of the underlying data, which is a map of where the valuable data lives. `glue:GetConnection` returns connection properties, which can include JDBC user names and passwords.
+
+        Write actions are worse. An attacker who can call `glue:UpdateTable` can repoint a table to a location they control, so that queries read attacker data or jobs write the account's data to an attacker bucket.
+
+        Grant cross-account access to named account or role principals, or share through AWS Lake Formation, and keep the wildcard principal out of the policy.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **AWS Glue** console.
+        2. Under **Data Catalog**, select **Catalog settings**.
+        3. Review the `Principal` and `Condition` of every statement under **Permissions**.
+        4. Repeat for each region.
+
+        A passing catalog has no policy, or a policy that names account or role principals. A failing catalog has an `Allow` statement with the principal `*` and no condition.
+
+        ### Audit via CLI
+
+        1. Print the catalog resource policy of the region:
+
+        ```bash
+        aws glue get-resource-policy --query "PolicyInJson" --output text
+        ```
+
+        The command returns `EntityNotFoundException` when no policy is set, which passes. A failing policy has an `Allow` statement with `"Principal": "*"` or `"Principal": {"AWS": "*"}` that lacks a `Condition`.
+      remediation:
+        - id: console
+          desc: |
+            To remove public access from the Glue Data Catalog resource policy using the AWS Console:
+
+            1. Open the **AWS Glue** console and select **Catalog settings** under **Data Catalog**.
+            2. Under **Permissions**, edit the policy.
+            3. Replace the wildcard principal with the ARNs of the accounts or roles that need access, and reduce the actions to those they need.
+            4. Select **Save**.
+        - id: cli
+          desc: |
+            To remove public access from the Glue Data Catalog resource policy using the AWS CLI:
+
+            1. Write a policy that names the principals that need access, then replace the policy:
+
+            ```bash
+            aws glue put-resource-policy --policy-in-json file://policy.json
+            ```
+
+            2. If no cross-account access is needed, delete the policy:
+
+            ```bash
+            aws glue delete-resource-policy
+            ```
+        - id: terraform
+          desc: |
+            To remove public access from the Glue Data Catalog resource policy using Terraform, grant access to a named account instead of a wildcard principal:
+
+            ```hcl
+            resource "aws_glue_resource_policy" "example" {
+              policy = jsonencode({
+                Version = "2012-10-17"
+                Statement = [{
+                  Effect    = "Allow"
+                  Principal = { AWS = "arn:aws:iam::444455556666:root" }
+                  Action    = ["glue:GetDatabase", "glue:GetTable", "glue:GetTables"]
+                  Resource  = "arn:aws:glue:us-east-1:111122223333:*"
+                }]
+              })
+            }
+            ```
+        # No CloudFormation remediation: the Data Catalog resource policy has no CloudFormation resource type,
+        # so use the console, the CLI or Terraform.
+    refs:
+      - url: https://docs.aws.amazon.com/glue/latest/dg/glue-resource-policies.html
+        title: Resource-based policies for AWS Glue
+      - url: https://docs.aws.amazon.com/glue/latest/dg/cross-account-access.html
+        title: Granting cross-account access
+  - uid: mondoo-aws-security-glue-data-catalog-policy-not-public-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.glue.resourcePolicies.all(
+        policyInJson == empty ||
+        policyInJson.json['Statement'].where(_['Effect'] == "Allow" && _['Condition'] == empty).none(
+          _['Principal'] == "*" || _['Principal']['AWS'] == "*" || _['Principal']['AWS'].contains("*")
+        )
+      )
+  - uid: mondoo-aws-security-glue-data-catalog-policy-not-public-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_glue_resource_policy")
+    mql: |
+      terraform.resources("aws_glue_resource_policy")
+        .where(arguments["policy"].first["Statement"] != null)
+        .all(
+          arguments["policy"].first["Statement"].where(_["Effect"] == "Allow" && _["Condition"] == empty).none(
+            _["Principal"] == "*" || _["Principal"]["AWS"] == "*" || _["Principal"]["AWS"].contains("*")
+          )
+        )
+  - uid: mondoo-aws-security-glue-data-catalog-policy-not-public-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_glue_resource_policy")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_glue_resource_policy").all(
+        change.after["policy"] == empty ||
+        change.after["policy"].json["Statement"].where(_["Effect"] == "Allow" && _["Condition"] == empty).none(
+          _["Principal"] == "*" || _["Principal"]["AWS"] == "*" || _["Principal"]["AWS"].contains("*")
+        )
+      )
+  - uid: mondoo-aws-security-glue-data-catalog-policy-not-public-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_glue_resource_policy")
+    mql: |
+      terraform.state.resources.where(type == "aws_glue_resource_policy").all(
+        values["policy"] == empty ||
+        values["policy"].json["Statement"].where(_["Effect"] == "Allow" && _["Condition"] == empty).none(
+          _["Principal"] == "*" || _["Principal"]["AWS"] == "*" || _["Principal"]["AWS"].contains("*")
+        )
       )
   # No runtime variant: the mql aws provider does not expose aws.cloud9
   # resources. Revisit if a Cloud9 resource set is added.
