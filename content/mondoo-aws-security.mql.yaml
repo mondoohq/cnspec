@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-aws-security
     name: Mondoo AWS Security
-    version: 14.1.5
+    version: 14.2.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -103,6 +103,7 @@ policies:
           - uid: mondoo-aws-security-api-gw-resource-policy-attached
           - uid: mondoo-aws-security-api-gw-xray-enabled
           - uid: mondoo-aws-security-apigateway-cors-not-wildcard-with-credentials
+          - uid: mondoo-aws-security-apigateway-stage-variables-no-secrets
       - title: AWS IAM
         filters: asset.platform == "aws" || asset.platform == "aws-iam-user" || asset.platform == "aws-iam-group" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
@@ -150,6 +151,7 @@ policies:
           - uid: mondoo-aws-security-lambda-source-arn
           - uid: mondoo-aws-security-lambda-in-vpc
           - uid: mondoo-aws-security-lambda-no-deprecated-runtime
+          - uid: mondoo-aws-security-lambda-function-env-no-secrets
       - title: Amazon S3 Bucket
         filters: asset.platform == "aws" || asset.platform == "aws-s3-bucket" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
@@ -602,6 +604,7 @@ policies:
         checks:
           - uid: mondoo-aws-security-ssm-parameter-encryption
           - uid: mondoo-aws-security-ssm-document-not-public
+          - uid: mondoo-aws-security-ssm-document-no-secrets
           - uid: mondoo-aws-security-ssm-patch-baseline-reject-action
           - uid: mondoo-aws-security-ssm-maintenance-window-no-unassociated
       - title: AWS Database Migration Service (DMS)
@@ -717,6 +720,7 @@ policies:
           - uid: mondoo-aws-security-glue-security-config-bookmark-encryption
           - uid: mondoo-aws-security-glue-security-config-cmk-encryption
           - uid: mondoo-aws-security-glue-job-supported-version
+          - uid: mondoo-aws-security-glue-job-arguments-no-secrets
           - uid: mondoo-aws-security-glue-connection-no-plaintext-credentials
       # AWS AppConfig: scoped out for this batch — AppConfig's public-exposure
       # surface largely overlaps existing IAM resource-policy checks and there
@@ -805,6 +809,7 @@ policies:
           - uid: mondoo-aws-security-sfn-logging-enabled
           - uid: mondoo-aws-security-sfn-encryption-configured
           - uid: mondoo-aws-security-sfn-role-no-wildcard-resource
+          - uid: mondoo-aws-security-sfn-state-machine-definition-no-secrets
       - title: AWS Resource Access Manager
         filters: asset.platform == "aws" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
@@ -975,6 +980,10 @@ policies:
           - uid: mondoo-aws-security-organizations-scp-restrict-regions
           - uid: mondoo-aws-security-organizations-delegated-admins-active
           - uid: mondoo-aws-security-organizations-centralized-root-access
+      - title: AWS CloudFormation
+        filters: asset.platform == "aws"
+        checks:
+          - uid: mondoo-aws-security-cloudformation-stack-outputs-no-secrets
     scoring_system: highest impact
 queries:
   - uid: mondoo-aws-security-eks-cluster-cmks-in-kms
@@ -2420,6 +2429,265 @@ queries:
         time.now < parse.date("2027-06-30") ||
         properties['Runtime'] == "nodejs22.x" && time.now < parse.date("2027-05-30") ||
         properties['Runtime'] == "ruby3.3" && time.now < parse.date("2027-03-31")
+      )
+  - uid: mondoo-aws-security-lambda-function-env-no-secrets
+    title: Ensure Lambda function environment variables do not contain secrets
+    impact: 90
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-2-iv-access-control-encryption-and-decryption
+      compliance/iso-27001-2022: iso-27001-2022-a-5-17
+      compliance/nis-2: nis-2-21-2-g
+      compliance/nist-csf-1: nist-csf-1-pr-ac-1
+      compliance/nist-csf-2: nist-csf-2-pr-aa-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-28
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-7
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-8-3-2
+      compliance/soc2-2017: soc2-control-cc6-1-9
+      compliance/vda-isa-5: vda-isa-5-4-1-3
+    variants:
+      - uid: mondoo-aws-security-lambda-function-env-no-secrets-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-lambda-function-env-no-secrets-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-lambda-function-env-no-secrets-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-lambda-function-env-no-secrets-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-lambda-function-env-no-secrets-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that Lambda functions do not carry credentials in their environment variables.
+
+        Lambda environment variables are key and value pairs stored with the function configuration and injected into the runtime. They are listed under **Configuration**, then **Environment variables**, in the Lambda console. A value is reported when it contains an AWS access key ID, a PEM private key header, or a URL with an embedded user name and password. A variable is also reported when its name contains a word such as `password`, `secret`, `token`, `credential`, `api_key`, `access_key` or `private_key` and it holds a literal value. Names that end in a reference word such as `ARN`, `NAME`, `ID` or `PATH`, and values that are an ARN or a parameter path, are treated as references to a secret store and pass.
+
+        **Why this matters**
+
+        Environment variables are part of the function configuration, not a secret store. Every principal with `lambda:GetFunctionConfiguration` or `lambda:GetFunction` reads them in plaintext, and that permission is included in the AWS managed `ReadOnlyAccess` policy that auditors, dashboards and third party tools routinely hold.
+
+        The values also travel. They appear in CloudFormation templates and Terraform state, in deployment pipeline logs, and in every published function version, where they stay after the variable is changed on `$LATEST`. Encrypting the variables with a customer managed key protects them at rest only, since the console and the API return them decrypted to any caller allowed to use the key.
+
+        Attackers who obtain read access to an account enumerate function configurations early, because a database password or a third party API key found there turns read access into access to data or to another system.
+
+        Store the credential in AWS Secrets Manager or as a `SecureString` parameter in Systems Manager Parameter Store, pass only its name or ARN to the function, and read the value at run time with the execution role.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **Lambda** console and select the function.
+        2. Select **Configuration**, then **Environment variables**.
+        3. Review each key and value.
+
+        A passing function has no variable that holds a password, token, API key, private key or connection string with embedded credentials. A failing function shows such a value in plaintext.
+
+        ### Audit via CLI
+
+        1. List the functions in the region:
+
+        ```bash
+        aws lambda list-functions --query "Functions[].FunctionName" --output text
+        ```
+
+        2. Print the environment variables of a function:
+
+        ```bash
+        aws lambda get-function-configuration \
+          --function-name <function-name> \
+          --query "Environment.Variables"
+        ```
+
+        A passing function returns `null` or only non-sensitive configuration and references. A failing function returns a credential as a value.
+      remediation:
+        - id: console
+          desc: |
+            To remove secrets from Lambda environment variables using the AWS Console:
+
+            1. Open **Secrets Manager**, select **Store a new secret** and store the credential.
+            2. Rotate the credential at its source, since the old value has been readable in the function configuration.
+            3. Open the **Lambda** console, select the function, then **Configuration** and **Environment variables**.
+            4. Select **Edit**, remove the variable that holds the credential and add a variable that holds the secret ARN.
+            5. Select **Save**.
+            6. Under **Configuration**, then **Permissions**, grant the execution role `secretsmanager:GetSecretValue` on that secret.
+            7. Change the function code to read the secret at run time.
+        - id: cli
+          desc: |
+            To remove secrets from Lambda environment variables using the AWS CLI:
+
+            1. Store the credential in Secrets Manager:
+
+            ```bash
+            aws secretsmanager create-secret \
+              --name <secret-name> \
+              --secret-string file://secret.json
+            ```
+
+            2. Replace the function environment with one that passes only the secret ARN. The command replaces all variables, so list every variable the function still needs:
+
+            ```bash
+            aws lambda update-function-configuration \
+              --function-name <function-name> \
+              --environment "Variables={DB_SECRET_ARN=<secret-arn>,LOG_LEVEL=info}"
+            ```
+
+            3. Rotate the credential at its source and delete old function versions that still contain it with `aws lambda delete-function --function-name <function-name> --qualifier <version>`.
+        - id: terraform
+          desc: |
+            To remove secrets from Lambda environment variables using Terraform, keep the credential in Secrets Manager and pass only its ARN to the function:
+
+            ```hcl
+            resource "aws_secretsmanager_secret" "db" {
+              name = "example/db"
+            }
+
+            resource "aws_lambda_function" "example" {
+              function_name = "example"
+              role          = aws_iam_role.lambda.arn
+              handler       = "index.handler"
+              runtime       = "python3.13"
+              filename      = "function.zip"
+
+              environment {
+                variables = {
+                  DB_SECRET_ARN = aws_secretsmanager_secret.db.arn
+                  LOG_LEVEL     = "info"
+                }
+              }
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To remove secrets from Lambda environment variables using CloudFormation, keep the credential in Secrets Manager and pass only its ARN to the function. Do not place a `{{resolve:secretsmanager:...}}` dynamic reference in `Variables`, because CloudFormation resolves it at deployment and stores the plaintext value in the function configuration:
+
+            ```yaml
+            Resources:
+              DbSecret:
+                Type: AWS::SecretsManager::Secret
+                Properties:
+                  Name: example/db
+              ExampleFunction:
+                Type: AWS::Lambda::Function
+                Properties:
+                  FunctionName: example
+                  Role: !GetAtt LambdaRole.Arn
+                  Handler: index.handler
+                  Runtime: python3.13
+                  Code:
+                    S3Bucket: example-artifacts
+                    S3Key: function.zip
+                  Environment:
+                    Variables:
+                      DB_SECRET_ARN: !Ref DbSecret
+                      LOG_LEVEL: info
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/lambda/latest/dg/configuration-envvars.html
+        title: Working with Lambda environment variables
+      - url: https://docs.aws.amazon.com/secretsmanager/latest/userguide/retrieving-secrets_lambda.html
+        title: Use AWS Secrets Manager secrets in AWS Lambda functions
+  - uid: mondoo-aws-security-lambda-function-env-no-secrets-aws
+    filters: asset.platform == "aws-lambda-function"
+    mql: |
+      aws.lambda.function.environment == empty ||
+      aws.lambda.function.environment.values.none(
+        _ == /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ ||
+        _ == /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ ||
+        _ == /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/\s:@]+:[^\/\s:@]+@/
+      ) &&
+      aws.lambda.function.environment.where(
+        key == /(?i)(password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)/ &&
+        key != /(?i)(arn|name|id|path|url|uri|file|prefix|parameter|endpoint|ttl|expiry|expiration|region|table|bucket|issuer|audience|header|type|length|version)$/ &&
+        value != empty &&
+        value != /^(arn:aws|\/)|\.(arn|name|id)$/
+      ) == empty
+  - uid: mondoo-aws-security-lambda-function-env-no-secrets-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_lambda_function")
+    mql: |
+      terraform.resources("aws_lambda_function").all(
+        blocks.where(type == "environment").all(
+          arguments.variables == empty ||
+          arguments.variables.values.none(
+            _ == /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ ||
+            _ == /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ ||
+            _ == /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/\s:@]+:[^\/\s:@]+@/
+          ) &&
+          arguments.variables.where(
+            key == /(?i)(password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)/ &&
+            key != /(?i)(arn|name|id|path|url|uri|file|prefix|parameter|endpoint|ttl|expiry|expiration|region|table|bucket|issuer|audience|header|type|length|version)$/ &&
+            value != empty &&
+            value != /^(arn:aws|\/)|\.(arn|name|id)$/
+          ) == empty
+        )
+      )
+  - uid: mondoo-aws-security-lambda-function-env-no-secrets-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_lambda_function")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_lambda_function").all(
+        change.after.environment == empty ||
+        change.after.environment.all(
+          _['variables'] == empty ||
+          _['variables'].values.none(
+            _ == /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ ||
+            _ == /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ ||
+            _ == /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/\s:@]+:[^\/\s:@]+@/
+          ) &&
+          _['variables'].where(
+            key == /(?i)(password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)/ &&
+            key != /(?i)(arn|name|id|path|url|uri|file|prefix|parameter|endpoint|ttl|expiry|expiration|region|table|bucket|issuer|audience|header|type|length|version)$/ &&
+            value != empty &&
+            value != /^(arn:aws|\/)|\.(arn|name|id)$/
+          ) == empty
+        )
+      )
+  - uid: mondoo-aws-security-lambda-function-env-no-secrets-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_lambda_function")
+    mql: |
+      terraform.state.resources.where(type == "aws_lambda_function").all(
+        values.environment == empty ||
+        values.environment.all(
+          _['variables'] == empty ||
+          _['variables'].values.none(
+            _ == /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ ||
+            _ == /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ ||
+            _ == /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/\s:@]+:[^\/\s:@]+@/
+          ) &&
+          _['variables'].where(
+            key == /(?i)(password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)/ &&
+            key != /(?i)(arn|name|id|path|url|uri|file|prefix|parameter|endpoint|ttl|expiry|expiration|region|table|bucket|issuer|audience|header|type|length|version)$/ &&
+            value != empty &&
+            value != /^(arn:aws|\/)|\.(arn|name|id)$/
+          ) == empty
+        )
+      )
+  - uid: mondoo-aws-security-lambda-function-env-no-secrets-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::Lambda::Function")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::Lambda::Function").all(
+        properties['Environment'] == empty ||
+        properties['Environment']['Variables'] == empty ||
+        properties['Environment']['Variables'].values.none(
+          _ == /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ ||
+          _ == /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ ||
+          _ == /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/\s:@]+:[^\/\s:@]+@/
+        ) &&
+        properties['Environment']['Variables'].where(
+          key == /(?i)(password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)/ &&
+          key != /(?i)(arn|name|id|path|url|uri|file|prefix|parameter|endpoint|ttl|expiry|expiration|region|table|bucket|issuer|audience|header|type|length|version)$/ &&
+          value != empty &&
+          value != /^(arn:aws|\/)|\.(arn|name|id)$/
+        ) == empty
       )
   - uid: mondoo-aws-security-efs-enforce-transit-encryption
     title: Ensure EFS file systems enforce encryption in transit via policy
@@ -20454,7 +20722,7 @@ queries:
           mondoo.com/filter-icon: cloudformation
     docs:
       desc: |
-        This check verifies that AWS CodeBuild projects do not carry credentials in plaintext. It fails any `PLAINTEXT` environment variable whose name matches `PASSWORD`, `SECRET`, `KEY`, `TOKEN`, or `CREDENTIAL`, and requires the image pull credentials type to be `CODEBUILD` or `SERVICE_ROLE` rather than a custom credential.
+        This check verifies that AWS CodeBuild projects do not carry credentials in plaintext. It fails any `PLAINTEXT` environment variable whose name matches `PASSWORD`, `SECRET`, `KEY`, `TOKEN`, or `CREDENTIAL`, fails any environment variable outside Secrets Manager and Parameter Store whose value contains an AWS access key ID, a PEM private key header, or a URL with an embedded user name and password, and requires the image pull credentials type to be `CODEBUILD` or `SERVICE_ROLE` rather than a custom credential.
 
         Environment variables are edited under the environment section of a build project. Secrets belong in AWS Secrets Manager or Systems Manager Parameter Store, referenced through the `SECRETS_MANAGER` or `PARAMETER_STORE` variable types.
 
@@ -20622,6 +20890,13 @@ queries:
         .none(_["name"] == /(?i)(PASSWORD|SECRET|KEY|TOKEN|CREDENTIAL)/)
       aws.codebuild.project.environmentImagePullCredentialsType == "CODEBUILD" ||
       aws.codebuild.project.environmentImagePullCredentialsType == "SERVICE_ROLE"
+      aws.codebuild.project.environmentVariables
+        .where(_["type"] != "PARAMETER_STORE" && _["type"] != "SECRETS_MANAGER")
+        .none(
+          _["value"] == /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ ||
+          _["value"] == /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ ||
+          _["value"] == /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/\s:@]+:[^\/\s:@]+@/
+        )
   - uid: mondoo-aws-security-codebuild-no-plaintext-credentials-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_codebuild_project")
     mql: |
@@ -20636,6 +20911,15 @@ queries:
         blocks.where(type == "environment").all(
           blocks.where(type == "environment_variable" && arguments.type == "PLAINTEXT").none(
             arguments.name == /(?i)(PASSWORD|SECRET|KEY|TOKEN|CREDENTIAL)/
+          )
+        )
+      )
+      terraform.resources("aws_codebuild_project").all(
+        blocks.where(type == "environment").all(
+          blocks.where(type == "environment_variable" && arguments.type != "PARAMETER_STORE" && arguments.type != "SECRETS_MANAGER").none(
+            arguments.value == /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ ||
+            arguments.value == /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ ||
+            arguments.value == /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/\s:@]+:[^\/\s:@]+@/
           )
         )
       )
@@ -20655,6 +20939,15 @@ queries:
           )
         )
       )
+      terraform.plan.resourceChanges.where(type == "aws_codebuild_project").all(
+        change.after.environment.all(
+          _['environment_variable'].where(_['type'] != "PARAMETER_STORE" && _['type'] != "SECRETS_MANAGER").none(
+            _['value'] == /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ ||
+            _['value'] == /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ ||
+            _['value'] == /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/\s:@]+:[^\/\s:@]+@/
+          )
+        )
+      )
   - uid: mondoo-aws-security-codebuild-no-plaintext-credentials-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_codebuild_project")
     mql: |
@@ -20671,6 +20964,15 @@ queries:
           )
         )
       )
+      terraform.state.resources.where(type == "aws_codebuild_project").all(
+        values.environment.all(
+          _['environment_variable'].where(_['type'] != "PARAMETER_STORE" && _['type'] != "SECRETS_MANAGER").none(
+            _['value'] == /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ ||
+            _['value'] == /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ ||
+            _['value'] == /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/\s:@]+:[^\/\s:@]+@/
+          )
+        )
+      )
   - uid: mondoo-aws-security-codebuild-no-plaintext-credentials-cloudformation
     filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::CodeBuild::Project")
     mql: |
@@ -20684,6 +20986,15 @@ queries:
         properties['Environment']['EnvironmentVariables'] == empty ||
         properties['Environment']['EnvironmentVariables'].where(_['Type'] == "PLAINTEXT").none(
           _['Name'] == /(?i)(PASSWORD|SECRET|KEY|TOKEN|CREDENTIAL)/
+        )
+      )
+      cloudformation.template.resources.where(type == "AWS::CodeBuild::Project").all(
+        properties['Environment'] == empty ||
+        properties['Environment']['EnvironmentVariables'] == empty ||
+        properties['Environment']['EnvironmentVariables'].where(_['Type'] != "PARAMETER_STORE" && _['Type'] != "SECRETS_MANAGER").none(
+          _['Value'] == /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ ||
+          _['Value'] == /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ ||
+          _['Value'] == /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/\s:@]+:[^\/\s:@]+@/
         )
       )
   - uid: mondoo-aws-security-neptune-cluster-encrypted
@@ -42770,6 +43081,258 @@ queries:
     mql: |
       cloudformation.template.resources.where(type == "AWS::Glue::Job").all(
         properties['GlueVersion'] == /^[3-6]\.0$/
+      )
+  - uid: mondoo-aws-security-glue-job-arguments-no-secrets
+    title: Ensure Glue job default arguments do not contain secrets
+    impact: 90
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-2-iv-access-control-encryption-and-decryption
+      compliance/iso-27001-2022: iso-27001-2022-a-5-17
+      compliance/nis-2: nis-2-21-2-g
+      compliance/nist-csf-1: nist-csf-1-pr-ac-1
+      compliance/nist-csf-2: nist-csf-2-pr-aa-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-28
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-7
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-8-3-2
+      compliance/soc2-2017: soc2-control-cc6-1-9
+      compliance/vda-isa-5: vda-isa-5-4-1-3
+    variants:
+      - uid: mondoo-aws-security-glue-job-arguments-no-secrets-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-glue-job-arguments-no-secrets-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-glue-job-arguments-no-secrets-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-glue-job-arguments-no-secrets-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-glue-job-arguments-no-secrets-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that AWS Glue jobs do not carry credentials in their default arguments.
+
+        Default arguments are the job parameters that Glue passes to the script on every run. They are listed under **Job details**, then **Advanced properties**, then **Job parameters**, in the Glue console. A value is reported when it contains an AWS access key ID, a PEM private key header, or a URL with an embedded user name and password. A parameter is also reported when its name contains a word such as `password`, `secret`, `token`, `credential`, `api_key`, `access_key` or `private_key` and it holds a literal value. Names that end in a reference word such as `ARN`, `NAME`, `ID` or `PATH`, and values that are an ARN or a parameter path, are treated as references to a secret store and pass.
+
+        **Why this matters**
+
+        Job parameters are stored with the job definition and returned in plaintext by `glue:GetJob` and `glue:GetJobs`, permissions that the AWS managed `ReadOnlyAccess` policy includes. They are also copied into every job run record, shown on the run details page, and written to the driver logs in CloudWatch Logs when the script prints its arguments, which the generated Glue scripts do.
+
+        Glue jobs connect to databases, warehouses and external APIs, so a parameter that holds a JDBC password or an API key is a credential for a data store. Anyone who can read job definitions, job runs or the log group obtains it without ever touching the data store's own access controls.
+
+        Keep credentials in AWS Secrets Manager or in a Glue connection that references a secret, pass only the secret name to the job, and read the value in the script with the job role.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **AWS Glue** console and select **ETL jobs**.
+        2. Select the job, then **Job details**.
+        3. Expand **Advanced properties** and review **Job parameters**.
+
+        A passing job has no parameter that holds a password, token, access key or connection string with embedded credentials. A failing job shows such a value.
+
+        ### Audit via CLI
+
+        1. List the jobs in the region:
+
+        ```bash
+        aws glue list-jobs --query "JobNames" --output text
+        ```
+
+        2. Print the default arguments of a job:
+
+        ```bash
+        aws glue get-job \
+          --job-name <job-name> \
+          --query "Job.DefaultArguments"
+        ```
+
+        A passing job returns only non-sensitive settings and references to secrets. A failing job returns a credential as a value.
+      remediation:
+        - id: console
+          desc: |
+            To remove secrets from Glue job parameters using the AWS Console:
+
+            1. Open **Secrets Manager**, select **Store a new secret** and store the credential.
+            2. Rotate the credential at its source, since the old value is recorded in past job runs and logs.
+            3. Open the **AWS Glue** console, select **ETL jobs** and select the job.
+            4. Under **Job details**, expand **Advanced properties**.
+            5. In **Job parameters**, remove the parameter that holds the credential and add a parameter that holds the secret name.
+            6. Select **Save**.
+            7. Grant the job role `secretsmanager:GetSecretValue` on that secret and change the script to read it.
+        - id: cli
+          desc: |
+            To remove secrets from Glue job parameters using the AWS CLI:
+
+            1. Store the credential in Secrets Manager:
+
+            ```bash
+            aws secretsmanager create-secret \
+              --name <secret-name> \
+              --secret-string file://secret.json
+            ```
+
+            2. Export the job definition, remove the credential from `DefaultArguments` and add an argument that holds the secret name:
+
+            ```bash
+            aws glue get-job --job-name <job-name> --query "Job" > job-update.json
+            ```
+
+            3. Remove the read-only fields `Name`, `CreatedOn`, `LastModifiedOn` and `AllocatedCapacity` from `job-update.json`, then apply it:
+
+            ```bash
+            aws glue update-job \
+              --job-name <job-name> \
+              --job-update file://job-update.json
+            ```
+
+            4. Rotate the credential at its source.
+        - id: terraform
+          desc: |
+            To remove secrets from Glue job parameters using Terraform, keep the credential in Secrets Manager and pass only its name to the job:
+
+            ```hcl
+            resource "aws_secretsmanager_secret" "warehouse" {
+              name = "example/warehouse"
+            }
+
+            resource "aws_glue_job" "example" {
+              name     = "example"
+              role_arn = aws_iam_role.glue.arn
+
+              command {
+                script_location = "s3://example-scripts/job.py"
+              }
+
+              default_arguments = {
+                "--warehouse-secret-name" = aws_secretsmanager_secret.warehouse.name
+                "--job-language"          = "python"
+              }
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To remove secrets from Glue job parameters using CloudFormation, keep the credential in Secrets Manager and pass only its name to the job:
+
+            ```yaml
+            Resources:
+              WarehouseSecret:
+                Type: AWS::SecretsManager::Secret
+                Properties:
+                  Name: example/warehouse
+              ExampleJob:
+                Type: AWS::Glue::Job
+                Properties:
+                  Name: example
+                  Role: !GetAtt GlueRole.Arn
+                  Command:
+                    Name: glueetl
+                    ScriptLocation: s3://example-scripts/job.py
+                  DefaultArguments:
+                    "--warehouse-secret-name": example/warehouse
+                    "--job-language": python
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/glue/latest/dg/aws-glue-programming-etl-glue-arguments.html
+        title: Using job parameters in AWS Glue jobs
+      - url: https://docs.aws.amazon.com/glue/latest/dg/connection-properties-secrets-manager.html
+        title: Storing connection credentials in AWS Secrets Manager
+  - uid: mondoo-aws-security-glue-job-arguments-no-secrets-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.glue.jobs.all(
+        defaultArguments == empty ||
+        defaultArguments.values.none(
+          _ == /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ ||
+          _ == /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ ||
+          _ == /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/\s:@]+:[^\/\s:@]+@/
+        ) &&
+        defaultArguments.where(
+          key == /(?i)(password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)/ &&
+          key != /(?i)(arn|name|id|path|url|uri|file|prefix|parameter|endpoint|ttl|expiry|expiration|region|table|bucket|issuer|audience|header|type|length|version)$/ &&
+          value != empty &&
+          value != /^(arn:aws|\/)|\.(arn|name|id)$/
+        ) == empty
+      )
+  - uid: mondoo-aws-security-glue-job-arguments-no-secrets-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_glue_job")
+    mql: |
+      terraform.resources("aws_glue_job").all(
+        arguments.default_arguments == empty ||
+        arguments.default_arguments.values.none(
+          _ == /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ ||
+          _ == /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ ||
+          _ == /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/\s:@]+:[^\/\s:@]+@/
+        ) &&
+        arguments.default_arguments.where(
+          key == /(?i)(password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)/ &&
+          key != /(?i)(arn|name|id|path|url|uri|file|prefix|parameter|endpoint|ttl|expiry|expiration|region|table|bucket|issuer|audience|header|type|length|version)$/ &&
+          value != empty &&
+          value != /^(arn:aws|\/)|\.(arn|name|id)$/
+        ) == empty
+      )
+  - uid: mondoo-aws-security-glue-job-arguments-no-secrets-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_glue_job")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_glue_job").all(
+        change.after["default_arguments"] == empty ||
+        change.after["default_arguments"].values.none(
+          _ == /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ ||
+          _ == /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ ||
+          _ == /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/\s:@]+:[^\/\s:@]+@/
+        ) &&
+        change.after["default_arguments"].where(
+          key == /(?i)(password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)/ &&
+          key != /(?i)(arn|name|id|path|url|uri|file|prefix|parameter|endpoint|ttl|expiry|expiration|region|table|bucket|issuer|audience|header|type|length|version)$/ &&
+          value != empty &&
+          value != /^(arn:aws|\/)|\.(arn|name|id)$/
+        ) == empty
+      )
+  - uid: mondoo-aws-security-glue-job-arguments-no-secrets-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_glue_job")
+    mql: |
+      terraform.state.resources.where(type == "aws_glue_job").all(
+        values["default_arguments"] == empty ||
+        values["default_arguments"].values.none(
+          _ == /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ ||
+          _ == /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ ||
+          _ == /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/\s:@]+:[^\/\s:@]+@/
+        ) &&
+        values["default_arguments"].where(
+          key == /(?i)(password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)/ &&
+          key != /(?i)(arn|name|id|path|url|uri|file|prefix|parameter|endpoint|ttl|expiry|expiration|region|table|bucket|issuer|audience|header|type|length|version)$/ &&
+          value != empty &&
+          value != /^(arn:aws|\/)|\.(arn|name|id)$/
+        ) == empty
+      )
+  - uid: mondoo-aws-security-glue-job-arguments-no-secrets-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::Glue::Job")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::Glue::Job").all(
+        properties['DefaultArguments'] == empty ||
+        properties['DefaultArguments'].values.none(
+          _ == /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ ||
+          _ == /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ ||
+          _ == /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/\s:@]+:[^\/\s:@]+@/
+        ) &&
+        properties['DefaultArguments'].where(
+          key == /(?i)(password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)/ &&
+          key != /(?i)(arn|name|id|path|url|uri|file|prefix|parameter|endpoint|ttl|expiry|expiration|region|table|bucket|issuer|audience|header|type|length|version)$/ &&
+          value != empty &&
+          value != /^(arn:aws|\/)|\.(arn|name|id)$/
+        ) == empty
       )
   - uid: mondoo-aws-security-elasticbeanstalk-enhanced-health
     title: Ensure Elastic Beanstalk environments use enhanced health reporting
@@ -65363,6 +65926,222 @@ queries:
         values['permissions']['account_ids'] == null ||
         values['permissions']['account_ids'] != /(?i)(^|,)\s*all\s*($|,)/
       )
+  # No CloudFormation variant: `AWS::SSM::Document` takes `Content` as a JSON or YAML object in nearly every template,
+  # and a pattern match needs the document as text. The Terraform resource carries the content as a string.
+  - uid: mondoo-aws-security-ssm-document-no-secrets
+    title: Ensure SSM documents do not contain secrets
+    impact: 90
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-2-iv-access-control-encryption-and-decryption
+      compliance/iso-27001-2022: iso-27001-2022-a-5-17
+      compliance/nis-2: nis-2-21-2-g
+      compliance/nist-csf-1: nist-csf-1-pr-ac-1
+      compliance/nist-csf-2: nist-csf-2-pr-aa-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-28
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-7
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-8-3-2
+      compliance/soc2-2017: soc2-control-cc6-1-9
+      compliance/vda-isa-5: vda-isa-5-4-1-3
+    variants:
+      - uid: mondoo-aws-security-ssm-document-no-secrets-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-ssm-document-no-secrets-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-ssm-document-no-secrets-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-ssm-document-no-secrets-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+    docs:
+      desc: |
+        This check verifies that the Systems Manager documents owned by the account do not carry credentials in their content.
+
+        An SSM document defines the steps that Run Command, Automation, Session Manager or State Manager execute on managed nodes and AWS resources. The content is shown on the **Content** tab of a document under **Documents**, then **Owned by me**, in the Systems Manager console. A document is reported when it contains an AWS access key ID, a PEM private key header, or a literal assignment to a field named like a credential, such as `password`, `secret_key`, `api_key`, `access_token` or `auth_token`.
+
+        **Why this matters**
+
+        Document content is not a secret store. `ssm:GetDocument` and `ssm:DescribeDocument` return it in plaintext, and the AWS managed `ReadOnlyAccess` policy grants both. Every version of a document is kept, so a credential stays readable in an older version after the default version has been cleaned up.
+
+        Documents are also built to be shared. A document can be shared with other accounts or made public with one permission change, and a credential inside it is then published with it.
+
+        When a document runs, its commands and their output are copied to the command history and, where configured, to an S3 bucket or CloudWatch Logs, which spreads a hardcoded password to more places. Scripts in documents commonly join a domain, register an agent or pull from a private repository, so the credential usually has administrative reach.
+
+        Keep the credential as a `SecureString` parameter or in AWS Secrets Manager and let the script read it at run time with the role of the managed node, so that the document holds only a name. Systems Manager does not resolve `SecureString` parameters inside the content of a command document.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **Systems Manager** console and select **Documents**.
+        2. Open the **Owned by me** tab and select a document.
+        3. Open the **Content** tab and review the steps and parameter defaults for literal credentials.
+        4. Use the **Document version** selector to review older versions.
+
+        A passing document contains no password, token, access key or private key. A failing document contains such a value as a literal.
+
+        ### Audit via CLI
+
+        1. List the documents owned by the account:
+
+        ```bash
+        aws ssm list-documents \
+          --filters Key=Owner,Values=Self \
+          --query "DocumentIdentifiers[].Name" \
+          --output text
+        ```
+
+        2. Print the content of a document:
+
+        ```bash
+        aws ssm get-document \
+          --name <document-name> \
+          --query "Content" \
+          --output text
+        ```
+
+        A passing document contains only the names of parameters or secrets. A failing document contains a credential as a literal.
+      remediation:
+        - id: console
+          desc: |
+            To remove secrets from an SSM document using the AWS Console:
+
+            1. Open **Parameter Store**, select **Create parameter**, choose the type **SecureString** and store the credential.
+            2. Rotate the credential at its source, since the old value stays readable in earlier document versions.
+            3. Open **Documents**, select the document on the **Owned by me** tab, then **Actions** and **Create new version**.
+            4. Replace the literal credential with a command that reads the parameter at run time, for example `aws ssm get-parameter --name example-join-password --with-decryption`, and select **Create new version**.
+            5. Select **Actions**, then **Set default version**, and choose the new version.
+            6. Delete the versions that contain the credential.
+        - id: cli
+          desc: |
+            To remove secrets from an SSM document using the AWS CLI:
+
+            1. Store the credential as a `SecureString` parameter:
+
+            ```bash
+            aws ssm put-parameter \
+              --name <parameter-name> \
+              --type SecureString \
+              --value file://secret.txt
+            ```
+
+            2. Replace the literal credential in the document file with a command that reads the parameter at run time, and create a new version:
+
+            ```bash
+            aws ssm update-document \
+              --name <document-name> \
+              --content file://document.json \
+              --document-version '$LATEST'
+            ```
+
+            3. Make the new version the default:
+
+            ```bash
+            aws ssm update-document-default-version \
+              --name <document-name> \
+              --document-version <document-version>
+            ```
+
+            4. Delete the versions that contain the credential and rotate it at its source:
+
+            ```bash
+            aws ssm delete-document \
+              --name <document-name> \
+              --document-version <old-document-version>
+            ```
+        - id: terraform
+          desc: |
+            To remove secrets from an SSM document using Terraform, read the credential from a `SecureString` parameter inside the script at run time instead of writing it into `content`. The managed node needs `ssm:GetParameter` on that parameter:
+
+            ```hcl
+            resource "aws_ssm_document" "example" {
+              name            = "example-join-domain"
+              document_type   = "Command"
+              document_format = "YAML"
+
+              content = <<-EOT
+                schemaVersion: "2.2"
+                description: Join the instance to the directory.
+                mainSteps:
+                  - action: aws:runShellScript
+                    name: join
+                    inputs:
+                      runCommand:
+                        - realm join example.internal --user svc-join --one-time-password "$(aws ssm get-parameter --name example-join-password --with-decryption --query Parameter.Value --output text)"
+              EOT
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To remove secrets from an SSM document using CloudFormation, read the credential from a `SecureString` parameter inside the script at run time instead of writing it into `Content`. The managed node needs `ssm:GetParameter` on that parameter:
+
+            ```yaml
+            Resources:
+              ExampleDocument:
+                Type: AWS::SSM::Document
+                Properties:
+                  Name: example-join-domain
+                  DocumentType: Command
+                  DocumentFormat: YAML
+                  Content:
+                    schemaVersion: "2.2"
+                    description: Join the instance to the directory.
+                    mainSteps:
+                      - action: aws:runShellScript
+                        name: join
+                        inputs:
+                          runCommand:
+                            - realm join example.internal --user svc-join --one-time-password "$(aws ssm get-parameter --name example-join-password --with-decryption --query Parameter.Value --output text)"
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/systems-manager/latest/userguide/documents.html
+        title: AWS Systems Manager Documents
+      - url: https://docs.aws.amazon.com/systems-manager/latest/userguide/sysman-paramstore-securestring.html
+        title: Using SecureString parameters in Parameter Store
+  - uid: mondoo-aws-security-ssm-document-no-secrets-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.ssm.documents.all(
+        content == empty ||
+        content != /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ &&
+        content != /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ &&
+        content != /(?i)(aws_secret_access_key|password|passwd|secret_key|api_key|apikey|access_token|auth_token)['"]?[ \t]*[=:][ \t]*['"]?[A-Za-z0-9\/+=_@#%^&*-]{8,}/
+      )
+  - uid: mondoo-aws-security-ssm-document-no-secrets-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_ssm_document")
+    mql: |
+      terraform.resources("aws_ssm_document").all(
+        arguments.content == empty ||
+        arguments.content != /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ &&
+        arguments.content != /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ &&
+        arguments.content != /(?i)(aws_secret_access_key|password|passwd|secret_key|api_key|apikey|access_token|auth_token)['"]?[ \t]*[=:][ \t]*['"]?[A-Za-z0-9\/+=_@#%^&*-]{8,}/
+      )
+  - uid: mondoo-aws-security-ssm-document-no-secrets-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_ssm_document")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_ssm_document").all(
+        change.after["content"] == empty ||
+        change.after["content"] != /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ &&
+        change.after["content"] != /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ &&
+        change.after["content"] != /(?i)(aws_secret_access_key|password|passwd|secret_key|api_key|apikey|access_token|auth_token)['"]?[ \t]*[=:][ \t]*['"]?[A-Za-z0-9\/+=_@#%^&*-]{8,}/
+      )
+  - uid: mondoo-aws-security-ssm-document-no-secrets-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_ssm_document")
+    mql: |
+      terraform.state.resources.where(type == "aws_ssm_document").all(
+        values["content"] == empty ||
+        values["content"] != /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ &&
+        values["content"] != /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ &&
+        values["content"] != /(?i)(aws_secret_access_key|password|passwd|secret_key|api_key|apikey|access_token|auth_token)['"]?[ \t]*[=:][ \t]*['"]?[A-Za-z0-9\/+=_@#%^&*-]{8,}/
+      )
   - uid: mondoo-aws-security-ssm-patch-baseline-reject-action
     title: Ensure SSM patch baselines block rejected patches
     impact: 80
@@ -77762,6 +78541,227 @@ queries:
           )
         )
       )
+  - uid: mondoo-aws-security-sfn-state-machine-definition-no-secrets
+    title: Ensure Step Functions state machine definitions do not contain secrets
+    impact: 90
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-2-iv-access-control-encryption-and-decryption
+      compliance/iso-27001-2022: iso-27001-2022-a-5-17
+      compliance/nis-2: nis-2-21-2-g
+      compliance/nist-csf-1: nist-csf-1-pr-ac-1
+      compliance/nist-csf-2: nist-csf-2-pr-aa-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-28
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-7
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-8-3-2
+      compliance/soc2-2017: soc2-control-cc6-1-9
+      compliance/vda-isa-5: vda-isa-5-4-1-3
+    variants:
+      - uid: mondoo-aws-security-sfn-state-machine-definition-no-secrets-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-sfn-state-machine-definition-no-secrets-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-sfn-state-machine-definition-no-secrets-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-sfn-state-machine-definition-no-secrets-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-sfn-state-machine-definition-no-secrets-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that Step Functions state machines do not carry credentials in their definition.
+
+        The definition is the Amazon States Language document that describes the states of the workflow and the parameters passed to each task. It is shown on the **Definition** tab of a state machine in the Step Functions console. The definition is reported when it contains an AWS access key ID, a PEM private key header, or a literal assignment to a field named like a credential, such as `password`, `secret_key`, `api_key`, `access_token` or `auth_token`.
+
+        **Why this matters**
+
+        A state machine definition is configuration, and Step Functions returns it in plaintext to every principal with `states:DescribeStateMachine`, a permission that the AWS managed `ReadOnlyAccess` policy includes. Encrypting the state machine with a customer managed key does not change that for callers who are allowed to use the key.
+
+        A literal in the `Parameters` or `Arguments` of a task also becomes part of the input of that state on every execution. It is then recorded in the execution history, shown in the console, and written to CloudWatch Logs when execution data logging is on, and each published version and each past execution keeps its own copy.
+
+        Workflows call databases, HTTP endpoints and other accounts, so a hardcoded password or API key in a task is a working credential for the system behind it.
+
+        Store the credential in AWS Secrets Manager and fetch it inside the task that needs it, or use an EventBridge connection for HTTP tasks, which keeps the authorization data in a managed secret.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **Step Functions** console and select **State machines**.
+        2. Select the state machine and open the **Definition** tab.
+        3. Review the `Parameters` and `Arguments` of each state for literal credentials.
+
+        A passing definition contains no password, token, access key or private key. A failing definition contains such a value as a literal.
+
+        ### Audit via CLI
+
+        1. List the state machines in the region:
+
+        ```bash
+        aws stepfunctions list-state-machines --query "stateMachines[].stateMachineArn" --output text
+        ```
+
+        2. Print the definition of a state machine:
+
+        ```bash
+        aws stepfunctions describe-state-machine \
+          --state-machine-arn <state-machine-arn> \
+          --query "definition" \
+          --output text
+        ```
+
+        A passing definition contains only references to secrets. A failing definition contains a credential as a literal.
+      remediation:
+        - id: console
+          desc: |
+            To remove secrets from a Step Functions state machine definition using the AWS Console:
+
+            1. Open **Secrets Manager**, select **Store a new secret** and store the credential.
+            2. Rotate the credential at its source, since the old value is recorded in past executions.
+            3. Open the **Step Functions** console, select the state machine and select **Edit**.
+            4. Remove the literal credential from the state and pass the secret ARN instead, or add a `secretsmanager:getSecretValue` task before the state that needs the value.
+            5. Select **Save**.
+            6. Grant the state machine role or the task role `secretsmanager:GetSecretValue` on that secret.
+        - id: cli
+          desc: |
+            To remove secrets from a Step Functions state machine definition using the AWS CLI:
+
+            1. Store the credential in Secrets Manager:
+
+            ```bash
+            aws secretsmanager create-secret \
+              --name <secret-name> \
+              --secret-string file://secret.json
+            ```
+
+            2. Save the definition, replace the literal credential with the secret ARN and apply the new definition:
+
+            ```bash
+            aws stepfunctions update-state-machine \
+              --state-machine-arn <state-machine-arn> \
+              --definition file://definition.json
+            ```
+
+            3. Rotate the credential at its source.
+        - id: terraform
+          desc: |
+            To remove secrets from a Step Functions state machine definition using Terraform, pass the ARN of a secret to the task and let the task read the value:
+
+            ```hcl
+            resource "aws_sfn_state_machine" "example" {
+              name     = "example"
+              role_arn = aws_iam_role.sfn.arn
+
+              definition = <<-EOT
+                {
+                  "StartAt": "Load",
+                  "States": {
+                    "Load": {
+                      "Type": "Task",
+                      "Resource": "arn:aws:states:::lambda:invoke",
+                      "Parameters": {
+                        "FunctionName": "example-loader",
+                        "Payload": {
+                          "dbSecretArn": "arn:aws:secretsmanager:us-east-1:111122223333:secret:example/db-AbCdEf"
+                        }
+                      },
+                      "End": true
+                    }
+                  }
+                }
+              EOT
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To remove secrets from a Step Functions state machine definition using CloudFormation, pass the ARN of a secret to the task and let the task read the value:
+
+            ```yaml
+            Resources:
+              ExampleStateMachine:
+                Type: AWS::StepFunctions::StateMachine
+                Properties:
+                  StateMachineName: example
+                  RoleArn: !GetAtt StateMachineRole.Arn
+                  DefinitionString: |
+                    {
+                      "StartAt": "Load",
+                      "States": {
+                        "Load": {
+                          "Type": "Task",
+                          "Resource": "arn:aws:states:::lambda:invoke",
+                          "Parameters": {
+                            "FunctionName": "example-loader",
+                            "Payload": {
+                              "dbSecretArn": "arn:aws:secretsmanager:us-east-1:111122223333:secret:example/db-AbCdEf"
+                            }
+                          },
+                          "End": true
+                        }
+                      }
+                    }
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/step-functions/latest/dg/concepts-amazon-states-language.html
+        title: Using Amazon States Language to define Step Functions workflows
+      - url: https://docs.aws.amazon.com/step-functions/latest/dg/call-https-apis.html
+        title: Call HTTPS APIs in Step Functions workflows
+  - uid: mondoo-aws-security-sfn-state-machine-definition-no-secrets-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.sfn.stateMachines.all(
+        definition == empty ||
+        definition != /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ &&
+        definition != /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ &&
+        definition != /(?i)(aws_secret_access_key|password|passwd|secret_key|api_key|apikey|access_token|auth_token)['"]?[ \t]*[=:][ \t]*['"]?[A-Za-z0-9\/+=_@#%^&*-]{8,}/
+      )
+  - uid: mondoo-aws-security-sfn-state-machine-definition-no-secrets-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_sfn_state_machine")
+    mql: |
+      terraform.resources("aws_sfn_state_machine").all(
+        arguments.definition == empty ||
+        arguments.definition != /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ &&
+        arguments.definition != /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ &&
+        arguments.definition != /(?i)(aws_secret_access_key|password|passwd|secret_key|api_key|apikey|access_token|auth_token)['"]?[ \t]*[=:][ \t]*['"]?[A-Za-z0-9\/+=_@#%^&*-]{8,}/
+      )
+  - uid: mondoo-aws-security-sfn-state-machine-definition-no-secrets-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_sfn_state_machine")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_sfn_state_machine").all(
+        change.after["definition"] == empty ||
+        change.after["definition"] != /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ &&
+        change.after["definition"] != /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ &&
+        change.after["definition"] != /(?i)(aws_secret_access_key|password|passwd|secret_key|api_key|apikey|access_token|auth_token)['"]?[ \t]*[=:][ \t]*['"]?[A-Za-z0-9\/+=_@#%^&*-]{8,}/
+      )
+  - uid: mondoo-aws-security-sfn-state-machine-definition-no-secrets-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_sfn_state_machine")
+    mql: |
+      terraform.state.resources.where(type == "aws_sfn_state_machine").all(
+        values["definition"] == empty ||
+        values["definition"] != /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ &&
+        values["definition"] != /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ &&
+        values["definition"] != /(?i)(aws_secret_access_key|password|passwd|secret_key|api_key|apikey|access_token|auth_token)['"]?[ \t]*[=:][ \t]*['"]?[A-Za-z0-9\/+=_@#%^&*-]{8,}/
+      )
+  - uid: mondoo-aws-security-sfn-state-machine-definition-no-secrets-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::StepFunctions::StateMachine")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::StepFunctions::StateMachine").all(
+        properties['DefinitionString'] == empty ||
+        properties['DefinitionString'] != /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ &&
+        properties['DefinitionString'] != /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ &&
+        properties['DefinitionString'] != /(?i)(aws_secret_access_key|password|passwd|secret_key|api_key|apikey|access_token|auth_token)['"]?[ \t]*[=:][ \t]*['"]?[A-Za-z0-9\/+=_@#%^&*-]{8,}/
+      )
   - uid: mondoo-aws-security-privateca-strong-signing-algorithm
     title: Ensure Private CAs use SHA256 or stronger signing algorithms
     impact: 80
@@ -79792,6 +80792,239 @@ queries:
         properties['CorsConfiguration']['AllowCredentials'] != true ||
         properties['CorsConfiguration']['AllowOrigins'] == null ||
         properties['CorsConfiguration']['AllowOrigins'].none(_ == "*")
+      )
+  - uid: mondoo-aws-security-apigateway-stage-variables-no-secrets
+    title: Ensure API Gateway stage variables do not contain secrets
+    impact: 90
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-2-iv-access-control-encryption-and-decryption
+      compliance/iso-27001-2022: iso-27001-2022-a-5-17
+      compliance/nis-2: nis-2-21-2-g
+      compliance/nist-csf-1: nist-csf-1-pr-ac-1
+      compliance/nist-csf-2: nist-csf-2-pr-aa-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-28
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-7
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-8-3-2
+      compliance/soc2-2017: soc2-control-cc6-1-9
+      compliance/vda-isa-5: vda-isa-5-4-1-3
+    variants:
+      - uid: mondoo-aws-security-apigateway-stage-variables-no-secrets-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-apigateway-stage-variables-no-secrets-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-apigateway-stage-variables-no-secrets-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-apigateway-stage-variables-no-secrets-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-apigateway-stage-variables-no-secrets-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that API Gateway REST API stages do not carry credentials in their stage variables.
+
+        Stage variables are name and value pairs attached to a deployment stage that mapping templates and integrations read as `$stageVariables`. They are listed on the **Stage variables** tab of a stage in the API Gateway console. A value is reported when it contains an AWS access key ID, a PEM private key header, or a URL with an embedded user name and password. A stage variable is also reported when its name contains a word such as `password`, `secret`, `token`, `credential`, `api_key`, `access_key` or `private_key` and it holds a literal value. Names that end in a reference word such as `ARN`, `NAME`, `ID` or `PATH`, and values that are an ARN or a parameter path, are treated as references to a secret store and pass.
+
+        **Why this matters**
+
+        Stage variables are deployment configuration. API Gateway stores and returns them in plaintext to every principal with `apigateway:GET` on the stage, and they cannot be encrypted or marked sensitive.
+
+        They also leave the account boundary easily. A stage variable referenced in an integration URI, a request parameter or a mapping template is sent to the backend with each request, and it is written to execution logs when data tracing is enabled. A stage export or a copied deployment carries the values with it.
+
+        An API key or a backend password placed there is therefore readable by anyone who can describe the API, and by anyone who can read the execution log group.
+
+        Keep credentials in AWS Secrets Manager and read them in the integration, for example in the Lambda function behind the stage. Use stage variables only for non-sensitive routing values such as a function alias or a backend host name.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **API Gateway** console and select the REST API.
+        2. Select **Stages** and select a stage.
+        3. Open the **Stage variables** tab and review each name and value.
+
+        A passing stage has no variable that holds a password, token, API key or URL with embedded credentials. A failing stage shows such a value.
+
+        ### Audit via CLI
+
+        1. List the REST APIs in the region:
+
+        ```bash
+        aws apigateway get-rest-apis --query "items[].{id:id,name:name}"
+        ```
+
+        2. Print the stage variables of every stage of an API:
+
+        ```bash
+        aws apigateway get-stages \
+          --rest-api-id <rest-api-id> \
+          --query "item[].{stage:stageName,variables:variables}"
+        ```
+
+        A passing stage returns no variables or only non-sensitive values. A failing stage returns a credential as a value.
+      remediation:
+        - id: console
+          desc: |
+            To remove secrets from API Gateway stage variables using the AWS Console:
+
+            1. Open **Secrets Manager**, select **Store a new secret** and store the credential.
+            2. Rotate the credential at its source, since the old value has been readable in the stage configuration.
+            3. Open the **API Gateway** console, select the REST API, then **Stages** and the stage.
+            4. On the **Stage variables** tab, select **Edit**.
+            5. Remove the variable that holds the credential and select **Save**.
+            6. Change the integration to read the secret at run time, and grant its role `secretsmanager:GetSecretValue` on that secret.
+        - id: cli
+          desc: |
+            To remove secrets from API Gateway stage variables using the AWS CLI:
+
+            1. Store the credential in Secrets Manager:
+
+            ```bash
+            aws secretsmanager create-secret \
+              --name <secret-name> \
+              --secret-string file://secret.json
+            ```
+
+            2. Remove the stage variable that holds the credential:
+
+            ```bash
+            aws apigateway update-stage \
+              --rest-api-id <rest-api-id> \
+              --stage-name <stage-name> \
+              --patch-operations op=remove,path=/variables/<variable-name>
+            ```
+
+            3. Rotate the credential at its source and change the integration to read the secret at run time.
+        - id: terraform
+          desc: |
+            To remove secrets from API Gateway stage variables using Terraform, keep only non-sensitive routing values in `variables` and let the integration read credentials from Secrets Manager:
+
+            ```hcl
+            resource "aws_api_gateway_stage" "example" {
+              rest_api_id   = aws_api_gateway_rest_api.example.id
+              deployment_id = aws_api_gateway_deployment.example.id
+              stage_name    = "prod"
+
+              variables = {
+                lambdaAlias = "live"
+              }
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To remove secrets from API Gateway stage variables using CloudFormation, keep only non-sensitive routing values in `Variables` and let the integration read credentials from Secrets Manager:
+
+            ```yaml
+            Resources:
+              ExampleStage:
+                Type: AWS::ApiGateway::Stage
+                Properties:
+                  RestApiId: !Ref ExampleApi
+                  DeploymentId: !Ref ExampleDeployment
+                  StageName: prod
+                  Variables:
+                    lambdaAlias: live
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/apigateway/latest/developerguide/stage-variables.html
+        title: Use stage variables for a REST API in API Gateway
+      - url: https://docs.aws.amazon.com/secretsmanager/latest/userguide/intro.html
+        title: What is AWS Secrets Manager
+  - uid: mondoo-aws-security-apigateway-stage-variables-no-secrets-aws
+    filters: asset.platform == "aws-gateway-restapi"
+    mql: |
+      aws.apigateway.restapi.stages.all(
+        variables == empty ||
+        variables.values.none(
+          _ == /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ ||
+          _ == /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ ||
+          _ == /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/\s:@]+:[^\/\s:@]+@/
+        ) &&
+        variables.where(
+          key == /(?i)(password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)/ &&
+          key != /(?i)(arn|name|id|path|url|uri|file|prefix|parameter|endpoint|ttl|expiry|expiration|region|table|bucket|issuer|audience|header|type|length|version)$/ &&
+          value != empty &&
+          value != /^(arn:aws|\/)|\.(arn|name|id)$/
+        ) == empty
+      )
+  - uid: mondoo-aws-security-apigateway-stage-variables-no-secrets-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_api_gateway_stage")
+    mql: |
+      terraform.resources("aws_api_gateway_stage").all(
+        arguments.variables == empty ||
+        arguments.variables.values.none(
+          _ == /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ ||
+          _ == /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ ||
+          _ == /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/\s:@]+:[^\/\s:@]+@/
+        ) &&
+        arguments.variables.where(
+          key == /(?i)(password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)/ &&
+          key != /(?i)(arn|name|id|path|url|uri|file|prefix|parameter|endpoint|ttl|expiry|expiration|region|table|bucket|issuer|audience|header|type|length|version)$/ &&
+          value != empty &&
+          value != /^(arn:aws|\/)|\.(arn|name|id)$/
+        ) == empty
+      )
+  - uid: mondoo-aws-security-apigateway-stage-variables-no-secrets-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_api_gateway_stage")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_api_gateway_stage").all(
+        change.after["variables"] == empty ||
+        change.after["variables"].values.none(
+          _ == /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ ||
+          _ == /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ ||
+          _ == /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/\s:@]+:[^\/\s:@]+@/
+        ) &&
+        change.after["variables"].where(
+          key == /(?i)(password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)/ &&
+          key != /(?i)(arn|name|id|path|url|uri|file|prefix|parameter|endpoint|ttl|expiry|expiration|region|table|bucket|issuer|audience|header|type|length|version)$/ &&
+          value != empty &&
+          value != /^(arn:aws|\/)|\.(arn|name|id)$/
+        ) == empty
+      )
+  - uid: mondoo-aws-security-apigateway-stage-variables-no-secrets-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_api_gateway_stage")
+    mql: |
+      terraform.state.resources.where(type == "aws_api_gateway_stage").all(
+        values["variables"] == empty ||
+        values["variables"].values.none(
+          _ == /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ ||
+          _ == /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ ||
+          _ == /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/\s:@]+:[^\/\s:@]+@/
+        ) &&
+        values["variables"].where(
+          key == /(?i)(password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)/ &&
+          key != /(?i)(arn|name|id|path|url|uri|file|prefix|parameter|endpoint|ttl|expiry|expiration|region|table|bucket|issuer|audience|header|type|length|version)$/ &&
+          value != empty &&
+          value != /^(arn:aws|\/)|\.(arn|name|id)$/
+        ) == empty
+      )
+  - uid: mondoo-aws-security-apigateway-stage-variables-no-secrets-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::ApiGateway::Stage")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::ApiGateway::Stage").all(
+        properties['Variables'] == empty ||
+        properties['Variables'].values.none(
+          _ == /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ ||
+          _ == /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ ||
+          _ == /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/\s:@]+:[^\/\s:@]+@/
+        ) &&
+        properties['Variables'].where(
+          key == /(?i)(password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)/ &&
+          key != /(?i)(arn|name|id|path|url|uri|file|prefix|parameter|endpoint|ttl|expiry|expiration|region|table|bucket|issuer|audience|header|type|length|version)$/ &&
+          value != empty &&
+          value != /^(arn:aws|\/)|\.(arn|name|id)$/
+        ) == empty
       )
   # No Terraform variants: scoping routes to their parent WebSocket API requires
   # cross-resource correlation (route -> aws_apigatewayv2_api.protocol_type ==
@@ -87945,7 +89178,7 @@ queries:
           mondoo.com/filter-icon: aws
     docs:
       desc: |
-        This check verifies that AWS Batch jobs receive credentials from a secrets store rather than as literal container environment variables. Variable names that look like credentials, such as `PASSWORD`, `SECRET`, `TOKEN`, `API_KEY`, `ACCESS_KEY`, or `PRIVATE_KEY`, indicate a secret injected as a literal value instead of resolved at run time.
+        This check verifies that AWS Batch jobs receive credentials from a secrets store rather than as literal container environment variables. Variable names that look like credentials, such as `PASSWORD`, `SECRET`, `TOKEN`, `API_KEY`, `ACCESS_KEY`, or `PRIVATE_KEY`, indicate a secret injected as a literal value instead of resolved at run time. A variable is also reported, whatever its name, when its value contains an AWS access key ID, a PEM private key header, or a URL with an embedded user name and password.
 
         Secrets are moved into AWS Secrets Manager or SSM Parameter Store and referenced through the `secrets` field of the container properties when registering a new revision, in the AWS Batch console or with `aws batch register-job-definition`. Job definitions are immutable, so this is applied as a new revision, and the check evaluates only definitions in `ACTIVE` status.
 
@@ -88034,6 +89267,13 @@ queries:
       aws.batch.jobDefinition.container == null ||
       aws.batch.jobDefinition.container.environmentVariables.keys.none(
         _ == /(?i)(password|secret|token|credential|apikey|api_key|access_key|private_key)/
+      )
+      aws.batch.jobDefinition.status != "ACTIVE" ||
+      aws.batch.jobDefinition.container == null ||
+      aws.batch.jobDefinition.container.environmentVariables.values.none(
+        _ == /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ ||
+        _ == /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ ||
+        _ == /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/\s:@]+:[^\/\s:@]+@/
       )
   # No Terraform variants: aws_batch_job_definition supplies container settings as a `jsonencode()` string blob in `container_properties`, so the execution role cannot be reliably extracted from the opaque JSON.
   # No CloudFormation variants: the AWS::Batch::JobDefinition ContainerProperties are a free-form nested structure that is not reliably assertable structurally.
@@ -99745,4 +100985,149 @@ queries:
               _.keys.any(_ == /^aws:(SourceAccount|SourceArn|SourceOrgID|PrincipalOrgID)$/i)
             )
           )
+      )
+  # No Terraform or CloudFormation variants: an output value is an intrinsic function or a resource attribute in the
+  # template and only becomes a string when the stack is deployed, so there is nothing to match before deployment.
+  - uid: mondoo-aws-security-cloudformation-stack-outputs-no-secrets
+    title: Ensure CloudFormation stack outputs do not contain secrets
+    impact: 90
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-2-iv-access-control-encryption-and-decryption
+      compliance/iso-27001-2022: iso-27001-2022-a-5-17
+      compliance/nis-2: nis-2-21-2-g
+      compliance/nist-csf-1: nist-csf-1-pr-ac-1
+      compliance/nist-csf-2: nist-csf-2-pr-aa-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-28
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-7
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-8-3-2
+      compliance/soc2-2017: soc2-control-cc6-1-9
+      compliance/vda-isa-5: vda-isa-5-4-1-3
+    variants:
+      - uid: mondoo-aws-security-cloudformation-stack-outputs-no-secrets-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+    docs:
+      desc: |
+        This check verifies that CloudFormation stacks do not expose credentials through their outputs.
+
+        Outputs are the named values a stack publishes for people and for other stacks, and they are shown on the **Outputs** tab of a stack in the CloudFormation console. An output is reported when its value contains an AWS access key ID, a PEM private key header, or a URL with an embedded user name and password. An output is also reported when its key contains a word such as `password`, `secret`, `token`, `credential`, `api_key`, `access_key` or `private_key` and it holds a literal value. Keys that end in a reference word such as `Arn`, `Name` or `Id`, and values that are an ARN or a parameter path, are treated as references to a secret store and pass. Deleted stacks are not assessed.
+
+        **Why this matters**
+
+        Stack outputs are always returned in plaintext. `cloudformation:DescribeStacks` shows them to every principal that can describe the stack, the AWS managed `ReadOnlyAccess` policy grants that permission, and the `NoEcho` property that masks a parameter has no effect on an output that returns the same value.
+
+        Templates commonly output the secret access key of an IAM user they create, a generated database password or a connection string, because that is the easiest way to hand the value to whoever deploys the stack. The value then stays in the stack for its whole life and is copied to every consumer of an exported output, to deployment pipeline logs and to tools that inventory stacks.
+
+        An attacker with read access to the account lists all stack outputs in one call per region, which makes them one of the first places searched for credentials.
+
+        Write generated credentials to AWS Secrets Manager inside the template and output only the ARN of the secret.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **CloudFormation** console and select **Stacks**.
+        2. Select a stack and open the **Outputs** tab.
+        3. Review each key and value.
+
+        A passing stack has no output that holds a password, token, secret access key or connection string with embedded credentials. A failing stack shows such a value.
+
+        ### Audit via CLI
+
+        1. Print the outputs of every stack in the region:
+
+        ```bash
+        aws cloudformation describe-stacks \
+          --query "Stacks[].{stack:StackName,outputs:Outputs}"
+        ```
+
+        A passing stack returns no outputs or only identifiers, endpoints and references to secrets. A failing stack returns a credential as an `OutputValue`.
+      remediation:
+        - id: console
+          desc: |
+            To remove secrets from CloudFormation stack outputs using the AWS Console:
+
+            1. Edit the template: remove the output that returns the credential, add an `AWS::SecretsManager::Secret` resource that holds it, and output the secret ARN instead.
+            2. Open the **CloudFormation** console, select the stack and select **Update stack**, then **Make a direct update**.
+            3. Select **Replace existing template**, upload the edited template and complete the update.
+            4. Confirm on the **Outputs** tab that the value is gone.
+            5. Rotate the credential, since the old value has been readable by every principal that could describe the stack.
+        - id: cli
+          desc: |
+            To remove secrets from CloudFormation stack outputs using the AWS CLI:
+
+            1. Edit the template: remove the output that returns the credential, add an `AWS::SecretsManager::Secret` resource that holds it, and output the secret ARN instead.
+
+            2. Update the stack with the edited template:
+
+            ```bash
+            aws cloudformation update-stack \
+              --stack-name <stack-name> \
+              --template-body file://template.yaml \
+              --capabilities CAPABILITY_NAMED_IAM
+            ```
+
+            3. Rotate the credential at its source.
+        - id: terraform
+          desc: |
+            To remove secrets from the outputs of a stack that Terraform deploys with `aws_cloudformation_stack`, change the template so that it stores the credential in Secrets Manager and outputs only the ARN of the secret:
+
+            ```hcl
+            resource "aws_cloudformation_stack" "example" {
+              name = "example"
+
+              template_body = <<-EOT
+                Resources:
+                  DbSecret:
+                    Type: AWS::SecretsManager::Secret
+                    Properties:
+                      GenerateSecretString:
+                        PasswordLength: 32
+                        ExcludePunctuation: true
+                Outputs:
+                  DbSecretArn:
+                    Value: !Ref DbSecret
+              EOT
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To remove secrets from CloudFormation stack outputs, store the credential in Secrets Manager inside the template and output only the ARN of the secret:
+
+            ```yaml
+            Resources:
+              DbSecret:
+                Type: AWS::SecretsManager::Secret
+                Properties:
+                  GenerateSecretString:
+                    PasswordLength: 32
+                    ExcludePunctuation: true
+            Outputs:
+              DbSecretArn:
+                Description: ARN of the secret that holds the database password.
+                Value: !Ref DbSecret
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/outputs-section-structure.html
+        title: CloudFormation template Outputs syntax
+      - url: https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/security-best-practices.html
+        title: Security best practices for CloudFormation
+  - uid: mondoo-aws-security-cloudformation-stack-outputs-no-secrets-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.cloudformation.stacks.where(status != "DELETE_COMPLETE").all(
+        outputs.none(
+          _["value"] == /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ ||
+          _["value"] == /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ ||
+          _["value"] == /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/\s:@]+:[^\/\s:@]+@/
+        ) &&
+        outputs.none(
+          _["key"] == /(?i)(password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)/ &&
+          _["key"] != /(?i)(arn|name|id|path|url|uri|file|prefix|parameter|endpoint|ttl|expiry|expiration|region|table|bucket|issuer|audience|header|type|length|version)$/ &&
+          _["value"] != empty &&
+          _["value"] != /^(arn:aws|\/)|\.(arn|name|id)$/
+        )
       )
