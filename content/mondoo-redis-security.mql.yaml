@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-redis-security
     name: Mondoo Redis Security
-    version: 1.0.3
+    version: 1.0.4
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -88,6 +88,12 @@ queries:
            ```
 
         If `tls-port` is a nonzero value, TLS is enabled and the check passes. If it is `0`, TLS is disabled and the check fails.
+
+        A pass means that the TLS listener is on, not that cleartext connections are refused. Read the ordinary port as well, and set it to `0` once every client uses TLS:
+
+        ```bash
+        redis-cli CONFIG GET port
+        ```
       remediation:
         - id: config
           desc: |-
@@ -145,7 +151,7 @@ queries:
       desc: |
         This check verifies that every enabled access-control user has to present a password.
 
-        Access-control users are defined by `user` directives in `redis.conf` or in the external ACL file, and each carries flags describing its rules. The `nopass` flag means the user authenticates with anything at all. The check fails when any enabled user carries it, including the built-in `default` user, which is where it usually appears. A password set at runtime is not persisted unless `CONFIG REWRITE` writes the configuration back out.
+        Access-control users are defined by `user` directives in `redis.conf` or in the external ACL file, and each carries flags describing its rules. The `nopass` flag means the user authenticates with anything at all. The check fails when any enabled user carries it, including the built-in `default` user, which is where it usually appears. A password set at runtime is lost at the next restart unless it is written back out: with `CONFIG REWRITE` when the users are defined in `redis.conf`, or with `ACL SAVE` when they are in an external ACL file.
 
         Every server has at least the `default` user, so a scan that sees no users was not allowed to list them. The check fails in that case, because passwords cannot be confirmed.
 
@@ -181,11 +187,23 @@ queries:
             2. Restart the server or reload the ACLs so the new rules take effect.
         - id: cli
           desc: |-
-            To set a password on an enabled user at runtime and persist it, replace `nopass` by assigning a password and then rewrite the configuration:
+            To set a password on an enabled user at runtime and persist it:
 
-            ```bash
-            redis-cli ACL SETUSER default on '>STRONGPASS' && redis-cli CONFIG REWRITE
-            ```
+            1. Check where the server keeps its users:
+
+               ```bash
+               redis-cli CONFIG GET aclfile
+               ```
+            2. If `aclfile` is empty, assign the password, which removes `nopass`, and rewrite `redis.conf`:
+
+               ```bash
+               redis-cli ACL SETUSER default on '>STRONGPASS' && redis-cli --askpass CONFIG REWRITE
+               ```
+            3. If `aclfile` names a file, save the users to that file instead. `CONFIG REWRITE` does not write them, so the old rule would return at the next restart:
+
+               ```bash
+               redis-cli ACL SETUSER default on '>STRONGPASS' && redis-cli --askpass ACL SAVE
+               ```
     refs:
       - url: https://redis.io/docs/latest/operate/oss_and_stack/management/security/acl/
         title: Redis ACL
