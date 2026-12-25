@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-tls-security
     name: Mondoo TLS/SSL Security
-    version: 1.10.2
+    version: 1.10.3
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -27,7 +27,20 @@ policies:
         - Key exchange mechanisms
         - Protection against known vulnerabilities such as BEAST, POODLE, and downgrade attacks
 
+        The policy assesses the port that is scanned. Mail and directory services that open in cleartext and upgrade with STARTTLS are assessed after the upgrade, so the same checks apply to SMTP on ports 25 and 587, IMAP on port 143, POP3 on port 110, and LDAP on port 389. Scan each port that serves TLS as its own target, for example `cnspec scan host mail.example.com:25` and `cnspec scan host mail.example.com:993`. The upgrade is chosen by port number, so a service that speaks TLS from the first byte on one of these five ports is reported as not negotiating TLS.
+
         Have suggestions for new checks in this policy? Visit our [cnspec repository](https://github.com/mondoohq/cnspec).
+    # STARTTLS ports. The `tls` resource upgrades a cleartext connection only
+    # when the query names the protocol, so the two connection filters below
+    # and every check choose it from the scanned port with the same expression:
+    #
+    #   switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }
+    #
+    # The mapping is 25 and 587 smtp, 143 imap, 110 pop3, 389 ldap, and empty
+    # for every other port, which is TLS from the first byte. A policy has no
+    # value that several checks share, so the expression appears 29 times: twice
+    # in each of the two filters and once in each of the 25 checks. Change all
+    # of them together.
     groups:
       # This group's filter is deterministic on purpose. Every other group here
       # selects on `tls.params != empty`, which opens a TLS connection to decide
@@ -54,7 +67,8 @@ policies:
           - uid: mondoo-tls-security-endpoint-negotiates-tls
       - title: Secure TLS/SSL connection
         filters: |
-          asset.platform == 'host' && tls.params != empty || asset.platform == 'domain' && tls.params != empty
+          asset.platform == 'host' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty ||
+            asset.platform == 'domain' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty
         checks:
           - uid: mondoo-tls-security-ciphers-include-aead-ciphers
           - uid: mondoo-tls-security-ciphers-include-pfs
@@ -72,7 +86,8 @@ policies:
           - uid: mondoo-tls-security-no-sni-certificate-leak
       - title: Valid TLS/SSL certificate
         filters: |
-          asset.platform == 'host' && tls.params != empty || asset.platform == 'domain' && tls.params != empty
+          asset.platform == 'host' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty ||
+            asset.platform == 'domain' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty
         checks:
           - uid: mondoo-tls-security-cert-domain-name-match
           - uid: mondoo-tls-security-cert-is-valid
@@ -89,12 +104,16 @@ queries:
   - uid: mondoo-tls-security-endpoint-negotiates-tls
     title: Ensure the host negotiates a TLS connection
     impact: 70
-    mql: tls.params != empty
+    mql: |
+      startTls = switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }
+      tls(startTls: startTls).params != empty
     docs:
       desc: |
         This check verifies that the scanned host completes a TLS handshake on the scanned port, which is the precondition for every other check in this policy.
 
         A failure means no TLS session could be established at all: nothing is listening on the port, the port is filtered, the service speaks a non-TLS protocol on it, or the handshake was rejected outright. Confirm which by connecting directly — `openssl s_client -connect <host>:443` reports whether the port answers and, if it does, what it answered with. If the host is not intended to serve TLS on the scanned port, scan the port that does (`cnspec scan host <host>:<port>`) rather than suppressing the check, and if it is not intended to serve TLS at all, this policy is not the one to point at it.
+
+        On SMTP, IMAP, POP3, and LDAP ports the connection starts in cleartext and the check upgrades it with STARTTLS before the handshake. There the check also does not pass when the server does not offer STARTTLS, or when it lists the command and then refuses it. A mail server in that state accepts credentials and message content in cleartext from every client that does not insist on encryption.
 
         **Why this matters**
 
@@ -103,12 +122,29 @@ queries:
         Unencrypted transport is also the condition every one of those checks is meant to prevent. A service reached over plaintext exposes credentials, session tokens, and payloads to anyone on the path, and offers no way for a client to detect tampering — which is a stronger finding than any individual cipher or certificate weakness this policy reports, not a reason to stay silent.
       audit: |
         Run `openssl s_client -connect <HOST>:443 -servername <HOST> </dev/null` and confirm that a certificate chain and a negotiated protocol version are returned.
+
+        For a port that upgrades with STARTTLS, name the protocol so that OpenSSL performs the upgrade first:
+
+        ```bash
+        openssl s_client -connect <HOST>:25 -starttls smtp -servername <HOST> </dev/null
+        openssl s_client -connect <HOST>:143 -starttls imap -servername <HOST> </dev/null
+        openssl s_client -connect <HOST>:110 -starttls pop3 -servername <HOST> </dev/null
+        openssl s_client -connect <HOST>:389 -starttls ldap </dev/null
+        ```
+
+        For a server that does not offer the upgrade, OpenSSL prints `Didn't find STARTTLS in server response` and ends with an error instead of a certificate chain.
       remediation: |
         Serve TLS on the scanned port, or scan the port where TLS is served.
 
         - Confirm the service is listening: `ss -lntp | grep ':443'` on the host.
         - Confirm no firewall drops the port: `sudo iptables -L -n | grep 443`, or the equivalent cloud security-group rule.
         - If TLS terminates elsewhere (a load balancer, a reverse proxy, a CDN), scan that endpoint instead — it is where the TLS configuration this policy assesses actually lives.
+
+        On a mail or directory port, enable STARTTLS in the service and give it a certificate and key:
+
+        - Postfix: set `smtpd_tls_cert_file`, `smtpd_tls_key_file`, and `smtpd_tls_security_level = may` in `/etc/postfix/main.cf`, then run `postfix reload`. Use `encrypt` instead of `may` on the submission port 587, where every client is expected to authenticate.
+        - Dovecot: set `ssl = yes` or `ssl = required` together with the certificate and key settings of your Dovecot version, then run `doveadm reload`.
+        - OpenLDAP: set `olcTLSCertificateFile` and `olcTLSCertificateKeyFile` on `cn=config` with `ldapmodify`. The key file must be readable by the user that runs `slapd`.
   - uid: mondoo-tls-security-cert-domain-name-match
     title: Certificate's domain name must match
     impact: 90
@@ -130,7 +166,8 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: |
-      tls.certificateMatchesDomain
+      startTls = switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }
+      tls(startTls: startTls).certificateMatchesDomain
     docs:
       desc: |
         This check verifies that the certificate the server presents actually covers the hostname the client asked for, through the common name or a subject alternative name entry.
@@ -288,7 +325,8 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: |
-      tls.certificates.first {
+      startTls = switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }
+      tls(startTls: startTls).certificates.first {
         subject.commonName
         notBefore < time.now
         notAfter > time.now
@@ -450,12 +488,13 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: |
-      tls.certificates.first.subject.commonName
+      startTls = switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }
+      tls(startTls: startTls).certificates.first.subject.commonName
       switch {
-        case tls.certificates.first.expiresIn.days > 30: score(100);
-        case tls.certificates.first.expiresIn.days > 21: score(50);
-        case tls.certificates.first.expiresIn.days > 14: score(20);
-        case tls.certificates.first.expiresIn.days > 7: score(9);
+        case tls(startTls: startTls).certificates.first.expiresIn.days > 30: score(100);
+        case tls(startTls: startTls).certificates.first.expiresIn.days > 21: score(50);
+        case tls(startTls: startTls).certificates.first.expiresIn.days > 14: score(20);
+        case tls(startTls: startTls).certificates.first.expiresIn.days > 7: score(9);
         default: score(0);
       }
     docs:
@@ -605,7 +644,8 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: |
-      tls.certificates {
+      startTls = switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }
+      tls(startTls: startTls).certificates {
         subject.commonName
         expiresIn.days > 0
       }
@@ -751,7 +791,8 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: |
-      tls.certificates.first {
+      startTls = switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }
+      tls(startTls: startTls).certificates.first {
         subject.dn != issuer.dn
       }
     docs:
@@ -931,7 +972,8 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: |
-      tls.certificates {
+      startTls = switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }
+      tls(startTls: startTls).certificates {
         subject.commonName
         isRevoked != true
       }
@@ -1146,7 +1188,8 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-1
     mql: |
-      tls.certificates {
+      startTls = switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }
+      tls(startTls: startTls).certificates {
         subject.commonName
         signingAlgorithm != /md2|md5|sha1/i
       }
@@ -1324,7 +1367,8 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: |
-      tls.versions.containsOnly(["tls1.2", "tls1.3"])
+      startTls = switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }
+      tls(startTls: startTls).versions.containsOnly(["tls1.2", "tls1.3"])
     docs:
       desc: |
         This check verifies that the server negotiates only TLS 1.2 and TLS 1.3, and refuses SSL 2.0, SSL 3.0, TLS 1.0, and TLS 1.1.
@@ -1522,7 +1566,8 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-1
     mql: |
-      tls.cipherSuites.none(encryption == /rc4/i)
+      startTls = switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }
+      tls(startTls: startTls).cipherSuites.none(encryption == /rc4/i)
     docs:
       desc: |
         This check verifies that the server offers no RC4 cipher suite.
@@ -1645,7 +1690,8 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: |
-      tls.cipherSuites.none(nullCipher)
+      startTls = switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }
+      tls(startTls: startTls).cipherSuites.none(nullCipher)
     docs:
       desc: |
         This check verifies that the server refuses NULL cipher suites, which complete a TLS handshake and then send every byte in the clear.
@@ -1773,7 +1819,8 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-1
     mql: |
-      tls.cipherSuites.none(export)
+      startTls = switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }
+      tls(startTls: startTls).cipherSuites.none(export)
     docs:
       desc: |
         This check verifies that the server refuses export-grade cipher suites, the deliberately weakened ciphers that 1990s United States export rules once required.
@@ -1898,7 +1945,8 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-1
     mql: |
-      tls.cipherSuites.none(anonymous)
+      startTls = switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }
+      tls(startTls: startTls).cipherSuites.none(anonymous)
     docs:
       desc: |
         This check verifies that the server refuses anonymous Diffie-Hellman cipher suites, so every handshake authenticates the server before a key is agreed.
@@ -2020,7 +2068,9 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-4-2-1
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-1
-    mql: tls.cipherSuites.none(encryption == /des|rc2|idea/i)
+    mql: |
+      startTls = switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }
+      tls(startTls: startTls).cipherSuites.none(encryption == /des|rc2|idea/i)
     docs:
       desc: |
         This check verifies that the server offers no cipher suite built on DES, 3DES, RC2, or IDEA.
@@ -2158,7 +2208,9 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-4-2-1
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-1
-    mql: tls.cipherSuites.none(cbc)
+    mql: |
+      startTls = switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }
+      tls(startTls: startTls).cipherSuites.none(cbc)
     docs:
       desc: |
         This check verifies that the server offers no cipher suite using CBC mode, in any protocol version.
@@ -2304,7 +2356,9 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-4-2-1
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-1
-    mql: tls.cipherSuites.none(keyExchange == "RSA")
+    mql: |
+      startTls = switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }
+      tls(startTls: startTls).cipherSuites.none(keyExchange == "RSA")
     docs:
       desc: |
         This check verifies that the server offers no cipher suite that uses static RSA key exchange.
@@ -2439,7 +2493,9 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-4-2-1
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-1
-    mql: tls.ciphers.none(/^old/i)
+    mql: |
+      startTls = switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }
+      tls(startTls: startTls).ciphers.none(/^old/i)
     docs:
       desc: |
         This check verifies that the server does not offer the draft ChaCha20-Poly1305 cipher suites that predate the standardized ones.
@@ -2594,7 +2650,9 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-4-2-1
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-1
-    mql: tls.cipherSuites.any(aead)
+    mql: |
+      startTls = switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }
+      tls(startTls: startTls).cipherSuites.any(aead)
     docs:
       desc: |
         This check verifies that the server offers at least one authenticated encryption cipher suite, so a client can negotiate a cipher that protects integrity as well as confidentiality.
@@ -2736,7 +2794,9 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-4-2-1
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-1
-    mql: tls.cipherSuites.any(forwardSecrecy)
+    mql: |
+      startTls = switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }
+      tls(startTls: startTls).cipherSuites.any(forwardSecrecy)
     docs:
       desc: |
         This check verifies that the server offers at least one cipher suite whose key exchange is ephemeral, so the session key cannot be recovered later from the server's long-term private key.
@@ -2880,11 +2940,12 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-4-2-1
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-2
-    mql: |-
+    mql: |
+      startTls = switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }
       switch {
-        case tls.versions.containsOnly(["tls1.2", "tls1.3"]):
+        case tls(startTls: startTls).versions.containsOnly(["tls1.2", "tls1.3"]):
           score(100);
-        case tls.cipherSuites.none(
+        case tls(startTls: startTls).cipherSuites.none(
           nullCipher || anonymous || export || cbc || encryption == /des|rc2|idea/i
         ):
           score(80);
@@ -3041,7 +3102,8 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: |
-      tls.certificates.first.isVerified == true
+      startTls = switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }
+      tls(startTls: startTls).certificates.first.isVerified == true
     docs:
       desc: |
         This check verifies that the certificate chain the server presents validates to a trusted root, which `openssl s_client` reports as `Verify return code: 0`.
@@ -3229,7 +3291,8 @@ queries:
       compliance/soc2-2017: false
       compliance/vda-isa-5: vda-isa-5-5-1-1
     mql: |
-      tls.certificates.where(isCA).none(publicKeyCurve == "P-256")
+      startTls = switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }
+      tls(startTls: startTls).certificates.where(isCA).none(publicKeyCurve == "P-256")
     docs:
       desc: |
         This check fails when an intermediate or root certificate in the chain the server presents has an ECDSA key on the P-256 curve, which OpenSSL prints as `prime256v1`. The key of the server certificate is not evaluated, and chains whose certificate authorities use RSA or P-384 keys pass.
@@ -3339,7 +3402,8 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: |
-      tls.versions.contains("tls1.3")
+      startTls = switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }
+      tls(startTls: startTls).versions.contains("tls1.3")
     docs:
       desc: |
         This check verifies that the server offers TLS 1.3 alongside TLS 1.2, so clients that support it negotiate the newer protocol.
@@ -3477,7 +3541,8 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: |
-      tls.certificates.first.ocspServer != empty || tls.certificates.first.crlDistributionPoints != empty
+      startTls = switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }
+      tls(startTls: startTls).certificates.first.ocspServer != empty || tls(startTls: startTls).certificates.first.crlDistributionPoints != empty
     docs:
       desc: |
         This check verifies that the leaf certificate tells clients where to check whether it has been revoked, by carrying an OCSP responder URL in its Authority Information Access extension, a CRL distribution point, or both. Either one satisfies the check.
@@ -3658,8 +3723,9 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: |
-      if (tls.nonSniCertificates.length > 0) {
-        tls.nonSniCertificates.first.subject.commonName == tls.certificates.first.subject.commonName
+      startTls = switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }
+      if (tls(startTls: startTls).nonSniCertificates.length > 0) {
+        tls(startTls: startTls).nonSniCertificates.first.subject.commonName == tls(startTls: startTls).certificates.first.subject.commonName
       }
     docs:
       desc: |
