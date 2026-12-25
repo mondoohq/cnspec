@@ -5,11 +5,9 @@ package cmd
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"os/signal"
 	"strconv"
@@ -32,6 +30,10 @@ func init() {
 	serveApiCmd.Flags().Uint("port", 8080, "Set the port to listen on")
 	serveApiCmd.Flags().Uint("http-timeout", 30, "Set the timeout for HTTP requests in seconds")
 	_ = serveApiCmd.Flags().MarkHidden("http-timeout")
+	serveApiCmd.Flags().String("token-file-path", "", "Set the file with the token that requests have to send as 'Authorization: Bearer <token>'")
+	serveApiCmd.Flags().String("socket", "", "Listen on a unix socket for the current user instead of on an address and port")
+	serveApiCmd.MarkFlagsMutuallyExclusive("socket", "address")
+	serveApiCmd.MarkFlagsMutuallyExclusive("socket", "port")
 	rootCmd.AddCommand(serveApiCmd)
 }
 
@@ -39,19 +41,37 @@ var serveApiCmd = &cobra.Command{
 	Use:    "serve-api",
 	Hidden: true,
 	Short:  "EXPERIMENTAL: Serve a REST API for running scans",
+	Long: `Serve a REST API for running scans.
+
+A request can run any query on this machine, so serve-api only starts when it
+can tell who may send one:
+
+  With a token: every request has to send it as "Authorization: Bearer <token>".
+
+    $ (umask 077; openssl rand -hex 32 > token)
+    $ cnspec serve-api --token-file-path token
+
+  With a unix socket: only the user that runs serve-api can connect.
+
+    $ cnspec serve-api --socket ./cnspec.sock
+
+Both can be used together.`,
 	PreRun: func(cmd *cobra.Command, args []string) {
 		_ = viper.BindPFlag("port", cmd.Flags().Lookup("port"))
 		_ = viper.BindPFlag("address", cmd.Flags().Lookup("address"))
 		_ = viper.BindPFlag("http-timeout", cmd.Flags().Lookup("http-timeout"))
 
 		logger.StandardZerologLogger()
-
-		// TODO: will be added later
-		// viper.BindPFlag("token", cmd.Flags().Lookup("token"))
-		// viper.BindPFlag("token-file-path", cmd.Flags().Lookup("token-file-path"))
 	},
 	Run: func(cmd *cobra.Command, args []string) {
 		log.Warn().Msg("this is an experimental feature, use at your own risk")
+		socketPath, _ := cmd.Flags().GetString("socket")
+		tokenPath, _ := cmd.Flags().GetString("token-file-path")
+		protect, err := apiAccess(socketPath, tokenPath)
+		if err != nil {
+			log.Fatal().Err(err).Msg("could not start the scan API")
+		}
+
 		opts, optsErr := cnspec_config.ReadConfig()
 		if optsErr != nil {
 			log.Fatal().Err(optsErr).Msg("could not load configuration")
@@ -87,16 +107,9 @@ var serveApiCmd = &cobra.Command{
 			log.Fatal().Err(err).Msg("could not enable scan queue")
 		}
 
-		addressOpt := viper.GetString("address")
-		portOpt := viper.GetInt("port")
-		bind, err := getHttpBind(addressOpt, portOpt)
+		listener, err := listenAPI(socketPath, viper.GetString("address"), viper.GetInt("port"))
 		if err != nil {
-			log.Fatal().Err(err).Msg("failed to create HTTP bind")
-		}
-
-		uri, err := url.Parse(bind)
-		if err != nil {
-			log.Fatal().Err(err).Str("binding", bind).Msg("failed to parse binding")
+			log.Fatal().Err(err).Msg("failed to bind http server")
 		}
 
 		mux := http.NewServeMux()
@@ -104,8 +117,8 @@ var serveApiCmd = &cobra.Command{
 		log.Info().Str("url", "/Scan/").Msg("enable Scanner API")
 		mux.Handle("/Scan/", server)
 
-		if err := bindHTTP(mux, uri, time.Duration(viper.GetUint("http-timeout"))*time.Second); err != nil {
-			log.Fatal().Err(err).Msg("failed to bind http server")
+		if err := serveHTTP(protect(mux), listener, time.Duration(viper.GetUint("http-timeout"))*time.Second); err != nil {
+			log.Fatal().Err(err).Msg("failed to run http server")
 		}
 	},
 }
@@ -150,20 +163,18 @@ func (b *deadlineBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func bindHTTP(mux http.Handler, uri *url.URL, timeout time.Duration) error {
-	addr := uri.Host
-	log.Info().Str("address", addr).Msg("start http server")
-
-	server := newAPIServer(mux, timeout)
-
-	var tcpListener net.Listener
-	var err error
-
-	// http listener
-	tcpListener, err = net.Listen("tcp", addr)
-	if err != nil {
-		return err
+// listenAPI listens on the socket if there is one, or else on address and port.
+func listenAPI(socketPath, address string, port int) (net.Listener, error) {
+	if socketPath != "" {
+		return listenOwnerSocket(socketPath)
 	}
+	return net.Listen("tcp", net.JoinHostPort(address, strconv.Itoa(port)))
+}
+
+func serveHTTP(handler http.Handler, listener net.Listener, timeout time.Duration) error {
+	log.Info().Str("address", listener.Addr().String()).Msg("start http server")
+
+	server := newAPIServer(handler, timeout)
 
 	done := make(chan bool, 1)
 	quit := make(chan os.Signal, 1)
@@ -185,7 +196,7 @@ func bindHTTP(mux http.Handler, uri *url.URL, timeout time.Duration) error {
 		close(done)
 	}()
 
-	err = server.Serve(tcpListener)
+	err := server.Serve(listener)
 	if err != nil && err != http.ErrServerClosed {
 		return err
 	}
@@ -193,9 +204,4 @@ func bindHTTP(mux http.Handler, uri *url.URL, timeout time.Duration) error {
 	<-done
 	log.Info().Msg("shutdown server successfully")
 	return nil
-}
-
-func getHttpBind(address string, port int) (string, error) {
-	// For now support only http
-	return fmt.Sprintf("%s://%s:%s", "http", address, strconv.Itoa(port)), nil
 }
