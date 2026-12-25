@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-aws-security
     name: Mondoo AWS Security
-    version: 14.1.5
+    version: 14.2.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -154,6 +154,7 @@ policies:
         filters: asset.platform == "aws" || asset.platform == "aws-s3-bucket" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
           - uid: mondoo-aws-security-s3-bucket-level-public-access-prohibited
+          - uid: mondoo-aws-security-s3-access-point-block-public-access
           - uid: mondoo-aws-security-s3-buckets-account-level-block-public-access
           - uid: mondoo-aws-security-s3-bucket-versioning-enabled
           - uid: mondoo-aws-security-s3-bucket-logging-enabled
@@ -289,6 +290,8 @@ policies:
           - uid: mondoo-aws-security-ec2-launch-config-imdsv2
           - uid: mondoo-aws-security-ec2-serial-console-disabled
           - uid: mondoo-aws-security-ec2-ami-block-public-access
+          - uid: mondoo-aws-security-ec2-snapshot-block-public-access
+          - uid: mondoo-aws-security-ec2-imdsv2-account-default
           - uid: mondoo-aws-security-ec2-launch-template-imdsv2
           - uid: mondoo-aws-security-ec2-instance-not-internet-reachable
       - title: Amazon ECR
@@ -5370,6 +5373,215 @@ queries:
         properties['PublicAccessBlockConfiguration']['BlockPublicPolicy'] == true &&
         properties['PublicAccessBlockConfiguration']['IgnorePublicAcls'] == true &&
         properties['PublicAccessBlockConfiguration']['RestrictPublicBuckets'] == true
+      )
+  - uid: mondoo-aws-security-s3-access-point-block-public-access
+    title: Ensure S3 access points block public access
+    impact: 90
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-8-3
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-3
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-2
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-1
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    variants:
+      - uid: mondoo-aws-security-s3-access-point-block-public-access-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-s3-access-point-block-public-access-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-s3-access-point-block-public-access-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-s3-access-point-block-public-access-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-s3-access-point-block-public-access-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that every S3 access point has all four block public access settings enabled.
+
+        An access point is a named network endpoint attached to a bucket, with its own access point policy and its own block public access configuration. The settings are shown as **Block Public Access settings for this Access Point** on the **Properties** tab of an access point in the S3 console, and the four settings **BlockPublicAcls**, **IgnorePublicAcls**, **BlockPublicPolicy** and **RestrictPublicBuckets** must all be on. The settings are fixed when the access point is created and cannot be changed afterwards.
+
+        **Why this matters**
+
+        An access point is a second door into a bucket. A request that arrives through it is authorized by the access point policy together with the bucket policy, and buckets that use access points commonly delegate access control to them with a bucket policy that trusts every access point of the account.
+
+        With block public access turned off, an access point policy that names the principal `*` makes the objects behind it readable or writable by anyone on the internet who knows the access point ARN or alias. The bucket itself can still look private in a review that reads only the bucket policy and the bucket block public access settings.
+
+        With the four settings on, S3 rejects a public access point policy when it is written and ignores public grants on requests made through the access point, so a policy mistake does not turn into exposure.
+
+        Because the settings cannot be edited, an access point created without them has to be deleted and created again. For data that must be public, serve it through Amazon CloudFront with origin access control and keep the access point private.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **S3** console and select **Access Points**.
+        2. Select an access point and open the **Properties** tab.
+        3. Review **Block Public Access settings for this Access Point**.
+
+        A passing access point shows **Block all public access** as **On**. A failing access point shows one or more of the four settings as **Off**.
+
+        ### Audit via CLI
+
+        1. List the access points of the account in the region:
+
+        ```bash
+        aws s3control list-access-points \
+          --account-id <account-id> \
+          --query "AccessPointList[].Name" \
+          --output text
+        ```
+
+        2. Print the block public access configuration of an access point:
+
+        ```bash
+        aws s3control get-access-point \
+          --account-id <account-id> \
+          --name <access-point-name> \
+          --query "PublicAccessBlockConfiguration"
+        ```
+
+        A passing access point returns `true` for `BlockPublicAcls`, `IgnorePublicAcls`, `BlockPublicPolicy` and `RestrictPublicBuckets`. A failing access point returns `false` for at least one of them.
+      remediation:
+        - id: console
+          desc: |
+            To block public access on an S3 access point using the AWS Console, replace the access point, because the settings cannot be changed after creation:
+
+            1. Open the **S3** console and select **Access Points**.
+            2. Select **Create access point**, enter a name and choose the same bucket and network origin as the existing access point.
+            3. Under **Block Public Access settings for this Access Point**, keep **Block all public access** selected.
+            4. Copy the access point policy of the existing access point, replace the access point ARN in it, and select **Create access point**.
+            5. Point the applications that use the old access point to the new one.
+            6. Select the old access point and select **Delete**.
+        - id: cli
+          desc: |
+            To block public access on an S3 access point using the AWS CLI, replace the access point, because the settings cannot be changed after creation:
+
+            1. Create a new access point with all four settings enabled:
+
+            ```bash
+            aws s3control create-access-point \
+              --account-id <account-id> \
+              --name <new-access-point-name> \
+              --bucket <bucket-name> \
+              --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+            ```
+
+            2. Point the applications that use the old access point to the new one, then delete the old access point:
+
+            ```bash
+            aws s3control delete-access-point \
+              --account-id <account-id> \
+              --name <old-access-point-name>
+            ```
+        - id: terraform
+          desc: |
+            To block public access on an S3 access point using Terraform, set all four arguments of `public_access_block_configuration` to `true`, or omit the block, since every argument defaults to `true`. Changing the block replaces the access point:
+
+            ```hcl
+            resource "aws_s3_access_point" "example" {
+              bucket = aws_s3_bucket.example.id
+              name   = "example"
+
+              public_access_block_configuration {
+                block_public_acls       = true
+                block_public_policy     = true
+                ignore_public_acls      = true
+                restrict_public_buckets = true
+              }
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To block public access on an S3 access point using CloudFormation, set all four properties of `PublicAccessBlockConfiguration` to `true`, or omit the property, since every setting defaults to `true`. Changing the property replaces the access point:
+
+            ```yaml
+            Resources:
+              ExampleAccessPoint:
+                Type: AWS::S3::AccessPoint
+                Properties:
+                  Bucket: !Ref ExampleBucket
+                  Name: example
+                  PublicAccessBlockConfiguration:
+                    BlockPublicAcls: true
+                    BlockPublicPolicy: true
+                    IgnorePublicAcls: true
+                    RestrictPublicBuckets: true
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-bpa-settings.html
+        title: Managing public access to access points for general purpose buckets
+      - url: https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html
+        title: Blocking public access to your Amazon S3 storage
+  - uid: mondoo-aws-security-s3-access-point-block-public-access-aws
+    filters: asset.platform == "aws-s3-bucket"
+    mql: |
+      aws.s3.bucket.accessPoints.all(
+        blockPublicAccess.blockPublicAcls == true &&
+        blockPublicAccess.ignorePublicAcls == true &&
+        blockPublicAccess.blockPublicPolicy == true &&
+        blockPublicAccess.restrictPublicBuckets == true
+      )
+  - uid: mondoo-aws-security-s3-access-point-block-public-access-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_s3_access_point")
+    mql: |
+      terraform.resources("aws_s3_access_point").all(
+        blocks.where(type == "public_access_block_configuration").all(
+          arguments.block_public_acls != false &&
+          arguments.ignore_public_acls != false &&
+          arguments.block_public_policy != false &&
+          arguments.restrict_public_buckets != false
+        )
+      )
+  - uid: mondoo-aws-security-s3-access-point-block-public-access-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_s3_access_point")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_s3_access_point").all(
+        change.after.public_access_block_configuration == empty ||
+        change.after.public_access_block_configuration.all(
+          _['block_public_acls'] != false &&
+          _['ignore_public_acls'] != false &&
+          _['block_public_policy'] != false &&
+          _['restrict_public_buckets'] != false
+        )
+      )
+  - uid: mondoo-aws-security-s3-access-point-block-public-access-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_s3_access_point")
+    mql: |
+      terraform.state.resources.where(type == "aws_s3_access_point").all(
+        values.public_access_block_configuration == empty ||
+        values.public_access_block_configuration.all(
+          _['block_public_acls'] != false &&
+          _['ignore_public_acls'] != false &&
+          _['block_public_policy'] != false &&
+          _['restrict_public_buckets'] != false
+        )
+      )
+  - uid: mondoo-aws-security-s3-access-point-block-public-access-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::S3::AccessPoint")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::S3::AccessPoint").all(
+        properties['PublicAccessBlockConfiguration'] == empty ||
+        properties['PublicAccessBlockConfiguration']['BlockPublicAcls'] != false &&
+        properties['PublicAccessBlockConfiguration']['IgnorePublicAcls'] != false &&
+        properties['PublicAccessBlockConfiguration']['BlockPublicPolicy'] != false &&
+        properties['PublicAccessBlockConfiguration']['RestrictPublicBuckets'] != false
       )
   - uid: mondoo-aws-security-ec2-instance-no-public-ip
     title: Ensure no public IPs are associated with EC2 instances
@@ -68663,6 +68875,285 @@ queries:
     mql: |
       terraform.state.resources.where(type == "aws_ec2_image_block_public_access").all(
         values["state"] == "block-new-sharing"
+      )
+  - uid: mondoo-aws-security-ec2-snapshot-block-public-access
+    title: Ensure EBS snapshot block public access is enabled
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-5-15
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-3
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-1
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-1
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    variants:
+      - uid: mondoo-aws-security-ec2-snapshot-block-public-access-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-ec2-snapshot-block-public-access-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-ec2-snapshot-block-public-access-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-ec2-snapshot-block-public-access-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-ec2-snapshot-block-public-access-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that public sharing of EBS snapshots is blocked for the whole account in every AWS region. The account-level setting must be `block-all-sharing`, which rejects every request to make a snapshot public and also stops snapshots that are already public from being publicly available.
+
+        The state is shown under **Data protection and security**, then **Block public access for EBS snapshots**, on the EC2 dashboard, and is set per region with `aws ec2 enable-snapshot-block-public-access --state block-all-sharing --region <region>`. The state `block-new-sharing` fails this check, because it leaves snapshots that were public before the setting was enabled readable by every AWS account.
+
+        **Why this matters**
+
+        A public EBS snapshot can be copied or restored into a volume by any AWS account. Snapshots are full disk images, so they carry whatever was on the volume: database files, application configuration, private keys, access tokens and shell history.
+
+        Public snapshots are easy to find. The `DescribeSnapshots` API lists every public snapshot in a region to any caller, and researchers and attackers enumerate them continuously, restore them and search the file systems for credentials.
+
+        Sharing is a single attribute change that any principal with `ec2:ModifySnapshotAttribute` can make on any snapshot. Without the account-level block, one mistaken call or one compromised automation role exposes a disk. With it, the call is rejected before any exposure happens, and nobody has to audit the sharing attribute of each snapshot.
+
+        The setting does not affect sharing a snapshot with named AWS accounts, so cross-account backup and migration workflows keep working.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **EC2** console and select **EC2 Dashboard**.
+        2. Under **Account attributes**, select **Data protection and security**.
+        3. Review **Block public access for EBS snapshots**.
+        4. Repeat for each region.
+
+        A passing region shows **All sharing blocked**. A failing region shows **New public sharing blocked** or **Not blocked**.
+
+        ### Audit via CLI
+
+        1. Read the snapshot block public access state in every region:
+
+        ```bash
+        for region in $(aws ec2 describe-regions --query "Regions[].RegionName" --output text); do
+          aws ec2 get-snapshot-block-public-access-state --region "$region" --query "State" --output text
+        done
+        ```
+
+        A passing region returns `block-all-sharing`. A failing region returns `block-new-sharing` or `unblocked`.
+      remediation:
+        - id: console
+          desc: |
+            To block public sharing of EBS snapshots using the AWS Console:
+
+            1. Open the **EC2** console and select **EC2 Dashboard**.
+            2. Under **Account attributes**, select **Data protection and security**.
+            3. Next to **Block public access for EBS snapshots**, select **Manage**.
+            4. Select **Block public access**, then **Block all public sharing**.
+            5. Select **Update**.
+            6. Repeat for each region.
+        - id: cli
+          desc: |
+            To block public sharing of EBS snapshots using the AWS CLI, enable the setting in every region:
+
+            ```bash
+            for region in $(aws ec2 describe-regions --query "Regions[].RegionName" --output text); do
+              aws ec2 enable-snapshot-block-public-access --state block-all-sharing --region "$region"
+            done
+            ```
+
+            Snapshots that are public when the setting is enabled stop being publicly available but keep their sharing attribute. Remove it with `aws ec2 modify-snapshot-attribute --snapshot-id <snapshot-id> --attribute createVolumePermission --operation-type remove --group-names all` so that they do not become public again if the setting is ever relaxed.
+        - id: terraform
+          desc: |
+            To block public sharing of EBS snapshots using Terraform, manage the regional setting with `aws_ebs_snapshot_block_public_access`. Set `state = "block-all-sharing"` and repeat the resource for each region through aliased providers:
+
+            ```hcl
+            resource "aws_ebs_snapshot_block_public_access" "this" {
+              state = "block-all-sharing"
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To block public sharing of EBS snapshots using CloudFormation, declare `AWS::EC2::SnapshotBlockPublicAccess` with `State` set to `block-all-sharing`. The resource applies to the region of the stack, so deploy it to every region, for example with a stack set:
+
+            ```yaml
+            Resources:
+              SnapshotBlockPublicAccess:
+                Type: AWS::EC2::SnapshotBlockPublicAccess
+                Properties:
+                  State: block-all-sharing
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/ebs/latest/userguide/block-public-access-snapshots.html
+        title: Block public access for Amazon EBS snapshots
+  - uid: mondoo-aws-security-ec2-snapshot-block-public-access-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.ec2.snapshotBlockPublicAccess != empty
+      aws.ec2.snapshotBlockPublicAccess.values.all(_ == "block-all-sharing")
+  - uid: mondoo-aws-security-ec2-snapshot-block-public-access-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_ebs_snapshot_block_public_access")
+    mql: |
+      terraform.resources("aws_ebs_snapshot_block_public_access").all(
+        arguments.state == "block-all-sharing"
+      )
+  - uid: mondoo-aws-security-ec2-snapshot-block-public-access-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_ebs_snapshot_block_public_access")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_ebs_snapshot_block_public_access").all(
+        change.after["state"] == "block-all-sharing"
+      )
+  - uid: mondoo-aws-security-ec2-snapshot-block-public-access-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_ebs_snapshot_block_public_access")
+    mql: |
+      terraform.state.resources.where(type == "aws_ebs_snapshot_block_public_access").all(
+        values["state"] == "block-all-sharing"
+      )
+  - uid: mondoo-aws-security-ec2-snapshot-block-public-access-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::EC2::SnapshotBlockPublicAccess")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::EC2::SnapshotBlockPublicAccess").all(
+        properties['State'] == "block-all-sharing"
+      )
+  - uid: mondoo-aws-security-ec2-imdsv2-account-default
+    title: Ensure IMDSv2 is the account default for new EC2 instances
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-14
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-d-person-or-entity-authentication
+      compliance/iso-27001-2022: iso-27001-2022-a-8-9
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-pr-ac-7
+      compliance/nist-csf-2: nist-csf-2-pr-aa-03
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-2
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-1
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-8-3-1
+      compliance/soc2-2017: soc2-control-cc6-1-8
+      compliance/vda-isa-5: vda-isa-5-4-1-3
+    variants:
+      - uid: mondoo-aws-security-ec2-imdsv2-account-default-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-ec2-imdsv2-account-default-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-ec2-imdsv2-account-default-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-ec2-imdsv2-account-default-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+    docs:
+      desc: |
+        This check verifies that new EC2 instances require Instance Metadata Service Version 2 by default in every AWS region. The account-level instance metadata default for the metadata version must be **V2 only (token required)**, so that an instance launched without its own metadata options still refuses the unauthenticated version 1 requests.
+
+        The default is set under **Data protection and security**, then **IMDS defaults**, on the EC2 dashboard, or per region with `aws ec2 modify-instance-metadata-defaults --http-tokens required --region <region>`. A region with no account default fails this check, because launches there fall back to the default of the AMI, which for older images permits version 1.
+
+        **Why this matters**
+
+        Version 1 of the instance metadata service answers any HTTP GET sent from the instance to `169.254.169.254`, including the temporary credentials of the instance role. A server-side request forgery flaw in an application on the instance lets a remote attacker make that request and read the credentials, which is how the 2019 Capital One breach obtained access to S3.
+
+        Version 2 requires a session token obtained with a PUT request that carries a custom header, which a typical request forgery cannot send, and the token response does not cross more hops than the configured limit.
+
+        Requiring version 2 on each instance and each launch template works only while every one of them is correct. The account default makes version 2 the floor: an API caller, a console launch or an old template that names no metadata options gets a version 2 only instance.
+
+        The default applies to instances launched after it is set and does not change running instances, which are covered by the per-instance check. Before enabling it, confirm that software on new instances uses a current AWS SDK or agent, since clients that only speak version 1 stop receiving metadata.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **EC2** console and select **EC2 Dashboard**.
+        2. Under **Account attributes**, select **Data protection and security**.
+        3. Review **IMDS defaults** and read the value of **Metadata version**.
+        4. Repeat for each region.
+
+        A passing region shows **V2 only (token required)**. A failing region shows **V1 and V2 (token optional)** or **No preference**.
+
+        ### Audit via CLI
+
+        1. Read the account-level instance metadata defaults in every region:
+
+        ```bash
+        for region in $(aws ec2 describe-regions --query "Regions[].RegionName" --output text); do
+          aws ec2 get-instance-metadata-defaults --region "$region" --query "AccountLevel.HttpTokens" --output text
+        done
+        ```
+
+        A passing region returns `required`. A failing region returns `optional` or `None`.
+      remediation:
+        - id: console
+          desc: |
+            To make IMDSv2 the account default using the AWS Console:
+
+            1. Open the **EC2** console and select **EC2 Dashboard**.
+            2. Under **Account attributes**, select **Data protection and security**.
+            3. Next to **IMDS defaults**, select **Manage**.
+            4. For **Metadata version**, select **V2 only (token required)**.
+            5. Select **Update**.
+            6. Repeat for each region.
+        - id: cli
+          desc: |
+            To make IMDSv2 the account default using the AWS CLI, set the default in every region:
+
+            ```bash
+            for region in $(aws ec2 describe-regions --query "Regions[].RegionName" --output text); do
+              aws ec2 modify-instance-metadata-defaults --http-tokens required --region "$region"
+            done
+            ```
+
+            The default applies to instances launched afterwards. Change running instances with `aws ec2 modify-instance-metadata-options --instance-id <instance-id> --http-tokens required`.
+        - id: terraform
+          desc: |
+            To make IMDSv2 the account default using Terraform, manage the regional setting with `aws_ec2_instance_metadata_defaults`. Set `http_tokens = "required"` and repeat the resource for each region through aliased providers:
+
+            ```hcl
+            resource "aws_ec2_instance_metadata_defaults" "this" {
+              http_tokens = "required"
+            }
+            ```
+        # No CloudFormation remediation: the account-level instance metadata defaults are a per-region
+        # account setting with no CloudFormation resource type, so use the console, the CLI or Terraform.
+    refs:
+      - url: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/configuring-IMDS-new-instances.html
+        title: Configure instance metadata options for new instances
+  - uid: mondoo-aws-security-ec2-imdsv2-account-default-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.ec2.instanceMetadataDefaults != empty
+      aws.ec2.instanceMetadataDefaults.all(httpTokens == "required")
+  - uid: mondoo-aws-security-ec2-imdsv2-account-default-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_ec2_instance_metadata_defaults")
+    mql: |
+      terraform.resources("aws_ec2_instance_metadata_defaults").all(
+        arguments.http_tokens == "required"
+      )
+  - uid: mondoo-aws-security-ec2-imdsv2-account-default-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_ec2_instance_metadata_defaults")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_ec2_instance_metadata_defaults").all(
+        change.after["http_tokens"] == "required"
+      )
+  - uid: mondoo-aws-security-ec2-imdsv2-account-default-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_ec2_instance_metadata_defaults")
+    mql: |
+      terraform.state.resources.where(type == "aws_ec2_instance_metadata_defaults").all(
+        values["http_tokens"] == "required"
       )
   - uid: mondoo-aws-security-ec2-launch-template-imdsv2
     title: Ensure EC2 launch templates require IMDSv2
