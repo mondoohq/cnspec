@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-aws-security
     name: Mondoo AWS Security
-    version: 14.1.5
+    version: 14.2.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -304,6 +304,7 @@ policies:
         filters: asset.platform == "aws" || asset.platform == "aws-ecs-taskdefinition" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
           - uid: mondoo-aws-security-ecs-no-privileged-containers
+          - uid: mondoo-aws-security-ecs-task-definition-no-host-pid-namespace
           - uid: mondoo-aws-security-ecs-readonly-root-filesystem
           - uid: mondoo-aws-security-ecs-logging-enabled
           - uid: mondoo-aws-security-ecs-container-non-root-user
@@ -387,6 +388,7 @@ policies:
           - uid: mondoo-aws-security-kms-grants-no-create-grant
           - uid: mondoo-aws-security-kms-no-wildcard-grant-principals
           - uid: mondoo-aws-security-kms-key-origin-aws-kms
+          - uid: mondoo-aws-security-kms-key-not-pending-deletion
           - uid: mondoo-aws-security-kms-key-no-public-access
           - uid: mondoo-aws-security-kms-cmk-rotation-period
       - title: Amazon SageMaker
@@ -626,6 +628,7 @@ policies:
         filters: asset.platform == "aws" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
           - uid: mondoo-aws-security-acm-certificate-key-algorithm
+          - uid: mondoo-aws-security-acm-certificate-not-expiring
       - title: Amazon Route 53
         filters: asset.platform == "aws" || asset.platform == "aws-route53-hostedzone" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
@@ -18856,6 +18859,192 @@ queries:
       cloudformation.template.resources.where(type == "AWS::ECS::TaskDefinition").all(
         properties['ContainerDefinitions'].all(_['Privileged'] != true)
       )
+  - uid: mondoo-aws-security-ecs-task-definition-no-host-pid-namespace
+    title: Ensure ECS task definitions do not share the host process namespace
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-8-2
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-6
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-5
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: pcidss-requirement-7-2-1
+      compliance/soc2-2017: soc2-control-cc6-3-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    variants:
+      - uid: mondoo-aws-security-ecs-task-definition-no-host-pid-namespace-aws
+        tags:
+          mondoo.com/filter-title: AWS ECS Task Definition
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-ecs-task-definition-no-host-pid-namespace-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-ecs-task-definition-no-host-pid-namespace-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-ecs-task-definition-no-host-pid-namespace-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-ecs-task-definition-no-host-pid-namespace-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that no Amazon ECS task definition shares the process namespace of the host with its containers.
+
+        A process namespace decides which processes a container can see. By default every ECS container has its own, so it sees only its own processes. The **PID mode** of a task definition changes that: `task` lets the containers of one task see each other, and `host` puts them into the namespace of the container instance, next to every process of the host and of every other task on it. The check requires that the PID mode is not `host`.
+
+        **Why this matters**
+
+        A container in the host process namespace lists every process on the instance with its full command line, and command lines often carry passwords, tokens and connection strings.
+
+        Where the container runs as root, it reads `/proc/<pid>/environ` of the other processes and with it the secrets that ECS injected into neighbouring tasks, and it reaches the root file system of the host through `/proc/1/root`. With the `SYS_PTRACE` capability it attaches to host processes and injects code into them, which is a full container escape.
+
+        It can also send signals to any process and so stop the ECS agent or the containers of other workloads.
+
+        Use `task` where containers of one task need to see each other, for example a monitoring sidecar. Only a host level agent that must inspect all processes has a reason for `host`, and it belongs in a dedicated task definition that is documented as an exception. Fargate does not support the `host` mode.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **Amazon ECS** console and select **Task definitions**.
+        2. Select a task definition and its latest active revision.
+        3. Select the **JSON** tab and look for `pidMode`.
+
+        A passing task definition has no `pidMode` or the value `task`. A failing task definition has `"pidMode": "host"`.
+
+        ### Audit via CLI
+
+        1. List the active task definitions:
+
+        ```bash
+        aws ecs list-task-definitions --status ACTIVE --query "taskDefinitionArns" --output text
+        ```
+
+        2. Print the PID mode of a task definition:
+
+        ```bash
+        aws ecs describe-task-definition \
+          --task-definition <task-definition-arn> \
+          --query "taskDefinition.pidMode" \
+          --output text
+        ```
+
+        A passing task definition prints `None` or `task`. A failing task definition prints `host`.
+      remediation:
+        - id: console
+          desc: |
+            To stop sharing the host process namespace using the AWS Console:
+
+            1. Open the **Amazon ECS** console and select **Task definitions**.
+            2. Select the task definition and select **Create new revision**, then **Create new revision with JSON**.
+            3. Remove the `pidMode` field, or set it to `task` if the containers of the task need to see each other.
+            4. Select **Create**.
+            5. Update each service that uses the old revision to the new one, then deregister the old revision.
+        - id: cli
+          desc: |
+            To stop sharing the host process namespace using the AWS CLI:
+
+            1. Export the task definition:
+
+            ```bash
+            aws ecs describe-task-definition \
+              --task-definition <task-definition-arn> \
+              --query "taskDefinition" > task-definition.json
+            ```
+
+            2. Edit `task-definition.json`. Remove `pidMode`, or set it to `task`. Also remove the read-only fields `taskDefinitionArn`, `revision`, `status`, `requiresAttributes`, `compatibilities`, `registeredAt` and `registeredBy`.
+
+            3. Register the new revision and move the service to it:
+
+            ```bash
+            aws ecs register-task-definition --cli-input-json file://task-definition.json
+            ```
+
+            ```bash
+            aws ecs update-service \
+              --cluster <cluster-name> \
+              --service <service-name> \
+              --task-definition <family>
+            ```
+
+            4. Deregister the old revision:
+
+            ```bash
+            aws ecs deregister-task-definition --task-definition <family>:<old-revision>
+            ```
+        - id: terraform
+          desc: |
+            To stop sharing the host process namespace in Terraform, leave out `pid_mode` or set it to `task`:
+
+            ```hcl
+            resource "aws_ecs_task_definition" "example" {
+              family   = "example"
+              pid_mode = "task"
+
+              container_definitions = jsonencode([
+                {
+                  name      = "app"
+                  image     = "public.ecr.aws/docker/library/nginx:stable"
+                  memory    = 256
+                  essential = true
+                }
+              ])
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To stop sharing the host process namespace in CloudFormation, leave out `PidMode` or set it to `task`:
+
+            ```yaml
+            Resources:
+              ExampleTaskDefinition:
+                Type: AWS::ECS::TaskDefinition
+                Properties:
+                  Family: example
+                  PidMode: task
+                  ContainerDefinitions:
+                    - Name: app
+                      Image: public.ecr.aws/docker/library/nginx:stable
+                      Memory: 256
+                      Essential: true
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_definition_parameters.html#task_definition_pidmode
+        title: Amazon ECS task definition parameters for the PID mode
+      - url: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/security-tasks-containers.html
+        title: Amazon ECS task and container security best practices
+  - uid: mondoo-aws-security-ecs-task-definition-no-host-pid-namespace-aws
+    filters: asset.platform == "aws-ecs-taskdefinition"
+    mql: |
+      aws.ecs.taskDefinition.pidMode != "host"
+  - uid: mondoo-aws-security-ecs-task-definition-no-host-pid-namespace-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_ecs_task_definition")
+    mql: |
+      terraform.resources("aws_ecs_task_definition").all(arguments.pid_mode != "host")
+  - uid: mondoo-aws-security-ecs-task-definition-no-host-pid-namespace-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_ecs_task_definition")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_ecs_task_definition" && change.actions.none("delete")).all(
+        change.after["pid_mode"] != "host"
+      )
+  - uid: mondoo-aws-security-ecs-task-definition-no-host-pid-namespace-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_ecs_task_definition")
+    mql: |
+      terraform.state.resources.where(type == "aws_ecs_task_definition").all(values["pid_mode"] != "host")
+  - uid: mondoo-aws-security-ecs-task-definition-no-host-pid-namespace-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::ECS::TaskDefinition")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::ECS::TaskDefinition").all(properties['PidMode'] != "host")
   - uid: mondoo-aws-security-ecs-readonly-root-filesystem
     title: Ensure ECS task definitions use read-only root filesystems
     impact: 70
@@ -27037,6 +27226,102 @@ queries:
       cloudformation.template.resources.where(type == "AWS::KMS::Key").all(
         properties['Origin'] == empty || properties['Origin'] == "AWS_KMS"
       )
+  # No Terraform or CloudFormation variants: a scheduled deletion is a state that a live key is put into by an
+  # API call. A key declared in Terraform or in a template is never in that state.
+  - uid: mondoo-aws-security-kms-key-not-pending-deletion
+    title: Ensure customer managed KMS keys are not scheduled for deletion
+    impact: 80
+    filters: asset.platform == "aws-kms-key" && aws.kms.key.keyManager == "CUSTOMER"
+    mql: |
+      aws.kms.key.keyState != /^Pending(Replica)?Deletion$/
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-14
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-2-iv-access-control-encryption-and-decryption
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-1
+      compliance/nist-csf-2: nist-csf-2-pr-ds-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-12
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-10
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-3-7-5
+      compliance/soc2-2017: soc2-control-cc6-1-11
+      compliance/vda-isa-5: vda-isa-5-5-1-1
+    docs:
+      desc: |
+        This check verifies that no customer managed AWS KMS key is scheduled for deletion.
+
+        Deleting a KMS key is the one KMS operation that cannot be undone. AWS therefore never deletes a key at once: **Schedule key deletion** puts the key into the state **Pending deletion** for a waiting period of 7 to 30 days, during which the key cannot be used and the deletion can still be cancelled. The check reports every customer managed key in that state, and a multi-Region primary key that waits for its replicas to be deleted.
+
+        **Why this matters**
+
+        When the waiting period ends, the key material is destroyed, and AWS cannot restore it. Every EBS volume and snapshot, S3 object, RDS backup, secret and log group that was encrypted under the key becomes unreadable for good. No backup helps, because the backups are encrypted under the same key.
+
+        That makes scheduling a key deletion a quiet form of data destruction. An attacker who holds `kms:ScheduleKeyDeletion`, or an operator who cleans up the wrong key, needs one API call, and nothing fails visibly until the key is used the next time, possibly weeks later during a restore.
+
+        A key that is pending deletion on purpose fails this check as well. That is intended: the waiting period is the last moment to confirm that nothing depends on the key, and CloudTrail shows whether it was still used recently.
+
+        To retire a key without this risk, disable it. A disabled key cannot be used either, and it can be enabled again at any time.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **AWS KMS** console and select **Customer managed keys**.
+        2. Review the **Status** column.
+
+        A passing account shows no key with the status **Pending deletion** or **Pending replica deletion**. A failing account shows one or more.
+
+        ### Audit via CLI
+
+        1. List the keys of the Region:
+
+        ```bash
+        aws kms list-keys --query "Keys[].KeyId" --output text
+        ```
+
+        2. Print the state of a key:
+
+        ```bash
+        aws kms describe-key \
+          --key-id <key-id> \
+          --query "KeyMetadata.{manager:KeyManager,state:KeyState,deletion:DeletionDate}"
+        ```
+
+        A passing customer managed key prints a state other than `PendingDeletion` and `PendingReplicaDeletion`. A failing key prints one of the two, together with the date on which it will be deleted.
+      remediation:
+        - id: console
+          desc: |
+            To cancel the deletion of a KMS key using the AWS Console:
+
+            1. Open the **AWS KMS** console and select **Customer managed keys**.
+            2. Select the key with the status **Pending deletion**.
+            3. Select **Key actions**, then **Cancel key deletion**.
+            4. The key is now **Disabled**. If it is still needed, select **Key actions**, then **Enable**.
+
+            If the key is to be deleted, first confirm in CloudTrail that nothing has used it recently, and let the waiting period end.
+        - id: cli
+          desc: |
+            To cancel the deletion of a KMS key using the AWS CLI:
+
+            1. Cancel the scheduled deletion. The key moves to the disabled state:
+
+            ```bash
+            aws kms cancel-key-deletion --key-id <key-id>
+            ```
+
+            2. Enable the key again if it is still needed:
+
+            ```bash
+            aws kms enable-key --key-id <key-id>
+            ```
+        # No Terraform remediation: a scheduled deletion is a state of a live key, not a configuration value, and Terraform cannot cancel it.
+        # No CloudFormation remediation: a scheduled deletion is a state of a live key, not a configuration value, and CloudFormation cannot cancel it.
+    refs:
+      - url: https://docs.aws.amazon.com/kms/latest/developerguide/deleting-keys.html
+        title: Deleting AWS KMS keys
+      - url: https://docs.aws.amazon.com/kms/latest/developerguide/deleting-keys-determining-usage.html
+        title: Determining past usage of a KMS key
   - uid: mondoo-aws-security-codebuild-source-ssl-verification
     title: Ensure CodeBuild projects have SSL verification enabled for source fetches
     impact: 80
@@ -31078,6 +31363,103 @@ queries:
       cloudformation.template.resources.where(type == "AWS::CertificateManager::Certificate").all(
         properties['KeyAlgorithm'] != "RSA_1024"
       )
+  # No Terraform or CloudFormation variants: the check compares the end date of an issued certificate with the
+  # current date. Neither HCL nor a template carries that date.
+  - uid: mondoo-aws-security-acm-certificate-not-expiring
+    title: Ensure ACM certificates in use are not expired or expiring
+    impact: 80
+    filters: asset.platform == "aws"
+    mql: |
+      aws.acm.certificates.where(inUseBy != empty && status == /^(ISSUED|EXPIRED)$/).all(
+        notAfter > time.now + 30 * time.day
+      )
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: false
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-2
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-8
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-11
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1
+      compliance/soc2-2017: soc2-control-cc6-1-11
+      compliance/vda-isa-5: vda-isa-5-5-1-1
+    docs:
+      desc: |
+        This check verifies that every AWS Certificate Manager certificate that is in use is valid for at least 30 more days.
+
+        A TLS certificate proves the identity of a server and carries an end date, after which clients refuse it. ACM renews the certificates it issues on its own, starting 60 days before they expire, as long as the domain validation still works. Certificates that were imported into ACM are never renewed by AWS. The check reads the **Not after** date of each certificate that is attached to a load balancer, a CloudFront distribution, an API Gateway domain or another resource, and requires that it lies more than 30 days ahead.
+
+        **Why this matters**
+
+        When the certificate of an endpoint expires, browsers show a full page warning and API clients, mobile apps and other services stop connecting. The outage starts at a fixed second and lasts until someone installs a new certificate.
+
+        Expired certificates also teach people the wrong habit. Users who are told to click through the warning, and developers who turn off certificate verification in a client to get a service working again, have removed the protection that tells them apart from an attacker in the network path, and such a switch is rarely turned back on.
+
+        An ACM issued certificate that comes within 30 days of its end date means that the automatic renewal has failed, usually because a DNS validation record was deleted or an email validation was not answered. An imported certificate reaches that point by design and has to be replaced by hand each time.
+
+        Certificates that no resource uses are not checked.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **AWS Certificate Manager** console and select **List certificates**.
+        2. Review the columns **In use**, **Status**, **Renewal eligibility** and **Expiration date** or **Days to expiry**.
+
+        A passing account has no certificate that is in use and expires within 30 days. A failing account has one or more, or has a certificate in use with the status **Expired**.
+
+        ### Audit via CLI
+
+        1. List the certificates that are in use together with their end date:
+
+        ```bash
+        aws acm list-certificates \
+          --includes keyTypes=RSA_1024,RSA_2048,RSA_3072,RSA_4096,EC_prime256v1,EC_secp384r1,EC_secp521r1 \
+          --query "CertificateSummaryList[?InUse].{arn:CertificateArn,domain:DomainName,type:Type,notAfter:NotAfter,status:Status}"
+        ```
+
+        A passing account prints only certificates whose `notAfter` date is more than 30 days ahead. A failing account prints a certificate with an earlier date.
+      remediation:
+        - id: console
+          desc: |
+            To replace or renew an expiring certificate using the AWS Console:
+
+            1. Open the **AWS Certificate Manager** console and select the certificate.
+            2. For a certificate issued by ACM, review **Renewal status** and the **Domains** section. Create the missing DNS validation records, or answer the validation email, so that the automatic renewal can complete.
+            3. For an imported certificate, obtain a new certificate from the issuer, select **Reimport certificate**, and provide the new certificate body, private key and chain. The ARN stays the same, so the resources that use it need no change.
+        - id: cli
+          desc: |
+            To replace or renew an expiring certificate using the AWS CLI:
+
+            1. Check why an ACM issued certificate has not been renewed:
+
+            ```bash
+            aws acm describe-certificate \
+              --certificate-arn <certificate-arn> \
+              --query "Certificate.{type:Type,eligibility:RenewalEligibility,renewal:RenewalSummary,validation:DomainValidationOptions}"
+            ```
+
+               Create the DNS records listed under `ResourceRecord` if they are missing. ACM then completes the renewal on its own.
+
+            2. Reimport a certificate that was imported, under the same ARN:
+
+            ```bash
+            aws acm import-certificate \
+              --certificate-arn <certificate-arn> \
+              --certificate fileb://certificate.pem \
+              --private-key fileb://private-key.pem \
+              --certificate-chain fileb://chain.pem
+            ```
+        # No Terraform remediation: the end date of a certificate is set by the issuer and passes with time. No Terraform argument fixes it.
+        # No CloudFormation remediation: the end date of a certificate is set by the issuer and passes with time. No template property fixes it.
+    refs:
+      - url: https://docs.aws.amazon.com/acm/latest/userguide/managed-renewal.html
+        title: Managed certificate renewal in AWS Certificate Manager
+      - url: https://docs.aws.amazon.com/acm/latest/userguide/import-reimport.html
+        title: Reimport a certificate
   - uid: mondoo-aws-security-lambda-env-encryption
     title: Ensure Lambda functions use KMS encryption for environment variables
     impact: 80
