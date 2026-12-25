@@ -569,6 +569,7 @@ policies:
           - uid: mondoo-aws-security-codebuild-artifacts-encryption-not-disabled
           - uid: mondoo-aws-security-codebuild-s3-logs-encryption-not-disabled
           - uid: mondoo-aws-security-codebuild-not-public
+          - uid: mondoo-aws-security-codebuild-source-url-no-credentials
       - title: AWS App Runner
         filters: asset.platform == "aws" || asset.platform == "cloudformation" || asset.platform == "terraform-hcl"
         checks:
@@ -751,6 +752,7 @@ policies:
         checks:
           - uid: mondoo-aws-security-elasticbeanstalk-enhanced-health
           - uid: mondoo-aws-security-elasticbeanstalk-environment-https-listener
+          - uid: mondoo-aws-security-elasticbeanstalk-environment-no-secrets
       - title: Amazon WorkSpaces
         filters: asset.platform == "aws" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
@@ -15892,6 +15894,10 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-9
       compliance/vda-isa-5: vda-isa-5-4-1-3
     variants:
+      - uid: mondoo-aws-security-ec2-user-data-no-secrets-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
       - uid: mondoo-aws-security-ec2-user-data-no-secrets-terraform-hcl
         tags:
           mondoo.com/filter-title: Terraform HCL
@@ -15910,7 +15916,7 @@ queries:
           mondoo.com/filter-icon: cloudformation
     docs:
       desc: |
-        This check verifies that EC2 instance user data contains no hard-coded AWS access keys or secret keys. It recognizes access key IDs by their `AKIA`, `ASIA`, `AROA`, `AIDA`, `AGPA`, `AIPA`, `ANPA`, `ANVA`, and `A3T` prefixes followed by 16 characters, and treats the documented AWS example credentials as acceptable so documentation snippets do not fail. User data is stored in plaintext and is retrievable by any principal with EC2 describe permissions.
+        This check verifies that EC2 instance user data contains no hard-coded AWS access keys or secret keys. It recognizes access key IDs by their `AKIA`, `ASIA`, `AROA`, `AIDA`, `AGPA`, `AIPA`, `ANPA`, `ANVA`, and `A3T` prefixes followed by 16 characters, and treats the documented AWS example credentials as acceptable so documentation snippets do not fail. User data is stored in plaintext and is retrievable by any principal with EC2 describe permissions. On running instances the check reads the decoded user data and also reports private key blocks and literal assignments such as `password=` or `api_key:` followed by a value. An access key ID that is part of a presigned URL is not reported, because Elastic Beanstalk and other services write such URLs into the user data they generate.
 
         User data is viewed through **Actions**, then **Instance Settings**, then **View/Change User Data** on the instance. Replacing it requires stopping the instance first, then `aws ec2 modify-instance-attribute` with the new base64-encoded script.
 
@@ -16002,6 +16008,15 @@ queries:
         title: AWS Documentation - Run commands when you launch an EC2 instance with user data input
       - url: https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/instance
         title: Terraform Documentation - aws_instance Resource
+  - uid: mondoo-aws-security-ec2-user-data-no-secrets-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.ec2.instances.all(
+        userData == empty ||
+        userData.lines.where(_ != /X-Amz-Credential=/).none(_ == /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/) &&
+        userData != /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ &&
+        userData != /(?i)(aws_secret_access_key|password|passwd|secret_key|api_key|apikey|access_token|auth_token)['"]?[ \t]*[=:][ \t]*['"]?[A-Za-z0-9\/+=_@#%^&*-]{8,}/
+      )
   - uid: mondoo-aws-security-ec2-user-data-no-secrets-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_instance")
     mql: |
@@ -59823,7 +59838,7 @@ queries:
           mondoo.com/filter-icon: terraform
     docs:
       desc: |
-        This check verifies that EC2 launch template user data contains no hard-coded secrets. It looks for AWS access key IDs matching the `AKIA`, `ASIA`, `AROA`, `AIDA`, `AGPA`, `AIPA`, `ANPA`, `ANVA`, and `A3T` prefixes, PEM private key headers such as `-----BEGIN RSA PRIVATE KEY`, and assignments to names including `aws_secret_access_key`, `password`, `secret_key`, `api_key`, `access_token`, and `auth_token`. Launch template user data is stored in plaintext and is visible to anyone with EC2 describe permissions.
+        This check verifies that EC2 launch template user data contains no hard-coded secrets. It looks for AWS access key IDs matching the `AKIA`, `ASIA`, `AROA`, `AIDA`, `AGPA`, `AIPA`, `ANPA`, `ANVA`, and `A3T` prefixes, PEM private key headers such as `-----BEGIN RSA PRIVATE KEY`, and assignments to names including `aws_secret_access_key`, `password`, `secret_key`, `api_key`, `access_token`, and `auth_token`. Launch template user data is stored in plaintext and is visible to anyone with EC2 describe permissions. On existing launch templates an access key ID that is part of a presigned URL is not reported, because Elastic Beanstalk and other services write such URLs into the user data they generate.
 
         User data is reviewed under **Advanced details** for each version of a template under **Launch templates**, or with `aws ec2 describe-launch-template-versions`.
 
@@ -59960,7 +59975,8 @@ queries:
     filters: asset.platform == "aws"
     mql: |
       aws.ec2.launchTemplates.all(
-        userData != /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ &&
+        userData == empty ||
+        userData.lines.where(_ != /X-Amz-Credential=/).none(_ == /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/) &&
         userData != /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ &&
         userData != /(?i)(aws_secret_access_key|password|secret_key|api_key|apikey|access_token|auth_token)\s*[=:]\s*['"]?[A-Za-z0-9\/+=]{8,}/
       )
@@ -85833,7 +85849,7 @@ queries:
           mondoo.com/filter-icon: cloudformation
     docs:
       desc: |
-        This check verifies that AWS Glue connections do not store a `PASSWORD` value in `connection_properties`. Glue supports a `SECRET_ID` property referencing an AWS Secrets Manager secret, which is the secure way to supply a password or token to a connection.
+        This check verifies that AWS Glue connections do not store a `PASSWORD` value in `connection_properties`. Glue supports a `SECRET_ID` property referencing an AWS Secrets Manager secret, which is the secure way to supply a password or token to a connection. The check also reports any other property value that contains an AWS access key ID, a private key block, a URL with an embedded user name and password, or a JDBC URL with a `password=` parameter.
 
         The connection is switched to Secrets Manager in the Glue console, or with `aws glue update-connection` setting a connection input that references the secret instead of carrying the password.
 
@@ -85940,12 +85956,30 @@ queries:
     filters: asset.platform == "aws"
     mql: |
       aws.glue.connections.all(connectionProperties["PASSWORD"] == null)
+      aws.glue.connections.all(
+        connectionProperties == empty ||
+        connectionProperties.values.none(
+          _ == /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ ||
+          _ == /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ ||
+          _ == /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/\s:@]+:[^\/\s:@]+@/ ||
+          _ == /(?i)[?&;](password|pwd)=[^&;\s]+/
+        )
+      )
   - uid: mondoo-aws-security-glue-connection-no-plaintext-credentials-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_glue_connection")
     mql: |
       terraform.resources("aws_glue_connection").all(
         arguments.connection_properties == null ||
         arguments.connection_properties["PASSWORD"] == null
+      )
+      terraform.resources("aws_glue_connection").all(
+        arguments.connection_properties == empty ||
+        arguments.connection_properties.values.none(
+          _ == /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ ||
+          _ == /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ ||
+          _ == /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/\s:@]+:[^\/\s:@]+@/ ||
+          _ == /(?i)[?&;](password|pwd)=[^&;\s]+/
+        )
       )
   - uid: mondoo-aws-security-glue-connection-no-plaintext-credentials-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_glue_connection")
@@ -85954,6 +85988,15 @@ queries:
         change.after.connection_properties == null ||
         change.after.connection_properties["PASSWORD"] == null
       )
+      terraform.plan.resourceChanges.where(type == "aws_glue_connection").all(
+        change.after.connection_properties == empty ||
+        change.after.connection_properties.values.none(
+          _ == /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ ||
+          _ == /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ ||
+          _ == /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/\s:@]+:[^\/\s:@]+@/ ||
+          _ == /(?i)[?&;](password|pwd)=[^&;\s]+/
+        )
+      )
   - uid: mondoo-aws-security-glue-connection-no-plaintext-credentials-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_glue_connection")
     mql: |
@@ -85961,12 +86004,30 @@ queries:
         values.connection_properties == null ||
         values.connection_properties["PASSWORD"] == null
       )
+      terraform.state.resources.where(type == "aws_glue_connection").all(
+        values.connection_properties == empty ||
+        values.connection_properties.values.none(
+          _ == /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ ||
+          _ == /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ ||
+          _ == /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/\s:@]+:[^\/\s:@]+@/ ||
+          _ == /(?i)[?&;](password|pwd)=[^&;\s]+/
+        )
+      )
   - uid: mondoo-aws-security-glue-connection-no-plaintext-credentials-cloudformation
     filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::Glue::Connection")
     mql: |
       cloudformation.template.resources.where(type == "AWS::Glue::Connection").all(
         properties['ConnectionInput']['ConnectionProperties'] == null ||
         properties['ConnectionInput']['ConnectionProperties']['PASSWORD'] == null
+      )
+      cloudformation.template.resources.where(type == "AWS::Glue::Connection").all(
+        properties['ConnectionInput']['ConnectionProperties'] == empty ||
+        properties['ConnectionInput']['ConnectionProperties'].values.none(
+          _ == /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ ||
+          _ == /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ ||
+          _ == /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/\s:@]+:[^\/\s:@]+@/ ||
+          _ == /(?i)[?&;](password|pwd)=[^&;\s]+/
+        )
       )
   # No CloudFormation variant: the Data Catalog resource policy has no CloudFormation resource type.
   - uid: mondoo-aws-security-glue-data-catalog-policy-not-public
@@ -86481,6 +86542,220 @@ queries:
           _['OptionName'] == "ListenerEnabled" &&
           _['Value'] == "true"
         ) != empty
+      )
+  - uid: mondoo-aws-security-elasticbeanstalk-environment-no-secrets
+    title: Ensure Elastic Beanstalk environment properties do not contain secrets
+    impact: 90
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-2-iv-access-control-encryption-and-decryption
+      compliance/iso-27001-2022: iso-27001-2022-a-5-17
+      compliance/nis-2: nis-2-21-2-g
+      compliance/nist-csf-1: nist-csf-1-pr-ac-1
+      compliance/nist-csf-2: nist-csf-2-pr-aa-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-28
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-7
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-8-3-2
+      compliance/soc2-2017: soc2-control-cc6-1-9
+      compliance/vda-isa-5: vda-isa-5-4-1-3
+    variants:
+      - uid: mondoo-aws-security-elasticbeanstalk-environment-no-secrets-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-elasticbeanstalk-environment-no-secrets-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-elasticbeanstalk-environment-no-secrets-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-elasticbeanstalk-environment-no-secrets-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-elasticbeanstalk-environment-no-secrets-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that the environment properties of Elastic Beanstalk environments do not hold credentials in plaintext.
+
+        Environment properties are the name and value pairs that Elastic Beanstalk passes to the application as environment variables. They are edited under **Configuration**, then **Updates, monitoring, and logging**, then **Environment properties** in the Elastic Beanstalk console, and they are stored as option settings in the namespace `aws:elasticbeanstalk:application:environment`. The check reports a property whose value contains an AWS access key ID, a private key block or a URL with an embedded user name and password. It also reports a property whose name indicates a credential, such as `DB_PASSWORD` or `API_TOKEN`, when the value is a literal. Names that end in a reference suffix such as `_ARN`, `_NAME` or `_PATH`, and values that are an ARN or a parameter path, pass.
+
+        **Why this matters**
+
+        Environment properties are not secret. Anyone who can call `elasticbeanstalk:DescribeConfigurationSettings` reads every value, and that permission is part of the read-only access that auditors, support roles and CI pipelines commonly hold.
+
+        The values also leave the service. Elastic Beanstalk writes them into the CloudFormation stack it manages, into saved configurations and environment manifests stored in the application's S3 bucket, and onto each instance, where any process and anyone with shell access can read them.
+
+        A database password or an API token placed there is therefore readable by a far larger group than the application that needs it, and it stays readable in saved configurations after it has been removed from the running environment.
+
+        Store the secret in AWS Secrets Manager or as a Systems Manager `SecureString` parameter and reference it from the namespace `aws:elasticbeanstalk:application:environmentsecrets`. Elastic Beanstalk then resolves the value on the instance at deployment, and the configuration only holds the ARN.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **Elastic Beanstalk** console and select the environment.
+        2. Select **Configuration**, then **Updates, monitoring, and logging**.
+        3. Review the names and values under **Environment properties**.
+
+        A passing environment has no property with a literal credential. Properties with the source **Secrets Manager** or **SSM Parameter Store** pass. A failing environment has a plain text property that holds a password, a token, a key or a connection string with credentials.
+
+        ### Audit via CLI
+
+        1. Print the environment properties of an environment:
+
+        ```bash
+        aws elasticbeanstalk describe-configuration-settings \
+          --application-name <application-name> \
+          --environment-name <environment-name> \
+          --query "ConfigurationSettings[].OptionSettings[?Namespace=='aws:elasticbeanstalk:application:environment'].[OptionName,Value]" \
+          --output text
+        ```
+
+        A passing environment prints no credential values. A failing environment prints a property such as `DB_PASSWORD` with its value.
+      remediation:
+        - id: console
+          desc: |
+            To move a secret out of the environment properties using the AWS Console:
+
+            1. Store the value as a secret in **AWS Secrets Manager** and copy the secret ARN.
+            2. Open the **Elastic Beanstalk** console and select the environment.
+            3. Select **Configuration**, then edit **Updates, monitoring, and logging**.
+            4. Under **Environment properties**, remove the plain text property.
+            5. Add a property with the same name, select the source **Secrets Manager**, and paste the secret ARN.
+            6. Select **Apply**, then rotate the credential that was exposed.
+
+            The instance profile of the environment needs `secretsmanager:GetSecretValue` on the secret.
+        - id: cli
+          desc: |
+            To move a secret out of the environment properties using the AWS CLI:
+
+            1. Remove the plain text property and add a reference to the secret under the same name:
+
+            ```bash
+            aws elasticbeanstalk update-environment \
+              --environment-name <environment-name> \
+              --options-to-remove Namespace=aws:elasticbeanstalk:application:environment,OptionName=DB_PASSWORD \
+              --option-settings Namespace=aws:elasticbeanstalk:application:environmentsecrets,OptionName=DB_PASSWORD,Value=<secret-arn>
+            ```
+
+            2. Rotate the credential that was exposed.
+        - id: terraform
+          desc: |
+            To keep secrets out of the environment properties using Terraform, reference the secret from the `aws:elasticbeanstalk:application:environmentsecrets` namespace:
+
+            ```hcl
+            resource "aws_elastic_beanstalk_environment" "example" {
+              name                = "example"
+              application         = "example"
+              solution_stack_name = "64bit Amazon Linux 2023 v4.7.0 running Python 3.13"
+
+              setting {
+                namespace = "aws:elasticbeanstalk:application:environmentsecrets"
+                name      = "DB_PASSWORD"
+                value     = "arn:aws:secretsmanager:us-east-1:111122223333:secret:example-db-AbCdEf"
+              }
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To keep secrets out of the environment properties using CloudFormation, reference the secret from the `aws:elasticbeanstalk:application:environmentsecrets` namespace:
+
+            ```yaml
+            Resources:
+              ExampleEnvironment:
+                Type: AWS::ElasticBeanstalk::Environment
+                Properties:
+                  ApplicationName: example
+                  SolutionStackName: 64bit Amazon Linux 2023 v4.7.0 running Python 3.13
+                  OptionSettings:
+                    - Namespace: aws:elasticbeanstalk:application:environmentsecrets
+                      OptionName: DB_PASSWORD
+                      Value: arn:aws:secretsmanager:us-east-1:111122223333:secret:example-db-AbCdEf
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/elasticbeanstalk/latest/dg/AWSHowTo.secrets.env-vars.html
+        title: Fetching secrets and parameters to Elastic Beanstalk environment variables
+      - url: https://docs.aws.amazon.com/elasticbeanstalk/latest/dg/environments-cfg-softwaresettings.html
+        title: Environment variables and other software settings
+  - uid: mondoo-aws-security-elasticbeanstalk-environment-no-secrets-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.elasticbeanstalk.environments.all(
+        optionSettings.where(_['namespace'] == "aws:elasticbeanstalk:application:environment").none(
+          _['value'] == /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ ||
+          _['value'] == /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ ||
+          _['value'] == /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/\s:@]+:[^\/\s:@]+@/ ||
+          _['optionName'] == /(?i)(password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)/ &&
+          _['optionName'] != /(?i)(arn|name|id|path|url|uri|file|prefix|parameter|endpoint|ttl|expiry|expiration|region|table|bucket|issuer|audience|header|type|length|version)$/ &&
+          _['value'] != empty &&
+          _['value'] != /^(arn:aws|\/)|\.(arn|name|id)$/
+        )
+      )
+  - uid: mondoo-aws-security-elasticbeanstalk-environment-no-secrets-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_elastic_beanstalk_environment")
+    mql: |
+      terraform.resources("aws_elastic_beanstalk_environment").all(
+        blocks.where(type == "setting" && arguments["namespace"] == "aws:elasticbeanstalk:application:environment").none(
+          arguments["value"] == /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ ||
+          arguments["value"] == /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ ||
+          arguments["value"] == /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/\s:@]+:[^\/\s:@]+@/ ||
+          arguments["name"] == /(?i)(password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)/ &&
+          arguments["name"] != /(?i)(arn|name|id|path|url|uri|file|prefix|parameter|endpoint|ttl|expiry|expiration|region|table|bucket|issuer|audience|header|type|length|version)$/ &&
+          arguments["value"] != empty &&
+          arguments["value"] != /^(arn:aws|\/)|\.(arn|name|id)$/
+        )
+      )
+  - uid: mondoo-aws-security-elasticbeanstalk-environment-no-secrets-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_elastic_beanstalk_environment")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_elastic_beanstalk_environment").all(
+        change.after["setting"] == empty ||
+        change.after["setting"].where(_["namespace"] == "aws:elasticbeanstalk:application:environment").none(
+          _["value"] == /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ ||
+          _["value"] == /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ ||
+          _["value"] == /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/\s:@]+:[^\/\s:@]+@/ ||
+          _["name"] == /(?i)(password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)/ &&
+          _["name"] != /(?i)(arn|name|id|path|url|uri|file|prefix|parameter|endpoint|ttl|expiry|expiration|region|table|bucket|issuer|audience|header|type|length|version)$/ &&
+          _["value"] != empty &&
+          _["value"] != /^(arn:aws|\/)|\.(arn|name|id)$/
+        )
+      )
+  - uid: mondoo-aws-security-elasticbeanstalk-environment-no-secrets-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_elastic_beanstalk_environment")
+    mql: |
+      terraform.state.resources.where(type == "aws_elastic_beanstalk_environment").all(
+        values["setting"] == empty ||
+        values["setting"].where(_["namespace"] == "aws:elasticbeanstalk:application:environment").none(
+          _["value"] == /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ ||
+          _["value"] == /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ ||
+          _["value"] == /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/\s:@]+:[^\/\s:@]+@/ ||
+          _["name"] == /(?i)(password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)/ &&
+          _["name"] != /(?i)(arn|name|id|path|url|uri|file|prefix|parameter|endpoint|ttl|expiry|expiration|region|table|bucket|issuer|audience|header|type|length|version)$/ &&
+          _["value"] != empty &&
+          _["value"] != /^(arn:aws|\/)|\.(arn|name|id)$/
+        )
+      )
+  - uid: mondoo-aws-security-elasticbeanstalk-environment-no-secrets-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::ElasticBeanstalk::Environment")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::ElasticBeanstalk::Environment").all(
+        properties['OptionSettings'] == empty ||
+        properties['OptionSettings'].where(_['Namespace'] == "aws:elasticbeanstalk:application:environment").none(
+          _['Value'] == /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ ||
+          _['Value'] == /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ ||
+          _['Value'] == /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/\s:@]+:[^\/\s:@]+@/ ||
+          _['OptionName'] == /(?i)(password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)/ &&
+          _['OptionName'] != /(?i)(arn|name|id|path|url|uri|file|prefix|parameter|endpoint|ttl|expiry|expiration|region|table|bucket|issuer|audience|header|type|length|version)$/ &&
+          _['Value'] != empty &&
+          _['Value'] != /^(arn:aws|\/)|\.(arn|name|id)$/
+        )
       )
   - uid: mondoo-aws-security-route53-resolver-query-logging-enabled
     title: Ensure Route 53 Resolver query logging is associated with VPCs
@@ -90604,6 +90879,205 @@ queries:
         properties['Visibility'] == empty || properties['Visibility'] != "PUBLIC_READ"
       )
 
+  - uid: mondoo-aws-security-codebuild-source-url-no-credentials
+    title: Ensure CodeBuild source repository URLs do not contain credentials
+    impact: 90
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-2-iv-access-control-encryption-and-decryption
+      compliance/iso-27001-2022: iso-27001-2022-a-5-17
+      compliance/nis-2: nis-2-21-2-g
+      compliance/nist-csf-1: nist-csf-1-pr-ac-1
+      compliance/nist-csf-2: nist-csf-2-pr-aa-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-28
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-7
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-8-3-2
+      compliance/soc2-2017: soc2-control-cc6-1-9
+      compliance/vda-isa-5: vda-isa-5-4-1-3
+    variants:
+      - uid: mondoo-aws-security-codebuild-source-url-no-credentials-aws
+        tags:
+          mondoo.com/filter-title: AWS CodeBuild Project
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-codebuild-source-url-no-credentials-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-codebuild-source-url-no-credentials-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-codebuild-source-url-no-credentials-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-codebuild-source-url-no-credentials-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that no CodeBuild project has a user name and password or an access token embedded in a source repository URL.
+
+        A build project names the repository it builds from as a URL, for the primary source and for each secondary source. The URL is shown under **Project details**, then **Source**, in the CodeBuild console. The check reports a location of the form `https://user:password@host/path`, which includes the Bitbucket form `https://x-token-auth:<token>@bitbucket.org/...`.
+
+        **Why this matters**
+
+        The source location is project metadata, not a secret. Anyone with `codebuild:BatchGetProjects` reads it, it is printed in build logs when the repository is cloned, and it is recorded in CloudTrail when the project is created or updated.
+
+        A token in that URL is usually a personal access token or an app password with access to more than the one repository. Whoever reads it can clone private source code, and with write scope can push commits that the pipeline then builds and deploys with the project's IAM role.
+
+        Connect the source provider through AWS CodeConnections, or store the token in AWS Secrets Manager and register it as a CodeBuild source credential, and keep the URL free of credentials.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **CodeBuild** console and select **Build projects**.
+        2. Select a project and open **Project details**.
+        3. Under **Source**, review the repository URL of the primary source and of each secondary source.
+
+        A passing project has URLs without a user name and password. A failing project has a URL of the form `https://user:password@host/path`.
+
+        ### Audit via CLI
+
+        1. Print the source locations of the projects:
+
+        ```bash
+        aws codebuild batch-get-projects \
+          --names $(aws codebuild list-projects --query "projects" --output text) \
+          --query "projects[].{name:name,source:source.location,secondary:secondarySources[].location}"
+        ```
+
+        A passing project prints URLs without credentials. A failing project prints a URL with `user:password@` before the host name.
+      remediation:
+        - id: console
+          desc: |
+            To remove credentials from a CodeBuild source URL using the AWS Console:
+
+            1. Open the **CodeBuild** console and select the project.
+            2. Select **Edit**, then **Source**.
+            3. Under **Credential**, select a connection or a Secrets Manager secret for the source provider.
+            4. Enter the repository URL without a user name or token and select **Update source**.
+            5. Revoke the token that was in the URL at the source provider.
+        - id: cli
+          desc: |
+            To remove credentials from a CodeBuild source URL using the AWS CLI:
+
+            1. Update the project with a URL that has no credentials and an authorization that points at a connection:
+
+            ```bash
+            aws codebuild update-project \
+              --name <project-name> \
+              --source "type=BITBUCKET,location=https://bitbucket.org/<workspace>/<repository>.git,auth={type=CODECONNECTIONS,resource=<connection-arn>}"
+            ```
+
+            2. Revoke the token that was in the URL at the source provider.
+        - id: terraform
+          desc: |
+            To keep credentials out of a CodeBuild source URL using Terraform, authorize the source through a connection:
+
+            ```hcl
+            resource "aws_codebuild_project" "example" {
+              name         = "example"
+              service_role = "arn:aws:iam::111122223333:role/example-codebuild"
+
+              artifacts {
+                type = "NO_ARTIFACTS"
+              }
+
+              environment {
+                compute_type = "BUILD_GENERAL1_SMALL"
+                image        = "aws/codebuild/amazonlinux-x86_64-standard:5.0"
+                type         = "LINUX_CONTAINER"
+              }
+
+              source {
+                type     = "BITBUCKET"
+                location = "https://bitbucket.org/example/example.git"
+
+                auth {
+                  type     = "CODECONNECTIONS"
+                  resource = "arn:aws:codeconnections:us-east-1:111122223333:connection/11111111-2222-3333-4444-555555555555"
+                }
+              }
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To keep credentials out of a CodeBuild source URL using CloudFormation, authorize the source through a connection:
+
+            ```yaml
+            Resources:
+              ExampleProject:
+                Type: AWS::CodeBuild::Project
+                Properties:
+                  Name: example
+                  ServiceRole: arn:aws:iam::111122223333:role/example-codebuild
+                  Artifacts:
+                    Type: NO_ARTIFACTS
+                  Environment:
+                    ComputeType: BUILD_GENERAL1_SMALL
+                    Image: aws/codebuild/amazonlinux-x86_64-standard:5.0
+                    Type: LINUX_CONTAINER
+                  Source:
+                    Type: BITBUCKET
+                    Location: https://bitbucket.org/example/example.git
+                    Auth:
+                      Type: CODECONNECTIONS
+                      Resource: arn:aws:codeconnections:us-east-1:111122223333:connection/11111111-2222-3333-4444-555555555555
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/codebuild/latest/userguide/access-tokens.html
+        title: Source provider access in CodeBuild
+      - url: https://docs.aws.amazon.com/securityhub/latest/userguide/codebuild-controls.html
+        title: Security Hub controls for CodeBuild
+  - uid: mondoo-aws-security-codebuild-source-url-no-credentials-aws
+    filters: asset.platform == "aws-codebuild-project"
+    mql: |
+      aws.codebuild.project.sourceLocation != /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/\s:@]+:[^\/\s:@]+@/
+      aws.codebuild.project.secondarySources.none(_['Location'] == /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/\s:@]+:[^\/\s:@]+@/)
+  - uid: mondoo-aws-security-codebuild-source-url-no-credentials-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_codebuild_project")
+    mql: |
+      terraform.resources("aws_codebuild_project").all(
+        blocks.where(type == "source" || type == "secondary_sources").none(
+          arguments["location"] == /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/\s:@]+:[^\/\s:@]+@/
+        )
+      )
+  - uid: mondoo-aws-security-codebuild-source-url-no-credentials-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_codebuild_project")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_codebuild_project").all(
+        change.after["source"] == empty ||
+        change.after["source"].none(_["location"] == /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/\s:@]+:[^\/\s:@]+@/)
+      )
+      terraform.plan.resourceChanges.where(type == "aws_codebuild_project").all(
+        change.after["secondary_sources"] == empty ||
+        change.after["secondary_sources"].none(_["location"] == /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/\s:@]+:[^\/\s:@]+@/)
+      )
+  - uid: mondoo-aws-security-codebuild-source-url-no-credentials-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_codebuild_project")
+    mql: |
+      terraform.state.resources.where(type == "aws_codebuild_project").all(
+        values["source"] == empty ||
+        values["source"].none(_["location"] == /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/\s:@]+:[^\/\s:@]+@/)
+      )
+      terraform.state.resources.where(type == "aws_codebuild_project").all(
+        values["secondary_sources"] == empty ||
+        values["secondary_sources"].none(_["location"] == /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/\s:@]+:[^\/\s:@]+@/)
+      )
+  - uid: mondoo-aws-security-codebuild-source-url-no-credentials-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::CodeBuild::Project")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::CodeBuild::Project").all(
+        properties['Source']['Location'] != /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/\s:@]+:[^\/\s:@]+@/
+      )
+      cloudformation.template.resources.where(type == "AWS::CodeBuild::Project").all(
+        properties['SecondarySources'] == empty ||
+        properties['SecondarySources'].none(_['Location'] == /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/\s:@]+:[^\/\s:@]+@/)
+      )
   - uid: mondoo-aws-security-apprunner-service-not-public
     title: Ensure App Runner services are not publicly accessible
     impact: 80
