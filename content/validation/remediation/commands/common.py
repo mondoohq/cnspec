@@ -221,8 +221,11 @@ def extract_bash_blocks(
         return uid_for_line(uid_positions, line_num)
 
     id_alt = "|".join(re.escape(i) for i in remediation_ids)
+    # `|-` and `|+` hold the same prose as `|` (see PROSE_KEY). `cnspec
+    # policy fmt` writes `|-` for a block without a trailing newline, and
+    # matching only `|` skipped every such block without a word.
     pattern = re.compile(
-        rf"- id: (?:{id_alt})\s*\n\s+desc: \|\s*\n"
+        rf"- id: (?:{id_alt})\s*\n\s+desc: \|[-+]?\s*\n"
         r"(.*?)(?=\n\s+- id: |\n\s+refs:|\n  - uid: |\Z)",
         re.DOTALL,
     )
@@ -245,7 +248,7 @@ def extract_bash_blocks(
         # An `audit: |` scalar runs until the next line at the same
         # indentation (its sibling key, usually `remediation:`).
         audit_pattern = re.compile(
-            r"\n(\s+)audit: \|\s*\n(.*?)(?=\n\1\S|\Z)", re.DOTALL
+            r"\n(\s+)audit: \|[-+]?\s*\n(.*?)(?=\n\1\S|\Z)", re.DOTALL
         )
         for match in audit_pattern.finditer(content):
             audit_block = match.group(2)
