@@ -104,7 +104,7 @@ func listenOwnerSocket(path string) (net.Listener, error) {
 			_ = conn.Close()
 			return nil, errors.Newf("another process listens on %s", path)
 		}
-	} else if !os.IsNotExist(err) {
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 
