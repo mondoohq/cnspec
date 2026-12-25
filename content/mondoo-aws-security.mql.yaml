@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-aws-security
     name: Mondoo AWS Security
-    version: 14.2.0
+    version: 14.3.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -227,6 +227,7 @@ policies:
         checks:
           - uid: mondoo-aws-security-dynamodb-table-encrypted-kms
           - uid: mondoo-aws-security-dynamodb-pitr-enabled
+          - uid: mondoo-aws-security-dynamodb-table-deletion-protection
           - uid: mondoo-aws-security-dynamodb-cmk-encryption
           - uid: mondoo-aws-security-dynamodb-pitr-cmk-encryption
       - title: Amazon RDS DB Instance
@@ -553,6 +554,7 @@ policies:
         filters: asset.platform == "aws" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
           - uid: mondoo-aws-security-backup-vault-encrypted
+          - uid: mondoo-aws-security-backup-vault-lock-enabled
           - uid: mondoo-aws-security-backup-vault-no-public-access
       - title: Amazon FSx
         filters: asset.platform == "aws" || asset.platform == "cloudformation" || asset.family.contains("terraform")
@@ -601,6 +603,7 @@ policies:
         filters: asset.platform == "aws" || asset.platform == "aws-neptune-cluster" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
           - uid: mondoo-aws-security-neptune-cluster-encrypted
+          - uid: mondoo-aws-security-neptune-cluster-deletion-protection
           - uid: mondoo-aws-security-neptune-cluster-iam-authentication
           - uid: mondoo-aws-security-neptune-cluster-snapshot-encrypted
           - uid: mondoo-aws-security-neptune-cluster-cmk-encryption
@@ -718,6 +721,7 @@ policies:
         filters: asset.platform == "aws" || asset.platform == "aws-documentdb-cluster" || asset.platform == "aws-documentdb-instance" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
           - uid: mondoo-aws-security-documentdb-cluster-encrypted
+          - uid: mondoo-aws-security-documentdb-cluster-deletion-protection
           - uid: mondoo-aws-security-documentdb-cluster-cmk-encryption
           - uid: mondoo-aws-security-documentdb-instance-auto-minor-version-upgrade
           - uid: mondoo-aws-security-documentdb-snapshot-encrypted
@@ -22133,6 +22137,158 @@ queries:
       cloudformation.template.resources.where(type == "AWS::Neptune::DBCluster").all(
         properties['StorageEncrypted'] == true
       )
+  - uid: mondoo-aws-security-neptune-cluster-deletion-protection
+    title: Ensure Neptune DB clusters have deletion protection enabled
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ccc-04
+      compliance/dora: dora-art-12
+      compliance/hipaa: hipaa-security-ss164-308-a-7-ii-a-contingency-plan-data-backup-plan
+      compliance/iso-27001-2022: iso-27001-2022-a-8-14
+      compliance/nis-2: nis-2-21-2-c
+      compliance/nist-csf-1: nist-csf-1-pr-ip-4
+      compliance/nist-csf-2: nist-csf-2-pr-ds-11
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cp-9
+      compliance/nist-sp-800-171: false
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a08
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc9-1-1
+      compliance/vda-isa-5: vda-isa-5-3-1-2
+    variants:
+      - uid: mondoo-aws-security-neptune-cluster-deletion-protection-aws
+        tags:
+          mondoo.com/filter-title: AWS Neptune Cluster
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-neptune-cluster-deletion-protection-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-neptune-cluster-deletion-protection-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-neptune-cluster-deletion-protection-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-neptune-cluster-deletion-protection-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that Amazon Neptune DB clusters have deletion protection enabled.
+
+        Deletion protection makes Neptune refuse a delete request for the DB cluster until the setting is turned off again. Neptune creates a DB cluster without it unless the request asks for it. The console shows the value as **Deletion protection** in the settings of the DB cluster.
+
+        **Why this matters**
+
+        A Neptune DB cluster holds the graph data in one cluster volume that the writer and every read replica share. Deleting the cluster removes the volume, and the delete call accepts a parameter that skips the final snapshot.
+
+        Without deletion protection, one `rds:DeleteDBCluster` call from any principal that holds the permission is enough. That covers a mistyped identifier in a cleanup script, an infrastructure as code run against the wrong workspace, and an attacker with stolen credentials who wants to destroy data.
+
+        With deletion protection on, the same principal first has to change the setting with `rds:ModifyDBCluster`. That is a second permission to grant narrowly, and a second API call in CloudTrail to alert on before the data is gone.
+
+        Short-lived DB clusters in test environments that are created and destroyed by automation may leave the setting off on purpose.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **Amazon Neptune** console.
+        2. In the navigation pane, choose **Databases**.
+        3. Select the DB cluster and open the **Configuration** tab.
+        4. Read the **Deletion protection** field.
+
+        A passing DB cluster shows deletion protection as enabled. A failing DB cluster shows it as disabled.
+
+        ### Audit via CLI
+
+        1. Read the deletion protection setting:
+
+        ```bash
+        aws neptune describe-db-clusters \
+          --filters Name=engine,Values=neptune \
+          --query "DBClusters[*].{Cluster:DBClusterIdentifier,DeletionProtection:DeletionProtection}"
+        ```
+
+        A passing DB cluster returns `true` for the setting. A failing DB cluster returns `false`.
+      remediation:
+        - id: console
+          desc: |
+            To enable deletion protection on Amazon Neptune DB clusters using the AWS Console:
+
+            1. Open the **Amazon Neptune** console.
+            2. In the navigation pane, choose **Databases**.
+            3. Select the DB cluster, then choose **Modify**.
+            4. Under **Deletion protection**, select **Enable deletion protection**.
+            5. Choose **Continue**, select **Apply immediately**, and choose **Modify cluster**.
+        - id: cli
+          desc: |
+            To enable deletion protection on Amazon Neptune DB clusters using the AWS CLI:
+
+            ```bash
+            aws neptune modify-db-cluster \
+              --db-cluster-identifier <cluster-id> \
+              --deletion-protection \
+              --apply-immediately
+            ```
+        - id: terraform
+          desc: |
+            To enable deletion protection on Amazon Neptune DB clusters in Terraform, set `deletion_protection` on the `aws_neptune_cluster` resource:
+
+            ```hcl
+            resource "aws_neptune_cluster" "example" {
+              cluster_identifier                  = "example-cluster"
+              engine                              = "neptune"
+              storage_encrypted                   = true
+              iam_database_authentication_enabled = true
+              deletion_protection                 = true
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To enable deletion protection on Amazon Neptune DB clusters in CloudFormation, set `DeletionProtection` on the `AWS::Neptune::DBCluster` resource:
+
+            ```yaml
+            Resources:
+              ExampleCluster:
+                Type: AWS::Neptune::DBCluster
+                Properties:
+                  DBClusterIdentifier: example-cluster
+                  StorageEncrypted: true
+                  IamAuthEnabled: true
+                  DeletionProtection: true
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/neptune/latest/userguide/manage-console-instances-delete.html
+        title: AWS Documentation - Deleting a DB instance in Amazon Neptune
+  - uid: mondoo-aws-security-neptune-cluster-deletion-protection-aws
+    filters: asset.platform == "aws-neptune-cluster"
+    mql: aws.neptune.cluster.deletionProtection == true
+  - uid: mondoo-aws-security-neptune-cluster-deletion-protection-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_neptune_cluster")
+    mql: |
+      terraform.resources("aws_neptune_cluster").all(
+        arguments['deletion_protection'] == true
+      )
+  - uid: mondoo-aws-security-neptune-cluster-deletion-protection-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_neptune_cluster")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_neptune_cluster").all(
+        change.after['deletion_protection'] == true
+      )
+  - uid: mondoo-aws-security-neptune-cluster-deletion-protection-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_neptune_cluster")
+    mql: |
+      terraform.state.resources.where(type == "aws_neptune_cluster").all(
+        values['deletion_protection'] == true
+      )
+  - uid: mondoo-aws-security-neptune-cluster-deletion-protection-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::Neptune::DBCluster")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::Neptune::DBCluster").all(
+        properties['DeletionProtection'] == true
+      )
   - uid: mondoo-aws-security-guardduty-enabled
     title: Ensure Amazon GuardDuty is enabled
     impact: 90
@@ -24849,6 +25005,130 @@ queries:
     mql: |
       cloudformation.template.resources.where(type == "AWS::Backup::BackupVault").all(
         properties['EncryptionKeyArn'] != empty
+      )
+  # No Terraform variants: the lock is a separate resource, aws_backup_vault_lock_configuration, that names its vault through a reference. A configuration cannot say which vaults have no lock resource without resolving those references.
+  - uid: mondoo-aws-security-backup-vault-lock-enabled
+    title: Ensure AWS Backup vaults have Vault Lock enabled
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-bcr-08
+      compliance/dora: dora-art-12
+      compliance/hipaa: hipaa-security-ss164-308-a-7-ii-a-contingency-plan-data-backup-plan
+      compliance/iso-27001-2022: iso-27001-2022-a-8-13
+      compliance/nis-2: nis-2-21-2-c
+      compliance/nist-csf-1: nist-csf-1-pr-ip-4
+      compliance/nist-csf-2: nist-csf-2-pr-ds-11
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cp-9
+      compliance/nist-sp-800-171: false
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a08
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc9-1-1
+      compliance/vda-isa-5: vda-isa-5-3-1-2
+    variants:
+      - uid: mondoo-aws-security-backup-vault-lock-enabled-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-backup-vault-lock-enabled-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that every AWS Backup vault has Vault Lock enabled.
+
+        Vault Lock makes the recovery points in a vault write once, read many. A locked vault refuses to delete a recovery point before its retention period ends, and it refuses lifecycle changes that would shorten the retention below the minimum the lock sets. The console shows the state under **Vault lock** in the details of the vault.
+
+        **Why this matters**
+
+        Backups are the recovery path after ransomware, and attackers know it. An attacker who holds `backup:DeleteRecoveryPoint` or `backup:UpdateRecoveryPointLifecycle` in the account deletes the recovery points first and encrypts the data second. Without a lock, those calls succeed like any other API call.
+
+        A lock in governance mode can be removed by a principal that holds `backup:DeleteBackupVaultLockConfiguration`. A lock in compliance mode cannot be removed by anyone, including the root user, once its cooling-off period has ended. Either mode passes this check. Use compliance mode where a regulation asks for immutable backups, and test the retention values in governance mode first, because a compliance lock cannot be undone.
+
+        Vaults that hold only short-lived test backups may be left without a lock on purpose.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **AWS Backup** console.
+        2. In the navigation pane, choose **Vaults**.
+        3. Select each vault and read the **Vault lock** field.
+
+        A passing vault shows a lock in governance or compliance mode. A failing vault shows no lock.
+
+        ### Audit via CLI
+
+        1. List the vaults with their lock state:
+
+        ```bash
+        aws backup list-backup-vaults \
+          --query "BackupVaultList[*].{Vault:BackupVaultName,Locked:Locked,MinRetentionDays:MinRetentionDays}"
+        ```
+
+        A passing vault returns `"Locked": true`. A failing vault returns `"Locked": false`.
+      remediation:
+        - id: console
+          desc: |
+            To enable Vault Lock on an AWS Backup vault using the AWS Console:
+
+            1. Open the **AWS Backup** console.
+            2. In the navigation pane, choose **Vaults** and select the vault.
+            3. Under **Vault lock**, choose **Create vault lock**.
+            4. Choose **Governance mode** or **Compliance mode**.
+            5. Set the minimum and maximum retention periods, and for compliance mode the cooling-off period.
+            6. Choose **Create vault lock**.
+        - id: cli
+          desc: |
+            To enable Vault Lock on an AWS Backup vault using the AWS CLI, create the lock in governance mode:
+
+            ```bash
+            aws backup put-backup-vault-lock-configuration \
+              --backup-vault-name <vault-name> \
+              --min-retention-days 7 \
+              --max-retention-days 365
+            ```
+
+            Add `--changeable-for-days` with a value of at least 3 to create the lock in compliance mode. After that number of days the lock cannot be changed or removed.
+        - id: terraform
+          desc: |
+            To enable Vault Lock on an AWS Backup vault in Terraform, add an `aws_backup_vault_lock_configuration` resource for the vault:
+
+            ```hcl
+            resource "aws_backup_vault" "example" {
+              name = "example-vault"
+            }
+
+            resource "aws_backup_vault_lock_configuration" "example" {
+              backup_vault_name  = aws_backup_vault.example.name
+              min_retention_days = 7
+              max_retention_days = 365
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To enable Vault Lock on an AWS Backup vault in CloudFormation, set `LockConfiguration` on the `AWS::Backup::BackupVault` resource:
+
+            ```yaml
+            Resources:
+              ExampleVault:
+                Type: AWS::Backup::BackupVault
+                Properties:
+                  BackupVaultName: example-vault
+                  LockConfiguration:
+                    MinRetentionDays: 7
+                    MaxRetentionDays: 365
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/aws-backup/latest/devguide/vault-lock.html
+        title: AWS Documentation - AWS Backup Vault Lock
+  - uid: mondoo-aws-security-backup-vault-lock-enabled-aws
+    filters: asset.platform == "aws"
+    mql: aws.backup.vaults.all(locked == true)
+  - uid: mondoo-aws-security-backup-vault-lock-enabled-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::Backup::BackupVault")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::Backup::BackupVault").all(
+        properties['LockConfiguration'] != empty
       )
   - uid: mondoo-aws-security-fsx-filesystem-encrypted
     title: Ensure FSx file systems are encrypted at rest
@@ -37429,6 +37709,169 @@ queries:
       cloudformation.template.resources.where(type == "AWS::DocDB::DBCluster").all(
         properties['StorageEncrypted'] == true
       )
+  - uid: mondoo-aws-security-documentdb-cluster-deletion-protection
+    title: Ensure DocumentDB clusters have deletion protection enabled
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ccc-04
+      compliance/dora: dora-art-12
+      compliance/hipaa: hipaa-security-ss164-308-a-7-ii-a-contingency-plan-data-backup-plan
+      compliance/iso-27001-2022: iso-27001-2022-a-8-14
+      compliance/nis-2: nis-2-21-2-c
+      compliance/nist-csf-1: nist-csf-1-pr-ip-4
+      compliance/nist-csf-2: nist-csf-2-pr-ds-11
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cp-9
+      compliance/nist-sp-800-171: false
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a08
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc9-1-1
+      compliance/vda-isa-5: vda-isa-5-3-1-2
+    variants:
+      - uid: mondoo-aws-security-documentdb-cluster-deletion-protection-aws
+        tags:
+          mondoo.com/filter-title: AWS DocumentDB Cluster
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-documentdb-cluster-deletion-protection-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-documentdb-cluster-deletion-protection-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-documentdb-cluster-deletion-protection-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-documentdb-cluster-deletion-protection-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that Amazon DocumentDB clusters have deletion protection enabled.
+
+        Deletion protection makes DocumentDB refuse a delete request for the cluster until the setting is turned off again. DocumentDB creates a cluster without it unless the request asks for it. The console shows the value as **Deletion protection** in the settings of the cluster.
+
+        **Why this matters**
+
+        A DocumentDB cluster holds the cluster volume that every instance in it reads and writes. Deleting the cluster removes the volume, and the delete call accepts a parameter that skips the final snapshot.
+
+        Without deletion protection, one `docdb:DeleteDBCluster` call from any principal that holds the permission is enough. That covers a mistyped identifier in a cleanup script, an infrastructure as code run against the wrong workspace, and an attacker with stolen credentials who wants to destroy data.
+
+        With deletion protection on, the same principal first has to change the setting with `docdb:ModifyDBCluster`. That is a second permission to grant narrowly, and a second API call in CloudTrail to alert on before the data is gone.
+
+        Short-lived clusters in test environments that are created and destroyed by automation may leave the setting off on purpose.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **Amazon DocumentDB** console.
+        2. In the navigation pane, choose **Clusters**.
+        3. Select the cluster and open the **Configuration** tab.
+        4. Read the **Deletion protection** field.
+
+        A passing cluster shows deletion protection as enabled. A failing cluster shows it as disabled.
+
+        ### Audit via CLI
+
+        1. Read the deletion protection setting:
+
+        ```bash
+        aws docdb describe-db-clusters \
+          --filters Name=engine,Values=docdb \
+          --query "DBClusters[*].{Cluster:DBClusterIdentifier,DeletionProtection:DeletionProtection}"
+        ```
+
+        A passing cluster returns `true` for the setting. A failing cluster returns `false`.
+      remediation:
+        - id: console
+          desc: |
+            To enable deletion protection on Amazon DocumentDB clusters using the AWS Console:
+
+            1. Open the **Amazon DocumentDB** console.
+            2. In the navigation pane, choose **Clusters**.
+            3. Select the cluster, then choose **Actions** and **Modify**.
+            4. Under **Deletion protection**, select **Enable deletion protection**.
+            5. Choose **Continue**, select **Apply immediately**, and choose **Modify cluster**.
+        - id: cli
+          desc: |
+            To enable deletion protection on Amazon DocumentDB clusters using the AWS CLI:
+
+            ```bash
+            aws docdb modify-db-cluster \
+              --db-cluster-identifier <cluster-id> \
+              --deletion-protection \
+              --apply-immediately
+            ```
+        - id: terraform
+          desc: |
+            To enable deletion protection on Amazon DocumentDB clusters in Terraform, set `deletion_protection` on the `aws_docdb_cluster` resource:
+
+            ```hcl
+            variable "master_password" {
+              type      = string
+              sensitive = true
+            }
+
+            resource "aws_docdb_cluster" "example" {
+              cluster_identifier  = "example-cluster"
+              engine              = "docdb"
+              master_username     = "docdbadmin"
+              master_password     = var.master_password
+              storage_encrypted   = true
+              deletion_protection = true
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To enable deletion protection on Amazon DocumentDB clusters in CloudFormation, set `DeletionProtection` on the `AWS::DocDB::DBCluster` resource:
+
+            ```yaml
+            Parameters:
+              MasterPassword:
+                Type: String
+                NoEcho: true
+            Resources:
+              ExampleCluster:
+                Type: AWS::DocDB::DBCluster
+                Properties:
+                  DBClusterIdentifier: example-cluster
+                  MasterUsername: docdbadmin
+                  MasterUserPassword: !Ref MasterPassword
+                  StorageEncrypted: true
+                  DeletionProtection: true
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/documentdb/latest/developerguide/db-cluster-delete.html
+        title: AWS Documentation - Deleting an Amazon DocumentDB cluster
+  - uid: mondoo-aws-security-documentdb-cluster-deletion-protection-aws
+    filters: asset.platform == "aws-documentdb-cluster"
+    mql: aws.documentdb.cluster.deletionProtection == true
+  - uid: mondoo-aws-security-documentdb-cluster-deletion-protection-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_docdb_cluster")
+    mql: |
+      terraform.resources("aws_docdb_cluster").all(
+        arguments['deletion_protection'] == true
+      )
+  - uid: mondoo-aws-security-documentdb-cluster-deletion-protection-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_docdb_cluster")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_docdb_cluster").all(
+        change.after['deletion_protection'] == true
+      )
+  - uid: mondoo-aws-security-documentdb-cluster-deletion-protection-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_docdb_cluster")
+    mql: |
+      terraform.state.resources.where(type == "aws_docdb_cluster").all(
+        values['deletion_protection'] == true
+      )
+  - uid: mondoo-aws-security-documentdb-cluster-deletion-protection-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::DocDB::DBCluster")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::DocDB::DBCluster").all(
+        properties['DeletionProtection'] == true
+      )
   - uid: mondoo-aws-security-documentdb-cluster-cmk-encryption
     title: Ensure DocumentDB clusters are encrypted with a customer-managed KMS key
     impact: 70
@@ -49891,6 +50334,166 @@ queries:
       cloudformation.template.resources.where(type == "AWS::DynamoDB::Table").all(
         properties['PointInTimeRecoverySpecification'] != empty &&
         properties['PointInTimeRecoverySpecification']['PointInTimeRecoveryEnabled'] == true
+      )
+  - uid: mondoo-aws-security-dynamodb-table-deletion-protection
+    title: Ensure DynamoDB tables have deletion protection enabled
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ccc-04
+      compliance/dora: dora-art-12
+      compliance/hipaa: hipaa-security-ss164-308-a-7-ii-a-contingency-plan-data-backup-plan
+      compliance/iso-27001-2022: iso-27001-2022-a-8-14
+      compliance/nis-2: nis-2-21-2-c
+      compliance/nist-csf-1: nist-csf-1-pr-ip-4
+      compliance/nist-csf-2: nist-csf-2-pr-ds-11
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cp-9
+      compliance/nist-sp-800-171: false
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a08
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc9-1-1
+      compliance/vda-isa-5: vda-isa-5-3-1-2
+    variants:
+      - uid: mondoo-aws-security-dynamodb-table-deletion-protection-aws
+        tags:
+          mondoo.com/filter-title: AWS DynamoDB Table
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-dynamodb-table-deletion-protection-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-dynamodb-table-deletion-protection-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-dynamodb-table-deletion-protection-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-dynamodb-table-deletion-protection-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that Amazon DynamoDB tables have deletion protection enabled.
+
+        Deletion protection makes DynamoDB refuse a delete request for the table until the setting is turned off again. DynamoDB creates a table without it unless the request asks for it. The console shows the value as **Deletion protection** in the settings of the table.
+
+        **Why this matters**
+
+        Deleting a DynamoDB table removes every item in it and its indexes in one call. Point-in-time recovery does not survive the deletion as a setting: DynamoDB keeps one system backup for 35 days, and after that only on-demand backups remain.
+
+        Without deletion protection, one `dynamodb:DeleteTable` call from any principal that holds the permission is enough. That covers a mistyped identifier in a cleanup script, an infrastructure as code run against the wrong workspace, and an attacker with stolen credentials who wants to destroy data.
+
+        With deletion protection on, the same principal first has to change the setting with `dynamodb:UpdateTable`. That is a second permission to grant narrowly, and a second API call in CloudTrail to alert on before the data is gone.
+
+        Short-lived tables in test environments that are created and destroyed by automation may leave the setting off on purpose.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **Amazon DynamoDB** console.
+        2. In the navigation pane, choose **Tables**.
+        3. Select the table and open the **Additional settings** tab.
+        4. Read the **Deletion protection** field.
+
+        A passing table shows deletion protection as enabled. A failing table shows it as disabled.
+
+        ### Audit via CLI
+
+        1. Read the deletion protection setting:
+
+        ```bash
+        aws dynamodb describe-table \
+          --table-name <table-name> \
+          --query "Table.{Table:TableName,DeletionProtection:DeletionProtectionEnabled}"
+        ```
+
+        A passing table returns `true` for the setting. A failing table returns `false`.
+      remediation:
+        - id: console
+          desc: |
+            To enable deletion protection on Amazon DynamoDB tables using the AWS Console:
+
+            1. Open the **Amazon DynamoDB** console.
+            2. In the navigation pane, choose **Tables** and select the table.
+            3. Open the **Additional settings** tab.
+            4. Under **Deletion protection**, choose **Turn on**.
+            5. Confirm the change.
+        - id: cli
+          desc: |
+            To enable deletion protection on Amazon DynamoDB tables using the AWS CLI:
+
+            ```bash
+            aws dynamodb update-table \
+              --table-name <table-name> \
+              --deletion-protection-enabled
+            ```
+        - id: terraform
+          desc: |
+            To enable deletion protection on Amazon DynamoDB tables in Terraform, set `deletion_protection_enabled` on the `aws_dynamodb_table` resource:
+
+            ```hcl
+            resource "aws_dynamodb_table" "example" {
+              name                        = "example-table"
+              billing_mode                = "PAY_PER_REQUEST"
+              hash_key                    = "id"
+              deletion_protection_enabled = true
+
+              attribute {
+                name = "id"
+                type = "S"
+              }
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To enable deletion protection on Amazon DynamoDB tables in CloudFormation, set `DeletionProtectionEnabled` on the `AWS::DynamoDB::Table` resource:
+
+            ```yaml
+            Resources:
+              ExampleTable:
+                Type: AWS::DynamoDB::Table
+                Properties:
+                  TableName: example-table
+                  BillingMode: PAY_PER_REQUEST
+                  AttributeDefinitions:
+                    - AttributeName: id
+                      AttributeType: S
+                  KeySchema:
+                    - AttributeName: id
+                      KeyType: HASH
+                  DeletionProtectionEnabled: true
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/WorkingWithTables.Basics.html
+        title: AWS Documentation - Basic operations on DynamoDB tables
+  - uid: mondoo-aws-security-dynamodb-table-deletion-protection-aws
+    filters: asset.platform == "aws-dynamodb-table"
+    mql: aws.dynamodb.table.deletionProtectionEnabled == true
+  - uid: mondoo-aws-security-dynamodb-table-deletion-protection-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_dynamodb_table")
+    mql: |
+      terraform.resources("aws_dynamodb_table").all(
+        arguments['deletion_protection_enabled'] == true
+      )
+  - uid: mondoo-aws-security-dynamodb-table-deletion-protection-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_dynamodb_table")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_dynamodb_table").all(
+        change.after['deletion_protection_enabled'] == true
+      )
+  - uid: mondoo-aws-security-dynamodb-table-deletion-protection-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_dynamodb_table")
+    mql: |
+      terraform.state.resources.where(type == "aws_dynamodb_table").all(
+        values['deletion_protection_enabled'] == true
+      )
+  - uid: mondoo-aws-security-dynamodb-table-deletion-protection-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::DynamoDB::Table")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::DynamoDB::Table").all(
+        properties['DeletionProtectionEnabled'] == true
       )
   - uid: mondoo-aws-security-cloudwatch-unauthorized-api-alarm
     title: Ensure log metric filter exists for unauthorized API calls
