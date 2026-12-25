@@ -1017,7 +1017,7 @@ queries:
 
         This fails silently and looks fine. The record resolves, a DNS lookup returns it, and a person reading it sees a policy that appears complete. Only a parser applying the specification rejects it, and parsers do not report back to the domain owner.
 
-        Confirm the tag is exactly `v=DMARC1`, in that case, as the first tag before any other. Lowercase `v=dmarc1`, a leading space, or a policy tag placed first are the common ways this breaks, and each produces a record that no receiver will act on.
+        Confirm the tag is exactly `v=DMARC1`, in that case, as the first tag before any other. Lowercase `v=dmarc1`, a leading space, or a policy tag placed first are the common ways this breaks, and each produces a record that no receiver will act on. This check does not detect a leading space, so compare the raw record as well.
       audit: |
         Run the `dig TXT _dmarc.<domain>` command and verify that the DMARC version is set to 1.
 
@@ -1101,15 +1101,21 @@ queries:
 
         That is the correct starting point and the wrong finishing point, and a great many domains stop there. The record exists, reports arrive, and a compliance review records DMARC as configured, while every spoofed message claiming to be from the domain is still delivered to the recipient's inbox.
 
-        The difference in outcome is the whole value of the protocol. Under `p=none` a phishing message wearing your domain reaches the target. Under `p=reject` the receiving server refuses it during the SMTP transaction and it is never delivered.
+        The difference in outcome is the whole value of the protocol. Under `p=none` a phishing message wearing your domain reaches the target. Under `p=reject` a receiving server that honors the policy refuses it during the SMTP transaction. RFC 9989 leaves the final decision to the receiver, so some still deliver such mail or put it in the spam folder.
 
         Test mode undoes part of that. RFC 9989 defines `t=y` as a request to act one level below the published policy: `quarantine` is handled as `none`, so nothing is stopped, and `reject` only as `quarantine`, which this check still accepts. The record looks enforcing, and the domain does not get the protection it states. The tag is meant for the rollout and has to go when the rollout ends.
 
         Move through the stages deliberately: run `p=none` long enough to identify every legitimate sender in the aggregate reports, fix the ones failing alignment, then `p=quarantine`, then `p=reject`. Publishing `t=y` with a stricter policy is a way to test the next step. Do not use the `pct` tag for a gradual rollout: RFC 9989 removed it, so some receivers apply the policy to all failing mail and others still to a fraction. Skipping the report-reading stage is how legitimate mail gets blocked, which is what causes an enforcement rollout to be reverted.
 
-        The policy also covers subdomains, unless the record sets `sp` for subdomains that exist or `np` for those that do not. This check does not evaluate either tag. With `sp=none`, mail that forges a subdomain is still delivered even under `p=reject`, so remove the tag or raise it once the subdomains that send mail are ready.
+        The policy also covers subdomains, unless the record sets `sp` or `np`. `sp` applies to all subdomains, and `np` replaces it for those that do not exist. This check does not evaluate either tag. With `sp=none`, mail that forges a subdomain is still delivered even under `p=reject`, and without `np` this includes subdomains that nobody ever created. Remove the tag or raise it once the subdomains that send mail are ready.
+
+        The check reads one record, and from it the `p` and `t` tags. It does not detect the following mistakes, which can take the protection away while the check still passes:
+
+        - More than one DMARC record at `_dmarc.<domain>`. Receivers then use none of them.
+        - An invalid value in `sp` or `np`, for example `sp=block`. Receivers then act as if the policy is `none`, or ignore the record if it has no valid `rua` address.
+        - The same tag given twice, for example `p=none; p=reject`. Such a record is not valid, and receivers can treat it in different ways.
       audit: |
-        Run the `dig +short TXT _dmarc.<domain>` command and inspect the `p=` and `t=` tags in the DMARC record.
+        Run the `dig +short TXT _dmarc.<domain>` command and inspect the `p=` and `t=` tags in the DMARC record. Make sure that the command returns exactly one record that starts with `v=DMARC1`, that no tag occurs twice, and that `sp` and `np`, if present, are `none`, `quarantine` or `reject`.
 
         If the policy is `p=reject`, or `p=quarantine` without a `t=y` tag, the check passes. If the policy is `p=none` or absent, or `p=quarantine` together with `t=y`, the check fails.
       remediation:
