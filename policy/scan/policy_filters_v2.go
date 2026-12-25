@@ -5,6 +5,7 @@ package scan
 
 import (
 	"errors"
+	"os"
 	"strings"
 	"time"
 
@@ -14,6 +15,17 @@ import (
 	"go.mondoo.com/cnspec/policy/executor"
 	"go.mondoo.com/mql/logger"
 )
+
+// ClientSideFiltersEnv asks the service for every asset filter, so that the
+// client evaluates all of them. Without it, the service can leave out a
+// filter that it decided cannot match the asset. Any value but "", 0, false,
+// no and off (any case) is on, like MONDOO_UPSTREAM_RETRY.
+const ClientSideFiltersEnv = "MONDOO_CLIENT_SIDE_FILTERS"
+
+// clientSideFiltersEnabled reports whether ClientSideFiltersEnv is on.
+func clientSideFiltersEnabled() bool {
+	return envEnabled(os.Getenv(ClientSideFiltersEnv))
+}
 
 // matchingFiltersV2 is the PolicyFiltersV2 step of an asset scan. runPolicy
 // uses it in place of GetPolicyFilters and UpdateFilters when the feature is
@@ -25,13 +37,16 @@ func (s *localAssetScanner) matchingFiltersV2(hub policy.PolicyHub, timeout time
 	var rawFilters *policy.GetPolicyFiltersV2Resp
 	err := s.retryUpstream("GetPolicyFiltersV2", func() error {
 		var err error
-		rawFilters, err = hub.GetPolicyFiltersV2(s.job.Ctx, &policy.GetPolicyFiltersV2Req{Mrn: s.job.Asset.Mrn})
+		rawFilters, err = hub.GetPolicyFiltersV2(s.job.Ctx, &policy.GetPolicyFiltersV2Req{
+			Mrn:               s.job.Asset.Mrn,
+			ClientSideFilters: clientSideFiltersEnabled(),
+		})
 		return err
 	})
 	if err != nil {
 		return nil, err
 	}
-	log.Debug().Str("asset", s.job.Asset.Mrn).Int("dependencies", len(rawFilters.Dependencies)).
+	log.Debug().Str("asset", s.job.Asset.Mrn).Int("filters", len(rawFilters.Filters)).Int("dependencies", len(rawFilters.Dependencies)).
 		Msg("client> got policy filters with dependencies")
 	logger.TraceJSON(rawFilters)
 	scandump.YAML(s.job.Ctx, "policyFilters", rawFilters)

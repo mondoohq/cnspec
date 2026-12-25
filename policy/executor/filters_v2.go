@@ -93,6 +93,7 @@ func runLevelByLevel(hierarchy filterHierarchy, execute ExecuteFilters) ([]*poli
 		markAsRan(ran, level)
 		level = hierarchy.nextLevel(matched, ran)
 	}
+	log.Debug().Int("received", len(hierarchy.filters)).Int("run", len(ran)).Int("matched", len(matched)).Msg("filter queries of all levels")
 	return matched, errs
 }
 

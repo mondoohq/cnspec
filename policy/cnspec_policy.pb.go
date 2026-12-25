@@ -8586,9 +8586,13 @@ func (x *Mqueries) GetItems() []*Mquery {
 type GetPolicyFiltersV2Req struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The MRN of the policy or of the asset whose filters are requested.
-	Mrn           string `protobuf:"bytes,1,opt,name=mrn,proto3" json:"mrn,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Mrn string `protobuf:"bytes,1,opt,name=mrn,proto3" json:"mrn,omitempty"`
+	// When true, the service returns every filter and the client evaluates all
+	// of them. When false, the service can leave out a filter that it decided
+	// cannot match the asset.
+	ClientSideFilters bool `protobuf:"varint,2,opt,name=client_side_filters,json=clientSideFilters,proto3" json:"client_side_filters,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *GetPolicyFiltersV2Req) Reset() {
@@ -8626,6 +8630,13 @@ func (x *GetPolicyFiltersV2Req) GetMrn() string {
 		return x.Mrn
 	}
 	return ""
+}
+
+func (x *GetPolicyFiltersV2Req) GetClientSideFilters() bool {
+	if x != nil {
+		return x.ClientSideFilters
+	}
+	return false
 }
 
 // GetPolicyFiltersV2Resp is the response of GetPolicyFilters (Mqueries) with
@@ -12727,9 +12738,10 @@ const file_cnspec_policy_proto_rawDesc = "" +
 	"\x03Mrn\x12\x10\n" +
 	"\x03mrn\x18\x01 \x01(\tR\x03mrn\":\n" +
 	"\bMqueries\x12.\n" +
-	"\x05items\x18\x02 \x03(\v2\x18.cnspec.policy.v1.MqueryR\x05items\")\n" +
+	"\x05items\x18\x02 \x03(\v2\x18.cnspec.policy.v1.MqueryR\x05items\"Y\n" +
 	"\x15GetPolicyFiltersV2Req\x12\x10\n" +
-	"\x03mrn\x18\x01 \x01(\tR\x03mrn\"\x9a\x01\n" +
+	"\x03mrn\x18\x01 \x01(\tR\x03mrn\x12.\n" +
+	"\x13client_side_filters\x18\x02 \x01(\bR\x11clientSideFilters\"\x9a\x01\n" +
 	"\x16GetPolicyFiltersV2Resp\x122\n" +
 	"\afilters\x18\x02 \x03(\v2\x18.cnspec.policy.v1.MqueryR\afilters\x12F\n" +
 	"\fdependencies\x18\x03 \x03(\v2\".cnspec.policy.v1.FilterDependencyR\fdependenciesJ\x04\b\x01\x10\x02\"J\n" +
