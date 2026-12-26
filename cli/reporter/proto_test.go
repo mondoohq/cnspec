@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.mondoo.com/cnspec/internal/reportfixture"
+	"go.mondoo.com/mql/providers-sdk/v1/inventory"
 )
 
 func TestProtoConversion(t *testing.T) {
@@ -58,4 +59,32 @@ func TestProtoConversionInvalidUTF8(t *testing.T) {
 	assert.Equal(t, "web\uFFFD", got.Name)
 	assert.Equal(t, map[string]string{"k\uFFFD": "v\uFFFD"}, got.Labels)
 	assert.Equal(t, "web\xff", asset.Name, "the scan's asset stays as it is")
+}
+
+// An asset without an MRN is listed under a name from the target. Its error has
+// to be found under the same key as the asset: that is how a bill of materials
+// tells a failed asset from one without software.
+func TestProtoConversionAssetKeys(t *testing.T) {
+	yr := reportfixture.Sample()
+	names := []string{"web\xff", "web\xfe", "web\uFFFD", `C:\new\temp`}
+	yr.Errors = map[string]string{}
+	for _, name := range names {
+		yr.Assets[name] = &inventory.Asset{Name: name}
+		yr.Errors[name] = "cannot connect"
+	}
+
+	report, err := ConvertToProto(yr)
+	require.NoError(t, err)
+	_, err = report.ToJSON()
+	require.NoError(t, err)
+
+	require.Len(t, report.Errors, len(names))
+	require.Len(t, report.Assets, len(names)+1)
+	for key := range report.Errors {
+		assert.Contains(t, report.Assets, key)
+	}
+	assert.Contains(t, report.Errors, "web\uFFFD", "a valid name keeps its key")
+	assert.Contains(t, report.Errors, "web\uFFFD (2)")
+	assert.Contains(t, report.Errors, "web\uFFFD (3)")
+	assert.Contains(t, report.Errors, `C:\new\temp`, "a backslash is not an escape sequence")
 }
