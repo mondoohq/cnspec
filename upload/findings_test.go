@@ -101,6 +101,30 @@ func TestDoUpload(t *testing.T) {
 	assert.Equal(t, req.SpaceMrn, resolver.completedScope)
 }
 
+func TestDoUploadErrorHasNoSignature(t *testing.T) {
+	// The context ends after the first attempt, so the test does not wait for
+	// the retries.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	client := &http.Client{Transport: roundTripper(func(*http.Request) (*http.Response, error) {
+		cancel()
+		return nil, assert.AnError
+	})}
+	resolver := &fakeResolver{uploadURL: "https://storage.example.com/o?X-Goog-Signature=abc", sessionID: "s"}
+	err := doUpload(ctx, resolver, client, policy.UploadURLKind_UPLOAD_URL_KIND_THIRD_PARTY_FINDINGS, "application/json", []byte("{}"), "scope")
+	require.ErrorContains(t, err, assert.AnError.Error())
+	assert.NotContains(t, err.Error(), "Signature")
+
+	resolver.uploadURL = "https://storage.example.com/%zz?X-Goog-Signature=abc"
+	err = doUpload(context.Background(), resolver, client, policy.UploadURLKind_UPLOAD_URL_KIND_THIRD_PARTY_FINDINGS, "application/json", []byte("{}"), "scope")
+	require.ErrorContains(t, err, "invalid URL escape")
+	assert.NotContains(t, err.Error(), "Signature")
+}
+
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
 func TestFindingsUploadRequest(t *testing.T) {
 	docs := []*fex.FindingDocument{{}}
 

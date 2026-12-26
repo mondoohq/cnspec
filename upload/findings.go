@@ -257,7 +257,7 @@ func doUpload(ctx context.Context, resolver uploadResolver, httpClient *http.Cli
 
 		req, err := http.NewRequestWithContext(ctx, http.MethodPut, uploadURL.GetUrl(), bytes.NewReader(data))
 		if err != nil {
-			return false, 0, err
+			return false, 0, withoutURL(err)
 		}
 		req.ContentLength = int64(len(data))
 		req.Header.Set("Content-Type", contentType)
@@ -266,7 +266,7 @@ func doUpload(ctx context.Context, resolver uploadResolver, httpClient *http.Cli
 		}
 		httpResp, err := httpClient.Do(req)
 		if err != nil {
-			return true, 0, err // network error: retry
+			return true, 0, withoutURL(err) // network error: retry
 		}
 		defer func() { _ = httpResp.Body.Close() }()
 		if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {

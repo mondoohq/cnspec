@@ -100,6 +100,11 @@ func (r *Reporter) WithOutput(out io.Writer) *Reporter {
 	return r
 }
 
+// jsonOut is the output for the JSON formats, see jsonWriter.
+func (r *Reporter) jsonOut() io.Writer {
+	return &jsonWriter{out: r.out}
+}
+
 func (r *Reporter) WriteReport(ctx context.Context, data *policy.ReportCollection) error {
 	switch r.Conf.format {
 	case FormatCompact, FormatSummary, FormatFull:
@@ -125,19 +130,19 @@ func (r *Reporter) WriteReport(ctx context.Context, data *policy.ReportCollectio
 		_, err = r.out.Write(yaml)
 		return err
 	case FormatJSONv1:
-		yaml, err := reportToJsonV1(data)
+		json, err := reportToJsonV1(data)
 		if err != nil {
 			return err
 		}
 
-		_, err = r.out.Write(yaml)
+		_, err = r.jsonOut().Write(json)
 		return err
 	case FormatJSONv2:
 		data, err := reportToJsonV2(data)
 		if err != nil {
 			return err
 		}
-		_, err = r.out.Write(data)
+		_, err = r.jsonOut().Write(data)
 		return err
 	case FormatYAMLv2:
 		data, err := reportToYamlV2(data)
@@ -147,18 +152,18 @@ func (r *Reporter) WriteReport(ctx context.Context, data *policy.ReportCollectio
 		_, err = r.out.Write(data)
 		return err
 	case FormatJSONFull:
-		return WriteCollection(data, r.out)
+		return WriteCollection(data, r.jsonOut())
 	case FormatJUnit:
 		writer := iox.IOWriter{Writer: r.out}
 		return ConvertToJunit(data, &writer, r.Conf.detailed)
 	case FormatSarif:
-		writer := iox.IOWriter{Writer: r.out}
+		writer := iox.IOWriter{Writer: r.jsonOut()}
 		return ConvertToSarif(data, &writer)
 	case FormatHDF:
-		writer := iox.IOWriter{Writer: r.out}
+		writer := iox.IOWriter{Writer: r.jsonOut()}
 		return hdf.Convert(data, &writer)
 	case FormatOcsfJson:
-		return ocsfconvert.Convert(data, r.out, r.Conf.ocsfOptions())
+		return ocsfconvert.Convert(data, r.jsonOut(), r.Conf.ocsfOptions())
 	case FormatOcsfParquet:
 		// Parquet is a binary, seek-and-footer format with one event class per
 		// file. It needs a destination directory, never a terminal.
@@ -198,12 +203,12 @@ func (r *Reporter) PrintVulns(vex []*fex.VulnerabilityExchange, target string) e
 	case FormatJUnit:
 		return errors.New("'junit' is not supported for vuln reports, please use one of the other formats")
 	case FormatSarif:
-		writer := iox.IOWriter{Writer: r.out}
+		writer := iox.IOWriter{Writer: r.jsonOut()}
 		return VulnReportToSarif(target, rows, &writer)
 	case FormatHDF:
 		return errors.New("'hdf' is not supported for vuln reports, please use one of the other formats")
 	case FormatOcsfJson:
-		return ocsfconvert.ConvertVexReport(target, rows, r.Conf.ocsfVersion, ocsfconvert.EncodingJSON, r.out)
+		return ocsfconvert.ConvertVexReport(target, rows, r.Conf.ocsfVersion, ocsfconvert.EncodingJSON, r.jsonOut())
 	case FormatOcsfParquet:
 		return ocsfconvert.ConvertVexReport(target, rows, r.Conf.ocsfVersion, ocsfconvert.EncodingParquet, r.out)
 	case FormatJSONFull:
@@ -226,7 +231,7 @@ func (r *Reporter) PrintVulns(vex []*fex.VulnerabilityExchange, target string) e
 		_, err = r.out.Write(json)
 		return err
 	case FormatJSONv1, FormatJSONv2:
-		writer := iox.IOWriter{Writer: r.out}
+		writer := iox.IOWriter{Writer: r.jsonOut()}
 		return VulnReportToJSON(target, rows, &writer)
 	default:
 		return errors.New("unknown reporter type, don't recognize this format")

@@ -25,7 +25,7 @@ func (c *converter) complianceFinding(resolved *policy.ResolvedPolicy, report *p
 	outcome := reportdoc.OutcomeOf(score).Label()
 	message := title + ": " + outcome
 	if msg := score.MessageLine(); msg != "" {
-		message += " · " + msg
+		message += " · " + truncateUnmapped(msg, "message")
 	}
 
 	finding := ocsf.NewComplianceFinding(ocsf.ComplianceFindingActivityCreate)
@@ -102,6 +102,7 @@ func (c *converter) compliance(resolved *policy.ResolvedPolicy, report *policy.R
 
 // complianceAssetError reports an asset that could not be scanned as class 2003.
 func (c *converter) complianceAssetError(errMsg string, ctx *assetContext) ocsf.ComplianceFinding {
+	errMsg = truncateUnmapped(errMsg, "error")
 	finding := ocsf.NewComplianceFinding(ocsf.ComplianceFindingActivityCreate)
 	finding.Time = c.now
 	finding.SeverityID = assetErrorSeverity

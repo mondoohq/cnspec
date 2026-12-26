@@ -75,6 +75,9 @@ func TestFileHandlerWritesPrivateFiles(t *testing.T) {
 	require.NoError(t, err)
 
 	path := filepath.Join(t.TempDir(), "report.json")
+	// A report that is already there does not pass its mode on to the new one.
+	require.NoError(t, os.WriteFile(path, []byte("old"), 0o600))
+	require.NoError(t, os.Chmod(path, 0o644))
 	handler, err := NewOutputHandler(HandlerConfig{Format: "json", OutputTarget: path})
 	require.NoError(t, err)
 	require.NoError(t, handler.WriteReport(context.Background(), yr))

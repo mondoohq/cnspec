@@ -158,24 +158,27 @@ func vexResult(target string, row fex.VulnRow) *sarif.Result {
 	risk := reportdoc.RiskFromSeverityLabel(row.Severity)
 
 	update := "No fixed version is available yet."
+	mdUpdate := update
 	if row.FixedVersion != "" {
 		update = "Update to " + row.FixedVersion + "."
+		mdUpdate = "Update to " + markdownText(row.FixedVersion) + "."
 	}
 
 	name := orUnknownPackage(row.AffectedName)
 	text := name + " " + row.AffectedVersion + " has known vulnerabilities"
-	markdown := "**" + name + "** " + row.AffectedVersion + " has known vulnerabilities"
+	mdPkg := "**" + markdownText(name) + "** " + markdownText(row.AffectedVersion)
+	markdown := mdPkg + " has known vulnerabilities"
 	if row.ID != "" {
 		text = name + " " + row.AffectedVersion + " is affected by " + row.ID
-		markdown = "**" + name + "** " + row.AffectedVersion + " is affected by **" + row.ID + "**"
+		markdown = mdPkg + " is affected by **" + row.ID + "**"
 		if summary := firstLine(strings.TrimSpace(row.Summary), ""); summary != "" {
 			text += " (" + summary + ")"
-			markdown += " — " + summary
+			markdown += " — " + markdownText(summary)
 		}
 	}
 	text += " · " + severityOrNone(row.Severity) + " (score " + securitySeverity(risk) + ") · " + update
 	markdown += "\n\n" + scoreIcon(risk) + " **" + severityOrNone(row.Severity) + "**" +
-		" · score " + securitySeverity(risk) + " · " + update
+		" · score " + securitySeverity(risk) + " · " + mdUpdate
 
 	logicalLocs := []*sarif.LogicalLocation{
 		sarif.NewLogicalLocation().WithName(target).WithKind("asset"),
