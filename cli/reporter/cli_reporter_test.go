@@ -369,6 +369,8 @@ func TestCompactReporterRiskThresholdSections(t *testing.T) {
 	assert.Equal(t, "Passing:", sectionOf["passing"])
 	assert.Equal(t, "Warnings (below risk threshold 70):", sectionOf["medium"])
 	assert.Equal(t, "Failures (at or above risk threshold 70):", sectionOf["critical"])
+	assert.Equal(t, "Failures (at or above risk threshold 70):", sectionOf["raised"], "its scanned risk of 95 fails the exit code")
+	assert.Regexp(t, `✕ .*Check raised`, buf.String(), "the symbol says the same as the section")
 	assert.Equal(t, "Errors (not judged by the risk threshold):", sectionOf["erroring"])
 	assert.Equal(t, "Skipped:", sectionOf["skipped"])
 
