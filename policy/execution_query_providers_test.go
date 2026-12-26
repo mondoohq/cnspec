@@ -43,7 +43,7 @@ func TestUncompilableExecutionQuery_NamesNoProviders(t *testing.T) {
 
 	conf := mqlc.NewConfig(testutils.LinuxMock().Schema(), mql.DefaultFeatures)
 
-	executionQuery, err := uncompilableExecutionQuery(query, assert.AnError, collectorJob, conf)
+	executionQuery, err := uncompilableExecutionQuery(query, query.CodeId, assert.AnError, collectorJob, conf)
 	assert.NoError(t, err)
 	assert.Empty(t, executionQuery.Providers)
 	assert.Equal(t, assert.AnError.Error(), executionQuery.CompileError)

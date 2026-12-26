@@ -41,6 +41,20 @@ func QueryMap(bundle *policy.PolicyBundleMap) map[string][]*policy.Mquery {
 	return res
 }
 
+// ExecutedQueryMrns lists the MRNs of a bundle's queries by the code id they ran
+// with on an asset. Queries with identical MQL and properties run once, so a
+// code id can stand for several queries.
+func ExecutedQueryMrns(bundle *policy.Bundle, resolved *policy.ResolvedPolicy) map[string][]string {
+	res := map[string][]string{}
+	for _, query := range bundle.GetQueries() {
+		if query.GetCodeId() != "" {
+			id := resolved.ExecutedCodeID(query)
+			res[id] = append(res[id], query.Mrn)
+		}
+	}
+	return res
+}
+
 // AssetChecks narrows queries, a QueryMap, to the checks an asset has a result
 // for: for each code id the resolved policy scores, those of its queries that
 // the resolved policy reports as checks. Each of them is a check of its own,
@@ -62,6 +76,7 @@ func AssetChecks(queries map[string][]*policy.Mquery, resolved *policy.ResolvedP
 		}
 	}
 
+	queries = resolved.GroupByExecutedCodeID(queries)
 	res := make(map[string][]*policy.Mquery, len(resolved.CollectorJob.ReportingQueries))
 	for id := range resolved.CollectorJob.ReportingQueries {
 		all := queries[id]

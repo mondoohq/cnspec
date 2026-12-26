@@ -270,7 +270,7 @@ func (r *reportRenderer) generateScoringResults(policyObj *policy.Policy, report
 		var score *policy.Score
 		var assessment *llx.Assessment
 		if report != nil {
-			score = report.Scores[query.CodeId]
+			score = report.Scores[resolved.ExecutedCodeID(query)]
 			assessment = policy.Query2Assessment(codeBundle, report)
 		}
 

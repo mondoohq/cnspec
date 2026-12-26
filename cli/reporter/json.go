@@ -138,17 +138,12 @@ func ConvertToJSON(data *policy.ReportCollection, out iox.OutputHelper) error {
 		return nil
 	}
 
-	// Queries with identical MQL compile to the same code id and run once, so a
-	// code id can stand for several queries; each of them gets an entry.
-	qid2mrns := map[string][]string{}
 	aggregateQueries := []string{}
 	if data.Bundle != nil {
 		for i := range data.Bundle.Queries {
 			query := data.Bundle.Queries[i]
 			if query.CodeId == "" {
 				aggregateQueries = append(aggregateQueries, query.Mrn)
-			} else {
-				qid2mrns[query.CodeId] = append(qid2mrns[query.CodeId], query.Mrn)
 			}
 		}
 	}
@@ -182,6 +177,7 @@ func ConvertToJSON(data *policy.ReportCollection, out iox.OutputHelper) error {
 		for _, job := range resolved.CollectorJob.ReportingJobs {
 			reportingJobByQrId[job.QrId] = job
 		}
+		qid2mrns := reportdoc.ExecutedQueryMrns(data.Bundle, resolved)
 
 		results := report.RawResults()
 		pre2 := ""
@@ -224,6 +220,7 @@ func ConvertToJSON(data *policy.ReportCollection, out iox.OutputHelper) error {
 		for _, job := range resolved.GetCollectorJob().GetReportingJobs() {
 			reportingJobByQrId[job.QrId] = job
 		}
+		qid2mrns := reportdoc.ExecutedQueryMrns(data.Bundle, resolved)
 
 		excepted := reportdoc.AssetExceptions(data, id)
 

@@ -159,7 +159,7 @@ func renderAdvisoryPolicy(print *printer.Printer, policyObj *policy.Policy, repo
 		q, ok := bundle.Queries[k]
 		if ok {
 			state := print.Disabled("(unscored)")
-			score, sok := report.Scores[q.CodeId]
+			score, sok := report.Scores[resolvedPolicy.ExecutedCodeID(q)]
 			if sok {
 				if score.Value == 100 {
 					state = print.Success("(passed) ")
