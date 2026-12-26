@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-aws-security
     name: Mondoo AWS Security
-    version: 14.3.3
+    version: 14.4.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -463,11 +463,12 @@ policies:
           - uid: mondoo-aws-security-cloudfront-trust-store-recently-updated
           - uid: mondoo-aws-security-cloudfront-s3-origin-oac-with-encryption
       - title: AWS CloudTrail Trail
-        filters: asset.platform == "aws-cloudtrail-trail" || asset.platform == "cloudformation" || asset.family.contains("terraform")
+        filters: asset.platform == "aws" || asset.platform == "aws-cloudtrail-trail" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
           - uid: mondoo-aws-security-cloud-trail-encryption-enabled
           - uid: mondoo-aws-security-cloud-trail-log-file-validation-enabled
           - uid: mondoo-aws-security-cloud-trail-multi-region-enabled
+          - uid: mondoo-aws-security-cloudtrail-management-events-logged
           - uid: mondoo-aws-security-cloudtrail-s3-bucket-not-public
           - uid: mondoo-aws-security-cloudtrail-s3-bucket-logging
           - uid: mondoo-aws-security-cloudtrail-cloudwatch-integration
@@ -484,6 +485,7 @@ policies:
           - uid: mondoo-aws-security-eks-nodegroup-encrypted-volumes
           - uid: mondoo-aws-security-eks-cluster-iam-auth-mode
           - uid: mondoo-aws-security-eks-addon-healthy
+          - uid: mondoo-aws-security-eks-cluster-network-policy-enabled
           - uid: mondoo-aws-security-eks-control-plane-egress-customer-routed
           - uid: mondoo-aws-security-eks-pod-identity-role-no-admin-access
       - title: Amazon GuardDuty
@@ -570,6 +572,7 @@ policies:
           - uid: mondoo-aws-security-codebuild-encryption-key-configured
           - uid: mondoo-aws-security-codebuild-artifacts-encryption-not-disabled
           - uid: mondoo-aws-security-codebuild-s3-logs-encryption-not-disabled
+          - uid: mondoo-aws-security-codebuild-project-logging-enabled
           - uid: mondoo-aws-security-codebuild-not-public
           - uid: mondoo-aws-security-codebuild-source-url-no-credentials
       - title: AWS App Runner
@@ -17466,6 +17469,248 @@ queries:
       cloudformation.template.resources
         .where(type == "AWS::CloudTrail::Trail")
         .any(properties['IsMultiRegionTrail'] == true && properties['IsLogging'] != false)
+  - uid: mondoo-aws-security-cloudtrail-management-events-logged
+    title: Ensure a multi-region CloudTrail trail logs all management events
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-log-08
+      compliance/dora: dora-art-10
+      compliance/hipaa: hipaa-security-ss164-312-b-audit-controls
+      compliance/iso-27001-2022: iso-27001-2022-a-8-15
+      compliance/nis-2: nis-2-21-2-b
+      compliance/nist-csf-1: nist-csf-1-pr-pt-1
+      compliance/nist-csf-2: nist-csf-2-pr-ps-04
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-au-12
+      compliance/nist-sp-800-171: nist-sp-800-171--3-3-1
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a09
+      compliance/pci-dss-4: pcidss-requirement-10-2-1-2
+      compliance/soc2-2017: soc2-control-cc7-2-1
+      compliance/vda-isa-5: vda-isa-5-5-2-4
+    variants:
+      - uid: mondoo-aws-security-cloudtrail-management-events-logged-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-cloudtrail-management-events-logged-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-cloudtrail-management-events-logged-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-cloudtrail-management-events-logged-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-cloudtrail-management-events-logged-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that the account records every management event in every region.
+
+        A management event is a call to the control plane of an AWS service, such as creating a user, changing a security group or deleting a bucket. A CloudTrail trail records these events when its event selectors include them. The check requires at least one trail that covers all regions, is logging, and records management events of both kinds, read and write. In the CloudTrail console these are the **Multi-region trail** setting and, under **Management events**, the **Read** and **Write** API activity. A trail created without event selectors records all management events.
+
+        **Why this matters**
+
+        Management events are the record of who changed what in the account. An attacker with stolen credentials creates access keys, attaches policies, opens security groups and disables protections, and each of these is a management event.
+
+        A trail that records only write events drops the read calls. Listing buckets, describing instances and reading the account's policies are how an intruder maps the account before acting. Without read events, an investigation sees the damage and not the reconnaissance, and cannot tell how long the intruder was present.
+
+        A trail that records only data events, or that covers a single region, leaves the control plane of the other regions unrecorded. Attackers launch resources in regions an organization does not use for that reason.
+
+        A trail that records no management events also takes them away from every detection that reads the trail: CloudWatch metric filters, EventBridge rules on API calls and a SIEM that ingests the log.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **CloudTrail** console and choose **Trails**.
+        2. For each trail, read the **Multi-region trail** column and the **Status** column.
+        3. Open a trail that is multi-region and logging, and read the **Management events** section.
+
+        The account passes when at least one such trail shows **API activity** of **All**, or of both **Read** and **Write**. The account fails when no multi-region trail is logging, or when every such trail leaves out management events or records only one kind.
+
+        ### Audit via CLI
+
+        1. List the multi-region trails:
+
+        ```bash
+        aws cloudtrail describe-trails \
+          --query "trailList[?IsMultiRegionTrail].TrailARN" --output text
+        ```
+
+        2. Confirm that the trail is logging:
+
+        ```bash
+        aws cloudtrail get-trail-status --name <trail-arn> --query IsLogging
+        ```
+
+        3. Read the event selectors of the trail:
+
+        ```bash
+        aws cloudtrail get-event-selectors --trail-name <trail-arn>
+        ```
+
+        The account passes when one trail that returned `true` in step 2 has an event selector with `"IncludeManagementEvents": true` and `"ReadWriteType": "All"`, or an advanced event selector whose `eventCategory` field equals `Management` and that has no `readOnly` field selector. The account fails when no trail meets all three steps.
+      remediation:
+        - id: console
+          desc: |
+            To record all management events with a multi-region trail using the AWS Console:
+
+            1. Open the **CloudTrail** console and choose **Trails**.
+            2. Select a multi-region trail, or choose **Create trail** and keep **Multi-region trail** enabled.
+            3. In the **Management events** section, choose **Edit**.
+            4. Select **Management events**, and under **API activity** select both **Read** and **Write**.
+            5. Choose **Save changes**, and confirm that the trail status is **Logging**.
+        - id: cli
+          desc: |
+            To record all management events with a multi-region trail using the AWS CLI:
+
+            1. Make the trail multi-region:
+
+            ```bash
+            aws cloudtrail update-trail --name <trail-name> --is-multi-region-trail
+            ```
+
+            2. Record read and write management events:
+
+            ```bash
+            aws cloudtrail put-event-selectors \
+              --trail-name <trail-name> \
+              --event-selectors '[{"ReadWriteType":"All","IncludeManagementEvents":true}]'
+            ```
+
+            3. Start logging if the trail is stopped:
+
+            ```bash
+            aws cloudtrail start-logging --name <trail-name>
+            ```
+
+            The `put-event-selectors` command replaces the event selectors of the trail. Read the current ones with `aws cloudtrail get-event-selectors --trail-name <trail-name>` and include the data event selectors you want to keep.
+        - id: terraform
+          desc: |
+            To record all management events with a multi-region trail in Terraform, set `is_multi_region_trail` to `true` and record both kinds of management events in the event selector:
+
+            ```hcl
+            resource "aws_cloudtrail" "audit" {
+              name                  = "audit"
+              s3_bucket_name        = aws_s3_bucket.audit.id
+              is_multi_region_trail = true
+
+              event_selector {
+                read_write_type           = "All"
+                include_management_events = true
+              }
+            }
+
+            resource "aws_s3_bucket" "audit" {
+              bucket = "example-audit-trail"
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To record all management events with a multi-region trail in CloudFormation, set `IsMultiRegionTrail` to `true` and record both kinds of management events in `EventSelectors`:
+
+            ```yaml
+            Resources:
+              AuditTrail:
+                Type: AWS::CloudTrail::Trail
+                Properties:
+                  TrailName: audit
+                  S3BucketName: !Ref AuditBucket
+                  IsLogging: true
+                  IsMultiRegionTrail: true
+                  EventSelectors:
+                    - ReadWriteType: All
+                      IncludeManagementEvents: true
+              AuditBucket:
+                Type: AWS::S3::Bucket
+                Properties:
+                  BucketName: example-audit-trail
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/awscloudtrail/latest/userguide/logging-management-events-with-cloudtrail.html
+        title: AWS Documentation - Logging management events
+      - url: https://docs.aws.amazon.com/awscloudtrail/latest/APIReference/API_PutEventSelectors.html
+        title: AWS Documentation - PutEventSelectors API reference
+  - uid: mondoo-aws-security-cloudtrail-management-events-logged-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.cloudtrail.trails.any(
+        isMultiRegionTrail == true && isLogging == true && capturesAllManagementEvents == true
+      )
+  - uid: mondoo-aws-security-cloudtrail-management-events-logged-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_cloudtrail")
+    mql: |
+      terraform.resources("aws_cloudtrail").where(
+        arguments.is_multi_region_trail == true && arguments.enable_logging != false
+      ).any(
+        blocks.where(type == "event_selector") == empty &&
+        blocks.where(type == "advanced_event_selector") == empty ||
+        blocks.where(type == "event_selector").any(
+          arguments.include_management_events != false &&
+          arguments.read_write_type != "ReadOnly" && arguments.read_write_type != "WriteOnly"
+        ) ||
+        blocks.where(type == "advanced_event_selector").any(
+          blocks.where(type == "field_selector").any(
+            arguments.field == "eventCategory" && arguments.equals.contains("Management")
+          ) &&
+          blocks.where(type == "field_selector").none(arguments.field == "readOnly")
+        )
+      )
+  - uid: mondoo-aws-security-cloudtrail-management-events-logged-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_cloudtrail")
+    mql: |
+      terraform.plan.resourceChanges.where(
+        type == "aws_cloudtrail" &&
+        change.after.is_multi_region_trail == true && change.after.enable_logging != false
+      ).any(
+        change.after.event_selector == empty && change.after.advanced_event_selector == empty ||
+        change.after.event_selector != empty && change.after.event_selector.any(
+          _["include_management_events"] != false &&
+          _["read_write_type"] != "ReadOnly" && _["read_write_type"] != "WriteOnly"
+        ) ||
+        change.after.advanced_event_selector != empty && change.after.advanced_event_selector.any(
+          _["field_selector"].any(_["field"] == "eventCategory" && _["equals"].contains("Management")) &&
+          _["field_selector"].none(_["field"] == "readOnly")
+        )
+      )
+  - uid: mondoo-aws-security-cloudtrail-management-events-logged-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_cloudtrail")
+    mql: |
+      terraform.state.resources.where(
+        type == "aws_cloudtrail" &&
+        values.is_multi_region_trail == true && values.enable_logging != false
+      ).any(
+        values.event_selector == empty && values.advanced_event_selector == empty ||
+        values.event_selector != empty && values.event_selector.any(
+          _["include_management_events"] != false &&
+          _["read_write_type"] != "ReadOnly" && _["read_write_type"] != "WriteOnly"
+        ) ||
+        values.advanced_event_selector != empty && values.advanced_event_selector.any(
+          _["field_selector"].any(_["field"] == "eventCategory" && _["equals"].contains("Management")) &&
+          _["field_selector"].none(_["field"] == "readOnly")
+        )
+      )
+  - uid: mondoo-aws-security-cloudtrail-management-events-logged-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::CloudTrail::Trail")
+    mql: |
+      cloudformation.template.resources.where(
+        type == "AWS::CloudTrail::Trail" &&
+        properties['IsMultiRegionTrail'] == true && properties['IsLogging'] != false
+      ).any(
+        properties['EventSelectors'] == empty && properties['AdvancedEventSelectors'] == empty ||
+        properties['EventSelectors'] != empty && properties['EventSelectors'].any(
+          _['IncludeManagementEvents'] != false &&
+          _['ReadWriteType'] != "ReadOnly" && _['ReadWriteType'] != "WriteOnly"
+        ) ||
+        properties['AdvancedEventSelectors'] != empty && properties['AdvancedEventSelectors'].any(
+          _['FieldSelectors'].any(_['Field'] == "eventCategory" && _['Equals'].contains("Management")) &&
+          _['FieldSelectors'].none(_['Field'] == "readOnly")
+        )
+      )
   - uid: mondoo-aws-security-cloudfront-viewer-policy-https
     title: Ensure CloudFront distributions require HTTPS for viewer connections
     impact: 80
@@ -31858,6 +32103,182 @@ queries:
     filters: asset.platform == "aws-eks-cluster"
     mql: |
       aws.eks.cluster.addons.all(status == "ACTIVE")
+  - uid: mondoo-aws-security-eks-cluster-network-policy-enabled
+    title: Ensure EKS clusters enforce Kubernetes network policies
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-22
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-pr-ac-5
+      compliance/nist-csf-2: nist-csf-2-pr-ir-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-7
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-1
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-1-5
+      compliance/vda-isa-5: vda-isa-5-5-2-7
+    variants:
+      - uid: mondoo-aws-security-eks-cluster-network-policy-enabled-aws
+        tags:
+          mondoo.com/filter-title: AWS EKS Cluster
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-eks-cluster-network-policy-enabled-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-eks-cluster-network-policy-enabled-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-eks-cluster-network-policy-enabled-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-eks-cluster-network-policy-enabled-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that an Amazon EKS cluster enforces Kubernetes network policies.
+
+        A network policy is a Kubernetes object that says which pods may talk to which other pods and to which addresses outside the cluster. The object does nothing by itself: a component on the nodes has to enforce it. On EKS that component is the Amazon VPC CNI add-on, and its enforcement is switched off until the add-on configuration sets `enableNetworkPolicy` to `true`. The check requires the `vpc-cni` add-on to be installed as an EKS add-on with that value. Clusters in EKS Auto Mode are not evaluated, because they do not run the add-on.
+
+        **Why this matters**
+
+        Without enforcement, every pod in the cluster can reach every other pod on every port, across all namespaces. Network policies that a team has written are accepted by the API server and silently ignored.
+
+        An attacker who takes over one pod, through a vulnerable web application or a poisoned image, uses that reach. From the pod they connect to databases and internal services that never expected traffic from it, to the kubelet and metrics ports of other workloads, and to the instance metadata address of the node to obtain the credentials of the node role.
+
+        Enforcement confines the pod to the connections its policies allow, so a single compromised workload stays a single compromised workload.
+
+        A cluster that enforces network policies with another engine, such as Calico or Cilium, fails this check without being exposed. Record an exception for such a cluster, and do not run two engines against the same policies.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **Amazon EKS** console and choose **Clusters**.
+        2. Select the cluster and open the **Add-ons** tab.
+        3. Select **Amazon VPC CNI**, choose **Edit**, and expand **Optional configuration settings**.
+
+        A passing cluster shows `"enableNetworkPolicy": "true"` in the configuration values. A failing cluster does not list the add-on, shows no configuration values, or shows the value `false`.
+
+        ### Audit via CLI
+
+        1. List the clusters of the region:
+
+        ```bash
+        aws eks list-clusters --query 'clusters' --output text
+        ```
+
+        2. Read the configuration of the VPC CNI add-on:
+
+        ```bash
+        aws eks describe-addon \
+          --cluster-name <cluster-name> \
+          --addon-name vpc-cni \
+          --query 'addon.configurationValues' --output text
+        ```
+
+        A passing cluster returns a document that contains `"enableNetworkPolicy":"true"`. A failing cluster returns `None`, a document without that key, or an error saying that the add-on does not exist.
+      remediation:
+        - id: console
+          desc: |
+            To enforce network policies on an EKS cluster using the AWS Console:
+
+            1. Open the **Amazon EKS** console and choose **Clusters**.
+            2. Select the cluster and open the **Add-ons** tab.
+            3. Select **Amazon VPC CNI** and choose **Edit**. If the add-on is not listed, choose **Get more add-ons** and add it first.
+            4. Expand **Optional configuration settings** and enter the configuration values:
+
+            ```json
+            {"enableNetworkPolicy": "true"}
+            ```
+
+            5. Choose **Save changes** and wait until the add-on status is **Active**.
+        - id: cli
+          desc: |
+            To enforce network policies on an EKS cluster using the AWS CLI, set the value on the VPC CNI add-on:
+
+            ```bash
+            aws eks update-addon \
+              --cluster-name <cluster-name> \
+              --addon-name vpc-cni \
+              --configuration-values '{"enableNetworkPolicy":"true"}'
+            ```
+
+            If the cluster runs the VPC CNI without the EKS add-on, install the add-on with the same value:
+
+            ```bash
+            aws eks create-addon \
+              --cluster-name <cluster-name> \
+              --addon-name vpc-cni \
+              --configuration-values '{"enableNetworkPolicy":"true"}'
+            ```
+        - id: terraform
+          desc: |
+            To enforce network policies on an EKS cluster in Terraform, set `enableNetworkPolicy` in the configuration values of the VPC CNI add-on:
+
+            ```hcl
+            resource "aws_eks_addon" "vpc_cni" {
+              cluster_name = aws_eks_cluster.main.name
+              addon_name   = "vpc-cni"
+              configuration_values = jsonencode({ enableNetworkPolicy = "true" })
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To enforce network policies on an EKS cluster in CloudFormation, set `enableNetworkPolicy` in the `ConfigurationValues` of the VPC CNI add-on:
+
+            ```yaml
+            Resources:
+              VpcCniAddon:
+                Type: AWS::EKS::Addon
+                Properties:
+                  ClusterName: !Ref Cluster
+                  AddonName: vpc-cni
+                  ConfigurationValues: '{"enableNetworkPolicy":"true"}'
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/eks/latest/userguide/cni-network-policy.html
+        title: AWS Documentation - Limit Pod traffic with Kubernetes network policies
+      - url: https://docs.aws.amazon.com/eks/latest/userguide/cni-network-policy-configure.html
+        title: AWS Documentation - Restrict Pod network traffic with Kubernetes network policies
+  - uid: mondoo-aws-security-eks-cluster-network-policy-enabled-aws
+    filters: asset.platform == "aws-eks-cluster" && aws.eks.cluster.computeConfig["Enabled"] != true
+    mql: |
+      aws.eks.cluster.addons.any(
+        name == "vpc-cni" && configurationValues == /"enableNetworkPolicy"\s*:\s*"?true"?/
+      )
+  - uid: mondoo-aws-security-eks-cluster-network-policy-enabled-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.where(nameLabel == "aws_eks_addon").any(arguments.addon_name == "vpc-cni")
+    mql: |
+      terraform.resources("aws_eks_addon").where(arguments.addon_name == "vpc-cni").all(
+        arguments.configuration_values == /"enableNetworkPolicy"\s*:\s*"?true"?/ ||
+        arguments.configuration_values[0]["enableNetworkPolicy"] == "true" ||
+        arguments.configuration_values[0]["enableNetworkPolicy"] == true
+      )
+  - uid: mondoo-aws-security-eks-cluster-network-policy-enabled-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.where(type == "aws_eks_addon").any(change.after.addon_name == "vpc-cni")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_eks_addon" && change.after.addon_name == "vpc-cni").all(
+        change.after.configuration_values == /"enableNetworkPolicy"\s*:\s*"?true"?/
+      )
+  - uid: mondoo-aws-security-eks-cluster-network-policy-enabled-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.where(type == "aws_eks_addon").any(values.addon_name == "vpc-cni")
+    mql: |
+      terraform.state.resources.where(type == "aws_eks_addon" && values.addon_name == "vpc-cni").all(
+        values.configuration_values == /"enableNetworkPolicy"\s*:\s*"?true"?/
+      )
+  - uid: mondoo-aws-security-eks-cluster-network-policy-enabled-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.where(type == "AWS::EKS::Addon").any(properties['AddonName'] == "vpc-cni")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::EKS::Addon" && properties['AddonName'] == "vpc-cni").all(
+        properties['ConfigurationValues'] == /"enableNetworkPolicy"\s*:\s*"?true"?/
+      )
   # Security-only check (compliance mapping intentionally omitted per maintainer).
   # No Terraform variants: controlPlaneEgressMode is a runtime-computed exposure signal with no static config analog.
   - uid: mondoo-aws-security-eks-control-plane-egress-customer-routed
@@ -34267,6 +34688,226 @@ queries:
         properties['LogsConfig']['S3Logs'] == empty ||
         properties['LogsConfig']['S3Logs']['Status'] != "ENABLED" ||
         properties['LogsConfig']['S3Logs']['EncryptionDisabled'] != true
+      )
+  - uid: mondoo-aws-security-codebuild-project-logging-enabled
+    title: Ensure CodeBuild projects write build logs
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-log-08
+      compliance/dora: dora-art-10
+      compliance/hipaa: hipaa-security-ss164-312-b-audit-controls
+      compliance/iso-27001-2022: iso-27001-2022-a-8-15
+      compliance/nis-2: nis-2-21-2-b
+      compliance/nist-csf-1: nist-csf-1-pr-pt-1
+      compliance/nist-csf-2: nist-csf-2-pr-ps-04
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-au-12
+      compliance/nist-sp-800-171: nist-sp-800-171--3-3-3
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a09
+      compliance/pci-dss-4: pcidss-requirement-10-2-1
+      compliance/soc2-2017: soc2-control-cc7-2-1
+      compliance/vda-isa-5: vda-isa-5-5-2-4
+    variants:
+      - uid: mondoo-aws-security-codebuild-project-logging-enabled-aws
+        tags:
+          mondoo.com/filter-title: AWS CodeBuild Project
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-codebuild-project-logging-enabled-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-codebuild-project-logging-enabled-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-codebuild-project-logging-enabled-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-codebuild-project-logging-enabled-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that every AWS CodeBuild project keeps a log of its builds.
+
+        A build log is the output of every command a build runs. CodeBuild can send it to Amazon CloudWatch Logs, to an Amazon S3 bucket, or to both. The check requires at least one of the two destinations to be enabled. The setting is under **Logs** when you edit a build project. CloudWatch logs are enabled on a project that does not configure logging, so a project fails only when CloudWatch logs are switched off and S3 logs are not switched on.
+
+        **Why this matters**
+
+        A build runs code from the repository with the permissions of the project's service role. Someone who can change the build specification, a build script or a dependency can run commands under that role, read the secrets the build receives and alter the artifact the build produces.
+
+        The build log is the only record of which commands ran. Without it, a changed build step leaves no trace: the build reports success, the artifact ships, and an investigation cannot tell a clean build from a tampered one.
+
+        The log also holds what a failed build printed. A project without a log forces a rerun to see the error, and an intermittent failure cannot be read at all.
+
+        Build output can contain sensitive values that a command echoes. Restrict access to the log group or the bucket, and do not answer that risk by turning the log off.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **AWS CodeBuild** console and choose **Build projects**.
+        2. Select a project, then choose **Edit** and **Logs**.
+        3. Read the **CloudWatch logs** and **S3 logs** settings.
+
+        A passing project has **CloudWatch logs** selected, **S3 logs** selected, or both. A failing project has neither selected.
+
+        ### Audit via CLI
+
+        1. List the build projects:
+
+        ```bash
+        aws codebuild list-projects --query 'projects' --output text
+        ```
+
+        2. Read the logs configuration of each project:
+
+        ```bash
+        aws codebuild batch-get-projects --names <project-name> \
+          --query "projects[*].{Name:name,CloudWatch:logsConfig.cloudWatchLogs.status,S3:logsConfig.s3Logs.status}"
+        ```
+
+        A passing project returns `ENABLED` for `CloudWatch`, for `S3`, or for both. A failing project returns `DISABLED` for `CloudWatch` and `DISABLED` or `null` for `S3`.
+      remediation:
+        - id: console
+          desc: |
+            To enable build logs on a CodeBuild project using the AWS Console:
+
+            1. Open the **AWS CodeBuild** console and choose **Build projects**.
+            2. Select the project, then choose **Edit** and **Logs**.
+            3. Select **CloudWatch logs**. Optionally enter a group name and a stream name.
+            4. Choose **Update logs**.
+        - id: cli
+          desc: |
+            To enable build logs on a CodeBuild project using the AWS CLI, enable CloudWatch logs in the logs configuration:
+
+            ```bash
+            aws codebuild update-project \
+              --name <project-name> \
+              --logs-config "cloudWatchLogs={status=ENABLED}"
+            ```
+
+            The `--logs-config` parameter replaces the whole logs configuration. Read the current configuration with `aws codebuild batch-get-projects --names <project-name>` and include the S3 log settings you want to keep.
+        - id: terraform
+          desc: |
+            To enable build logs on a CodeBuild project in Terraform, set `status` to `ENABLED` in the `cloudwatch_logs` block, or remove a `cloudwatch_logs` block that disables it:
+
+            ```hcl
+            resource "aws_codebuild_project" "app" {
+              name         = "app-build"
+              service_role = aws_iam_role.codebuild.arn
+
+              artifacts {
+                type = "NO_ARTIFACTS"
+              }
+
+              environment {
+                compute_type = "BUILD_GENERAL1_SMALL"
+                image        = "aws/codebuild/amazonlinux2-x86_64-standard:5.0"
+                type         = "LINUX_CONTAINER"
+              }
+
+              source {
+                type     = "GITHUB"
+                location = "https://github.com/example/app.git"
+              }
+
+              logs_config {
+                cloudwatch_logs {
+                  status     = "ENABLED"
+                  group_name = "/codebuild/app-build"
+                }
+              }
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To enable build logs on a CodeBuild project in CloudFormation, set `Status` to `ENABLED` under `CloudWatchLogs` in `LogsConfig`:
+
+            ```yaml
+            Resources:
+              BuildProject:
+                Type: AWS::CodeBuild::Project
+                Properties:
+                  Name: app-build
+                  ServiceRole: !GetAtt BuildRole.Arn
+                  Source:
+                    Type: NO_SOURCE
+                    BuildSpec: |
+                      version: 0.2
+                      phases:
+                        build:
+                          commands:
+                            - make test
+                  Environment:
+                    ComputeType: BUILD_GENERAL1_SMALL
+                    Image: aws/codebuild/standard:7.0
+                    Type: LINUX_CONTAINER
+                  Artifacts:
+                    Type: NO_ARTIFACTS
+                  LogsConfig:
+                    CloudWatchLogs:
+                      Status: ENABLED
+                      GroupName: /codebuild/app-build
+              BuildRole:
+                Type: AWS::IAM::Role
+                Properties:
+                  AssumeRolePolicyDocument:
+                    Version: "2012-10-17"
+                    Statement:
+                      - Effect: Allow
+                        Principal:
+                          Service: codebuild.amazonaws.com
+                        Action: sts:AssumeRole
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/codebuild/latest/userguide/change-project.html
+        title: AWS Documentation - Change build project settings in AWS CodeBuild
+      - url: https://docs.aws.amazon.com/codebuild/latest/APIReference/API_LogsConfig.html
+        title: AWS Documentation - LogsConfig API reference
+  - uid: mondoo-aws-security-codebuild-project-logging-enabled-aws
+    filters: asset.platform == "aws-codebuild-project"
+    mql: |
+      aws.codebuild.project.logsCloudWatchEnabled == true ||
+      aws.codebuild.project.logsS3Enabled == true
+  - uid: mondoo-aws-security-codebuild-project-logging-enabled-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_codebuild_project")
+    mql: |
+      terraform.resources("aws_codebuild_project").all(
+        blocks.where(type == "logs_config").all(
+          blocks.where(type == "cloudwatch_logs").all(arguments.status != "DISABLED") ||
+          blocks.where(type == "s3_logs").any(arguments.status == "ENABLED")
+        )
+      )
+  - uid: mondoo-aws-security-codebuild-project-logging-enabled-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_codebuild_project")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_codebuild_project").all(
+        change.after.logs_config == empty ||
+        change.after.logs_config[0].cloudwatch_logs == empty ||
+        change.after.logs_config[0].cloudwatch_logs[0].status != "DISABLED" ||
+        change.after.logs_config[0].s3_logs != empty &&
+        change.after.logs_config[0].s3_logs[0].status == "ENABLED"
+      )
+  - uid: mondoo-aws-security-codebuild-project-logging-enabled-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_codebuild_project")
+    mql: |
+      terraform.state.resources.where(type == "aws_codebuild_project").all(
+        values.logs_config == empty ||
+        values.logs_config[0].cloudwatch_logs == empty ||
+        values.logs_config[0].cloudwatch_logs[0].status != "DISABLED" ||
+        values.logs_config[0].s3_logs != empty &&
+        values.logs_config[0].s3_logs[0].status == "ENABLED"
+      )
+  - uid: mondoo-aws-security-codebuild-project-logging-enabled-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::CodeBuild::Project")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::CodeBuild::Project").all(
+        properties['LogsConfig'] == empty ||
+        properties['LogsConfig']['CloudWatchLogs'] == empty ||
+        properties['LogsConfig']['CloudWatchLogs']['Status'] != "DISABLED" ||
+        properties['LogsConfig']['S3Logs'] != empty &&
+        properties['LogsConfig']['S3Logs']['Status'] == "ENABLED"
       )
   - uid: mondoo-aws-security-neptune-cluster-snapshot-encrypted
     title: Ensure Neptune DB cluster snapshots are encrypted at rest
