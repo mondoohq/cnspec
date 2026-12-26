@@ -4,6 +4,7 @@
 package scan
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"sync"
@@ -27,6 +28,9 @@ var defaultDqueConfig = diskQueueConfig{
 	maxSize:  50000,
 	sync:     false,
 }
+
+// popRetryDelay is the wait between attempts to read a queue that fails.
+const popRetryDelay = time.Second
 
 // queueMsg is the being stored in disk queue
 type queueMsg struct {
@@ -63,14 +67,20 @@ func newDqueClient(config diskQueueConfig, handler func(job *Job)) (*diskQueueCl
 		handler: handler,
 	}
 
-	err = os.MkdirAll(config.dir, 0o700)
-	if err != nil {
-		return nil, fmt.Errorf("cannot create queue directory: %s", err)
-	}
-
 	q.queue, err = pdque.NewOrOpen(config.filename, config.dir, config.maxSize, diskQueueEntryBuilder)
 	if err != nil {
-		return nil, err
+		// The directory has a fixed name in a shared place, so something else
+		// can already be there. The service still starts; only jobs left in the
+		// queue when it stops are not picked up by the next run.
+		dir, tmpErr := os.MkdirTemp("", "cnspec-queue-")
+		if tmpErr != nil {
+			return nil, fmt.Errorf("cannot create queue directory: %w", errors.Join(err, tmpErr))
+		}
+		log.Warn().Err(err).Str("dir", dir).Msg("cannot use the default scan queue directory, queued jobs will not survive a restart")
+		q.queue, err = pdque.NewOrOpen(config.filename, dir, config.maxSize, diskQueueEntryBuilder)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	q.entries = make(chan Job)
@@ -127,6 +137,8 @@ func (c *diskQueueClient) popper() {
 				return
 			default:
 				log.Error().Err(err).Msg("could not pop job from disk queue")
+				// The next attempt most likely fails for the same reason.
+				time.Sleep(popRetryDelay)
 				continue
 			}
 		}

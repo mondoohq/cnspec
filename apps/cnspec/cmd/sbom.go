@@ -7,13 +7,13 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 	"go.mondoo.com/cnspec/cli/reporter"
+	"go.mondoo.com/cnspec/internal/reportfile"
 	"go.mondoo.com/cnspec/internal/sbom/pack"
 	"go.mondoo.com/cnspec/internal/scandump"
 	"go.mondoo.com/mql/providers"
@@ -172,7 +172,7 @@ var sbomCmdRun = func(cmd *cobra.Command, runtime *providers.Runtime, cliRes *pl
 
 		if outputTarget != "" {
 			filename := bomOutputFile(outputTarget, i, len(boms))
-			err := os.WriteFile(filename, output.Bytes(), 0o600)
+			err := reportfile.WriteFile(filename, output.Bytes())
 			if err != nil {
 				log.Fatal().Err(err).Msg("failed to write SBOM to file")
 			}

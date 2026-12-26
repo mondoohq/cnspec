@@ -11,18 +11,20 @@ import (
 	"path/filepath"
 
 	"github.com/cockroachdb/errors"
+	"go.mondoo.com/cnspec/internal/reportfile"
 )
 
 // archiveDir writes a gzip-compressed tarball of srcDir to destPath. Entries
 // are stored relative to srcDir's parent, so the archive unpacks into a single
 // top-level directory whose name matches the bundle directory (e.g.
-// cnspec-support-bundle-<ts>/manifest.json).
+// cnspec-support-bundle-<ts>/manifest.json). The archive replaces a file that is
+// already at destPath, and only the current user can read it.
 //
 // Only regular files and directories are archived; symlinks and other special
 // files are skipped (the bundle never writes them, and we don't want to follow
 // links out of the tree).
 func archiveDir(srcDir, destPath string) (retErr error) {
-	out, err := os.Create(destPath)
+	out, err := reportfile.Replace(destPath)
 	if err != nil {
 		return errors.Wrap(err, "failed to create archive file")
 	}
