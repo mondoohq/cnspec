@@ -179,15 +179,16 @@ func ConvertToProto(data *policy.ReportCollection) (*Report, error) {
 
 	// convert scores
 	for mrn, report := range data.Reports {
-		if protoReport.Scores[mrn] == nil {
-			protoReport.Scores[mrn] = &ScoreValues{
+		assetKey := keys[mrn]
+		if protoReport.Scores[assetKey] == nil {
+			protoReport.Scores[assetKey] = &ScoreValues{
 				Values: map[string]*ScoreValue{},
 			}
 		}
 
 		score := gatherScoreValue(report.Scores[mrn])
 		if score != nil {
-			protoReport.Scores[mrn].Values[mrn] = score
+			protoReport.Scores[assetKey].Values[assetKey] = score
 		}
 
 		resolved, ok := data.ResolvedPolicies[mrn]
@@ -214,7 +215,7 @@ func ConvertToProto(data *policy.ReportCollection) (*Report, error) {
 					var exception reportdoc.Exception
 					exception, score.Excepted = excepted[qmrn]
 					score.Exception = string(exception)
-					protoReport.Scores[mrn].Values[qmrn] = score
+					protoReport.Scores[assetKey].Values[qmrn] = score
 				}
 			}
 		}
@@ -222,7 +223,7 @@ func ConvertToProto(data *policy.ReportCollection) (*Report, error) {
 		for _, qmrn := range aggregateQueries {
 			score := gatherScoreValue(report.Scores[qmrn])
 			if score != nil {
-				protoReport.Scores[mrn].Values[qmrn] = score
+				protoReport.Scores[assetKey].Values[qmrn] = score
 			}
 		}
 	}

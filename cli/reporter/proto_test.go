@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.mondoo.com/cnspec/internal/reportfixture"
+	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/mql/providers-sdk/v1/inventory"
 )
 
@@ -87,4 +88,31 @@ func TestProtoConversionAssetKeys(t *testing.T) {
 	assert.Contains(t, report.Errors, "web\uFFFD (2)")
 	assert.Contains(t, report.Errors, "web\uFFFD (3)")
 	assert.Contains(t, report.Errors, `C:\new\temp`, "a backslash is not an escape sequence")
+}
+
+// The scores of an asset are found under the same key as the asset and its data.
+func TestProtoConversionScoreKeys(t *testing.T) {
+	yr, err := reportfixture.UbuntuScan()
+	require.NoError(t, err)
+	require.Len(t, yr.Reports, 1)
+	id, key := "web\xff", "web\uFFFD"
+	for mrn, report := range yr.Reports {
+		report.Scores[id] = report.Scores[mrn]
+		delete(report.Scores, mrn)
+		yr.Assets = map[string]*inventory.Asset{id: yr.Assets[mrn]}
+		yr.Reports = map[string]*policy.Report{id: report}
+		yr.ResolvedPolicies = map[string]*policy.ResolvedPolicy{id: yr.ResolvedPolicies[mrn]}
+	}
+
+	report, err := ConvertToProto(yr)
+	require.NoError(t, err)
+	_, err = report.ToJSON()
+	require.NoError(t, err)
+
+	assert.Contains(t, report.Assets, key)
+	assert.Contains(t, report.Data, key)
+	require.Contains(t, report.Scores, key)
+	assert.Len(t, report.Scores, 1)
+	assert.Len(t, report.Scores[key].Values, 53, "as many scores as under a valid key")
+	assert.Contains(t, report.Scores[key].Values, key, "the asset's own score")
 }
