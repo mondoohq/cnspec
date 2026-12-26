@@ -931,12 +931,15 @@ func TestBundleFromYAML_NullEntries(t *testing.T) {
 	for doc, path := range map[string]string{
 		"policies:\n  -": "policies[0]",
 		"packs: [null]":  "packs[0]",
-		"queries: [{uid: a, mql: '1 == 1'}, null]":                     "queries[1]",
-		"policies: [{uid: p, groups: [null]}]":                         "policies[0].groups[0]",
-		"policies: [{uid: p, groups: [{policies: [null]}]}]":           "policies[0].groups[0].policies[0]",
-		"queries: [{uid: a, variants: [null]}]":                        "queries[0].variants[0]",
-		"queries: [{uid: a, mql: '1 == 1', props: [null]}]":            "queries[0].props[0]",
-		"frameworks: [{uid: f, groups: [{uid: g, controls: [null]}]}]": "frameworks[0].groups[0].controls[0]",
+		"queries: [{uid: a, mql: '1 == 1'}, null]":                      "queries[1]",
+		"policies: [{uid: p, groups: [null]}]":                          "policies[0].groups[0]",
+		"policies: [{uid: p, groups: [{policies: [null]}]}]":            "policies[0].groups[0].policies[0]",
+		"queries: [{uid: a, variants: [null]}]":                         "queries[0].variants[0]",
+		"queries: [{uid: a, mql: '1 == 1', props: [null]}]":             "queries[0].props[0]",
+		"frameworks: [{uid: f, groups: [{uid: g, controls: [null]}]}]":  "frameworks[0].groups[0].controls[0]",
+		"queries: [{uid: a, mql: '1 == 1', filters: [null]}]":           "queries[0].filters.items[0]",
+		"policies: [{uid: p, groups: [{filters: [{mql: 'true'}, ~]}]}]": "policies[0].groups[0].filters.items[1]",
+		"queries: [{uid: a, mql: '1 == 1', filters: {items: {x: ~}}}]":  "queries[0].filters.items[x]",
 	} {
 		_, err := policy.BundleFromYAML([]byte(doc))
 		assert.EqualError(t, err, path+" is null", doc)

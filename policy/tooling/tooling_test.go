@@ -75,6 +75,9 @@ func TestNullEntries(t *testing.T) {
 		"queries: [null]":        "queries[0]",
 		"packs: [{groups: [~]}]": "packs[0].groups[0]",
 		"queries: [{uid: q, mql: 'a =='}]\npolicies: [{uid: p, groups: [{policies: [null]}]}]": "policies[0].groups[0].policies[0]",
+		"queries: [{uid: q, mql: '1 == 1', filters: [null]}]":                                  "queries[0].filters.items[0]",
+		"queries: [{uid: q, mql: '1 == 1', filters: ['true', null]}]":                          "queries[0].filters.items[1]",
+		"policies: [{uid: p, groups: [{filters: [{mql: 'true'}, ~]}]}]":                        "policies[0].groups[0].filters.items[1]",
 	} {
 		_, err := Format([]byte(doc))
 		require.EqualError(t, err, path+" is null")
