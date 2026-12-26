@@ -340,7 +340,7 @@ func pinned(c *agent.CheckData, w int) string {
 	}
 	line += styleStrong.Render(c.Title())
 	if c.Asset != "" {
-		line += styleDim.Render("  on " + c.Asset)
+		line += styleDim.Render("  on " + nameLine(c.Asset))
 	}
 	return ansi.Truncate(line, w, "…")
 }

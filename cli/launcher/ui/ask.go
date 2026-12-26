@@ -103,10 +103,25 @@ func Ask(ctx context.Context, opts AskOptions, out io.Writer) int {
 
 // writeTranscript prints a transcript as indented JSON.
 func writeTranscript(out io.Writer, t AskTranscript) error {
-	enc := json.NewEncoder(out)
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
 	enc.SetIndent("", "  ")
 	enc.SetEscapeHTML(false)
-	return enc.Encode(t)
+	if err := enc.Encode(t); err != nil {
+		return err
+	}
+	// JSON allows DEL and the C1 control characters as they are, and a
+	// terminal acts on them
+	var safe strings.Builder
+	for _, r := range b.String() {
+		if r >= 0x7f && r < 0xa0 {
+			fmt.Fprintf(&safe, `\u%04x`, r)
+			continue
+		}
+		safe.WriteRune(r)
+	}
+	_, err := io.WriteString(out, safe.String())
+	return err
 }
 
 // code is the exit code: 2 when the run could not start.
@@ -383,6 +398,10 @@ func (r *asker) update(u acp.SessionUpdate) {
 	case u.AgentMessageChunk != nil:
 		r.think(false)
 		if t := u.AgentMessageChunk.Content.Text; t != nil {
+			if r.answer.Len()+len(t.Text) > maxStreamed { // the chat cancels the turn
+				r.t.Error = "the answer is over 1 MB: it is cut"
+				return
+			}
 			r.answer.WriteString(t.Text)
 		}
 	default:

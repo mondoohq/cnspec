@@ -132,6 +132,35 @@ func TestSessionScans(t *testing.T) {
 	assert.Equal(t, screenHome, m.screen)
 }
 
+// The end of a scan does not bring back a connection the user closed while it
+// ran, nor move MQL off the target they went to.
+func TestScanEndKeepsTheConnections(t *testing.T) {
+	m, _ := agentModel(t)
+	fakeShell(t, m)
+	fakeScans(t, m)
+	other := m.setTarget(command{conn: connector(t, "local")})
+	c := connectWith(t, m, "ssh", map[string]string{"user@host": "admin@box", "password": secret})
+	_, next := m.Update(startScanMsg{cmd: c.cmd})
+	m.Update(next())
+	require.Same(t, c, m.scan.conn)
+
+	m.shell.active = other
+	report := writeReport(t, m)
+	m.Update(doneWith(t, report))
+	assert.Same(t, other, m.shell.active)
+	assert.Equal(t, c.id, m.scans[0].connID)
+
+	_, next = m.Update(startScanMsg{cmd: c.cmd})
+	m.Update(next())
+	report = writeReport(t, m)
+	m.Update(disconnectMsg{c})
+	m.Update(doneWith(t, report))
+	require.Len(t, m.scans, 2, "its results are there")
+	assert.Zero(t, m.scans[1].connID)
+	assert.Equal(t, []*connection{other}, m.shell.conns)
+	assert.Same(t, other, m.shell.active)
+}
+
 func TestRescan(t *testing.T) {
 	m, _ := agentModel(t)
 	fakeScans(t, m)

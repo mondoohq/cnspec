@@ -38,6 +38,16 @@ func permEvent(title string) (agent.PermissionEvent, chan acp.PermissionOptionId
 	}, Reply: reply}, reply
 }
 
+// Characters that do not show, or that turn the text around them, are written
+// out in what the user approves.
+func TestAskShowsHiddenCharacters(t *testing.T) {
+	m, _ := agentModel(t)
+	fakeShell(t, m)
+	c := m.setTarget(command{conn: connector(t, "local")})
+	m.approve(approveMsg{pendingQuery{src: "command('a\u202eb\u2066c\u200bd\u2028e größe')"}, c, []string{"command"}})
+	assert.Equal(t, `command('a\u{202e}b\u{2066}c\u{200b}d\u{2028}e größe')`, m.agent.asking().detail)
+}
+
 // A request takes over the dock: typing meant for the prompt never answers
 // it, a second request waits for the first, and each gets its moment.
 func TestAsksQueue(t *testing.T) {

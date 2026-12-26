@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/coder/acp-go-sdk"
 	"github.com/stretchr/testify/assert"
@@ -92,6 +93,34 @@ func decode(t *testing.T, s string) AskTranscript {
 }
 
 func say(text string) acp.SessionUpdate { return acp.UpdateAgentMessageText(text) }
+
+// The transcript is plain on a terminal: every control character is escaped.
+func TestAskTranscriptControls(t *testing.T) {
+	const text = "a\u009b2J\u009d0;x\u009c\x7f\x1b[2J größe"
+	out, _, _ := testAsk(t, AskOptions{Request: "x"},
+		func(_ context.Context, _ toolCaller, send func(acp.SessionUpdate)) acp.StopReason {
+			send(say(text))
+			return acp.StopReasonEndTurn
+		})
+	for _, r := range out {
+		assert.False(t, unicode.IsControl(r) && r != '\n', "%U", r)
+	}
+	assert.Equal(t, text, decode(t, out).Answer, "it decodes to what the agent said")
+}
+
+// An answer without end is cut.
+func TestAskAnswerLimit(t *testing.T) {
+	out, _, _ := testAsk(t, AskOptions{Request: "x"},
+		func(_ context.Context, _ toolCaller, send func(acp.SessionUpdate)) acp.StopReason {
+			for range 20 {
+				send(say(strings.Repeat("x", 100<<10)))
+			}
+			return acp.StopReasonCancelled
+		})
+	tr := decode(t, out)
+	assert.LessOrEqual(t, len(tr.Answer), maxStreamed)
+	assert.Contains(t, tr.Error, "over 1 MB")
+}
 
 func TestAskTranscriptShape(t *testing.T) {
 	out, code, _ := testAsk(t, AskOptions{Request: "who has a shell?"},

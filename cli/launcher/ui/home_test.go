@@ -34,7 +34,7 @@ func TestTargetInContext(t *testing.T) {
 	runLine(m, "what runs there?")
 	pump(t, m, waiter)
 	require.Len(t, fake.prompts, 3)
-	assert.Contains(t, fake.prompts[2], "[cnspec] The current target is ubuntu-box")
+	assert.Contains(t, fake.prompts[2], "[cnspec] The current target is \"ubuntu-box\" (Remote host (SSH) admin@box)")
 	assert.True(t, strings.HasSuffix(fake.prompts[2], "what runs there?"))
 	for _, p := range fake.prompts {
 		assert.NotContains(t, p, secret)

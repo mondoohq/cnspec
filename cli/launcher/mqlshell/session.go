@@ -4,10 +4,15 @@
 package mqlshell
 
 import (
+	"cmp"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -106,7 +111,9 @@ func (s *Session) Pick(ctx context.Context, i int) error {
 // compiled is a query ready to run.
 type compiled struct {
 	bundle *llx.CodeBundle
-	run    func(ctx context.Context) (any, error)
+	// asset is the index of the asset run queries
+	asset int
+	run   func(ctx context.Context) (any, error)
 	// printed is the result as cnspec shell prints it, once run returned;
 	// nil where there is no printer (tests)
 	printed func() string
@@ -136,7 +143,7 @@ func Connect(ctx context.Context, asset *inventory.Asset, secrets []string) (*Se
 		s.assets = append(s.assets, Asset{Name: assetName(a, nil), Platform: platformTitle(a)})
 	}
 	conns := map[int]*mqlx.Conn{0: conn}
-	cur := conn
+	cur, curAsset := conn, 0
 	var curMu sync.Mutex // complete reads cur from another goroutine
 	s.pick = func(ctx context.Context, i int) error {
 		c, ok := conns[i]
@@ -148,7 +155,7 @@ func Connect(ctx context.Context, asset *inventory.Asset, secrets []string) (*Se
 			conns[i] = c
 		}
 		curMu.Lock()
-		cur = c
+		cur, curAsset = c, i
 		curMu.Unlock()
 		return nil
 	}
@@ -170,10 +177,10 @@ func Connect(ctx context.Context, asset *inventory.Asset, secrets []string) (*Se
 			return compiled{}, err
 		}
 		curMu.Lock()
-		conn := cur
+		conn, on := cur, curAsset
 		curMu.Unlock()
 		var last *mqlx.Result
-		c := compiled{bundle: q.Bundle()}
+		c := compiled{bundle: q.Bundle(), asset: on}
 		c.run = func(ctx context.Context) (any, error) {
 			res, err := q.EvalOn(ctx, conn)
 			if err != nil {
@@ -298,12 +305,32 @@ func (s *Session) Run(ctx context.Context, src string, rules ...Rule) (Result, e
 // RunCapped is Run with its own cap on the result's bytes: the user's own
 // queries keep more of a result than the agent reads.
 func (s *Session) RunCapped(ctx context.Context, src string, maxBytes int, rules ...Rule) (Result, error) {
+	return s.run(ctx, anyAsset, src, maxBytes, rules...)
+}
+
+// ErrOtherAsset is a query that was for another asset than the one queries
+// run on now.
+var ErrOtherAsset = errors.New("queries run on another asset now, so this one did not run; send it again")
+
+// anyAsset lets a query run on whichever asset is current.
+const anyAsset = -1
+
+// RunOn is RunCapped for a query that may only run on the asset with this
+// index: with another one picked, it does not run.
+func (s *Session) RunOn(ctx context.Context, asset int, src string, maxBytes int, rules ...Rule) (Result, error) {
+	return s.run(ctx, asset, src, maxBytes, rules...)
+}
+
+func (s *Session) run(ctx context.Context, asset int, src string, maxBytes int, rules ...Rule) (Result, error) {
 	if s.stuck.Load() >= MaxStuck {
 		return Result{}, ErrStuck
 	}
 	c, err := s.compile(src)
 	if err != nil {
 		return Result{}, &CompileError{err}
+	}
+	if asset != anyAsset && c.asset != asset {
+		return Result{}, ErrOtherAsset
 	}
 	if err := Check(c.bundle, s.schema(), rules...); err != nil {
 		return Result{}, err
@@ -360,14 +387,41 @@ func (s *Session) RunCapped(ctx context.Context, src string, maxBytes int, rules
 }
 
 // scrub hides the secrets the session was connected with.
-func (s *Session) scrub(text string) string {
-	for _, sec := range s.secrets {
-		if len(sec) >= 3 {
-			text = strings.ReplaceAll(text, sec, "••••••")
+func (s *Session) scrub(text string) string { return Hide(text, s.secrets) }
+
+// Hide replaces the secrets in text, also where they are written as JSON, as
+// a quoted string or in base64. Secrets under three characters stay: they
+// would match everywhere.
+func Hide(text string, secrets []string) string {
+	var forms []string
+	for _, sec := range secrets {
+		if len(sec) < 3 {
+			continue
 		}
+		forms = append(forms, sec, quotedForm(strconv.Quote(sec)))
+		var b strings.Builder
+		enc := json.NewEncoder(&b)
+		for _, html := range []bool{true, false} { // & as \u0026, or as it is
+			b.Reset()
+			enc.SetEscapeHTML(html)
+			if enc.Encode(sec) == nil {
+				forms = append(forms, quotedForm(strings.TrimSpace(b.String())))
+			}
+		}
+		if len(sec) >= 6 {
+			forms = append(forms, base64.StdEncoding.EncodeToString([]byte(sec)))
+		}
+	}
+	// the longest first: a secret can be a part of another
+	slices.SortFunc(forms, func(a, b string) int { return cmp.Or(len(b)-len(a), strings.Compare(a, b)) })
+	for _, f := range slices.Compact(forms) {
+		text = strings.ReplaceAll(text, f, "••••••")
 	}
 	return text
 }
+
+// quotedForm is a quoted string without its quotes.
+func quotedForm(s string) string { return s[1 : len(s)-1] }
 
 // scrubSlack is how far past the limit a result is encoded.
 const scrubSlack = 4 << 10
@@ -430,15 +484,17 @@ func (s *Session) WithTestAssets(assets ...Asset) *Session {
 func NewTestSession(name string, schema resources.ResourcesSchema, compile func(string) (*llx.CodeBundle, error),
 	exec func(context.Context, *llx.CodeBundle) (any, error), secrets ...string,
 ) *Session {
-	return &Session{Name: name, secrets: secrets, assets: []Asset{{Name: name}}, schema: func() resources.ResourcesSchema { return schema },
+	s := &Session{Name: name, secrets: secrets, assets: []Asset{{Name: name}}, schema: func() resources.ResourcesSchema { return schema },
 		complete: func(text string) []Suggestion {
 			return CompleteWith(mqlc.NewConfig(schema, mql.DefaultFeatures), text)
 		},
-		compile: func(src string) (compiled, error) {
-			b, err := compile(src)
-			if err != nil {
-				return compiled{}, err
-			}
-			return compiled{bundle: b, run: func(ctx context.Context) (any, error) { return exec(ctx, b) }}, nil
-		}}
+	}
+	s.compile = func(src string) (compiled, error) {
+		b, err := compile(src)
+		if err != nil {
+			return compiled{}, err
+		}
+		return compiled{bundle: b, asset: s.current, run: func(ctx context.Context) (any, error) { return exec(ctx, b) }}, nil
+	}
+	return s
 }

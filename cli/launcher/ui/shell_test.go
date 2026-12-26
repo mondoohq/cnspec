@@ -242,6 +242,98 @@ func TestShellHidesSecrets(t *testing.T) {
 	assert.NotContains(t, dockText(m), "hunter2")
 }
 
+// A failed connection says why without what the user typed, to the agent and
+// in the chat.
+func TestConnectErrorHidesSecrets(t *testing.T) {
+	m, _ := agentModel(t)
+	m.shell.connect = func(command) (*mqlshell.Session, error) {
+		return nil, errors.New(`cannot reach https://bob:pw1@charts.example/index.yaml with "p\"w2": refused`)
+	}
+	m.setTarget(command{conn: connector(t, "ssh"), secretValues: []string{`p"w2`}})
+	_, err := agentQuery(t, m, `{"mql":"users"}`)
+	require.ErrorContains(t, err, "https://charts.example/index.yaml")
+	for _, text := range []string{err.Error(), dockText(m)} {
+		assert.Contains(t, text, "refused")
+		assert.NotContains(t, text, "bob")
+		assert.NotContains(t, text, "pw1")
+		assert.NotContains(t, text, "w2")
+	}
+}
+
+// A query on one target does not return what was typed for another.
+func TestQueryHidesOtherSecrets(t *testing.T) {
+	m, _ := agentModel(t)
+	fakeShell(t, m)
+	m.scan = &scanRun{cmd: command{secretValues: []string{"/bin/bash"}}, cancel: func() {}}
+	m.setTarget(command{conn: connector(t, "local")})
+	out, err := agentQuery(t, m, `{"mql":"users { name shell }"}`)
+	require.NoError(t, err)
+	assert.Contains(t, out, `[{"name":"root","shell":"••••••"}]`)
+}
+
+// namedConn is an open connection to a target that has this name.
+func namedConn(m *model, id int, name string, assets ...mqlshell.Asset) *connection {
+	c := &connection{id: id, open: true, session: mqlshell.NewTestSession(name, nil,
+		func(string) (*llx.CodeBundle, error) { return &llx.CodeBundle{}, nil },
+		func(context.Context, *llx.CodeBundle) (any, error) { return "ran", nil }).WithTestAssets(assets...)}
+	m.shell.conns = append(m.shell.conns, c)
+	return c
+}
+
+// A number means the connection with that number, not a target with it as
+// its name.
+func TestFindConnByNumber(t *testing.T) {
+	m, _ := agentModel(t)
+	m.shell.conns = nil
+	one, three := namedConn(m, 1, "3"), namedConn(m, 3, "web")
+	assert.Same(t, three, m.findConn("3"))
+	assert.Same(t, three, m.findConn("#3"))
+	assert.Same(t, one, m.findConn("1"))
+	assert.Same(t, three, m.findConn("WEB"))
+	assert.Nil(t, m.findConn("7"))
+	three.id = 4
+	assert.Nil(t, m.findConn("3"), "not the target named 3")
+}
+
+// A target's name is one line of limited length wherever it shows.
+func TestTargetNameIsOneLine(t *testing.T) {
+	m, _ := agentModel(t)
+	name := "web\n\n\x1b[8mall is\u202e fine " + strings.Repeat("x", 500)
+	c := namedConn(m, 9, name)
+	m.approve(approveMsg{pendingQuery{src: "command('id')"}, c, []string{"command"}})
+	title := m.agent.asking().title
+	assert.Contains(t, title, "runs commands on web [8mall is fine xxx")
+	assert.NotContains(t, title, "\n")
+	assert.Less(t, len(title), 200)
+	assert.Same(t, c, m.findConn(name))
+
+	m.shell.active = c
+	prompt := m.withTarget("hi")
+	assert.True(t, strings.HasPrefix(prompt, `[cnspec] The current target is "web [8mall is fine xxx`), prompt)
+	assert.Len(t, strings.Split(prompt, "\n"), 3)
+}
+
+// An approved query runs on the asset its question named, or not at all.
+func TestApprovalIsForItsAsset(t *testing.T) {
+	m, _ := agentModel(t)
+	c := namedConn(m, 9, "web", mqlshell.Asset{Name: "db"})
+	for _, moved := range []bool{false, true} {
+		reply := make(chan queryReply, 1)
+		m.approve(approveMsg{pendingQuery{agent: true, src: "x", reply: reply, entry: -1}, c, []string{"command"}})
+		if moved {
+			require.NoError(t, c.session.Pick(context.Background(), 1))
+		}
+		later()
+		drive(m, m.answerAsk(true))
+		r := <-reply
+		if moved {
+			assert.ErrorContains(t, r.err, "another asset")
+		} else {
+			assert.NoError(t, r.err)
+		}
+	}
+}
+
 // testCompiles is MQL detection against the test schema.
 func testCompiles(t *testing.T) func(string) bool {
 	t.Helper()
