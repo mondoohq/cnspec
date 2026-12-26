@@ -6,6 +6,8 @@ package reporter
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/xml"
+	"io"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -163,4 +165,47 @@ func TestJunitOrderingIsDeterministic(t *testing.T) {
 	for i := 1; i < 50; i++ {
 		require.Equal(t, first, render(multi()), "render %d differs: the document is not deterministic", i)
 	}
+}
+
+// A check without an outcome is not a passed test case.
+func TestJunitChecksWithoutAnOutcomeAreSkipped(t *testing.T) {
+	for want, score := range map[string]*policy.Score{
+		"unscored":     {Type: policy.ScoreType_Unscored},
+		"disabled":     {Type: policy.ScoreType_Disabled},
+		"out of scope": {Type: policy.ScoreType_OutOfScope},
+		"unknown":      {Type: policy.ScoreType_Unknown},
+		"skipped":      {Type: policy.ScoreType_Skip},
+		"no score":     nil,
+	} {
+		yr := reportfixture.Sample()
+		scores := yr.Reports[reportfixture.AssetMrn].Scores
+		for id := range scores {
+			scores[id] = score
+		}
+		buf := bytes.Buffer{}
+		require.NoError(t, ConvertToJunit(yr, &iox.IOWriter{Writer: &buf}, false))
+		assert.Contains(t, buf.String(), `<skipped message="`+want+`"></skipped>`)
+		assert.NotRegexp(t, `classname="score"></testcase>`, buf.String(), want)
+	}
+}
+
+func TestJunitStaysReadableXML(t *testing.T) {
+	yr := reportfixture.Sample()
+	yr.VulnReports[reportfixture.AssetMrn].Packages[0].Version = "1.1\x1b[2J\x00\xff\uFFFE]]>\t√"
+	buf := bytes.Buffer{}
+	require.NoError(t, ConvertToJunit(yr, &iox.IOWriter{Writer: &buf}, false))
+
+	text := ""
+	dec := xml.NewDecoder(&buf)
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			break
+		}
+		require.NoError(t, err)
+		if c, ok := tok.(xml.CharData); ok {
+			text += string(c)
+		}
+	}
+	assert.Contains(t, text, "1.1\uFFFD[2J\uFFFD\uFFFD\uFFFD]]>\t√ has known")
 }

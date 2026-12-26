@@ -131,17 +131,17 @@ func assetPolicyTests(r *policy.ReportCollection, assetMrn string, assetObj *inv
 				Failure:   nil,
 			}
 
-			if score != nil {
-				if score.Type == policy.ScoreType_Skip {
-					testCase.Skipped = &junit.Result{
-						Message: "skipped",
-					}
-				}
-
-				if score.Type == policy.ScoreType_Unknown {
-					testCase.Skipped = &junit.Result{
-						Message: "unknown",
-					}
+			if score == nil {
+				testCase.Skipped = &junit.Result{Message: "no score"}
+			} else {
+				// A test case without a failure or a skip reads as passed, so
+				// every score that is not an outcome is a skip.
+				switch score.Type {
+				case policy.ScoreType_Result, policy.ScoreType_Error:
+				case policy.ScoreType_Skip:
+					testCase.Skipped = &junit.Result{Message: "skipped"}
+				default:
+					testCase.Skipped = &junit.Result{Message: score.TypeLabel()}
 				}
 
 				if score.Type == policy.ScoreType_Error {
@@ -273,7 +273,7 @@ func assetMvdTests(r *policy.ReportCollection, assetMrn string, assetObj *invent
 				testCase.Failure = &junit.Result{
 					Message: "Update " + pkg.Name + updateTo,
 					Type:    pkg.Format,
-					Data:    content,
+					Data:    xmlText(content),
 				}
 			}
 			ts.Testcases = append(ts.Testcases, testCase)
@@ -329,7 +329,23 @@ func detailedCheckBody(resolved *policy.ResolvedPolicy, report *policy.Report, q
 	reportdoc.WriteDetailSection(&b, "Remediation", reportdoc.QueryRemediation(query, platformKeys))
 	reportdoc.WriteDetailSection(&b, "References", reportdoc.QueryReferences(query))
 
-	return strings.TrimSpace(b.String())
+	return xmlText(strings.TrimSpace(b.String()))
+}
+
+// xmlText replaces the characters that XML 1.0 does not allow. encoding/xml does
+// this for attributes and text, but not for CDATA, and one such character makes
+// the whole report unreadable.
+func xmlText(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '\t', r == '\n', r == '\r',
+			r >= 0x20 && r <= 0xD7FF,
+			r >= 0xE000 && r <= 0xFFFD,
+			r >= 0x10000 && r <= 0x10FFFF:
+			return r
+		}
+		return '\uFFFD'
+	}, s)
 }
 
 func iota32(i int32) string {

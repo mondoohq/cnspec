@@ -422,7 +422,10 @@ func (r *defaultReporter) printControl(score *policy.Score, control *policy.Cont
 
 // FIXME v12: This is a temporary workaround to deal with the fact that scores don't carry information about success or failure
 type simpleScore struct {
-	Value   uint32
+	Value uint32
+	// Scanned is the value from the scan, which decides the exit code. Value can
+	// be adjusted for display.
+	Scanned uint32
 	Type    uint32
 	Message string
 	Success bool
@@ -513,19 +516,23 @@ func (r *defaultReporter) printAssetQueries(resolved *policy.ResolvedPolicy, rep
 			}
 
 			// FIXME v12: this is only a workaround for a deeper bug with the score value
+			// It stays local: the exit code is decided on the same score.
 			isSuccess := pscore.Value == 100
+			value := pscore.Value
 			if query.Impact != nil && query.Impact.Value != nil {
 				floor := 100 - uint32(query.Impact.Value.Value)
-				if floor > pscore.Value {
-					pscore.Value = floor
-				}
+				value = max(value, floor)
 			}
 
+			rated := pscore.CloneVT()
+			rated.Value = value
+			rating := rated.Rating()
 			score := simpleScore{
-				Value:        pscore.Value,
+				Value:        value,
+				Scanned:      pscore.Value,
 				Type:         pscore.Type,
 				Message:      pscore.Message,
-				Rating:       pscore.Rating(),
+				Rating:       rating,
 				ErrorDetails: pscore.ErrorDetails,
 				// FIXME v12: this is incorrect because the score value is 100 for failing checks whose impact is 0
 				Success: isSuccess,
@@ -557,7 +564,7 @@ func (r *defaultReporter) printAssetQueries(resolved *policy.ResolvedPolicy, rep
 				sortedSkipped = append(sortedSkipped, mrn)
 			} else if score.Success {
 				sortedPassed = append(sortedPassed, mrn)
-			} else if r.RiskThreshold != DEFAULT_RISK_THRESHOLD && (100-score.Value) < uint32(r.RiskThreshold) {
+			} else if r.RiskThreshold != DEFAULT_RISK_THRESHOLD && (100-score.Scanned) < uint32(r.RiskThreshold) {
 				sortedWarnings = append(sortedWarnings, mrn)
 			} else {
 				if g, ok := checkToPreview[query.Mrn]; ok {
@@ -792,7 +799,7 @@ func (r *defaultReporter) printScore(title string, score simpleScore, query *pol
 			scoreIndicator = " (" + strconv.Itoa(100-int(score.Value)) + ")"
 		}
 		scoreSymbol := "✕"
-		if r.RiskThreshold != DEFAULT_RISK_THRESHOLD && (100-score.Value) < uint32(r.RiskThreshold) {
+		if r.RiskThreshold != DEFAULT_RISK_THRESHOLD && (100-score.Scanned) < uint32(r.RiskThreshold) {
 			scoreSymbol = "!"
 		}
 		passfail = r.styled(checkStatus(scoreSymbol, score.Rating.Text()+scoreIndicator), faint).Foreground(color).String()
