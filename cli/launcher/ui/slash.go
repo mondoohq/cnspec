@@ -460,6 +460,9 @@ func (m *model) switchAgent(name string) tea.Cmd {
 // reset ends the conversation: the session closes and the dock clears; the
 // next prompt starts a new one.
 func (a *agentUI) reset() {
+	a.stopStart()
+	a.starts++ // the session of a start in progress is closed when it comes
+	a.cancel = nil
 	if a.session != nil {
 		if a.busy {
 			a.session.Cancel()

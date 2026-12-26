@@ -47,9 +47,27 @@ var now = time.Now
 // push queues an ask.
 func (a *agentUI) push(k ask) {
 	a.nextAsk++
+	k.title, k.detail = showHidden(k.title), showHidden(k.detail)
 	k.id, k.since = a.nextAsk, now()
 	a.asks = append(a.asks, &k)
 	a.scroll = 0
+}
+
+// showHidden writes the characters that do not show (hiddenRune) as escapes,
+// so that text reads as what it is.
+func showHidden(s string) string {
+	if !strings.ContainsFunc(s, hiddenRune) {
+		return s
+	}
+	var b strings.Builder
+	for _, r := range s {
+		if hiddenRune(r) {
+			fmt.Fprintf(&b, `\u{%x}`, r)
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 // asking is the ask the dock shows, or nil.

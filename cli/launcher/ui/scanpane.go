@@ -210,7 +210,8 @@ func (p *detailPane) buildScan(w int, add func(string, int)) {
 			l += strings.Repeat(" ", max(titleW-ansi.StringWidth(title), 0)+2) + styleDim.Render(ansi.Truncate(pol, polW, "…"))
 		}
 		if sp.assets > 1 {
-			l = ansi.Truncate(l, w-ansi.StringWidth(c.Asset)-3, "…") + styleDim.Render(" · "+c.Asset)
+			asset := ansi.Truncate(nameLine(c.Asset), max(w/3, 8), "…")
+			l = ansi.Truncate(l, w-ansi.StringWidth(asset)-3, "…") + styleDim.Render(" · "+asset)
 		}
 		return l
 	}
@@ -291,7 +292,7 @@ func checkLines(c agent.CheckData, w int) (out []string, copyAt [2]int) {
 		label := strings.ToUpper(c.SeverityName())
 		meta = append(meta, sevStyle(label).Render(label))
 	}
-	meta = append(meta, styleDim.Render(c.Asset))
+	meta = append(meta, styleDim.Render(nameLine(c.Asset)))
 	for _, p := range c.Policies {
 		meta = append(meta, styleDim.Render(policyShort(p)))
 	}

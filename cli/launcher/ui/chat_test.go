@@ -276,6 +276,30 @@ func TestAskAboutFinding(t *testing.T) {
 	assert.Equal(t, c.MRN(), m.checkOnScreen().MRN(), "the check stays open")
 }
 
+// A turn that streams without end is cut and cancelled; the next one starts
+// from zero.
+func TestStreamedTextLimit(t *testing.T) {
+	m, _, _ := agentSession(t)
+	a := m.agent
+	before := len(a.entries)
+	chunk := strings.Repeat("x", 64<<10)
+	for range 200 {
+		a.update(acp.UpdateAgentMessageText(chunk))
+		a.update(acp.UpdateAgentThoughtText(chunk))
+	}
+	size := 0
+	for _, e := range a.entries {
+		size += e.size()
+	}
+	assert.LessOrEqual(t, size, maxStreamed+4096)
+	assert.Equal(t, 1, strings.Count(dockText(m), "over 1 MB of text"))
+	assert.Greater(t, len(a.entries), before)
+
+	a.ask("again")
+	a.update(acp.UpdateAgentMessageText("fine"))
+	assert.Equal(t, "fine", a.entries[len(a.entries)-1].text)
+}
+
 func TestNoAgent(t *testing.T) {
 	coll, err := reportfixture.UbuntuScan()
 	require.NoError(t, err)

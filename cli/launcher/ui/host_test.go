@@ -70,6 +70,24 @@ func scanned(t *testing.T) *model {
 	return m
 }
 
+// A form an agent proposes holds only values the user can read, and its
+// reason is one line.
+func TestProposeReadableForm(t *testing.T) {
+	h := &host{}
+	var sent []tea.Msg
+	h.send = func(msg tea.Msg) { sent = append(sent, msg) }
+	p := agent.Proposal{Connector: connector(t, "mcp"), Mode: "connect", Reason: "look\n\x1b[8m at\r\n it"}
+	for _, v := range []string{"a\x1b[8m; b", "a\nb", "a \u202eb", "a\u200bb"} {
+		p.Values = map[string]string{"server": v}
+		assert.ErrorContains(t, h.Propose(p), `the value of "server" has line breaks`, "%q", v)
+	}
+	assert.Empty(t, sent)
+	p.Values = map[string]string{"server": "größe --stdio"}
+	require.NoError(t, h.Propose(p))
+	require.Len(t, sent, 1)
+	assert.Equal(t, "look [8m at it", sent[0].(agentFormMsg).reason)
+}
+
 func TestResultsToolNoScan(t *testing.T) {
 	m, _, _ := agentSession(t)
 	_, err := results(t, m, `{"action":"summary"}`)

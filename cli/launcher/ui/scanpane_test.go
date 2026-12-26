@@ -175,6 +175,22 @@ func pickIn(t *testing.T, m *model, menu, k string) {
 // move over the policy tags and the dropdowns, space turns a tag on or off
 // or opens a dropdown; in it ↑↓ move, space toggles, esc closes; ↓ goes
 // back to the list.
+// A long asset name leaves room for the check it follows, on one line.
+func TestScanPaneLongAssetName(t *testing.T) {
+	m := scanPaneModel(t, 140, 45)
+	sp := m.details.scan
+	sp.assets = 2
+	for i := range sp.checks {
+		sp.checks[i].Asset = "web\n\x1b[31m" + strings.Repeat("x", 300)
+	}
+	m.details.built = "" // the list is drawn again
+	framed(t, "long asset name", m)
+	assert.Regexp(t, `│ ✗ CRITICAL Ensure[^│\n]* · web \[31mx+… *│`, ansi.Strip(m.View()))
+	lines, _ := checkLines(sp.checks[0], 80)
+	assert.Contains(t, ansi.Strip(strings.Join(lines, " ")), "web [31mxxx")
+	assert.NotContains(t, strings.Join(lines, " "), "\x1b[31mxxx")
+}
+
 func TestScanPaneTagKeys(t *testing.T) {
 	m := scanPaneModel(t, 200, 50)
 	sp := m.details.scan

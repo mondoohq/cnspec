@@ -82,7 +82,7 @@ func (f *formModel) preview() string {
 	if err == nil {
 		argv = c.argv()
 	}
-	return "cnspec " + strings.Join(argv, " ")
+	return showHidden(visible("cnspec " + strings.Join(argv, " ")))
 }
 
 // currentValues are the values with the one being typed.
@@ -130,6 +130,8 @@ func (f *formModel) render(sw, sh int, subtitle string) formView {
 	}
 	var body []fieldLine
 	at := 0
+	values := f.currentValues()
+	cmdAt, cmdEnd, cmdKey := -1, -1, "" // the lines of a value that runs as a command
 	section := ""
 	for i, fd := range f.fields {
 		if !f.visible(i) {
@@ -153,13 +155,24 @@ func (f *formModel) render(sw, sh int, subtitle string) formView {
 		}
 		v := f.valueView(i)
 		vw := ansi.StringWidth(v)
+		x := 2 + labelW + 1
 		if narrow {
+			x = 4
 			body = append(body, fieldLine{marker + ls.Render(truncate(label, inner-2)), i, [2]int{}, nil})
 			body = append(body, fieldLine{marker + "  " + ansi.Truncate(v, inner-4, "…"), i, [2]int{4, 4 + min(vw, inner-4)}, nil})
-			continue
+		} else {
+			body = append(body, fieldLine{marker + ls.Render(fmt.Sprintf("%-*s ", labelW, truncate(label, labelW))) + ansi.Truncate(v, inner-x, "…"), i, [2]int{x, x + min(vw, inner-x)}, nil})
 		}
-		x := 2 + labelW + 1
-		body = append(body, fieldLine{marker + ls.Render(fmt.Sprintf("%-*s ", labelW, truncate(label, labelW))) + ansi.Truncate(v, inner-x, "…"), i, [2]int{x, x + min(vw, inner-x)}, nil})
+		if forms.RunsCommand(f.conn, fd) && strings.TrimSpace(values[i]) != "" {
+			cmdAt, cmdKey = len(body)-1, fmt.Sprint(inner, " ", values[i])
+			// one that is cut on its line shows whole under it
+			if full := showHidden(visible(values[i])); ansi.StringWidth(full) > inner-x {
+				for _, l := range strings.Split(ansi.Hardwrap(full, inner-4, true), "\n") {
+					body = append(body, fieldLine{"    " + styleKey.Render(l), i, [2]int{}, nil})
+				}
+			}
+			cmdEnd = len(body)
+		}
 	}
 	// a text field with suggestions shows them under it, as chips to tap
 	if f.cursor < len(f.fields) && f.typed(f.cursor) && len(f.options[f.cursor]) > 0 {
@@ -168,7 +181,13 @@ func (f *formModel) render(sw, sh int, subtitle string) formView {
 			x = 4
 		}
 		line, chips := f.chips(x, inner)
-		body = slices.Insert(body, at+1+map[bool]int{true: 1}[narrow], fieldLine{line, f.cursor, [2]int{}, chips})
+		under := at + 1 + map[bool]int{true: 1}[narrow]
+		body = slices.Insert(body, under, fieldLine{line, f.cursor, [2]int{}, chips})
+		if under <= cmdAt {
+			cmdAt, cmdEnd = cmdAt+1, cmdEnd+1
+		} else if under <= cmdEnd {
+			cmdEnd++
+		}
 	}
 
 	// under the fields: the field's help, an error, the buttons
@@ -207,12 +226,26 @@ func (f *formModel) render(sw, sh int, subtitle string) formView {
 	start := 0
 	if len(body) > room {
 		start = max(0, min(at-room/2, len(body)-room))
+		if f.proposed && cmdEnd > start+room { // the command first; its end from its field
+			if f.onButton() {
+				start = min(cmdAt, len(body)-room)
+			} else if f.cursor == body[cmdAt].field {
+				start = cmdEnd - room
+			}
+		}
 		if f.scrolled { // where the wheel scrolled to
 			start = max(0, min(f.top, len(body)-room))
 		}
 	}
 	f.top = start
 	end := min(start+room, len(body))
+	if cmdKey != f.cmdKey {
+		f.cmdKey, f.cmdRead = cmdKey, 0
+	}
+	if next := cmdAt + f.cmdRead; start <= next && end > next {
+		f.cmdRead = end - cmdAt
+	}
+	f.cmdUnread = cmdAt+f.cmdRead < cmdEnd
 
 	v := formView{w: w, field: map[int]int{}, value: map[int][2]int{}}
 	content := append([]string{}, head...)

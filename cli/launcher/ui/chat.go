@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -85,6 +86,7 @@ type (
 	agentReadyMsg struct {
 		session  *agent.Session
 		listener *agent.Listener // a new one, for ready to keep
+		start    int             // which start this ends
 		err      error
 	}
 	// agentEventMsg is an event of a session; the UI drops those of a
@@ -111,6 +113,7 @@ type agentUI struct {
 	session  *agent.Session
 	starting bool
 	cancel   context.CancelFunc // stops a session that is starting
+	starts   int                // counts starts, and those given up
 	pending  string             // the prompt waiting for the session to start
 	// told is the current target as the session last heard it, toldIn
 	// that session: a question carries the target when it changed
@@ -155,7 +158,15 @@ type agentUI struct {
 	menuClosed bool
 	// queued are messages for the agent waiting for its turn to end.
 	queued []string
+	// streamed is how much text the agent sent in this turn; cut is set
+	// once it passed maxStreamed
+	streamed int
+	cut      bool
 }
+
+// maxStreamed is how much text of one turn is kept, more than a model's
+// longest answer. The turn ends there.
+const maxStreamed = 1 << 20
 
 // The conversation keeps at most maxEntries entries and maxTranscript bytes
 // of text; the oldest go first.
@@ -290,9 +301,9 @@ func (a *agentUI) restart() tea.Cmd {
 var secretish = regexp.MustCompile(`(?i)((?:key|token|secret|password|passwd|authorization|bearer)\S*[=:]\s*)\S+|\b[A-Za-z0-9_\-]{24,}\b`)
 
 // hideSecrets hides what looks like a secret in text cnspec did not
-// write, and drops its control characters.
+// write, the user info of its URIs too, and drops its control characters.
 func hideSecrets(s string) string {
-	return clean(secretish.ReplaceAllStringFunc(s, func(m string) string {
+	return clean(secretish.ReplaceAllStringFunc(noUserinfo(s), func(m string) string {
 		if i := strings.IndexAny(m, "=:"); i >= 0 && i < len(m)-1 {
 			return m[:i+1] + " ••••"
 		}
@@ -323,7 +334,7 @@ func (a *agentUI) ask(text string) tea.Cmd {
 	if a.none() {
 		return nil // the dock opens the agents panel instead
 	}
-	a.busy, a.scroll = true, 0
+	a.busy, a.scroll, a.streamed, a.cut = true, 0, 0, false
 	if a.session != nil {
 		a.session.Prompt(text)
 		return nil
@@ -338,6 +349,8 @@ func (a *agentUI) start() tea.Cmd {
 		return nil
 	}
 	a.starting = true
+	a.starts++
+	n := a.starts
 	f := a.found[min(a.pick, len(a.found)-1)]
 	ctx, cancel := context.WithCancel(context.Background())
 	a.cancel = cancel
@@ -352,7 +365,7 @@ func (a *agentUI) start() tea.Cmd {
 			srv := &agent.MCPServer{Name: "cnspec", Version: cnspec.GetVersion(), Instructions: agent.ServerInstructions, Tools: tools}
 			var err error
 			if ln, err = agent.Listen(context.Background(), srv); err != nil {
-				return agentReadyMsg{err: err}
+				return agentReadyMsg{start: n, err: err}
 			}
 			fresh = ln
 		}
@@ -360,7 +373,7 @@ func (a *agentUI) start() tea.Cmd {
 		if err != nil && ctx.Err() != nil {
 			err = context.Canceled // the user stopped it
 		}
-		return agentReadyMsg{session: s, listener: fresh, err: err}
+		return agentReadyMsg{session: s, listener: fresh, start: n, err: err}
 	}
 }
 
@@ -377,6 +390,15 @@ func (a *agentUI) wait() tea.Cmd {
 }
 
 func (a *agentUI) ready(msg agentReadyMsg) tea.Cmd {
+	if msg.start != a.starts { // the user switched agents or started over meanwhile
+		if msg.session != nil {
+			_ = msg.session.Close()
+		}
+		if msg.listener != nil {
+			msg.listener.Close()
+		}
+		return nil
+	}
 	a.starting, a.cancel = false, nil
 	if msg.listener != nil {
 		a.listener = msg.listener
@@ -449,6 +471,17 @@ func (a *agentUI) finishTools() {
 }
 
 func (a *agentUI) appendText(kind chatKind, text string) {
+	if a.cut {
+		return // it goes on until it hears that the turn was cancelled
+	}
+	if a.streamed += len(text); a.streamed > maxStreamed {
+		a.cut = true
+		a.entries = append(a.entries, chatEntry{kind: chatNote, text: "the agent sent over 1 MB of text: this answer ends here"})
+		if a.session != nil {
+			a.session.Cancel()
+		}
+		return
+	}
 	now := time.Now()
 	if n := len(a.entries); n > 0 && a.entries[n-1].kind == kind {
 		e := &a.entries[n-1]
@@ -1012,8 +1045,13 @@ func (m *model) withTarget(text string) string {
 	name := "none: no target is connected"
 	if c := m.shell.active; c != nil {
 		name = c.name()
-		if l := targetLabel(c.cmd); l != name {
-			name += " (" + l + ")"
+		label := nameLine(targetLabel(c.cmd))
+		if (!c.local || name != localLabel) && name != label {
+			// what the target calls itself, not words of cnspec or the user
+			name = strconv.Quote(name)
+		}
+		if label != c.name() {
+			name += " (" + label + ")"
 		}
 		name += fmt.Sprintf(", connection %d", c.id)
 	}

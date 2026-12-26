@@ -129,7 +129,7 @@ func (m *model) connMenuBody(p *panel) []string {
 					if i == c.session.Current() {
 						mark = styleAccent.Render("› ")
 					}
-					text := a.Name
+					text := nameLine(a.Name)
 					if a.Platform != "" {
 						text += styleDim.Render("  " + a.Platform)
 					}

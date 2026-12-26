@@ -103,6 +103,56 @@ func TestModalOptions(t *testing.T) {
 	assert.Equal(t, f.options[i][1], f.values[i])
 }
 
+// A command an agent proposes shows whole, and runs only once all of it was
+// on screen.
+func TestModalShowsTheWholeCommand(t *testing.T) {
+	long := "server --stdio " + strings.Repeat("--option value ", 40) + "--last end"
+	open := func(w, h int, byAgent bool) *model {
+		m := newModel(forms.Catalog(forms.Embedded()), Options{})
+		m.Update(tea.WindowSizeMsg{Width: w, Height: h})
+		m.Update(openFormMsg{conn: connector(t, "mcp"), values: map[string]string{"transport": "stdio", "server": long},
+			connect: true, byAgent: byAgent})
+		m.View()
+		return m
+	}
+	for _, size := range [][2]int{{120, 40}, {45, 45}} {
+		m := open(size[0], size[1], true)
+		var all string
+		for _, l := range m.formView.lines {
+			all += strings.Trim(ansi.Strip(l), " │")
+		}
+		assert.Contains(t, strings.ReplaceAll(all, " ", ""), strings.ReplaceAll(long, " ", ""), "%v", size)
+		_, cmd := m.Update(key("enter"))
+		assert.NotNil(t, cmd, "%v", size)
+	}
+
+	m := open(100, 20, true)
+	for _, k := range []string{"enter", "ctrl+t", "ctrl+r"} {
+		_, cmd := m.Update(key(k))
+		assert.Nil(t, cmd, k)
+		assert.Contains(t, ansi.Strip(m.View()), "read the command to its end first", k)
+	}
+	seen := ansi.Strip(m.View())
+	for range 20 {
+		m.Update(scroll(m.formView.x+2, m.formView.y+2, true))
+		seen += ansi.Strip(m.View())
+	}
+	assert.Contains(t, seen, "--last end")
+	_, cmd := m.Update(key("enter"))
+	assert.NotNil(t, cmd)
+
+	m = open(100, 20, false)
+	_, cmd = m.Update(key("enter"))
+	assert.NotNil(t, cmd, "the user's own values need no reading")
+}
+
+// A line break inside a line of a box does not push the rest down.
+func TestBoxKeepsItsHeight(t *testing.T) {
+	got := box([]string{"one\n\ntwo", "three"}, 20, 4, "", "", "", false)
+	assert.Len(t, strings.Split(got, "\n"), 4)
+	assert.Contains(t, ansi.Strip(got), "one  two")
+}
+
 func TestModalKeys(t *testing.T) {
 	m := openModal(t, 120, 40, "local")
 	f := m.form

@@ -5,7 +5,10 @@ package mqlshell
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -87,6 +90,49 @@ func TestRunHidesSecrets(t *testing.T) {
 	_, err = s.Run(context.Background(), `users { name }`)
 	require.Error(t, err)
 	assert.False(t, strings.Contains(err.Error(), "hunter2"))
+}
+
+// A secret is hidden however the result writes it.
+func TestHide(t *testing.T) {
+	const sec = `a&b"c<d>\e`
+	html, err := json.Marshal(map[string]any{"line": "password=" + sec, sec: 1})
+	require.NoError(t, err)
+	for _, text := range []string{
+		string(html),
+		`"password=a&b\"c<d>\\e"`, // JSON that keeps & < >
+		strconv.Quote("x" + sec + "y"),
+		"secret: " + base64.StdEncoding.EncodeToString([]byte(sec)),
+		"plain " + sec,
+	} {
+		got := Hide(text, []string{sec})
+		assert.Contains(t, got, "••••••", text)
+		for _, part := range []string{"a&b", `a\u0026b`, "YSZi"} {
+			assert.NotContains(t, got, part, text)
+		}
+	}
+	assert.Equal(t, "••••••!", Hide("hunter2-long!", []string{"hunter2", "hunter2-long"}), "the longest first")
+	assert.Equal(t, "ab", Hide("ab", []string{"a", ""}), "too short to look for")
+
+	s, _ := testSession(t, func(context.Context, *llx.CodeBundle) (any, error) {
+		return map[string]any{"line": "password=" + sec}, nil
+	}, sec)
+	res, err := s.Run(context.Background(), `users { name }`)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"line":"password=••••••"}`, res.JSON)
+}
+
+// RunOn runs a query only on the asset it is for.
+func TestRunOn(t *testing.T) {
+	s, ran := testSession(t, func(context.Context, *llx.CodeBundle) (any, error) { return "", nil })
+	s.WithTestAssets(Asset{Name: "other"})
+	_, err := s.RunOn(context.Background(), 0, `users { name }`, 100)
+	require.NoError(t, err)
+	require.NoError(t, s.Pick(context.Background(), 1))
+	_, err = s.RunOn(context.Background(), 0, `users { name }`, 100)
+	require.ErrorIs(t, err, ErrOtherAsset)
+	assert.Equal(t, 1, *ran)
+	_, err = s.RunOn(context.Background(), 1, `users { name }`, 100)
+	require.NoError(t, err)
 }
 
 // An agent's query that runs commands is found before it runs, under any
