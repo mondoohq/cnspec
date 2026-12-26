@@ -23,6 +23,7 @@ import (
 	"github.com/hashicorp/terraform-exec/tfexec"
 	tfjson "github.com/hashicorp/terraform-json"
 	"github.com/rs/zerolog/log"
+	"go.mondoo.com/cnspec/internal/reportfile"
 	"go.mondoo.com/mql/cli/components"
 	"go.mondoo.com/mql/cli/theme"
 )
@@ -35,31 +36,57 @@ func WriteHCL(hcl string, location string, identifier string) (string, error) {
 		return "", err
 	}
 
-	// check if output location exists and if it's a file
-	outputDirLocation, err := os.Stat(dirname)
-	if !os.IsNotExist(err) && !outputDirLocation.IsDir() {
-		return "", fmt.Errorf("output location %s already exists and is a file", dirname)
+	if err := prepareDir(dirname); err != nil {
+		return "", err
 	}
 
-	// Create directory, if needed
-	if os.IsNotExist(err) {
-		directory := filepath.FromSlash(dirname)
-		if _, err := os.Stat(directory); os.IsNotExist(err) {
-			err = os.MkdirAll(directory, 0o700)
-			if err != nil {
-				return "", err
-			}
-		}
+	// Create HCL file. The code can hold credentials, so only its owner can read
+	// it, also when it replaces the content of an existing file.
+	f, err := reportfile.Create(filepath.Join(dirname, "main.tf"))
+	if err != nil {
+		return "", err
 	}
-
-	// Create HCL file
-	outputLocation := filepath.FromSlash(fmt.Sprintf("%s/main.tf", dirname))
-	err = os.WriteFile(filepath.FromSlash(outputLocation), []byte(hcl), 0o700)
+	err = f.Chmod(0o600)
+	if err == nil {
+		_, err = f.WriteString(hcl)
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
 	if err != nil {
 		return "", err
 	}
 
 	return dirname, nil
+}
+
+// prepareDir creates a directory that only the current user can access. An
+// existing directory keeps its mode. It must belong to the current user, and other
+// users must not be able to write to it, because Terraform runs every .tf file and
+// cnspec runs the Terraform binary it finds there.
+func prepareDir(dirname string) error {
+	info, err := os.Stat(dirname)
+	if os.IsNotExist(err) {
+		return os.MkdirAll(dirname, 0o700)
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("output location %s already exists and is a file", dirname)
+	}
+	return checkDirAccess(dirname, info)
+}
+
+// terraformInstallDir is where cnspec keeps the Terraform version it downloads. The
+// instructions for a later run name the binary, so it must still be there after
+// cnspec exits.
+func terraformInstallDir() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".config", "mondoo", "terraform", installTerraformVersion), nil
 }
 
 // getOutputDirPath determine output directory location based on how the output location was set
@@ -88,6 +115,10 @@ func getOutputDirPath(location string, identifier string) (string, error) {
 // It returns a true which indicates that terraform apply was executed, this is useful
 // for callers to display a success message or not
 func TerraformPlanAndExecute(workingDir string) (applied bool, err error) {
+	// Terraform writes its state and plan with the default mode, and both can hold
+	// credentials.
+	defer ownerOnlyFiles()()
+
 	// Ensure Terraform is installed
 	tf, err := LocateOrInstallTerraform(false, workingDir)
 	if err != nil {
@@ -131,9 +162,9 @@ type terraformVersion struct {
 }
 
 // LocateOrInstallTerraform Determine if terraform is installed, if that version is new enough,
-// and if not install a new ephemeral binary of the correct version into tmp location
+// and if not install a binary of the correct version into terraformInstallDir
 //
-// forceInstall: if set always install ephemeral binary
+// forceInstall: if set always install that binary
 func LocateOrInstallTerraform(forceInstall bool, workingDir string) (*tfexec.Terraform, error) {
 	// find existing binary if not force install
 	execPath, _ := exec.LookPath("terraform")
@@ -164,7 +195,7 @@ func LocateOrInstallTerraform(forceInstall bool, workingDir string) (*tfexec.Ter
 			// If this version does not support checking version via  --version --json, report and install new
 			log.Warn().Msgf(
 				"existing Terraform version cannot be used, version doesn't meet requirement %s, "+
-					"installing short lived version",
+					"installing a separate version",
 				theme.DefaultTheme.Secondary(requiredVersion),
 			)
 			unsupportedVersionCheck = true
@@ -186,7 +217,7 @@ func LocateOrInstallTerraform(forceInstall bool, workingDir string) (*tfexec.Ter
 			if !existingVersionOk {
 				log.Info().Msgf(
 					"existing Terraform version cannot be used, version %s doesn't meet requirement %s, "+
-						"installing short lived version\n",
+						"installing a separate version\n",
 					theme.DefaultTheme.Error(data.Version),
 					theme.DefaultTheme.Success(requiredVersion),
 				)
@@ -197,9 +228,17 @@ func LocateOrInstallTerraform(forceInstall bool, workingDir string) (*tfexec.Ter
 
 	if !existingVersionOk {
 		// If forceInstall was true or the existing version couldn't be used, install it
+		installDir, err := terraformInstallDir()
+		if err != nil {
+			return nil, err
+		}
+		if err := prepareDir(installDir); err != nil {
+			return nil, err
+		}
 		installer := &releases.ExactVersion{
-			Product: product.Terraform,
-			Version: version.Must(version.NewVersion(installTerraformVersion)),
+			Product:    product.Terraform,
+			Version:    version.Must(version.NewVersion(installTerraformVersion)),
+			InstallDir: installDir,
 		}
 
 		log.Info().Msgf("installing Terraform version %s", theme.DefaultTheme.Primary(installTerraformVersion))
