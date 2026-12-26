@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-aws-security
     name: Mondoo AWS Security
-    version: 14.3.3
+    version: 14.4.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -137,6 +137,7 @@ policies:
           - uid: mondoo-aws-security-iam-user-no-long-lived-service-credentials
           - uid: mondoo-aws-security-iam-user-hardware-mfa
           - uid: mondoo-aws-security-iam-admin-access-requires-mfa
+          - uid: mondoo-aws-security-iam-cloudshell-full-access-not-attached
           - uid: mondoo-aws-security-iam-securityaudit-role-exists
           - uid: mondoo-aws-security-iam-bedrock-api-key-expires
       - title: AWS Lambda Function
@@ -222,6 +223,7 @@ policies:
           - uid: mondoo-aws-security-client-vpn-security-groups
           - uid: mondoo-aws-security-prefix-list-no-broad-cidrs
           - uid: mondoo-aws-security-vpc-encryption-in-transit-enforced
+          - uid: mondoo-aws-security-vpc-peering-routes-least-access
       - title: Amazon DynamoDB Table
         filters: asset.platform == "aws-dynamodb-table" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
@@ -308,6 +310,8 @@ policies:
           - uid: mondoo-aws-security-ec2-imdsv2-account-default
           - uid: mondoo-aws-security-ec2-launch-template-imdsv2
           - uid: mondoo-aws-security-ec2-instance-not-internet-reachable
+          - uid: mondoo-aws-security-ec2-instance-profile-attached
+          - uid: mondoo-aws-security-ec2-instance-managed-by-ssm
       - title: Amazon ECR
         filters: asset.platform == "aws-ecr-repository" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
@@ -375,6 +379,7 @@ policies:
           - uid: mondoo-aws-security-elb-security-policy-enabled
           - uid: mondoo-aws-security-elb-ssl-listener
           - uid: mondoo-aws-security-elb-drop-invalid-headers
+          - uid: mondoo-aws-security-elb-desync-mitigation-mode
           - uid: mondoo-aws-security-elbv2-listener-tls-1-2-minimum
           - uid: mondoo-aws-security-elb-not-internet-reachable
       - title: AWS Elasticsearch Domain
@@ -20843,6 +20848,180 @@ queries:
         properties['LoadBalancerAttributes']
           .where(_['Key'] == "routing.http.drop_invalid_header_fields.enabled")
           .all(_['Value'] == "true")
+      )
+  - uid: mondoo-aws-security-elb-desync-mitigation-mode
+    title: Ensure Application Load Balancers mitigate HTTP desync attacks
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-09
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-20
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-pr-ip-1
+      compliance/nist-csf-2: nist-csf-2-pr-ps-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-si-10
+      compliance/nist-sp-800-171: nist-sp-800-171--3-4-2
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: pcidss-requirement-2-2-6
+      compliance/soc2-2017: soc2-control-cc6-6-1
+      compliance/vda-isa-5: false
+    variants:
+      - uid: mondoo-aws-security-elb-desync-mitigation-mode-aws
+        tags:
+          mondoo.com/filter-title: AWS ELB Load Balancer
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-elb-desync-mitigation-mode-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-elb-desync-mitigation-mode-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-elb-desync-mitigation-mode-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-elb-desync-mitigation-mode-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that an Application Load Balancer protects its targets from HTTP desync attacks.
+
+        An HTTP desync attack, also called request smuggling, sends a request that the load balancer and the server behind it read differently. Desync mitigation mode decides what the load balancer does with requests that do not follow the HTTP specification. The check requires the mode **Defensive** or **Strictest**, and fails the mode **Monitor**, which forwards every request. The setting is under **Attributes** of the load balancer, as **Desync mitigation mode**. A load balancer that sets no mode uses **Defensive**.
+
+        **Why this matters**
+
+        When the load balancer and the application disagree on where a request ends, an attacker hides a second request inside the first. The application treats the hidden part as the start of the next request on the same connection, and that next request usually belongs to another user.
+
+        The attacker uses this to send a request past the rules on the load balancer, to receive the response meant for another user together with its session cookie, or to store a response in a cache that every later visitor is served.
+
+        In **Monitor** mode the load balancer classifies such requests and forwards them anyway, so the protection rests on every target parsing HTTP exactly as the load balancer does. **Defensive** blocks the requests known to be dangerous. **Strictest** accepts only requests that follow the specification and can reject clients that send unusual but harmless requests, so test it before using it in production.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **Amazon EC2** console and choose **Load Balancers**.
+        2. Select an Application Load Balancer and open the **Attributes** tab.
+        3. Read **Desync mitigation mode**.
+
+        A passing load balancer shows **Defensive** or **Strictest**. A failing load balancer shows **Monitor**.
+
+        ### Audit via CLI
+
+        1. List the Application Load Balancers:
+
+        ```bash
+        aws elbv2 describe-load-balancers \
+          --query "LoadBalancers[?Type=='application'].LoadBalancerArn" --output text
+        ```
+
+        2. Read the mode of each load balancer:
+
+        ```bash
+        aws elbv2 describe-load-balancer-attributes \
+          --load-balancer-arn <load-balancer-arn> \
+          --query "Attributes[?Key=='routing.http.desync_mitigation_mode'].Value" --output text
+        ```
+
+        A passing load balancer returns `defensive` or `strictest`. A failing load balancer returns `monitor`.
+      remediation:
+        - id: console
+          desc: |
+            To set the desync mitigation mode of an Application Load Balancer using the AWS Console:
+
+            1. Open the **Amazon EC2** console and choose **Load Balancers**.
+            2. Select the load balancer and open the **Attributes** tab.
+            3. Choose **Edit**.
+            4. Under **Desync mitigation mode**, select **Defensive** or **Strictest**.
+            5. Choose **Save changes**.
+        - id: cli
+          desc: |
+            To set the desync mitigation mode of an Application Load Balancer using the AWS CLI:
+
+            ```bash
+            aws elbv2 modify-load-balancer-attributes \
+              --load-balancer-arn <load-balancer-arn> \
+              --attributes Key=routing.http.desync_mitigation_mode,Value=defensive
+            ```
+        - id: terraform
+          desc: |
+            To set the desync mitigation mode of an Application Load Balancer in Terraform, set `desync_mitigation_mode` to `defensive` or `strictest`, or remove the argument to use the default `defensive`:
+
+            ```hcl
+            resource "aws_lb" "web" {
+              name               = "web"
+              load_balancer_type = "application"
+              subnets            = [aws_subnet.a.id, aws_subnet.b.id]
+              security_groups    = [aws_security_group.web.id]
+              desync_mitigation_mode = "defensive"
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To set the desync mitigation mode of an Application Load Balancer in CloudFormation, set the `routing.http.desync_mitigation_mode` attribute to `defensive` or `strictest`:
+
+            ```yaml
+            Resources:
+              WebLoadBalancer:
+                Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+                Properties:
+                  Name: web
+                  Type: application
+                  Subnets:
+                    - !Ref SubnetA
+                    - !Ref SubnetB
+                  LoadBalancerAttributes:
+                    - Key: routing.http.desync_mitigation_mode
+                      Value: defensive
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/elasticloadbalancing/latest/application/application-load-balancers.html
+        title: AWS Documentation - Application Load Balancers
+      - url: https://docs.aws.amazon.com/elasticloadbalancing/latest/application/edit-load-balancer-attributes.html
+        title: AWS Documentation - Edit attributes for your Application Load Balancer
+  - uid: mondoo-aws-security-elb-desync-mitigation-mode-aws
+    filters: asset.platform == "aws-elb-loadbalancer" && aws.elb.loadbalancer.elbType == "application"
+    mql: |
+      aws.elb.loadbalancer.attributes.any(
+        Key == "routing.http.desync_mitigation_mode" && Value == /^(defensive|strictest)$/
+      )
+  - uid: mondoo-aws-security-elb-desync-mitigation-mode-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == /^aws_(lb|alb)$/ && arguments["load_balancer_type"] == null || nameLabel == /^aws_(lb|alb)$/ && arguments["load_balancer_type"] == "application")
+    mql: |
+      terraform.resources.where(
+        nameLabel == /^aws_(lb|alb)$/ && arguments["load_balancer_type"] == null ||
+        nameLabel == /^aws_(lb|alb)$/ && arguments["load_balancer_type"] == "application"
+      ).all(
+        arguments["desync_mitigation_mode"] == null ||
+        arguments["desync_mitigation_mode"] == /^(defensive|strictest)$/
+      )
+  - uid: mondoo-aws-security-elb-desync-mitigation-mode-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_lb" && change.after.load_balancer_type == "application")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_lb" && change.after.load_balancer_type == "application").all(
+        change.after.desync_mitigation_mode != "monitor"
+      )
+  - uid: mondoo-aws-security-elb-desync-mitigation-mode-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_lb" && values.load_balancer_type == "application")
+    mql: |
+      terraform.state.resources.where(type == "aws_lb" && values.load_balancer_type == "application").all(
+        values.desync_mitigation_mode != "monitor"
+      )
+  - uid: mondoo-aws-security-elb-desync-mitigation-mode-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::ElasticLoadBalancingV2::LoadBalancer" && properties['Type'] == empty || type == "AWS::ElasticLoadBalancingV2::LoadBalancer" && properties['Type'] == "application")
+    mql: |
+      cloudformation.template.resources.where(
+        type == "AWS::ElasticLoadBalancingV2::LoadBalancer" && properties['Type'] == empty ||
+        type == "AWS::ElasticLoadBalancingV2::LoadBalancer" && properties['Type'] == "application"
+      ).all(
+        properties['LoadBalancerAttributes'] == empty ||
+        properties['LoadBalancerAttributes']
+          .where(_['Key'] == "routing.http.desync_mitigation_mode")
+          .all(_['Value'] != "monitor")
       )
   - uid: mondoo-aws-security-sagemaker-notebook-no-direct-internet
     title: Ensure SageMaker notebook instances do not have direct internet access
@@ -61124,6 +61303,300 @@ queries:
         title: AWS Documentation - Amazon EC2 instance IP addressing
       - url: https://docs.aws.amazon.com/vpc/latest/userguide/vpc-security-groups.html
         title: AWS Documentation - Control traffic using security groups
+  - uid: mondoo-aws-security-ec2-instance-profile-attached
+    title: Ensure EC2 instances have an IAM instance profile attached
+    impact: 50
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: false
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-5-16
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-1
+      compliance/nist-csf-2: nist-csf-2-pr-aa-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-9
+      compliance/nist-sp-800-171: false
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-1-4
+      compliance/vda-isa-5: false
+    variants:
+      - uid: mondoo-aws-security-ec2-instance-profile-attached-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-ec2-instance-profile-attached-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-ec2-instance-profile-attached-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-ec2-instance-profile-attached-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-ec2-instance-profile-attached-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that every EC2 instance has an identity of its own for calls to AWS services.
+
+        An instance profile attaches an IAM role to an instance. Software on the instance then receives temporary credentials for that role from the instance metadata service, and AWS rotates them several times a day. The check requires every instance that is not terminated to have an instance profile. In the EC2 console this is the **IAM Role** field of the instance.
+
+        **Why this matters**
+
+        Software on an instance that calls AWS needs credentials from somewhere. Without a role, the usual answer is an access key of an IAM user, written into a configuration file, an environment variable or the user data of the instance.
+
+        Such a key does not expire. It is copied into every image and snapshot made of the instance, it works from any network, and it stays valid after the instance is gone. Anyone who reads the disk, a backup or the user data holds it.
+
+        Role credentials from an instance profile last a few hours and are never written to the disk by AWS. With a role attached, the instance can also be managed by Systems Manager, which removes the need for inbound SSH.
+
+        Attach a role even when the instance calls no AWS service today, and give that role only the permissions the workload needs. A role with broad permissions on an instance that is reachable from the internet turns a compromise of the instance into a compromise of the account.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **Amazon EC2** console and choose **Instances**.
+        2. Select an instance and open the **Details** tab.
+        3. Read the **IAM Role** field.
+
+        A passing instance shows a role. A failing instance shows a dash.
+
+        ### Audit via CLI
+
+        List the instances with their instance profile:
+
+        ```bash
+        aws ec2 describe-instances \
+          --filters Name=instance-state-name,Values=pending,running,stopping,stopped \
+          --query "Reservations[].Instances[].{Instance:InstanceId,Profile:IamInstanceProfile.Arn}"
+        ```
+
+        A passing instance returns the ARN of an instance profile. A failing instance returns `null` for `Profile`.
+      remediation:
+        - id: console
+          desc: |
+            To attach an IAM instance profile to an EC2 instance using the AWS Console:
+
+            1. Open the **Amazon EC2** console and choose **Instances**.
+            2. Select the instance, then choose **Actions**, **Security** and **Modify IAM role**.
+            3. Select a role that grants only what the workload needs, or choose **Create new IAM role**.
+            4. Choose **Update IAM role**.
+        - id: cli
+          desc: |
+            To attach an IAM instance profile to an EC2 instance using the AWS CLI:
+
+            ```bash
+            aws ec2 associate-iam-instance-profile \
+              --instance-id <instance-id> \
+              --iam-instance-profile Name=<instance-profile-name>
+            ```
+        - id: terraform
+          desc: |
+            To attach an IAM instance profile to an EC2 instance in Terraform, set `iam_instance_profile`:
+
+            ```hcl
+            resource "aws_instance" "app" {
+              ami           = "ami-0123456789abcdef0"
+              instance_type = "t3.micro"
+              subnet_id     = aws_subnet.private.id
+              iam_instance_profile = aws_iam_instance_profile.app.name
+            }
+
+            resource "aws_iam_role" "app" {
+              name = "app-instance"
+              assume_role_policy = jsonencode({
+                Version = "2012-10-17"
+                Statement = [{
+                  Effect    = "Allow"
+                  Principal = { Service = "ec2.amazonaws.com" }
+                  Action    = "sts:AssumeRole"
+                }]
+              })
+            }
+
+            resource "aws_iam_instance_profile" "app" {
+              name = "app-instance"
+              role = aws_iam_role.app.name
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To attach an IAM instance profile to an EC2 instance in CloudFormation, set `IamInstanceProfile`:
+
+            ```yaml
+            Resources:
+              AppInstance:
+                Type: AWS::EC2::Instance
+                Properties:
+                  ImageId: ami-0123456789abcdef0
+                  InstanceType: t3.micro
+                  SubnetId: !Ref PrivateSubnet
+                  IamInstanceProfile: !Ref AppInstanceProfile
+              AppRole:
+                Type: AWS::IAM::Role
+                Properties:
+                  AssumeRolePolicyDocument:
+                    Version: "2012-10-17"
+                    Statement:
+                      - Effect: Allow
+                        Principal:
+                          Service: ec2.amazonaws.com
+                        Action: sts:AssumeRole
+              AppInstanceProfile:
+                Type: AWS::IAM::InstanceProfile
+                Properties:
+                  Roles:
+                    - !Ref AppRole
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/iam-roles-for-amazon-ec2.html
+        title: AWS Documentation - IAM roles for Amazon EC2
+      - url: https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_switch-role-ec2_instance-profiles.html
+        title: AWS Documentation - Use instance profiles
+  - uid: mondoo-aws-security-ec2-instance-profile-attached-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.ec2.instances.where(state != /terminated|shutting-down/).all(
+        iamInstanceProfile != empty
+      )
+  - uid: mondoo-aws-security-ec2-instance-profile-attached-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_instance")
+    mql: |
+      terraform.resources("aws_instance").all(arguments.iam_instance_profile != empty)
+  - uid: mondoo-aws-security-ec2-instance-profile-attached-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_instance")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_instance").all(
+        change.after.iam_instance_profile != empty
+      )
+  - uid: mondoo-aws-security-ec2-instance-profile-attached-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_instance")
+    mql: |
+      terraform.state.resources.where(type == "aws_instance").all(
+        values.iam_instance_profile != empty
+      )
+  - uid: mondoo-aws-security-ec2-instance-profile-attached-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::EC2::Instance")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::EC2::Instance").all(
+        properties['IamInstanceProfile'] != empty
+      )
+  # No Terraform or CloudFormation variants: the check reads whether the agent on a running instance has
+  # registered with Systems Manager. A configuration declares the instance, not that registration.
+  - uid: mondoo-aws-security-ec2-instance-managed-by-ssm
+    title: Ensure running EC2 instances are managed by Systems Manager
+    impact: 50
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: false
+      compliance/dora: dora-art-8
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-5-9
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-id-am-1
+      compliance/nist-csf-2: nist-csf-2-id-am-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cm-8
+      compliance/nist-sp-800-171: nist-sp-800-171--3-4-10
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: pcidss-requirement-12-5-1
+      compliance/soc2-2017: soc2-control-cc6-1-1
+      compliance/vda-isa-5: false
+    variants:
+      - uid: mondoo-aws-security-ec2-instance-managed-by-ssm-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+    docs:
+      desc: |
+        This check verifies that every running EC2 instance is known to AWS Systems Manager as a managed node.
+
+        Systems Manager is the AWS service that inventories instances, installs patches, runs commands and opens shell sessions without an inbound port. An instance becomes a managed node when the SSM Agent on it registers with the service, which needs the agent to be running, an instance role that allows it, and a network path to the Systems Manager endpoints. The check requires every running instance to appear under **Fleet Manager** in the Systems Manager console.
+
+        **Why this matters**
+
+        An instance outside Systems Manager is outside the fleet's inventory and patch process. Nobody sees which packages it runs, patch baselines skip it, and a vulnerability that was fixed everywhere else stays open on it.
+
+        Administrators of such an instance fall back to SSH or RDP. That means an open management port, long-lived keys or passwords on the instance, and sessions that leave no central record. Session Manager replaces all three with IAM authorization and a logged session.
+
+        During an incident the unmanaged instance is the one that cannot be inspected or isolated with a command, so someone first has to find a way onto it.
+
+        An instance that is not registered is often a sign of something else: an image without the agent, a missing instance role, or a subnet without a route to the service.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **AWS Systems Manager** console and choose **Fleet Manager**.
+        2. Compare the managed nodes with the running instances in the **Amazon EC2** console.
+
+        The account passes when every running instance is listed as a managed node. The account fails when a running instance is missing from the list.
+
+        ### Audit via CLI
+
+        1. List the running instances:
+
+        ```bash
+        aws ec2 describe-instances \
+          --filters Name=instance-state-name,Values=running \
+          --query "Reservations[].Instances[].InstanceId" --output text
+        ```
+
+        2. List the instances that Systems Manager manages:
+
+        ```bash
+        aws ssm describe-instance-information \
+          --query "InstanceInformationList[].InstanceId" --output text
+        ```
+
+        The account passes when every instance of step 1 is in the output of step 2. The account fails when one is missing.
+      remediation:
+        - id: console
+          desc: |
+            To bring an EC2 instance under Systems Manager using the AWS Console:
+
+            1. Open the **Amazon EC2** console and select the instance.
+            2. Choose **Actions**, **Security** and **Modify IAM role**, and attach a role that includes the `AmazonSSMManagedInstanceCore` managed policy.
+            3. Confirm that the SSM Agent is installed and running. It is preinstalled on Amazon Linux, on Ubuntu Server images and on Windows Server images that AWS publishes.
+            4. Confirm that the instance can reach the Systems Manager endpoints, through a NAT gateway or through VPC interface endpoints for `ssm`, `ssmmessages` and `ec2messages`.
+            5. Open **Fleet Manager** in the Systems Manager console and wait until the instance is listed.
+        - id: cli
+          desc: |
+            To bring an EC2 instance under Systems Manager using the AWS CLI, attach an instance profile whose role includes the `AmazonSSMManagedInstanceCore` managed policy:
+
+            ```bash
+            aws iam attach-role-policy \
+              --role-name <role-name> \
+              --policy-arn arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+
+            aws ec2 associate-iam-instance-profile \
+              --instance-id <instance-id> \
+              --iam-instance-profile Name=<instance-profile-name>
+            ```
+
+            Then confirm the registration:
+
+            ```bash
+            aws ssm describe-instance-information \
+              --filters Key=InstanceIds,Values=<instance-id>
+            ```
+
+            An empty list means that the agent is not running or cannot reach the Systems Manager endpoints.
+        # No Terraform remediation: registration is done by the agent on the instance and depends on the image, the role and the network path together. No single argument produces it.
+        # No CloudFormation remediation: registration is done by the agent on the instance and depends on the image, the role and the network path together. No single property produces it.
+    refs:
+      - url: https://docs.aws.amazon.com/systems-manager/latest/userguide/managed-instances.html
+        title: AWS Documentation - Managed nodes in AWS Systems Manager
+      - url: https://docs.aws.amazon.com/systems-manager/latest/userguide/setup-instance-permissions.html
+        title: AWS Documentation - Configure instance permissions required for Systems Manager
+  - uid: mondoo-aws-security-ec2-instance-managed-by-ssm-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.ec2.instances.where(state == "running").all(
+        ssm["InstanceInformationList"] != empty
+      )
   - uid: mondoo-aws-security-ec2-launch-config-encrypted-volumes
     title: Ensure launch configuration EBS volumes are encrypted
     impact: 80
@@ -93768,6 +94241,206 @@ queries:
         properties['Mode'] == "enforce"
       )
 
+  - uid: mondoo-aws-security-vpc-peering-routes-least-access
+    title: Ensure VPC peering routes do not cover a whole network
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-22
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-pr-ac-5
+      compliance/nist-csf-2: nist-csf-2-pr-ir-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-7
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-1
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-1-5
+      compliance/vda-isa-5: vda-isa-5-5-2-7
+    variants:
+      - uid: mondoo-aws-security-vpc-peering-routes-least-access-aws
+        tags:
+          mondoo.com/filter-title: AWS VPC
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-vpc-peering-routes-least-access-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-vpc-peering-routes-least-access-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-vpc-peering-routes-least-access-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-vpc-peering-routes-least-access-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that routes into a VPC peering connection send only the traffic the connection is meant for.
+
+        A peering connection links two VPCs, and a route decides which destinations are sent through it. The check reads every route of a route table whose target is a peering connection. It fails a route whose destination is the default route `0.0.0.0/0` or `::/0`, and a route whose destination is the whole address range of the VPC on the other side. The routes are on the **Routes** tab of a route table in the VPC console. The Terraform and CloudFormation versions of this check detect the default route only, because a route does not state the address range of the peer network.
+
+        **Why this matters**
+
+        A peering connection carries no filter of its own. Every address that a route sends into it is reachable from every subnet that uses the route table, limited only by the security groups and network ACLs on the far side.
+
+        A route to the whole peer network makes every instance, database and internal load balancer over there a reachable target. Peering is typically set up for one purpose, such as reaching a shared directory or a logging endpoint. An attacker who takes over a single instance on one side uses the wide route to scan and attack everything on the other, including environments that were placed in a separate VPC to keep them apart.
+
+        A default route into a peering connection goes further and sends all traffic without a more specific route to the peer network.
+
+        Route only the subnets or hosts that the workloads have to reach. Where two networks really need full reachability in both directions, record an exception.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **Amazon VPC** console and choose **Route tables**.
+        2. Select a route table and open the **Routes** tab.
+        3. Find the routes whose **Target** starts with `pcx-`.
+        4. Open **Peering connections**, select that connection and read the **Requester CIDRs** and **Accepter CIDRs**.
+
+        A passing route table has no such route, or only routes whose destination is smaller than the address range of the peer VPC. A failing route table has a route into a peering connection with the destination `0.0.0.0/0`, `::/0` or the whole range of the requester or accepter VPC.
+
+        ### Audit via CLI
+
+        1. List the routes into peering connections:
+
+        ```bash
+        aws ec2 describe-route-tables \
+          --query "RouteTables[].{Table:RouteTableId,Routes:Routes[?VpcPeeringConnectionId!=null].[DestinationCidrBlock,VpcPeeringConnectionId]}"
+        ```
+
+        2. Read the address ranges of both sides of each connection:
+
+        ```bash
+        aws ec2 describe-vpc-peering-connections \
+          --query "VpcPeeringConnections[].{Id:VpcPeeringConnectionId,Requester:RequesterVpcInfo.CidrBlockSet[].CidrBlock,Accepter:AccepterVpcInfo.CidrBlockSet[].CidrBlock}"
+        ```
+
+        A route fails when its destination is `0.0.0.0/0` or equals one of the ranges that step 2 returns for its connection. Every other route passes.
+      remediation:
+        - id: console
+          desc: |
+            To narrow a VPC peering route using the AWS Console:
+
+            1. Open the **Amazon VPC** console and choose **Route tables**.
+            2. Select the route table and choose **Edit routes** on the **Routes** tab.
+            3. Remove the route whose target is the peering connection and whose destination is `0.0.0.0/0` or the whole peer network.
+            4. Choose **Add route**, enter the address range of the subnet or host that has to be reached, and select the peering connection as the target.
+            5. Choose **Save changes**.
+        - id: cli
+          desc: |
+            To narrow a VPC peering route using the AWS CLI, add the specific route first and then delete the wide one:
+
+            ```bash
+            aws ec2 create-route \
+              --route-table-id <route-table-id> \
+              --destination-cidr-block <subnet-cidr> \
+              --vpc-peering-connection-id <peering-connection-id>
+
+            aws ec2 delete-route \
+              --route-table-id <route-table-id> \
+              --destination-cidr-block <wide-cidr>
+            ```
+        - id: terraform
+          desc: |
+            To narrow a VPC peering route in Terraform, set the destination of the route to the subnet that has to be reached:
+
+            ```hcl
+            resource "aws_vpc_peering_connection" "shared" {
+              vpc_id      = aws_vpc.app.id
+              peer_vpc_id = aws_vpc.shared.id
+              auto_accept = true
+            }
+
+            resource "aws_route_table" "app" {
+              vpc_id = aws_vpc.app.id
+            }
+
+            resource "aws_route" "to_shared" {
+              route_table_id            = aws_route_table.app.id
+              destination_cidr_block    = "10.20.4.0/24"
+              vpc_peering_connection_id = aws_vpc_peering_connection.shared.id
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To narrow a VPC peering route in CloudFormation, set `DestinationCidrBlock` to the subnet that has to be reached:
+
+            ```yaml
+            Resources:
+              PeeringRoute:
+                Type: AWS::EC2::Route
+                Properties:
+                  RouteTableId: !Ref AppRouteTable
+                  DestinationCidrBlock: 10.20.4.0/24
+                  VpcPeeringConnectionId: !Ref SharedPeering
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/vpc/latest/peering/vpc-peering-routing.html
+        title: AWS Documentation - Update your route tables for a VPC peering connection
+      - url: https://docs.aws.amazon.com/vpc/latest/peering/peering-configurations-partial-access.html
+        title: AWS Documentation - VPC peering configurations with specific routes
+  - uid: mondoo-aws-security-vpc-peering-routes-least-access-aws
+    filters: asset.platform == "aws-vpc"
+    mql: |
+      aws.vpc.routeTables.all(
+        routeEntries.where(peeringConnection != empty).all(
+          destinationCidrBlock != "0.0.0.0/0" &&
+          destinationIpv6CidrBlock != "::/0" &&
+          destinationCidrBlock.in(peeringConnection.acceptorVpc.ipv4CiderBlocks) == false &&
+          destinationCidrBlock.in(peeringConnection.requestorVpc.ipv4CiderBlocks) == false
+        )
+      )
+  - uid: mondoo-aws-security-vpc-peering-routes-least-access-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == /^aws_route(_table)?$/)
+    mql: |
+      terraform.resources("aws_route").where(arguments.vpc_peering_connection_id != empty).all(
+        arguments.destination_cidr_block != "0.0.0.0/0" &&
+        arguments.destination_ipv6_cidr_block != "::/0"
+      )
+      terraform.resources("aws_route_table").all(
+        blocks.where(type == "route" && arguments.vpc_peering_connection_id != empty).all(
+          arguments.cidr_block != "0.0.0.0/0" && arguments.ipv6_cidr_block != "::/0"
+        )
+      )
+  - uid: mondoo-aws-security-vpc-peering-routes-least-access-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == /^aws_route(_table)?$/)
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_route" && change.after.vpc_peering_connection_id != empty).all(
+        change.after.destination_cidr_block != "0.0.0.0/0" &&
+        change.after.destination_ipv6_cidr_block != "::/0"
+      )
+      terraform.plan.resourceChanges.where(type == "aws_route_table" && change.after.route != empty).all(
+        change.after.route.where(_["vpc_peering_connection_id"] != empty).all(
+          _["cidr_block"] != "0.0.0.0/0" && _["ipv6_cidr_block"] != "::/0"
+        )
+      )
+  - uid: mondoo-aws-security-vpc-peering-routes-least-access-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == /^aws_route(_table)?$/)
+    mql: |
+      terraform.state.resources.where(type == "aws_route" && values.vpc_peering_connection_id != empty).all(
+        values.destination_cidr_block != "0.0.0.0/0" &&
+        values.destination_ipv6_cidr_block != "::/0"
+      )
+      terraform.state.resources.where(type == "aws_route_table" && values.route != empty).all(
+        values.route.where(_["vpc_peering_connection_id"] != empty).all(
+          _["cidr_block"] != "0.0.0.0/0" && _["ipv6_cidr_block"] != "::/0"
+        )
+      )
+  - uid: mondoo-aws-security-vpc-peering-routes-least-access-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::EC2::Route")
+    mql: |
+      cloudformation.template.resources.where(
+        type == "AWS::EC2::Route" && properties['VpcPeeringConnectionId'] != empty
+      ).all(
+        properties['DestinationCidrBlock'] != "0.0.0.0/0" &&
+        properties['DestinationIpv6CidrBlock'] != "::/0"
+      )
   # No Terraform variants: verifying the identity of an attached managed policy in Terraform requires resolving policy_arn values that are frequently variable or data-source references, which cannot be evaluated statically.
   # No CloudFormation variant: AdministratorAccess attachment is expressed via cross-resource ARN references that are not statically resolvable in a template.
   - uid: mondoo-aws-security-iam-group-no-admin-policy
@@ -105895,6 +106568,203 @@ queries:
       aws.iam.credentialReport.where(isRoot == false && user != empty).where(
         user.attachedPolicies.any(name == "AdministratorAccess")
       ).all(mfaActive == true)
+  - uid: mondoo-aws-security-iam-cloudshell-full-access-not-attached
+    title: Ensure the AWSCloudShellFullAccess policy is not attached
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-5-15
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-6
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-5
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-2
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    variants:
+      - uid: mondoo-aws-security-iam-cloudshell-full-access-not-attached-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-iam-cloudshell-full-access-not-attached-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-iam-cloudshell-full-access-not-attached-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-iam-cloudshell-full-access-not-attached-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-iam-cloudshell-full-access-not-attached-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that no IAM user, group or role has unrestricted access to AWS CloudShell.
+
+        CloudShell is a browser shell in the AWS console that runs with the permissions of the signed-in identity. The AWS managed policy `AWSCloudShellFullAccess` allows every CloudShell action, including uploading files into the shell and downloading files from it. The check requires that it is attached to no user, group or role.
+
+        **Why this matters**
+
+        The shell has outbound internet access and the caller's credentials at hand. With file upload and download allowed, it becomes a path around the controls on managed workstations: a user copies data from an S3 bucket or a database into the shell and downloads it through the browser, and no endpoint agent, proxy or data loss prevention tool sees the transfer.
+
+        The same path works inward. A user uploads a tool or a script into the shell and runs it against the account with their own permissions, from an address range that belongs to AWS.
+
+        An attacker who holds a console session of such a user needs no machine of their own for either step.
+
+        Identities that need a shell should get a policy that allows CloudShell without the `cloudshell:GetFileDownloadUrls` and `cloudshell:GetFileUploadUrls` actions.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **IAM** console and choose **Policies**.
+        2. Search for `AWSCloudShellFullAccess` and open the policy.
+        3. Open the **Entities attached** tab.
+
+        The account passes when the tab lists no users, groups or roles. The account fails when it lists at least one.
+
+        ### Audit via CLI
+
+        List the entities the policy is attached to:
+
+        ```bash
+        aws iam list-entities-for-policy \
+          --policy-arn arn:aws:iam::aws:policy/AWSCloudShellFullAccess
+        ```
+
+        The account passes when `PolicyUsers`, `PolicyGroups` and `PolicyRoles` are all empty. The account fails when one of them has an entry.
+      remediation:
+        - id: console
+          desc: |
+            To detach the AWSCloudShellFullAccess policy using the AWS Console:
+
+            1. Open the **IAM** console and choose **Policies**.
+            2. Search for `AWSCloudShellFullAccess` and open the policy.
+            3. Open the **Entities attached** tab.
+            4. Select every user, group and role, and choose **Detach**.
+            5. For identities that still need a shell, attach a customer managed policy that allows CloudShell without file upload and download.
+        - id: cli
+          desc: |
+            To detach the AWSCloudShellFullAccess policy using the AWS CLI, run the command that matches each entity the audit listed:
+
+            ```bash
+            aws iam detach-user-policy \
+              --user-name <user-name> \
+              --policy-arn arn:aws:iam::aws:policy/AWSCloudShellFullAccess
+
+            aws iam detach-group-policy \
+              --group-name <group-name> \
+              --policy-arn arn:aws:iam::aws:policy/AWSCloudShellFullAccess
+
+            aws iam detach-role-policy \
+              --role-name <role-name> \
+              --policy-arn arn:aws:iam::aws:policy/AWSCloudShellFullAccess
+            ```
+        - id: terraform
+          desc: |
+            To remove unrestricted CloudShell access in Terraform, remove every attachment of `AWSCloudShellFullAccess` and attach a policy that leaves out file upload and download:
+
+            ```hcl
+            resource "aws_iam_role" "operators" {
+              name = "operators"
+              assume_role_policy = jsonencode({
+                Version = "2012-10-17"
+                Statement = [{
+                  Effect    = "Allow"
+                  Principal = { AWS = "arn:aws:iam::111122223333:root" }
+                  Action    = "sts:AssumeRole"
+                }]
+              })
+            }
+
+            resource "aws_iam_policy" "cloudshell_no_transfer" {
+              name = "cloudshell-no-file-transfer"
+              policy = jsonencode({
+                Version = "2012-10-17"
+                Statement = [
+                  {
+                    Effect   = "Allow"
+                    Action   = "cloudshell:*"
+                    Resource = "*"
+                  },
+                  {
+                    Effect   = "Deny"
+                    Action   = ["cloudshell:GetFileDownloadUrls", "cloudshell:GetFileUploadUrls"]
+                    Resource = "*"
+                  }
+                ]
+              })
+            }
+
+            resource "aws_iam_role_policy_attachment" "cloudshell" {
+              role       = aws_iam_role.operators.name
+              policy_arn = aws_iam_policy.cloudshell_no_transfer.arn
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To remove unrestricted CloudShell access in CloudFormation, remove `AWSCloudShellFullAccess` from the `ManagedPolicyArns` of every user, group and role:
+
+            ```yaml
+            Resources:
+              OperatorsRole:
+                Type: AWS::IAM::Role
+                Properties:
+                  RoleName: operators
+                  AssumeRolePolicyDocument:
+                    Version: "2012-10-17"
+                    Statement:
+                      - Effect: Allow
+                        Principal:
+                          AWS: arn:aws:iam::111122223333:root
+                        Action: sts:AssumeRole
+                  ManagedPolicyArns:
+                    - arn:aws:iam::aws:policy/ReadOnlyAccess
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/cloudshell/latest/userguide/sec-auth-with-identities.html
+        title: AWS Documentation - Managing AWS CloudShell access and usage with IAM policies
+      - url: https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AWSCloudShellFullAccess.html
+        title: AWS Managed Policy Reference - AWSCloudShellFullAccess
+  - uid: mondoo-aws-security-iam-cloudshell-full-access-not-attached-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.iam.policies.where(arn == /:iam::aws:policy\/AWSCloudShellFullAccess$/).all(
+        attachmentCount == 0
+      )
+  - uid: mondoo-aws-security-iam-cloudshell-full-access-not-attached-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == /^aws_iam_(user_|group_|role_)?policy_attachment$/)
+    mql: |
+      terraform.resources.where(nameLabel == /^aws_iam_(user_|group_|role_)?policy_attachment$/).none(
+        arguments.policy_arn == /AWSCloudShellFullAccess$/
+      )
+  - uid: mondoo-aws-security-iam-cloudshell-full-access-not-attached-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == /^aws_iam_(user_|group_|role_)?policy_attachment$/)
+    mql: |
+      terraform.plan.resourceChanges.where(type == /^aws_iam_(user_|group_|role_)?policy_attachment$/).none(
+        change.after.policy_arn == /AWSCloudShellFullAccess$/
+      )
+  - uid: mondoo-aws-security-iam-cloudshell-full-access-not-attached-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == /^aws_iam_(user_|group_|role_)?policy_attachment$/)
+    mql: |
+      terraform.state.resources.where(type == /^aws_iam_(user_|group_|role_)?policy_attachment$/).none(
+        values.policy_arn == /AWSCloudShellFullAccess$/
+      )
+  - uid: mondoo-aws-security-iam-cloudshell-full-access-not-attached-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == /^AWS::IAM::(User|Group|Role)$/)
+    mql: |
+      cloudformation.template.resources.where(type == /^AWS::IAM::(User|Group|Role)$/).all(
+        properties['ManagedPolicyArns'] == empty ||
+        properties['ManagedPolicyArns'].none(_ == /AWSCloudShellFullAccess$/ || _['Fn::Sub'] == /AWSCloudShellFullAccess$/)
+      )
   - uid: mondoo-aws-security-iam-securityaudit-role-exists
     title: Ensure a role with the SecurityAudit managed policy exists
     impact: 30
