@@ -193,7 +193,7 @@ var policyUploadCmd = &cobra.Command{
 
 			runtime := providers.DefaultRuntime()
 			result, err := bundle.Lint(runtime.Schema(), bundle.LintOptions{
-				SkipProviderDownload: autoUpdate,
+				AutoUpdateProviders: autoUpdate,
 			}, files...)
 			if err != nil {
 				log.Fatal().Err(err).Msg("could not lint bundle files")
@@ -678,7 +678,7 @@ func runPolicyLint(cmd *cobra.Command, args []string) {
 	runtime := providers.DefaultRuntime()
 	requireStrict, _ := cmd.Flags().GetBool("require-strict-declaration")
 	result, err := bundle.Lint(runtime.Schema(), bundle.LintOptions{
-		SkipProviderDownload:     autoUpdate,
+		AutoUpdateProviders:      autoUpdate,
 		RequireStrictDeclaration: requireStrict,
 	}, files...)
 	if err != nil {

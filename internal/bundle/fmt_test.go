@@ -4,6 +4,9 @@
 package bundle
 
 import (
+	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -326,4 +329,29 @@ queries:
 	assert.Equal(t, "a.b ==\n", b.Queries[1].Mql)
 	// A variant parent has no MQL and stays empty.
 	assert.Equal(t, "", b.Queries[2].Mql)
+}
+
+func TestFormatRecursive_LeavesSymlinksAlone(t *testing.T) {
+	const doc = "queries:\n- uid: a\n  mql: 1 == 1\n"
+	dir, other := t.TempDir(), filepath.Join(t.TempDir(), "other.yaml")
+	link, file := filepath.Join(dir, "link.mql.yaml"), filepath.Join(dir, "file.mql.yaml")
+	require.NoError(t, os.WriteFile(other, []byte(doc), 0o600))
+	require.NoError(t, os.WriteFile(file, []byte(doc), 0o600))
+	err := os.Symlink(other, link)
+	if err != nil && runtime.GOOS == "windows" {
+		t.Skip("cannot create a symlink:", err)
+	}
+	require.NoError(t, err)
+	read := func(path string) string {
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		return string(data)
+	}
+
+	require.NoError(t, FormatRecursive(dir, FormatOptions{}))
+	assert.NotEqual(t, doc, read(file), "the file in the directory is formatted")
+	assert.Equal(t, doc, read(other), "the file outside of it is not")
+
+	require.NoError(t, FormatRecursive(link, FormatOptions{}))
+	assert.Equal(t, read(file), read(other), "a symlink given as the path is followed")
 }

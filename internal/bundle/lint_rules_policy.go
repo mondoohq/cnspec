@@ -29,6 +29,9 @@ type LintContext struct {
 	QueryUsageAsCheck     map[string]struct{} // UIDs of queries used as checks
 	QueryUsageAsData      map[string]struct{} // UIDs of queries used as data queries
 	VariantMapping        map[string]string   // Maps variant child UID to parent query UID
+
+	// policyCycles is set by the first policy that is checked for a cycle.
+	policyCycles *policyCycles
 }
 
 // LintRule defines the structure for a single linting rule.

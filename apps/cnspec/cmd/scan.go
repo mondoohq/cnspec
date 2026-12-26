@@ -241,7 +241,9 @@ var scanCmdRun = func(cmd *cobra.Command, runtime *providers.Runtime, cliRes *pl
 	if viper.GetBool("vuln-results") {
 		vulnResultsTimeout = viper.GetDuration("vuln-results-timeout")
 	}
-	res, err := RunScanResult(ctx, conf, scan.WithReportType(conf.ReportType), scan.WithAutoUpdate(AutoUpdateEnabled()), scan.WithVulnResults(vulnResultsTimeout))
+	res, err := RunScanResult(ctx, conf, scan.WithReportType(conf.ReportType), scan.WithAutoUpdate(AutoUpdateEnabled()), scan.WithVulnResults(vulnResultsTimeout),
+		// The threshold judges the checks of every asset.
+		scan.WithClaimedAssetsScanned(conf.RiskThreshold < reporter.DEFAULT_RISK_THRESHOLD))
 	if err != nil {
 		conf.fatal(err, "failed to run scan")
 	}

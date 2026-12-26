@@ -9,6 +9,7 @@ import (
 
 	"github.com/rs/zerolog/log"
 	"go.mondoo.com/cnspec/cli/progress"
+	"go.mondoo.com/cnspec/internal/errorreport"
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/cnspec/policy/executor/internal"
 	"go.mondoo.com/cnspec/policy/scanstats"
@@ -69,6 +70,9 @@ func ExecuteResolvedPolicy(ctx context.Context, runtime llx.Runtime, collectorSv
 	defer collector.FlushAndStop()
 
 	builder := builderFromResolvedPolicy(resolvedPolicy)
+	if !errorreport.Enabled(ctx) {
+		builder.WithoutErrorReports()
+	}
 	builder.AddDatapointCollector(collector)
 	builder.AddScoreCollector(collector)
 
@@ -108,6 +112,9 @@ func ExecuteFilterQueries(ctx context.Context, runtime llx.Runtime, queries []*p
 
 	builder := internal.NewBuilder()
 	builder.WithDumpDatapoints()
+	if !errorreport.Enabled(ctx) {
+		builder.WithoutErrorReports()
+	}
 	for _, m := range queries {
 		codeBundle, err := mqlc.Compile(m.Mql, nil, mqlc.NewConfig(runtime.Schema(), mql.DefaultFeatures))
 		// Errors for filter queries are common when they reference resources for
@@ -229,7 +236,15 @@ func (t *filterScoreTracker) passing() map[string]struct{} {
 }
 
 func ExecuteQuery(runtime llx.Runtime, codeBundle *llx.CodeBundle, props map[string]*llx.Primitive, features mql.Features) (*policy.Score, map[string]*llx.RawResult, error) {
+	return ExecuteQueryWithContext(context.Background(), runtime, codeBundle, props, features)
+}
+
+// ExecuteQueryWithContext is ExecuteQuery for a query that is part of the scan of ctx.
+func ExecuteQueryWithContext(ctx context.Context, runtime llx.Runtime, codeBundle *llx.CodeBundle, props map[string]*llx.Primitive, features mql.Features) (*policy.Score, map[string]*llx.RawResult, error) {
 	builder := internal.NewBuilder()
+	if !errorreport.Enabled(ctx) {
+		builder.WithoutErrorReports()
+	}
 
 	builder.AddQuery(codeBundle, nil, props, nil)
 	for _, checksum := range internal.CodepointChecksums(codeBundle) {

@@ -6,8 +6,10 @@ package tooling
 import (
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.mondoo.com/cnspec/policy"
+	"go.mondoo.com/mql/providers-sdk/v1/testutils"
 )
 
 func TestBundleFormattedYaml(t *testing.T) {
@@ -66,4 +68,21 @@ func TestParseCodeBlocks(t *testing.T) {
 	}, ParseCodeBlocks(md))
 
 	require.Empty(t, ParseCodeBlocks("modprobe -r cramfs\n"), "a text without a fence has no code blocks")
+}
+
+// SkipProviderDownload installs nothing, so a provider that is missing is not an
+// entry of the result.
+func TestLint_SkipProviderDownload(t *testing.T) {
+	bundle := []byte(`
+policies:
+  - uid: requires-a-provider
+    name: Requires a provider
+    require:
+      - provider: not-installed
+`)
+	for _, opts := range []LintOptions{{}, {SkipProviderDownload: true}, {SkipProviderDownload: true, AutoUpdateProviders: true}} {
+		for _, entry := range Lint(testutils.LinuxMock().Schema(), "a.mql.yaml", bundle, opts) {
+			assert.NotContains(t, entry.Message, "requirements not met")
+		}
+	}
 }

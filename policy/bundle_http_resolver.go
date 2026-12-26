@@ -7,6 +7,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -51,28 +52,46 @@ func (r *httpBundleResolver) Load(ctx context.Context, path string) (*Bundle, er
 
 	req, err := http.NewRequestWithContext(ctx, "GET", path, nil)
 	if err != nil {
-		return nil, errors.Wrap(err, "failed to create request for policy bundle")
+		// The error repeats parts of the URL.
+		return nil, errors.New("failed to create request for policy bundle: the URL is not valid")
 	}
+	name := displayURL(req.URL)
 
 	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; cnspec/"+cnspec.Version+"; +http://www.mondoo.com)")
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, errors.Wrap(err, "failed to fetch policy bundle from "+path)
+		// A *url.Error starts with the full URL.
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
+		return nil, errors.Wrap(err, "failed to fetch policy bundle from "+name)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, httpError(path, resp.StatusCode, resp.Status)
+		return nil, httpError(name, resp.StatusCode, resp.Status)
 	}
 
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBundleSize))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBundleSize+1))
 	if err != nil {
-		return nil, errors.Wrap(err, "failed to read policy bundle response from "+path)
+		return nil, errors.Wrap(err, "failed to read policy bundle response from "+name)
+	}
+	if len(data) > maxBundleSize {
+		return nil, errors.Newf("the policy bundle from %s is larger than %d MiB", name, maxBundleSize>>20)
 	}
 
-	log.Debug().Str("url", path).Msg("http>loaded bundle file from URL")
+	log.Debug().Str("url", name).Msg("http>loaded bundle file from URL")
 	return BundleFromYAML(data)
+}
+
+// displayURL renders a URL for errors and logs. It leaves out the user, the query
+// string and the fragment, which can hold credentials.
+func displayURL(u *url.URL) string {
+	shown := *u
+	shown.User, shown.RawQuery, shown.ForceQuery, shown.Fragment, shown.RawFragment = nil, "", false, "", ""
+	return shown.String()
 }
 
 func httpError(url string, statusCode int, status string) error {

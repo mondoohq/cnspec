@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	protocol "github.com/tliron/glsp/protocol_3_16"
 	"go.mondoo.com/mql/mqlc"
+	"go.mondoo.com/mql/types"
 )
 
 func TestParseYAMLBundle_SimpleQuery(t *testing.T) {
@@ -1128,4 +1129,21 @@ func TestYAMLCompletionTextEdits(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestYAMLPropsHandler_CompilesAPropOnce(t *testing.T) {
+	handler := NewMQLHandler()
+	prop := &MQLNode{Content: "1 + 1"}
+	propsHandler := &YAMLPropsHandler{
+		Props:    map[string]*MQLNode{"prop": prop, "broken": {Content: "1 +"}, "empty": {}},
+		Schema:   handler.combinedSchema,
+		Features: handler.cnqueryFeatures,
+	}
+	assert.Equal(t, string(types.Int), propsHandler.Get("prop").Type)
+	assert.Equal(t, string(types.Any), propsHandler.Get("broken").Type)
+	assert.Equal(t, string(types.Any), propsHandler.Get("empty").Type)
+
+	prop.Content = "'changed'"
+	assert.Equal(t, string(types.Int), propsHandler.Get("prop").Type, "the type is not computed again")
+	assert.Equal(t, string(types.Int), propsHandler.Available()["prop"].Type)
 }

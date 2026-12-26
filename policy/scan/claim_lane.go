@@ -6,6 +6,7 @@ package scan
 import (
 	"context"
 	"maps"
+	"os"
 	"slices"
 	"sync/atomic"
 
@@ -171,6 +172,15 @@ func newClaimLaneState(params *policy.ScanParameters, services *policy.Services,
 			Msg("unrecognized value, expected 1, force or 0; using the server setting")
 	}
 	return &claimLaneState{enabled: enabled && services != nil}
+}
+
+// newClaimLane decides whether the lane is on for a run of this scanner. A
+// scanner that scans claimed assets only uses it when the env value forces it.
+func (s *LocalScanner) newClaimLane(params *policy.ScanParameters, services *policy.Services) *claimLaneState {
+	if s.scanClaimedAssets {
+		params = nil
+	}
+	return newClaimLaneState(params, services, os.Getenv(claimAssetsEnvVar))
 }
 
 // claimLaneState is the per-run state of the claim lane. enabled is set once

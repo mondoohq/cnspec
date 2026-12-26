@@ -18,6 +18,7 @@ import (
 	"github.com/rs/zerolog/log"
 	"go.mondoo.com/cnspec"
 	"go.mondoo.com/cnspec/cli/progress"
+	"go.mondoo.com/cnspec/internal/errorreport"
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/cnspec/policy/scanstats"
 	"go.mondoo.com/cnspec/policy/scanwarnings"
@@ -285,7 +286,9 @@ func newScanDispatcher(
 func (d *scanDispatcher) Submit(ctx context.Context, tracked *discovery.TrackedAsset) {
 	run := func() {
 		defer func() { <-d.connSem }()
-		defer d.reportPanic(tracked)
+		if errorreport.Enabled(ctx) {
+			defer d.reportPanic(tracked)
+		}
 
 		// Acquire worker slot, respecting context cancellation.
 		select {
@@ -380,7 +383,7 @@ func (d *scanDispatcher) scanSingleAsset(ctx context.Context, tracked *discovery
 
 	// Surface any recovered provider panics/crashes without treating the
 	// asset as failed.
-	reportCriticalErrors(asset, runtime.CriticalErrors())
+	reportCriticalErrors(ctx, asset, runtime.CriticalErrors())
 
 	// Close asset after scanning to free the gRPC connection, and break the
 	// allAssets → Asset reference. The local `asset` variable still holds a
@@ -415,7 +418,7 @@ var reportErrorFn = func(product, version, build, errMsg string, tags map[string
 // field=...)" into a dedicated provider.crashed record) and logs one warning
 // line per distinct message, all without treating the asset as failed. CriticalErrors()
 // fires while execution continued, so the asset commonly still has a real
-// (if incomplete) report from AddReport.
+// (if incomplete) report from AddReport. An incognito scan only logs them.
 //
 // AddScanError is deliberately not used here: AggregateReporter keeps
 // assetReports and assetErrors in separate maps, so the report is not
@@ -432,7 +435,7 @@ var reportErrorFn = func(product, version, build, errMsg string, tags map[string
 // landed). Without this cap, one crash storm on a single asset could send
 // one health.ReportError call per field instead of one per distinct crash
 // message.
-func reportCriticalErrors(asset *inventory.Asset, errs []error) {
+func reportCriticalErrors(ctx context.Context, asset *inventory.Asset, errs []error) {
 	if len(errs) == 0 {
 		return
 	}
@@ -454,7 +457,9 @@ func reportCriticalErrors(asset *inventory.Asset, errs []error) {
 	for _, msg := range warnings {
 		// Each report gets its own copy, so a reporter that keeps or mutates
 		// the map can't affect the next one.
-		reportErrorFn("cnspec", cnspec.Version, cnspec.Build, msg, maps.Clone(tags))
+		if errorreport.Enabled(ctx) {
+			reportErrorFn("cnspec", cnspec.Version, cnspec.Build, msg, maps.Clone(tags))
+		}
 		log.Warn().Str("asset", asset.Name).Str("assetMrn", asset.Mrn).Msg(msg)
 	}
 }

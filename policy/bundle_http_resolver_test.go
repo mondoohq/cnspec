@@ -4,11 +4,17 @@
 package policy_test
 
 import (
+	"bytes"
+	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 
+	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.mondoo.com/cnspec/policy"
@@ -131,4 +137,53 @@ func TestBundleFromMixedSources_HTTPAndLocal(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, bundle)
 	assert.Len(t, bundle.Policies, 2)
+}
+
+// The URL can carry credentials, and errors and logs are shown to others.
+func TestBundleFromHTTP_ErrorsHaveNoCredentials(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ok":
+		case "/loop":
+			http.Redirect(w, r, "/loop?sig=s3cret", http.StatusFound)
+		default:
+			w.WriteHeader(http.StatusForbidden)
+		}
+	}))
+	defer server.Close()
+	host := strings.TrimPrefix(server.URL, "http://")
+	closed := httptest.NewServer(nil)
+	closed.Close()
+
+	var logs bytes.Buffer
+	defer func(l zerolog.Logger) { log.Logger = l }(log.Logger)
+	log.Logger = zerolog.New(&logs)
+
+	resolver := policy.NewHTTPBundleResolver(server.Client())
+	_, err := resolver.Load(context.Background(), "http://user:s3cret@"+host+"/ok?sig=s3cret#s3cret")
+	require.NoError(t, err)
+	assert.Contains(t, logs.String(), "http://"+host+"/ok")
+	assert.NotContains(t, logs.String(), "s3cret")
+
+	for url, shown := range map[string]string{
+		"http://user:s3cret@" + host + "/denied?sig=s3cret": "http://" + host + "/denied: access denied",
+		"http://" + host + "/loop":                          "http://" + host + "/loop: stopped after 10 redirects",
+		closed.URL + "/a?sig=s3cret":                        closed.URL + "/a: dial tcp",
+		"http://user:s3cret/x@" + host + "/a":               "the URL is not valid",
+	} {
+		_, err := resolver.Load(context.Background(), url)
+		assert.ErrorContains(t, err, shown)
+		assert.NotContains(t, err.Error(), "s3cret")
+		assert.NotContains(t, fmt.Sprintf("%+v", err), "s3cret")
+	}
+}
+
+func TestBundleFromHTTP_TooLarge(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(bytes.Repeat([]byte("#\n"), 5<<20+1))
+	}))
+	defer server.Close()
+
+	_, err := policy.NewHTTPBundleResolver(server.Client()).Load(context.Background(), server.URL)
+	assert.ErrorContains(t, err, "is larger than 10 MiB")
 }

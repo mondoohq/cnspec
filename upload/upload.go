@@ -54,6 +54,8 @@ func (c *countingReader) Read(p []byte) (int, error) {
 // The caller is responsible for checking the response status code and closing
 // the response body.
 //
+// An error does not contain the query string of the URL.
+//
 // The returned Result reports bytes sent and elapsed time on both the success
 // and the error path — see Result.
 func UploadFile(ctx context.Context, url string, headers map[string]string, filePath string, contentType string) (Result, error) {
@@ -71,7 +73,7 @@ func UploadFile(ctx context.Context, url string, headers map[string]string, file
 	counter := &countingReader{r: file}
 	req, err := http.NewRequestWithContext(ctx, "PUT", url, counter)
 	if err != nil {
-		return Result{}, err
+		return Result{}, withoutURLQuery(err)
 	}
 
 	for key, value := range headers {
@@ -95,7 +97,7 @@ func UploadFile(ctx context.Context, url string, headers map[string]string, file
 	start := time.Now()
 	resp, err := client.Do(req)
 	// BytesSent/Duration are filled in on both paths on purpose.
-	return Result{Response: resp, BytesSent: counter.n.Load(), Duration: time.Since(start)}, err
+	return Result{Response: resp, BytesSent: counter.n.Load(), Duration: time.Since(start)}, withoutURLQuery(err)
 }
 
 // newHTTPClient builds the HTTP client used by UploadFile. Its transport

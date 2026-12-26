@@ -12,6 +12,7 @@ import (
 
 	"github.com/rs/zerolog/log"
 	"go.mondoo.com/cnspec"
+	"go.mondoo.com/cnspec/internal/errorreport"
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/mql"
 	"go.mondoo.com/mql/llx"
@@ -140,7 +141,9 @@ func (c *BufferedCollector) consumeRisk(score *policy.Score, risks map[string]bo
 
 func (c *BufferedCollector) run() {
 	c.wg.Go(func() {
-		defer health.ReportPanic("cnspec", cnspec.Version, cnspec.Build)
+		if errorreport.Enabled(c.ctx) {
+			defer health.ReportPanic("cnspec", cnspec.Version, cnspec.Build)
+		}
 
 		done := false
 		results := []*llx.RawResult{}
@@ -390,7 +393,9 @@ func (c *PolicyServiceCollector) Sink(ctx context.Context, results []*llx.RawRes
 		})
 		if err != nil {
 			log.Error().Err(err).Msg("failed to send datapoints and scores")
-			health.ReportError("cnspec", cnspec.Version, cnspec.Build, fmt.Sprintf("%s (asset=%s, scores=%d)", err.Error(), c.assetMrn, len(scores)))
+			if errorreport.Enabled(ctx) {
+				health.ReportError("cnspec", cnspec.Version, cnspec.Build, fmt.Sprintf("%s (asset=%s, scores=%d)", err.Error(), c.assetMrn, len(scores)))
+			}
 		}
 	}
 }

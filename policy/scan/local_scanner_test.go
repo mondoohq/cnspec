@@ -4,6 +4,7 @@
 package scan
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,10 +12,13 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 	"go.mondoo.com/cnspec/policy"
+	"go.mondoo.com/cnspec/policy/executor"
 	"go.mondoo.com/mql"
 	"go.mondoo.com/mql/discovery"
 	"go.mondoo.com/mql/llx"
@@ -977,4 +981,58 @@ func TestMapPropOverridesIgnoresCase(t *testing.T) {
 			assert.Contains(t, req.Props[0].For[0].Mrn, "homeDir")
 		})
 	}
+}
+
+// A provider that the bundle requires is installed only with auto-update. Without
+// it, the missing provider is a warning and nothing asks the registry.
+func TestPrepareAsset_RequirementsFollowAutoUpdate(t *testing.T) {
+	bundle := sharedTestBundle()
+	bundle.Policies[0].Require = []*policy.Requirement{{Provider: "not-installed-required"}}
+	scanner := newTestAssetScanner(t, bundle, "//assets/test-1")
+
+	var logs bytes.Buffer
+	defer func(l zerolog.Logger) { log.Logger = l }(log.Logger)
+	log.Logger = zerolog.New(&logs)
+	require.NoError(t, scanner.prepareAsset())
+	assert.Contains(t, logs.String(), "failed to ensure policy requirements for policy")
+	assert.NotContains(t, logs.String(), "continuing with available providers")
+}
+
+func TestDefaultPoliciesRequest(t *testing.T) {
+	runtime := testutils.LinuxMock()
+	_, res, err := executor.ExecuteQuery(runtime, getAssetDetectBundle(), nil, mql.DefaultFeatures)
+	require.NoError(t, err)
+
+	req, err := defaultPoliciesRequest(res)
+	require.NoError(t, err)
+	assert.Equal(t, "arch", req.Platform)
+	assert.Contains(t, req.Family, "linux")
+
+	const assetChecksum = "IA0bVPKFxIh8Z735sqDh7bo/FNIYUQ/B4wLijN+YhiBZePu1x2sZCMcHoETmWM9jocdWbwGykKvNom/7QSm8ew=="
+	const platformChecksum = "W+8HW/v60Fx0nqrVz+yTIQjImy4ki4AiqxcedooTPP3jkbCESy77ptEhq9PlrKjgLafHFn8w4vrimU4bwCi6aQ=="
+	data := res[assetChecksum].Data.Value.(map[string]any)
+
+	data[platformChecksum] = &llx.RawData{}
+	req, err = defaultPoliciesRequest(res)
+	require.NoError(t, err)
+	assert.Empty(t, req.Platform, "an asset without a platform")
+
+	data[platformChecksum] = &llx.RawData{Error: errors.New("no connection")}
+	_, err = defaultPoliciesRequest(res)
+	assert.EqualError(t, err, "failed to detect the platform of the asset: no connection")
+
+	data[platformChecksum] = llx.IntData(1)
+	_, err = defaultPoliciesRequest(res)
+	assert.EqualError(t, err, "the asset detection query has an unexpected result for platform")
+
+	delete(data, platformChecksum)
+	_, err = defaultPoliciesRequest(res)
+	assert.EqualError(t, err, "the asset detection query has no result for platform")
+
+	res[assetChecksum].Data = &llx.RawData{Error: errors.New("no connection")}
+	_, err = defaultPoliciesRequest(res)
+	assert.EqualError(t, err, "failed to detect the asset: no connection")
+
+	_, err = defaultPoliciesRequest(nil)
+	assert.EqualError(t, err, "the asset detection query has no result")
 }

@@ -30,7 +30,9 @@ const (
 )
 
 type LintOptions struct {
-	SkipProviderDownload bool
+	// AutoUpdateProviders installs and updates the providers that the bundle
+	// requires. Without it, a missing provider is a warning in the log.
+	AutoUpdateProviders bool
 	// RequireStrictDeclaration turns on the check that every policy states its
 	// MQL strict mode (mql ADR 043). Opt-in while first-party content is being
 	// migrated - it fires on every policy written before the field existed - and
@@ -98,7 +100,7 @@ func LintPolicyBundle(schema resources.ResourcesSchema, filename string, data []
 
 	// We have to check for required dependencies before we do anything else
 	if policyBundleForCompilation != nil {
-		err := policyBundleForCompilation.EnsureRequirements(opts.SkipProviderDownload)
+		err := policyBundleForCompilation.EnsureRequirements(opts.AutoUpdateProviders)
 		if err != nil {
 			aggregatedEntries = append(aggregatedEntries, &Entry{
 				RuleID:  BundleUnknownFieldRuleID,

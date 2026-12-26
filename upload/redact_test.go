@@ -79,3 +79,22 @@ func TestRedactError_PassesThroughPlainError(t *testing.T) {
 func TestRedactError_Nil(t *testing.T) {
 	require.Equal(t, "", RedactError(nil))
 }
+
+func TestSummarizeErrorBody(t *testing.T) {
+	for name, tc := range map[string]struct{ body, want string }{
+		"code and message": {
+			`<?xml version='1.0' encoding='UTF-8'?><Error><Code>SignatureDoesNotMatch</Code><Message>Access denied.</Message>` +
+				`<StringToSign>GOOG4-RSA-SHA256 20261224T000000Z X-Goog-Credential=svc</StringToSign></Error>`,
+			"SignatureDoesNotMatch: Access denied.",
+		},
+		"cut after the code": {"<Error><Code>SlowDown</Code><Message>Reduce yo", "SlowDown"},
+		"page of a proxy": {
+			`<p>Cannot reach <a href="/obj?X-Goog-Signature=8a1f">/obj?X-Goog-Date=1&amp;X-Goog-Signature=8a1f</a></p>`,
+			`<p>Cannot reach <a href="/obj?<redacted>">/obj?<redacted></a></p>`,
+		},
+		"parameters without a URL": {"X-Amz-Signature: 8a1f rejected, sig=8a1f", "X-Amz-Signature: <redacted> rejected, sig=<redacted>"},
+		"plain text":               {"upstream connect error", "upstream connect error"},
+	} {
+		assert.Equal(t, tc.want, SummarizeErrorBody(tc.body), name)
+	}
+}

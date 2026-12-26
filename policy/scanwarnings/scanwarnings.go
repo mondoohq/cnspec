@@ -7,7 +7,10 @@
 // Platform and logged (policy/scan.reportCriticalErrors).
 package scanwarnings
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+)
 
 const (
 	// Max caps how many distinct crash messages are attached to a report,
@@ -17,9 +20,31 @@ const (
 	MaxLen = 1024
 )
 
+// The messages of a crash include the last lines that the provider wrote, which
+// can show a command line, a URL or a setting of the target.
+var redactions = []struct {
+	pattern *regexp.Regexp
+	with    string
+}{
+	{regexp.MustCompile(`://[^/?#\s"']*@`), "://<redacted>@"},
+	{regexp.MustCompile(`(https?://[^\s"'?]*)\?[^\s"']*`), "$1?<redacted>"},
+	{regexp.MustCompile(`(?i)\b(bearer|basic)\s+[\w.~+/=-]{8,}`), "$1 <redacted>"},
+	// password=..., "api_key": "...", --token ..., -Password "..."
+	{regexp.MustCompile(`(?i)((?:password|passwd|passphrase|secret|token|(?:api|access|private|secret)[-_]?key)["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s"',;]+)`), "$1<redacted>"},
+	{regexp.MustCompile(`(?i)(\s--?[\w-]*(?:password|passwd|passphrase|secret|token|(?:api|access|private|secret)[-_]?key)\s+)("[^"]*"|'[^']*'|[^\s"'-][^\s"']*)`), "$1<redacted>"},
+}
+
+func redact(msg string) string {
+	for _, r := range redactions {
+		msg = r.pattern.ReplaceAllString(msg, r.with)
+	}
+	return msg
+}
+
 // DedupeAndCap converts recovered-panic errors into a deduplicated,
-// size-capped message list. Nil errors are skipped. Messages are
-// deduplicated by their exact string, in the order first seen, each
+// size-capped message list without passwords, tokens and URL queries. Nil
+// errors are skipped. Messages are deduplicated by their exact string, in the
+// order first seen, each
 // truncated to at most MaxLen bytes without splitting a multi-byte UTF-8
 // character (error text can be localized, e.g. Windows socket errors), and
 // the whole list capped to Max entries.
@@ -37,7 +62,7 @@ func DedupeAndCap(errs []error) []string {
 		if err == nil {
 			continue
 		}
-		msg := err.Error()
+		msg := redact(err.Error())
 		if len(msg) > MaxLen {
 			// A byte cut can end mid-rune; ToValidUTF8 drops that trailing
 			// partial sequence, so the result stays valid and <= MaxLen bytes.
