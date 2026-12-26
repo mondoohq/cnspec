@@ -145,6 +145,50 @@ the first prompt's error to the session's.
   what a client may rely on when a CLI streams a tool call: the first update
   can lack the call's input, and every permission request describes the call
   in full; the tests check the latter for all three adapters.
+- 2026-12-24: the values of an MCP server's environment are no longer on
+  Codex's command line. The override names the variables (`env_vars`), and
+  Codex passes them on from its own environment; the commands Codex runs get
+  them blank. A variable that Codex itself reads, or that has another value in
+  the adapter's environment or for another server, still has its value in the
+  override. Codex sessions read no project `AGENTS.md`
+  (`project_doc_max_bytes=0`), as pi sessions read no context files. For
+  Claude Code, a skill's `SKILL.md` keeps only the frontmatter that describes
+  it, the shell commands it embeds do not run, and a `NoTools` session does
+  not read the files a prompt mentions as `@path`. Measured on codex-cli
+  0.174.0 and Claude Code 2.1.357.
+- 2026-12-24: with `GatedTools`, commands that Codex runs get no terminal
+  (`features.unified_exec_tty=false`). Codex keeps the input of a command in a
+  terminal open, and inside the sandbox it sends no approval request for what
+  the model types into it: after an approved `python3 -i`, a line typed
+  into it ran unasked. Without a terminal the input is closed: `python3 -i` or `bash`
+  ends at once, a request for a terminal gets an error that says so, and text
+  sent to a running command is refused. Commands are asked and run as before,
+  and Codex can still wait for a long one or interrupt it. What is lost is
+  interactive use: REPLs, debuggers, prompts for input and programs that need a
+  terminal. `features.unified_exec=false` is no alternative: both tools stay
+  and work as before. Measured on codex-cli 0.174.0 against a local model
+  server, with models that call the tools directly (`gpt-5.5`) and through
+  Codex's JavaScript tool (`gpt-6.2-sol`), and in a sub-agent. Codex before
+  0.154 ignores the setting (checked on 0.140, 0.150 to 0.153), so the
+  adapter refuses to open a `GatedTools` session with it, or with a Codex whose
+  version it cannot read. The version comes from Codex's answer to
+  `initialize`. `NoTools` sessions, which `cnspec agent` uses, still run with
+  older releases.
+- 2026-12-24: Codex sessions have no sub-agents (`agents.enabled=false` and
+  `features.multi_agent_v2=false`, beside `features.multi_agent=false`). Most
+  models in Codex's list ask for sub-agents themselves, which the features do
+  not change, and `multi_agent_v2 = true` in the user's configuration wins over
+  `agents.enabled`, so both are needed. A sub-agent had the session's tools,
+  sandbox and approval policy, also with another model or with a role that asks
+  for more, and its commands were asked. But the adapter did not report its
+  tool calls, refused its file changes without a question, and after
+  `session/cancel` the sub-agent went on and could start new calls until the
+  session closed. Reporting and interrupting sub-agent threads would keep them;
+  that is more to get right for each Codex release than the use so far
+  justifies. Measured on codex-cli 0.174.0 with all 14 models of its list, and
+  with some of them on releases up to 0.180.0. Codex before 0.145 does not
+  start with `agents.enabled`, so the adapter leaves it out there; on 0.144 some
+  models then keep sub-agents.
 
 ## Alternatives considered
 

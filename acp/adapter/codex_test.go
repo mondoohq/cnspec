@@ -4,10 +4,15 @@
 package adapter
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,12 +25,25 @@ import (
 // envCodexServers lists the MCP servers the fake's `mcp list` reports.
 const envCodexServers = "ACP_FAKE_CODEX_SERVERS"
 
+// envCodexOldAgents makes the fake refuse agents.enabled, as Codex before
+// 0.145 does.
+const envCodexOldAgents = "ACP_FAKE_CODEX_OLD_AGENTS"
+
+// envCodexVersion is the version the fake reports instead of 0.174.0.
+const envCodexVersion = "ACP_FAKE_CODEX_VERSION"
+
 // fakeCodex stands in for `codex mcp list --json` and `codex app-server`, as
 // codex-cli 0.174.0 speaks them. A prompt "block" waits for turn/interrupt;
 // any other prompt streams a message, runs `echo hi` and writes out.txt, each
 // after asking approval, then completes the turn.
 func fakeCodex() {
 	logLine("ARGV " + strings.Join(os.Args[1:], " "))
+	logLine("ENV SCANNER_TOKEN_FILE=" + os.Getenv("SCANNER_TOKEN_FILE"))
+	if os.Getenv(envCodexOldAgents) != "" && slices.Contains(os.Args, "agents.enabled=false") {
+		// Measured: codex-cli 0.144.0.
+		fmt.Fprintln(os.Stderr, "Error: failed to load configuration\n\nCaused by:\n    invalid type: boolean `false`, expected struct AgentRoleToml\n    in `agents`")
+		os.Exit(1)
+	}
 	if len(os.Args) > 3 && os.Args[len(os.Args)-3] == "mcp" && os.Args[len(os.Args)-2] == "list" {
 		list := []map[string]any{}
 		for _, n := range strings.Split(os.Getenv(envCodexServers), ",") {
@@ -79,7 +97,8 @@ func fakeCodex() {
 		}
 		switch method {
 		case "initialize":
-			_ = enc.Encode(map[string]any{"id": id, "result": map[string]any{"userAgent": "fake"}})
+			_ = enc.Encode(map[string]any{"id": id, "result": map[string]any{
+				"userAgent": "mondoo-acp/" + cmp.Or(os.Getenv(envCodexVersion), "0.174.0") + " (Ubuntu 24.4.0; x86_64) linux (mondoo-acp; 1.0.0)"}})
 		case "thread/start", "thread/resume":
 			_ = enc.Encode(map[string]any{"id": id, "result": map[string]any{"thread": map[string]any{"id": thread}}})
 		case "turn/start":
@@ -145,12 +164,13 @@ func TestCodexGatedTurn(t *testing.T) {
 
 	rec := s.recorded()
 	assert.Contains(t, rec, "mcp list --json", "the user's servers are listed")
-	for _, want := range []string{"app-server", "features.hooks=false", "features.plugins=false", "features.computer_use=false",
-		`web_search="disabled"`, `mcp_servers={"node_repl"={enabled=false},"computer-use"={enabled=false}}`,
+	for _, want := range []string{"app-server", "features.hooks=false", "features.plugins=false", "features.computer_use=false", "features.unified_exec_tty=false",
+		"agents.enabled=false", "features.multi_agent=false", "features.multi_agent_v2=false",
+		`web_search="disabled"`, "project_doc_max_bytes=0", `mcp_servers={"node_repl"={enabled=false},"computer-use"={enabled=false}}`,
 		`"approvalPolicy":"untrusted"`, `"sandbox":"workspace-write"`} {
 		assert.Contains(t, rec, want)
 	}
-	for _, unwanted := range []string{"features.shell_tool=false", "developerInstructions", "outputSchema", "ephemeral", "history.persistence"} {
+	for _, unwanted := range []string{"features.shell_tool=false", "features.unified_exec=false", "developerInstructions", "outputSchema", "ephemeral", "history.persistence"} {
 		assert.NotContains(t, rec, unwanted)
 	}
 
@@ -186,11 +206,20 @@ func TestCodexMCPSession(t *testing.T) {
 	s.newSession(t, t.TempDir(), testServers(), nil)
 	rec := s.recorded()
 	for _, want := range []string{"features.shell_tool=false", "features.unified_exec=false", `history.persistence="none"`,
-		`mcp_servers={"node_repl"={enabled=false},"scanner"={command="/opt/scanner",args=["mcp"],env={"SCANNER_TOKEN_FILE"="/run/private/token"},default_tools_approval_mode="approve"}}`,
+		"agents.enabled=false", "features.multi_agent=false", "features.multi_agent_v2=false",
+		`mcp_servers={"node_repl"={enabled=false},"scanner"={command="/opt/scanner",args=["mcp"],env={},default_tools_approval_mode="approve",env_vars=["SCANNER_TOKEN_FILE"]}}`,
+		"ENV SCANNER_TOKEN_FILE=/run/private/token",
 		`"approvalPolicy":"never"`, `"sandbox":"read-only"`, `"ephemeral":true`} {
 		assert.Contains(t, rec, want)
 	}
 	assert.NotContains(t, rec, `"scanner"={enabled=false}`, "the session's own server stays on")
+	assert.NotContains(t, rec, "shell_environment_policy", "no shell, no environment for it")
+	assert.NotContains(t, strings.ReplaceAll(rec, "ENV SCANNER_TOKEN_FILE=/run/private/token", ""), "/run/private/token", "the server's environment stays off the command line")
+
+	// The shell's commands do not inherit the server's environment.
+	s = serve(t, CodexCLI, Options{Tools: GatedTools, TrustMCP: true})
+	s.newSession(t, t.TempDir(), testServers(), nil)
+	assert.Contains(t, s.recorded(), `shell_environment_policy={set={"SCANNER_TOKEN_FILE"=""}}`)
 
 	// Codex cannot ask before an MCP tool call: untrusted servers are refused.
 	s = serve(t, CodexCLI, Options{})
@@ -205,12 +234,31 @@ func TestCodexMCPSession(t *testing.T) {
 		`mcp_servers={"my.server"={enabled=false},"sp ace"={enabled=false},"q\"uote"={enabled=false},"back\\slash"={enabled=false},"e=q"={enabled=false}}`)
 }
 
+// Codex before 0.145 does not start with agents.enabled: the session goes on
+// without it, and with every other override.
+func TestCodexOldAgents(t *testing.T) {
+	t.Setenv(envCodexOldAgents, "1")
+	t.Setenv(envCodexServers, "node_repl")
+	s := serve(t, CodexCLI, Options{})
+	s.newSession(t, t.TempDir(), nil, nil)
+	var server string
+	for l := range strings.Lines(s.recorded()) {
+		if strings.HasPrefix(l, "ARGV app-server ") {
+			server = l
+		}
+	}
+	assert.NotContains(t, server, "agents.enabled")
+	for _, want := range []string{"features.multi_agent=false", "features.multi_agent_v2=false", "features.shell_tool=false", `"node_repl"={enabled=false}`} {
+		assert.Contains(t, server, want)
+	}
+}
+
 // serverArgs' override is one inline table, which codex-cli 0.174.0 merges
 // into its configuration key by key: `codex -c '<override>' mcp list --json`
 // lists each of the user's servers with enabled false and the session's
 // server as given, whatever their names hold.
 func TestCodexServerArgs(t *testing.T) {
-	assert.Nil(t, serverArgs(nil, nil), "no override without servers")
+	assert.Nil(t, serverArgs(nil, nil, nil), "no override without servers")
 
 	session := []acp.McpServerStdio{{
 		Name:    "my.srv",
@@ -218,13 +266,172 @@ func TestCodexServerArgs(t *testing.T) {
 		Args:    []string{"x y", `z"w`, "tab\there", "line\nbreak\u2028"},
 		Env:     []acp.EnvVariable{{Name: "K", Value: "<v&>"}},
 	}}
-	got := serverArgs(session, []string{"a.b", "my.srv", "plain"})
+	got := serverArgs(session, []string{"a.b", "my.srv", "plain"}, nil)
 	require.Len(t, got, 2)
 	assert.Equal(t, "-c", got[0])
 	assert.Equal(t, `mcp_servers={"a.b"={enabled=false},"plain"={enabled=false},`+
 		`"my.srv"={command="/bin/echo",args=["x y","z\"w","tab\there","line\nbreak\u2028"],env={"K"="<v&>"},default_tools_approval_mode="approve"}}`, got[1])
 
 	assert.Equal(t, `"a\tb\n\u0000\u2028`+"\ufffd"+`"`, tomlString("a\tb\n\x00\u2028\xff"), "TOML escapes; invalid UTF-8 replaced")
+}
+
+// A server's variable goes through Codex's environment, unless that would
+// change what Codex or another server sees.
+func TestCodexPassEnv(t *testing.T) {
+	server := func(kv ...string) acp.McpServerStdio {
+		var s acp.McpServerStdio
+		for i := 0; i < len(kv); i += 2 {
+			s.Env = append(s.Env, acp.EnvVariable{Name: kv[i], Value: kv[i+1]})
+		}
+		return s
+	}
+	servers := []acp.McpServerStdio{
+		server("TOKEN", "t", "SHARED", "same", "MODE", "a", "PATH", "/srv/bin", "LANG", "C", "Key", "1"),
+		server("SHARED", "same", "MODE", "b", "CODEX_HOME", "/x", "https_proxy", "http://p", "KEY", "2"),
+	}
+	assert.Equal(t, map[string]string{"TOKEN": "t", "SHARED": "same", "LANG": "C"},
+		passEnv(servers, []string{"PATH=/bin", "LANG=C"}))
+	assert.Empty(t, passEnv(nil, []string{"PATH=/bin"}))
+}
+
+// The commands Codex runs do not get the variables added for a server, and
+// keep the ones they had before.
+func TestCodexSetPassEnv(t *testing.T) {
+	for _, tc := range []struct {
+		tools Tools
+		pass  map[string]string
+		args  []string
+	}{
+		{GatedTools, map[string]string{"TOKEN": "t", "PATH": "/bin"}, []string{"codex", "-c", `shell_environment_policy={set={"TOKEN"=""}}`}},
+		{GatedTools, map[string]string{"PATH": "/bin"}, []string{"codex"}},
+		{NoTools, map[string]string{"TOKEN": "t"}, []string{"codex"}},
+	} {
+		cmd := &exec.Cmd{Args: []string{"codex"}, Env: []string{"PATH=/bin"}}
+		(&Codex{opts: Options{Tools: tc.tools}}).setPassEnv(cmd, tc.pass)
+		assert.Equal(t, tc.args, cmd.Args)
+		assert.Contains(t, cmd.Env, "PATH=/bin")
+		if tc.pass["TOKEN"] != "" {
+			assert.Contains(t, cmd.Env, "TOKEN=t")
+		}
+	}
+}
+
+// A permission request names all an approval covers: the host of a
+// connection, the directory and reason of a command, and the directory a file
+// change opens for later ones. One that names nothing is refused unasked.
+func TestCodexApprovalScope(t *testing.T) {
+	for _, tc := range []struct {
+		name, method, params string
+		title, input         string // empty: refused without a question
+		locations            []string
+	}{
+		{"command", "item/commandExecution/requestApproval", `{"itemId":"c1","kind":"command","command":"make","cwd":"/src","reason":"needs the cache"}`,
+			"make", `{"command":"make","cwd":"/src","reason":"needs the cache"}`, nil},
+		{"the item's command", "item/commandExecution/requestApproval", `{"itemId":"known"}`, "go test", `{"command":"go test"}`, nil},
+		{"network", "item/commandExecution/requestApproval", `{"itemId":"c1","command":"./build.sh","networkApprovalContext":{"host":"example.com","protocol":"https"}}`,
+			"Connect to example.com: ./build.sh", `{"command":"./build.sh","network":{"host":"example.com","protocol":"https"}}`, nil},
+		{"network without a command", "item/commandExecution/requestApproval", `{"itemId":"c1","networkApprovalContext":{"host":"example.com","protocol":"https"}}`,
+			"Connect to example.com", `{"command":"","network":{"host":"example.com","protocol":"https"}}`, nil},
+		{"stdin", "item/commandExecution/requestApproval", `{"itemId":"c1","kind":"writeStdin","command":"python3"}`,
+			"Type into: python3", `{"command":"python3","kind":"writeStdin"}`, nil},
+		{"nothing named", "item/commandExecution/requestApproval", `{"itemId":"c1"}`, "", "", nil},
+		{"no host", "item/commandExecution/requestApproval", `{"itemId":"c1","command":"x","networkApprovalContext":{}}`, "", "", nil},
+		{"unknown kind", "item/commandExecution/requestApproval", `{"itemId":"c1","command":"x","kind":"other"}`, "", "", nil},
+		{"file change", "item/fileChange/requestApproval", `{"itemId":"edit","grantRoot":"/data","reason":"more to write"}`,
+			"Edit /src/a.txt, and allow changes under /data",
+			`{"changes":[{"path":"/src/a.txt","diff":"","kind":{"type":"","move_path":""}}],"reason":"more to write","grantRoot":"/data"}`, []string{"/src/a.txt", "/data"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if runtime.GOOS == "windows" && tc.locations != nil {
+				t.Skip("the paths are not absolute on Windows")
+			}
+			var edit codexItem
+			require.NoError(t, json.Unmarshal([]byte(`{"type":"fileChange","changes":[{"path":"/src/a.txt"}]}`), &edit))
+			c := NewCodex(Options{Tools: GatedTools})
+			client := &askClient{}
+			c.SetClient(client)
+			s := &codexSession{owner: c, life: context.Background(), cwd: "/src",
+				items: map[string]codexItem{"known": {Type: "commandExecution", Command: "go test"}, "edit": edit}}
+			var p codexApproval
+			require.NoError(t, json.Unmarshal([]byte(tc.params), &p))
+			allowed := false
+			if tc.method == "item/fileChange/requestApproval" {
+				allowed = s.askFileChange(p)
+			} else {
+				allowed = s.askCommand(p)
+			}
+			assert.Equal(t, tc.title != "", allowed)
+			if tc.title == "" {
+				assert.Empty(t, client.calls)
+				return
+			}
+			require.Len(t, client.calls, 1)
+			title, _ := client.calls[0].Title.Value()
+			raw, _ := client.calls[0].RawInput.Value()
+			assert.Equal(t, tc.title, title)
+			assert.JSONEq(t, tc.input, string(raw))
+			var paths []string
+			locs, _ := client.calls[0].Locations.Value()
+			for _, l := range locs {
+				paths = append(paths, l.Path)
+			}
+			assert.Equal(t, tc.locations, paths)
+		})
+	}
+}
+
+// askClient allows every call and keeps what it was asked.
+type askClient struct {
+	testClient
+	calls []acp.ToolCallUpdate
+}
+
+func (c *askClient) RequestPermission(_ context.Context, p acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
+	c.calls = append(c.calls, p.ToolCall)
+	return acp.RequestPermissionResponse{Outcome: acp.NewRequestPermissionOutcomeSelected(p.Options[0].OptionId)}, nil
+}
+
+func TestCheckGatedVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name, userAgent, err string
+	}{
+		// Measured: codex-cli 0.140.0 to 0.174.0, Linux, 2026-12-24.
+		{"0.140", "cnspec/0.140.0 (Ubuntu 24.4.0; x86_64) linux (cnspec; 14.1.0)", "codex 0.140.0 is too old"},
+		{"0.153", "cnspec/0.153.0 (Ubuntu 24.4.0; x86_64) linux (cnspec; 14.1.0)", "codex 0.153.0 is too old"},
+		{"0.154", "cnspec/0.154.0 (Ubuntu 24.4.0; x86_64) linux (cnspec; 14.1.0)", ""},
+		{"0.174", "cnspec/0.174.0 (Ubuntu 24.4.0; x86_64) linux (cnspec; 14.1.0)", ""},
+		{"a version in the client's name", "my app/9.9.9/0.153.0 (Ubuntu 24.4.0; x86_64) linux (my app/9.9.9; 14.1.0)", "codex 0.153.0 is too old"},
+		// Synthetic: not seen with a release.
+		{"prerelease of the minimum", "cnspec/0.154.0-alpha.1 (Ubuntu 24.4.0; x86_64) linux", "too old"},
+		{"newer major", "cnspec/1.0.0 (Mac OS 26.1.0; arm64) unknown", ""},
+		{"no version", "cnspec (Ubuntu 24.4.0; x86_64) linux (x/0.174.0 (y))", "cannot read the codex version"},
+		{"empty", "", "cannot read the codex version"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkGatedVersion(tc.userAgent)
+			if tc.err == "" {
+				assert.NoError(t, err)
+				return
+			}
+			assert.ErrorContains(t, err, tc.err)
+		})
+	}
+}
+
+// A Codex too old for GatedTools gets no thread; without tools it still runs.
+func TestCodexGatedMinimum(t *testing.T) {
+	t.Setenv(envCodexVersion, "0.153.0")
+	s := serve(t, CodexCLI, Options{Tools: GatedTools})
+	_, err := s.conn.NewSession(context.Background(), acp.NewSessionRequest{Cwd: t.TempDir(), McpServers: []acp.McpServer{}})
+	assert.ErrorContains(t, err, "need codex 0.154.0 or newer")
+	_, err = s.conn.ResumeSession(context.Background(), acp.ResumeSessionRequest{SessionId: "01a24a1c-0000-7000-8000-000000000001", Cwd: t.TempDir()})
+	assert.ErrorContains(t, err, "need codex 0.154.0 or newer")
+	rec := s.recorded()
+	assert.NotContains(t, rec, "thread/start {")
+	assert.NotContains(t, rec, "thread/resume {")
+
+	s = serve(t, CodexCLI, Options{})
+	s.newSession(t, t.TempDir(), nil, nil)
 }
 
 func TestCodexAgentDefinition(t *testing.T) {
