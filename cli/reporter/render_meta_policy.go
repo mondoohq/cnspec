@@ -8,6 +8,7 @@ import (
 	"sort"
 
 	"go.mondoo.com/cnspec/cli/components"
+	"go.mondoo.com/cnspec/internal/termtext"
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/mql/cli/printer"
 )
@@ -16,7 +17,7 @@ func renderMetaPolicy(print *printer.Printer, policyObj *policy.Policy, report *
 	var res bytes.Buffer
 
 	// custom name for space or asset mrn
-	name := policyObj.Name
+	name := termtext.Line(policyObj.Name)
 	res.WriteString(print.H2(name))
 
 	// extract list of policies and gather policy name from bundle
@@ -27,7 +28,7 @@ func renderMetaPolicy(print *printer.Printer, policyObj *policy.Policy, report *
 			ref := group.Policies[k]
 			name := ref.Mrn
 			if p, ok := bundle.Policies[ref.Mrn]; ok && p.Name != "" {
-				name = p.Name
+				name = termtext.Line(p.Name)
 			}
 			policies[ref.Mrn] = name
 		}

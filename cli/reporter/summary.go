@@ -10,6 +10,7 @@ import (
 
 	"github.com/muesli/termenv"
 	"go.mondoo.com/cnspec/cli/components"
+	"go.mondoo.com/cnspec/internal/termtext"
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/mql/cli/printer"
 	"go.mondoo.com/mql/cli/theme/colors"
@@ -106,7 +107,7 @@ func (s *summaryPrinter) Render(report *policy.ReportCollection) string {
 		res.WriteString("■ ")
 		res.WriteString(microScoreCard.Render(score))
 		res.WriteString(" ")
-		res.WriteString(summaryStats.assetNames[k])
+		res.WriteString(termtext.Line(summaryStats.assetNames[k]))
 		res.WriteString(NewLineCharacter)
 	}
 	res.WriteString(NewLineCharacter)

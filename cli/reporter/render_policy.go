@@ -10,6 +10,7 @@ import (
 
 	"github.com/muesli/termenv"
 	"go.mondoo.com/cnspec/cli/components"
+	"go.mondoo.com/cnspec/internal/termtext"
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/mql/cli/printer"
 	"go.mondoo.com/mql/cli/theme/colors"
@@ -20,7 +21,7 @@ import (
 func renderPolicy(print *printer.Printer, policyObj *policy.Policy, report *policy.Report, bundle *policy.PolicyBundleMap, resolvedPolicy *policy.ResolvedPolicy, scoringData []reportRow) string {
 	var res bytes.Buffer
 
-	res.WriteString(print.H2(policyObj.Name))
+	res.WriteString(print.H2(termtext.Line(policyObj.Name)))
 
 	// render mini score card
 	score := report.Scores[policyObj.Mrn]
@@ -30,7 +31,7 @@ func renderPolicy(print *printer.Printer, policyObj *policy.Policy, report *poli
 	}
 
 	box1 := components.NewMiniScoreCard().Render(score)
-	box2 := NewLineCharacter + stringx.Indent(2, print.Primary("Policy:  ")+policyObj.Name+NewLineCharacter+print.Primary("Version: ")+policyObj.Version+NewLineCharacter+print.Primary("Mrn:     ")+policyObj.Mrn+NewLineCharacter+print.Primary("Score:   ")+humanScore)
+	box2 := NewLineCharacter + stringx.Indent(2, print.Primary("Policy:  ")+termtext.Line(policyObj.Name)+NewLineCharacter+print.Primary("Version: ")+termtext.Line(policyObj.Version)+NewLineCharacter+print.Primary("Mrn:     ")+policyObj.Mrn+NewLineCharacter+print.Primary("Score:   ")+humanScore)
 	res.WriteString(stringx.MergeSideBySide(
 		box1,
 		box2,
@@ -78,12 +79,12 @@ func renderDataQueries(print *printer.Printer, policyObj *policy.Policy, report 
 		}
 
 		res.WriteString("■ Title: ")
-		res.WriteString(query.Title)
+		res.WriteString(termtext.Line(query.Title))
 		res.WriteString(NewLineCharacter)
 		res.WriteString("  ID:    ")
 		res.WriteString(query.Mrn)
 		res.WriteString(NewLineCharacter)
-		queryString := print.Disabled(query.Query)
+		queryString := print.Disabled(termtext.Clean(query.Query))
 		queryString = strings.ReplaceAll(queryString, "\n", NewLineCharacter)
 		res.WriteString("  Query: ")
 		writeQueryCompact(res, queryString)
@@ -202,7 +203,7 @@ func renderPolicyReportTable(print *printer.Printer, report *policy.Report, bund
 
 		res.WriteString(row.Indicator())
 		res.WriteString(" Title:  ")
-		res.WriteString(colorizeRow(row, row.Query.Title))
+		res.WriteString(colorizeRow(row, termtext.Line(row.Query.Title)))
 		res.WriteString(" " + action)
 		res.WriteString(NewLineCharacter)
 
@@ -217,14 +218,14 @@ func renderPolicyReportTable(print *printer.Printer, report *policy.Report, bund
 		}
 
 		res.WriteString("  Query:  ")
-		writeQueryCompact(res, print.Disabled(row.Query.Query))
+		writeQueryCompact(res, print.Disabled(termtext.Clean(row.Query.Query)))
 
 		// print error if we got one
 		errorMsg := row.Score.MessageLine()
 		if errorMsg != "" {
 			res.WriteString("  Error: ")
 			// Print out original errorMsg so we get nice newline formatting
-			res.WriteString(print.Failed(row.Score.Message))
+			res.WriteString(print.Failed(termtext.Clean(row.Score.Message)))
 			res.WriteString(NewLineCharacter)
 		} else if row.Score == nil || row.Score.Value != 100 {
 			// print more details if the test failed

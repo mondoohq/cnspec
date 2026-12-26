@@ -157,7 +157,7 @@ func TestCSVIsDeterministic(t *testing.T) {
 
 // TestCSVEscapesFormulas covers CSV injection through fields that come from the
 // scanned target and from policy content, not just from the vuln path that
-// escapeCSVCell was originally written for. See OWASP "CSV Injection".
+// csvcell.Escape was originally written for. See OWASP "CSV Injection".
 func TestCSVEscapesFormulas(t *testing.T) {
 	report := reportfixture.Sample()
 	for _, a := range report.Assets {

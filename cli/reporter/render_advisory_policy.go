@@ -13,6 +13,7 @@ import (
 	"github.com/muesli/termenv"
 	"github.com/rs/zerolog/log"
 	"go.mondoo.com/cnspec/cli/components"
+	"go.mondoo.com/cnspec/internal/termtext"
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/mql/cli/printer"
 	"go.mondoo.com/mql/cli/theme/colors"
@@ -31,7 +32,7 @@ type KernelVersion struct {
 func renderAdvisoryPolicy(print *printer.Printer, policyObj *policy.Policy, report *policy.Report, bundle *policy.PolicyBundleMap, resolvedPolicy *policy.ResolvedPolicy, scoringData []reportRow) string {
 	var b bytes.Buffer
 
-	b.WriteString(print.H2(policyObj.Name))
+	b.WriteString(print.H2(termtext.Line(policyObj.Name)))
 
 	// render mini score card
 	score := report.Scores[policyObj.Mrn]
@@ -68,7 +69,7 @@ func renderAdvisoryPolicy(print *printer.Printer, policyObj *policy.Policy, repo
 
 	// render policy headline
 	box1 := components.NewMiniScoreCard().Render(score)
-	box2 := NewLineCharacter + stringx.Indent(2, print.Primary("Policy:  ")+policyObj.Name+NewLineCharacter+print.Primary("Version: ")+policyObj.Version+NewLineCharacter+print.Primary("Score:   ")+score.HumanStatus()+NewLineCharacter+cvssScore)
+	box2 := NewLineCharacter + stringx.Indent(2, print.Primary("Policy:  ")+termtext.Line(policyObj.Name)+NewLineCharacter+print.Primary("Version: ")+termtext.Line(policyObj.Version)+NewLineCharacter+print.Primary("Score:   ")+score.HumanStatus()+NewLineCharacter+cvssScore)
 	b.WriteString(stringx.MergeSideBySide(
 		box1,
 		box2,
@@ -118,9 +119,9 @@ func renderAdvisoryPolicy(print *printer.Printer, policyObj *policy.Policy, repo
 				for i := range kernelVersions {
 					kv := kernelVersions[i]
 					if kv.Running {
-						b.WriteString(print.Secondary(" * " + kv.Version + " (running)"))
+						b.WriteString(print.Secondary(" * " + termtext.Line(kv.Version) + " (running)"))
 					} else {
-						b.WriteString(print.Disabled(" * " + kv.Version + " (not running)"))
+						b.WriteString(print.Disabled(" * " + termtext.Line(kv.Version) + " (not running)"))
 					}
 					b.WriteString(NewLineCharacter)
 				}
@@ -171,7 +172,7 @@ func renderAdvisoryPolicy(print *printer.Printer, policyObj *policy.Policy, repo
 			b.WriteString(scoreIndicator(score))
 			severity := scoreRating(score)
 			color := components.DefaultRatingColors.Color(severity)
-			b.WriteString(termenv.String(" " + q.Title + " " + state).Foreground(color).String())
+			b.WriteString(termenv.String(" " + termtext.Line(q.Title) + " " + state).Foreground(color).String())
 			b.WriteString(NewLineCharacter)
 		}
 	}

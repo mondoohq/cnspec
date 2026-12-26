@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.mondoo.com/cnspec/cli/launcher/agent"
 )
 
 // detailsModel is home after two queries, w by h.
@@ -193,4 +194,17 @@ func TestDetailsSplit(t *testing.T) {
 	assert.Equal(t, w0+22, m.paneWidth(200))
 	m.Update(key("tab"))
 	assert.False(t, m.paneFocus, "and back")
+}
+
+// The exports hold names and values from the target; a spreadsheet must read
+// them as text.
+func TestCSVExportsEscapeFormulas(t *testing.T) {
+	data, err := exportQuery(&queryInfo{json: `[{"name":"=1+1","size":-5}]`, src: "x { name size }"}, "csv")
+	require.NoError(t, err)
+	assert.Equal(t, "name,size\n'=1+1,-5\n", string(data))
+
+	sp := &scanPane{checks: []agent.CheckData{{Asset: "@web"}}, check: -1, on: map[string]bool{}}
+	data, err = sp.checksCSV("")
+	require.NoError(t, err)
+	assert.Contains(t, string(data), ",'@web,")
 }
