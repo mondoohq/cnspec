@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-aws-security
     name: Mondoo AWS Security
-    version: 14.5.0
+    version: 14.6.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -104,6 +104,7 @@ policies:
           - uid: mondoo-aws-security-api-gw-xray-enabled
           - uid: mondoo-aws-security-apigateway-cors-not-wildcard-with-credentials
           - uid: mondoo-aws-security-apigateway-stage-variables-no-secrets
+          - uid: mondoo-aws-security-apigateway-stage-client-certificate-enabled
       - title: AWS IAM
         filters: asset.platform == "aws" || asset.platform == "aws-iam-user" || asset.platform == "aws-iam-group" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
@@ -348,6 +349,7 @@ policies:
           - uid: mondoo-aws-security-efs-filesystem-no-public-access
           - uid: mondoo-aws-security-efs-filesystem-cmk-encryption
           - uid: mondoo-aws-security-efs-enforce-transit-encryption
+          - uid: mondoo-aws-security-efs-access-point-user-identity-enforced
       - title: AWS CloudWatch
         filters: asset.platform == "aws" || asset.platform == "aws-cloudwatch-loggroup" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
@@ -771,6 +773,7 @@ policies:
           - uid: mondoo-aws-security-workspaces-volume-encryption
           - uid: mondoo-aws-security-workspaces-directory-web-access-disabled
           - uid: mondoo-aws-security-workspaces-directory-maintenance-mode
+          - uid: mondoo-aws-security-workspaces-directory-private-subnets
           - uid: mondoo-aws-security-workspaces-no-unrestricted-inbound
       - title: Amazon WorkSpaces Web
         filters: asset.platform == "aws" || asset.platform == "cloudformation" || asset.family.contains("terraform")
@@ -793,6 +796,7 @@ policies:
           - uid: mondoo-aws-security-directoryservice-sso-enabled
           - uid: mondoo-aws-security-directoryservice-radius-mfa-enabled
           - uid: mondoo-aws-security-directoryservice-radius-status-completed
+          - uid: mondoo-aws-security-directoryservice-radius-protocol-mschapv2
           - uid: mondoo-aws-security-directoryservice-directory-not-shared-externally
       - title: AWS Cloud9
         filters: asset.platform == "cloudformation" || asset.family.contains("terraform")
@@ -3166,6 +3170,191 @@ queries:
           _['Condition']['Bool']['aws:SecureTransport'] == "false" ||
           _['Condition']['Bool']['aws:SecureTransport'] == false
         )
+      )
+  - uid: mondoo-aws-security-efs-access-point-user-identity-enforced
+    title: Ensure EFS access points enforce a user identity
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-8-3
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-3
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-2
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    variants:
+      - uid: mondoo-aws-security-efs-access-point-user-identity-enforced-aws
+        tags:
+          mondoo.com/filter-title: Amazon EFS Filesystem
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-efs-access-point-user-identity-enforced-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-efs-access-point-user-identity-enforced-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-efs-access-point-user-identity-enforced-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-efs-access-point-user-identity-enforced-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that every access point of an Amazon EFS file system replaces the identity of the client with one that the access point defines.
+
+        An EFS access point is an entry into a file system for one application. When the access point defines a POSIX user, EFS uses that user ID and group ID for every file operation made through it and ignores the identity the NFS client sends. The check requires each access point to define a POSIX user. In the EFS console this is the **POSIX user** section of the access point. A file system without access points passes.
+
+        **Why this matters**
+
+        NFS trusts the client. The client states a user ID with each request, and the file system applies the file permissions for that ID without verifying it.
+
+        Through an access point without a POSIX user, whoever controls the client chooses the identity. A process that runs as root in a container, or an attacker who takes over the instance, sends user ID 0 or the ID of another application and reads and changes that application's files on the shared file system.
+
+        With a POSIX user on the access point, every request arrives as the application's own user, whatever the client claims. Together with a root directory on the access point, each application is held to its own files.
+
+        The POSIX user of an access point cannot be changed. To fix a failing access point, create a new one and move the clients to it.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **Amazon EFS** console and choose **Access points**.
+        2. Select an access point and read the **POSIX user** section.
+
+        A passing access point shows a user ID and a group ID. A failing access point shows no POSIX user.
+
+        ### Audit via CLI
+
+        List the access points of a file system with their POSIX user:
+
+        ```bash
+        aws efs describe-access-points \
+          --file-system-id <file-system-id> \
+          --query "AccessPoints[].{AccessPoint:AccessPointId,Uid:PosixUser.Uid,Gid:PosixUser.Gid}"
+        ```
+
+        A passing access point returns a number for `Uid` and `Gid`. A failing access point returns `null` for both.
+      remediation:
+        - id: console
+          desc: |
+            To enforce a user identity on an EFS access point using the AWS Console:
+
+            1. Open the **Amazon EFS** console and choose **Access points**.
+            2. Choose **Create access point** and select the file system.
+            3. Under **POSIX user**, enter the **User ID** and **Group ID** of the application.
+            4. Under **Root directory path**, enter the directory of the application, and set the owner and permissions under **Root directory creation permissions**.
+            5. Choose **Create access point**.
+            6. Change the clients to mount the new access point, then delete the old one.
+        - id: cli
+          desc: |
+            To enforce a user identity on an EFS access point using the AWS CLI, create a new access point with a POSIX user:
+
+            ```bash
+            aws efs create-access-point \
+              --file-system-id <file-system-id> \
+              --posix-user Uid=1000,Gid=1000 \
+              --root-directory "Path=/app,CreationInfo={OwnerUid=1000,OwnerGid=1000,Permissions=750}"
+            ```
+
+            Change the clients to mount the new access point, then delete the old one:
+
+            ```bash
+            aws efs delete-access-point \
+              --access-point-id <access-point-id>
+            ```
+        - id: terraform
+          desc: |
+            To enforce a user identity on an EFS access point in Terraform, add a `posix_user` block. Terraform replaces the access point, so change the clients to the new access point ID:
+
+            ```hcl
+            resource "aws_efs_file_system" "shared" {
+              encrypted = true
+            }
+
+            resource "aws_efs_access_point" "app" {
+              file_system_id = aws_efs_file_system.shared.id
+
+              posix_user {
+                uid = 1000
+                gid = 1000
+              }
+
+              root_directory {
+                path = "/app"
+                creation_info {
+                  owner_uid   = 1000
+                  owner_gid   = 1000
+                  permissions = "750"
+                }
+              }
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To enforce a user identity on an EFS access point in CloudFormation, set `PosixUser`. CloudFormation replaces the access point, so change the clients to the new access point ID:
+
+            ```yaml
+            Resources:
+              SharedFileSystem:
+                Type: AWS::EFS::FileSystem
+                Properties:
+                  Encrypted: true
+              AppAccessPoint:
+                Type: AWS::EFS::AccessPoint
+                Properties:
+                  FileSystemId: !Ref SharedFileSystem
+                  PosixUser:
+                    Uid: "1000"
+                    Gid: "1000"
+                  RootDirectory:
+                    Path: /app
+                    CreationInfo:
+                      OwnerUid: "1000"
+                      OwnerGid: "1000"
+                      Permissions: "750"
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/efs/latest/ug/efs-access-points.html
+        title: AWS Documentation - Working with Amazon EFS access points
+      - url: https://docs.aws.amazon.com/efs/latest/ug/enforce-identity-access-points.html
+        title: AWS Documentation - Enforcing a user identity using an access point
+  - uid: mondoo-aws-security-efs-access-point-user-identity-enforced-aws
+    filters: asset.platform == "aws-efs-filesystem"
+    mql: |
+      aws.efs.filesystem.accessPoints.all(posixIdentity != empty)
+  - uid: mondoo-aws-security-efs-access-point-user-identity-enforced-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_efs_access_point")
+    mql: |
+      terraform.resources("aws_efs_access_point").all(
+        blocks.where(type == "posix_user") != empty
+      )
+  - uid: mondoo-aws-security-efs-access-point-user-identity-enforced-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_efs_access_point")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_efs_access_point").all(
+        change.after.posix_user != empty
+      )
+  - uid: mondoo-aws-security-efs-access-point-user-identity-enforced-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_efs_access_point")
+    mql: |
+      terraform.state.resources.where(type == "aws_efs_access_point").all(
+        values.posix_user != empty
+      )
+  - uid: mondoo-aws-security-efs-access-point-user-identity-enforced-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::EFS::AccessPoint")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::EFS::AccessPoint").all(
+        properties['PosixUser'] != empty
       )
   - uid: mondoo-aws-security-eks-cluster-private-controlplane
     title: Ensure Amazon EKS clusters are configured with private endpoint access only
@@ -42632,6 +42821,147 @@ queries:
       terraform.state.resources.where(type == "aws_workspaces_directory").all(
         values.workspace_creation_properties != empty &&
         values.workspace_creation_properties.all(enable_maintenance_mode == true)
+      )
+  # No Terraform variants: a directory names its subnets by ID. Whether a subnet is public is decided by the
+  # route table associated with it, which a configuration can declare in another module or not at all.
+  # No CloudFormation variant: CloudFormation has no resource that registers a directory with WorkSpaces.
+  - uid: mondoo-aws-security-workspaces-directory-private-subnets
+    title: Ensure WorkSpaces directories place desktops in private subnets
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-22
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-pr-ac-5
+      compliance/nist-csf-2: nist-csf-2-pr-ir-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-7
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-1
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-1-5
+      compliance/vda-isa-5: vda-isa-5-5-2-7
+    variants:
+      - uid: mondoo-aws-security-workspaces-directory-private-subnets-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+    docs:
+      desc: |
+        This check verifies that Amazon WorkSpaces desktops are placed in subnets without a direct route to the internet.
+
+        A WorkSpaces directory is registered with two subnets, and every desktop of the directory gets a network interface in one of them. A subnet is public when its route table sends traffic to an internet gateway. The check requires both subnets of each registered directory to be private. The subnets are listed under **Subnets** in the details of the directory in the WorkSpaces console.
+
+        **Why this matters**
+
+        Users reach a WorkSpaces desktop through the WorkSpaces streaming service, never through the network interface in the VPC. A desktop needs no inbound path from the internet.
+
+        In a public subnet a desktop can hold a public IP address, and with the directory setting for automatic public IP addresses every desktop gets one. The operating system of the desktop is then exposed to the internet behind nothing but its security group. One rule that allows RDP or SSH puts the login service of a user's desktop in front of every scanner.
+
+        Outbound traffic from a public subnet also leaves directly, past the proxy, firewall or NAT gateway where it would be filtered and logged. A desktop is where users open mail and browse, so it is a likely place for malware to call out from.
+
+        Place the desktops in private subnets and give them outbound access through a NAT gateway or a proxy in a separate public subnet.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **Amazon WorkSpaces** console and choose **Directories**.
+        2. Select a directory and note the two subnets under **Subnets**.
+        3. Open the **Amazon VPC** console, choose **Subnets**, select each subnet and open the **Route table** tab.
+
+        A passing directory has two subnets whose route tables have no route to a target that starts with `igw-`. A failing directory has a subnet with such a route.
+
+        ### Audit via CLI
+
+        1. List the subnets of the registered directories:
+
+        ```bash
+        aws workspaces describe-workspace-directories \
+          --query "Directories[].{Directory:DirectoryId,Subnets:SubnetIds}"
+        ```
+
+        2. For each subnet, list the routes to an internet gateway:
+
+        ```bash
+        aws ec2 describe-route-tables \
+          --filters Name=association.subnet-id,Values=<subnet-id> \
+          --query "RouteTables[].Routes[?starts_with(GatewayId, 'igw-')]"
+        ```
+
+        A subnet passes when the command returns no route. A subnet fails when it returns a route. An empty result for `RouteTables` means that the subnet uses the main route table of its VPC. Run the command again with `--filters Name=vpc-id,Values=<vpc-id> Name=association.main,Values=true`.
+      remediation:
+        - id: console
+          desc: |
+            To move WorkSpaces desktops to private subnets using the AWS Console:
+
+            1. Open the **Amazon VPC** console and choose **Route tables**.
+            2. Create a route table without a route to the internet gateway, with the default route pointing to a NAT gateway.
+            3. Choose **Subnets**, select each subnet of the directory, choose **Actions** and **Edit route table association**, and select the new route table.
+            4. Confirm that a NAT gateway exists in a public subnet of the VPC, so that the desktops keep outbound access.
+            5. Open the **Amazon WorkSpaces** console, select the directory, and turn off **Automatic public IP assignment** under **Access to internet**.
+        - id: cli
+          desc: |
+            To move WorkSpaces desktops to private subnets using the AWS CLI, point the default route of the subnets' route table to a NAT gateway:
+
+            ```bash
+            aws ec2 replace-route \
+              --route-table-id <route-table-id> \
+              --destination-cidr-block 0.0.0.0/0 \
+              --nat-gateway-id <nat-gateway-id>
+            ```
+
+            Then turn off automatic public IP addresses for the directory:
+
+            ```bash
+            aws workspaces modify-workspace-creation-properties \
+              --resource-id <directory-id> \
+              --workspace-creation-properties EnableInternetAccess=false
+            ```
+        - id: terraform
+          desc: |
+            To place WorkSpaces desktops in private subnets in Terraform, register the directory with subnets whose route table has no route to an internet gateway:
+
+            ```hcl
+            resource "aws_route_table" "private" {
+              vpc_id = aws_vpc.desktops.id
+
+              route {
+                cidr_block     = "0.0.0.0/0"
+                nat_gateway_id = aws_nat_gateway.egress.id
+              }
+            }
+
+            resource "aws_route_table_association" "private_a" {
+              subnet_id      = aws_subnet.private_a.id
+              route_table_id = aws_route_table.private.id
+            }
+
+            resource "aws_route_table_association" "private_b" {
+              subnet_id      = aws_subnet.private_b.id
+              route_table_id = aws_route_table.private.id
+            }
+
+            resource "aws_workspaces_directory" "desktops" {
+              directory_id = aws_directory_service_directory.corp.id
+              subnet_ids   = [aws_subnet.private_a.id, aws_subnet.private_b.id]
+
+              workspace_creation_properties {
+                enable_internet_access = false
+              }
+            }
+            ```
+        # No CloudFormation remediation: CloudFormation has no resource that registers a directory with WorkSpaces.
+    refs:
+      - url: https://docs.aws.amazon.com/workspaces/latest/adminguide/amazon-workspaces-vpc.html
+        title: AWS Documentation - Configure a VPC for WorkSpaces Personal
+      - url: https://docs.aws.amazon.com/workspaces/latest/adminguide/amazon-workspaces-internet-access.html
+        title: AWS Documentation - Provide internet access for WorkSpaces Personal
+  - uid: mondoo-aws-security-workspaces-directory-private-subnets-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.workspaces.directories.where(state == "REGISTERED").all(
+        subnets != empty && subnets.all(isPublic == false)
       )
   # No Terraform variants: The runtime check walks WorkSpaces directories down to security-group ingress rules — a cross-resource correlation. In Terraform, security-group rules are evaluated independently by the `secgroup-restricted-*` checks; there is no useful WorkSpaces-scoped HCL/plan/state analog.
   - uid: mondoo-aws-security-workspaces-no-unrestricted-inbound
@@ -87157,6 +87487,237 @@ queries:
           value != /^(arn:aws|\/)|\.(arn|name|id)$/
         ) == empty
       )
+  - uid: mondoo-aws-security-apigateway-stage-client-certificate-enabled
+    title: Ensure API Gateway stages present a client certificate to HTTP backends
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-14
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-d-person-or-entity-authentication
+      compliance/iso-27001-2022: iso-27001-2022-a-8-5
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-7
+      compliance/nist-csf-2: nist-csf-2-pr-aa-03
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-9
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-2
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-1-4
+      compliance/vda-isa-5: false
+    variants:
+      - uid: mondoo-aws-security-apigateway-stage-client-certificate-enabled-aws
+        tags:
+          mondoo.com/filter-title: Amazon API Gateway REST API
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-apigateway-stage-client-certificate-enabled-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-apigateway-stage-client-certificate-enabled-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-apigateway-stage-client-certificate-enabled-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-apigateway-stage-client-certificate-enabled-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that an Amazon API Gateway REST API proves its identity to the HTTP backends it calls.
+
+        A REST API with an HTTP integration forwards requests to a backend over HTTPS. API Gateway can present a client certificate on that connection, and a backend that requires the certificate then accepts calls from this API only. The check requires every stage of a REST API that has an HTTP or HTTP proxy integration to have a client certificate. In the API Gateway console this is **Client certificate** in the stage details. REST APIs without an HTTP integration are not evaluated, because calls to Lambda functions and AWS services are authorized through IAM.
+
+        **Why this matters**
+
+        Authentication, throttling, request validation and a web ACL are applied at the API, not at the backend. A backend that is reachable over the network and accepts any caller can be called directly, and none of those controls apply to such a call.
+
+        An attacker who learns the backend address, from a DNS record, a response header or an error message, sends requests straight to it. The backend treats them like requests that passed the API and serves them without the authorization the API would have enforced.
+
+        With a client certificate the backend can require mutual TLS and reject every connection that does not come from the API.
+
+        The certificate on the stage protects nothing by itself. The backend has to request a client certificate and verify it against the public key of the certificate that API Gateway generated. Rotate the certificate before it expires after 365 days.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **API Gateway** console and select a REST API.
+        2. Choose **Stages** and select a stage.
+        3. Read **Client certificate** under **Stage details**.
+
+        A passing stage shows a certificate ID. A failing stage shows no certificate.
+
+        ### Audit via CLI
+
+        1. List the REST APIs:
+
+        ```bash
+        aws apigateway get-rest-apis \
+          --query "items[].{Id:id,Name:name}"
+        ```
+
+        2. Read the client certificate of each stage:
+
+        ```bash
+        aws apigateway get-stages \
+          --rest-api-id <rest-api-id> \
+          --query "item[].{Stage:stageName,Certificate:clientCertificateId}"
+        ```
+
+        A passing stage returns a certificate ID. A failing stage returns `null` for `Certificate`.
+      remediation:
+        - id: console
+          desc: |
+            To present a client certificate from an API Gateway stage using the AWS Console:
+
+            1. Open the **API Gateway** console and select the REST API.
+            2. Choose **Stages** and select the stage.
+            3. Under **Stage details**, choose **Edit**.
+            4. Under **Client certificate**, select a certificate or choose **Generate new certificate**.
+            5. Choose **Save changes**.
+            6. Configure the backend to require a client certificate and to trust the public key shown under **Client certificates**.
+        - id: cli
+          desc: |
+            To present a client certificate from an API Gateway stage using the AWS CLI:
+
+            1. Generate a client certificate and note its ID:
+
+            ```bash
+            aws apigateway generate-client-certificate \
+              --description "Presented to the backend" \
+              --query clientCertificateId --output text
+            ```
+
+            2. Set the certificate on the stage:
+
+            ```bash
+            aws apigateway update-stage \
+              --rest-api-id <rest-api-id> \
+              --stage-name <stage-name> \
+              --patch-operations op=replace,path=/clientCertificateId,value=<client-certificate-id>
+            ```
+
+            3. Export the public key and configure the backend to require and trust it:
+
+            ```bash
+            aws apigateway get-client-certificate \
+              --client-certificate-id <client-certificate-id> \
+              --query pemEncodedCertificate --output text
+            ```
+        - id: terraform
+          desc: |
+            To present a client certificate from an API Gateway stage in Terraform, create an `aws_api_gateway_client_certificate` and set `client_certificate_id` on the stage:
+
+            ```hcl
+            resource "aws_api_gateway_rest_api" "orders" {
+              name = "orders"
+            }
+
+            resource "aws_api_gateway_method" "get" {
+              rest_api_id   = aws_api_gateway_rest_api.orders.id
+              resource_id   = aws_api_gateway_rest_api.orders.root_resource_id
+              http_method   = "GET"
+              authorization = "AWS_IAM"
+            }
+
+            resource "aws_api_gateway_integration" "backend" {
+              rest_api_id = aws_api_gateway_rest_api.orders.id
+              resource_id = aws_api_gateway_rest_api.orders.root_resource_id
+              http_method = aws_api_gateway_method.get.http_method
+              type        = "HTTP_PROXY"
+              integration_http_method = "GET"
+              uri                     = "https://backend.example.com/orders"
+            }
+
+            resource "aws_api_gateway_deployment" "orders" {
+              rest_api_id = aws_api_gateway_rest_api.orders.id
+              depends_on  = [aws_api_gateway_integration.backend]
+            }
+
+            resource "aws_api_gateway_client_certificate" "backend" {
+              description = "Presented to the orders backend"
+            }
+
+            resource "aws_api_gateway_stage" "prod" {
+              rest_api_id   = aws_api_gateway_rest_api.orders.id
+              deployment_id = aws_api_gateway_deployment.orders.id
+              stage_name    = "prod"
+              client_certificate_id = aws_api_gateway_client_certificate.backend.id
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To present a client certificate from an API Gateway stage in CloudFormation, create an `AWS::ApiGateway::ClientCertificate` and set `ClientCertificateId` on the stage:
+
+            ```yaml
+            Resources:
+              OrdersApi:
+                Type: AWS::ApiGateway::RestApi
+                Properties:
+                  Name: orders
+              GetMethod:
+                Type: AWS::ApiGateway::Method
+                Properties:
+                  RestApiId: !Ref OrdersApi
+                  ResourceId: !GetAtt OrdersApi.RootResourceId
+                  HttpMethod: GET
+                  AuthorizationType: AWS_IAM
+                  Integration:
+                    Type: HTTP_PROXY
+                    IntegrationHttpMethod: GET
+                    Uri: https://backend.example.com/orders
+              OrdersDeployment:
+                Type: AWS::ApiGateway::Deployment
+                DependsOn: GetMethod
+                Properties:
+                  RestApiId: !Ref OrdersApi
+              BackendCertificate:
+                Type: AWS::ApiGateway::ClientCertificate
+                Properties:
+                  Description: Presented to the orders backend
+              ProdStage:
+                Type: AWS::ApiGateway::Stage
+                Properties:
+                  RestApiId: !Ref OrdersApi
+                  DeploymentId: !Ref OrdersDeployment
+                  StageName: prod
+                  ClientCertificateId: !Ref BackendCertificate
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/apigateway/latest/developerguide/getting-started-client-side-ssl-authentication.html
+        title: AWS Documentation - Generate and configure an SSL certificate for backend authentication in API Gateway
+  - uid: mondoo-aws-security-apigateway-stage-client-certificate-enabled-aws
+    filters: asset.platform == "aws-gateway-restapi" && aws.apigateway.restapi.methods.any(integrationType == /^HTTP/)
+    mql: |
+      aws.apigateway.restapi.stages.all(clientCertificateId != empty)
+  - uid: mondoo-aws-security-apigateway-stage-client-certificate-enabled-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_api_gateway_stage") && terraform.resources.contains(nameLabel == "aws_api_gateway_integration" && arguments.type == /^HTTP/)
+    mql: |
+      terraform.resources("aws_api_gateway_stage").all(
+        arguments.client_certificate_id != empty
+      )
+  - uid: mondoo-aws-security-apigateway-stage-client-certificate-enabled-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_api_gateway_stage") && terraform.plan.resourceChanges.contains(type == "aws_api_gateway_integration" && change.after.type == /^HTTP/)
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_api_gateway_stage").all(
+        change.after.client_certificate_id != empty ||
+        change.afterUnknown.client_certificate_id == true
+      )
+  - uid: mondoo-aws-security-apigateway-stage-client-certificate-enabled-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_api_gateway_stage") && terraform.state.resources.contains(type == "aws_api_gateway_integration" && values.type == /^HTTP/)
+    mql: |
+      terraform.state.resources.where(type == "aws_api_gateway_stage").all(
+        values.client_certificate_id != empty
+      )
+  - uid: mondoo-aws-security-apigateway-stage-client-certificate-enabled-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::ApiGateway::Stage") && cloudformation.template.resources.contains(type == "AWS::ApiGateway::Method" && properties['Integration']['Type'] == /^HTTP/)
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::ApiGateway::Stage").all(
+        properties['ClientCertificateId'] != empty
+      )
   # No Terraform variants: scoping routes to their parent WebSocket API requires
   # cross-resource correlation (route -> aws_apigatewayv2_api.protocol_type ==
   # "WEBSOCKET") that MQL doesn't compose cleanly across resource types. The
@@ -98898,6 +99459,145 @@ queries:
     mql: |
       aws.directoryservice.directory.radiusStatus == "" ||
       aws.directoryservice.directory.radiusStatus == "Completed"
+  # No CloudFormation variant: CloudFormation has no resource for the RADIUS settings of a directory.
+  - uid: mondoo-aws-security-directoryservice-radius-protocol-mschapv2
+    title: Ensure Directory Service RADIUS uses the MS-CHAPv2 protocol
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-14
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-d-person-or-entity-authentication
+      compliance/iso-27001-2022: iso-27001-2022-a-8-5
+      compliance/nis-2: nis-2-21-2-j
+      compliance/nist-csf-1: nist-csf-1-pr-ac-7
+      compliance/nist-csf-2: nist-csf-2-pr-aa-03
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-5
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-12
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-8-3-2
+      compliance/soc2-2017: soc2-control-cc6-6-2
+      compliance/vda-isa-5: vda-isa-5-4-1-3
+    variants:
+      - uid: mondoo-aws-security-directoryservice-radius-protocol-mschapv2-aws
+        tags:
+          mondoo.com/filter-title: AWS Directory Service
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-directoryservice-radius-protocol-mschapv2-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-directoryservice-radius-protocol-mschapv2-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-directoryservice-radius-protocol-mschapv2-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+    docs:
+      desc: |
+        This check verifies that a directory in AWS Directory Service protects user credentials on the way to its RADIUS server.
+
+        A directory with multi-factor authentication forwards each sign-in to a RADIUS server, which verifies the second factor. The authentication protocol decides how the credentials are encoded on that connection. The check requires **MS-CHAPv2** and fails **PAP**, **CHAP** and **MS-CHAPv1**. The setting is **Protocol** under **Multi-factor authentication** on the **Networking & security** tab of the directory. Directories without RADIUS are not evaluated.
+
+        **Why this matters**
+
+        RADIUS does not encrypt the connection. What protects the credentials is the authentication protocol alone.
+
+        With PAP the password travels obscured only by the shared secret of the RADIUS server. Anyone who can read the traffic between the directory and the RADIUS server and knows or guesses that secret recovers the passwords of every user who signs in. CHAP and MS-CHAPv1 send a challenge response that can be attacked offline, and MS-CHAPv1 has known weaknesses that make this practical.
+
+        MS-CHAPv2 authenticates both sides and is the strongest protocol that Directory Service offers. It is not strong by current standards: a captured exchange can be broken with enough computing effort. Keep the RADIUS server in a private subnet, allow its port only from the directory, and use a long random shared secret.
+
+        The RADIUS server has to support the protocol. A change on the directory alone leaves multi-factor authentication failing.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **AWS Directory Service** console and choose **Directories**.
+        2. Select a directory and open the **Networking & security** tab.
+        3. Read **Protocol** under **Multi-factor authentication**.
+
+        A passing directory shows **MS-CHAPv2**. A failing directory shows **PAP**, **CHAP** or **MS-CHAPv1**.
+
+        ### Audit via CLI
+
+        List the directories with their RADIUS status and protocol:
+
+        ```bash
+        aws ds describe-directories \
+          --query "DirectoryDescriptions[].{Directory:DirectoryId,Status:RadiusStatus,Protocol:RadiusSettings.AuthenticationProtocol}"
+        ```
+
+        A passing directory returns `MS-CHAPv2` for `Protocol`. A failing directory returns `PAP`, `CHAP` or `MS-CHAPv1`. A directory with `null` for `Status` has no RADIUS configuration and is not evaluated.
+      remediation:
+        - id: console
+          desc: |
+            To set the RADIUS protocol of a directory using the AWS Console:
+
+            1. Confirm that the RADIUS server accepts MS-CHAPv2.
+            2. Open the **AWS Directory Service** console and select the directory.
+            3. Open the **Networking & security** tab.
+            4. Under **Multi-factor authentication**, choose **Actions** and **Edit**.
+            5. Under **Protocol**, select **MS-CHAPv2**.
+            6. Enter the shared secret and choose **Save**.
+        - id: cli
+          desc: |
+            To set the RADIUS protocol of a directory using the AWS CLI, confirm that the RADIUS server accepts MS-CHAPv2, then update the settings:
+
+            ```bash
+            aws ds update-radius \
+              --directory-id <directory-id> \
+              --radius-settings "RadiusServers=<radius-server-ip>,RadiusPort=1812,RadiusTimeout=5,RadiusRetries=3,SharedSecret=<shared-secret>,AuthenticationProtocol=MS-CHAPv2,DisplayLabel=MFA"
+            ```
+        - id: terraform
+          desc: |
+            To set the RADIUS protocol of a directory in Terraform, set `authentication_protocol` to `MS-CHAPv2`:
+
+            ```hcl
+            variable "radius_shared_secret" {
+              type      = string
+              sensitive = true
+            }
+
+            resource "aws_directory_service_radius_settings" "mfa" {
+              directory_id            = aws_directory_service_directory.corp.id
+              authentication_protocol = "MS-CHAPv2"
+              display_label           = "MFA"
+              radius_port             = 1812
+              radius_retries          = 3
+              radius_servers          = ["10.0.1.5"]
+              radius_timeout          = 5
+              shared_secret           = var.radius_shared_secret
+            }
+            ```
+        # No CloudFormation remediation: CloudFormation has no resource for the RADIUS settings of a directory.
+    refs:
+      - url: https://docs.aws.amazon.com/directoryservice/latest/admin-guide/ms_ad_mfa.html
+        title: AWS Documentation - Enabling multi-factor authentication for AWS Managed Microsoft AD
+      - url: https://docs.aws.amazon.com/directoryservice/latest/devguide/API_RadiusSettings.html
+        title: AWS Directory Service API Reference - RadiusSettings
+  - uid: mondoo-aws-security-directoryservice-radius-protocol-mschapv2-aws
+    filters: asset.platform == "aws-directoryservice-directory" && aws.directoryservice.directory.radiusStatus != empty
+    mql: |
+      aws.directoryservice.directory.radiusSettings.authenticationProtocol == "MS-CHAPv2"
+  - uid: mondoo-aws-security-directoryservice-radius-protocol-mschapv2-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_directory_service_radius_settings")
+    mql: |
+      terraform.resources("aws_directory_service_radius_settings").all(
+        arguments.authentication_protocol != /^(PAP|CHAP|MS-CHAPv1)$/
+      )
+  - uid: mondoo-aws-security-directoryservice-radius-protocol-mschapv2-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_directory_service_radius_settings")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_directory_service_radius_settings").all(
+        change.after.authentication_protocol == "MS-CHAPv2"
+      )
+  - uid: mondoo-aws-security-directoryservice-radius-protocol-mschapv2-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_directory_service_radius_settings")
+    mql: |
+      terraform.state.resources.where(type == "aws_directory_service_radius_settings").all(
+        values.authentication_protocol == "MS-CHAPv2"
+      )
   # No Terraform variants: the aws_docdb_cluster_instance Terraform resource and the AWS::DocDB::DBInstance CloudFormation resource do not expose a Performance Insights KMS key argument.
   - uid: mondoo-aws-security-documentdb-instance-pi-cmk-encrypted
     title: Ensure DocumentDB instances encrypt Performance Insights data with KMS
