@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-aws-security
     name: Mondoo AWS Security
-    version: 14.3.3
+    version: 14.3.4
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -79358,7 +79358,7 @@ queries:
           mondoo.com/filter-icon: terraform
     docs:
       desc: |
-        This check verifies that security groups attached to internet-facing resources do not permit unrestricted inbound access on port `22` or port `3389`. A security group is flagged only when it is attached to a network interface holding a public IP address, whether that interface belongs to an EC2 instance, a load balancer, a database, or another service, and only when the traffic is still reachable after the subnet network ACL is applied.
+        This check verifies that security groups attached to internet-facing resources do not permit unrestricted inbound access on port `22` or port `3389`. A security group is flagged only when it is attached to a network interface holding a public IP address, whether that interface belongs to an EC2 instance, a load balancer, a database, or another service, and only when the traffic is still reachable after the subnet network ACL is applied. An IPv6 address counts as public when it is outside the private ranges, its subnet routes IPv6 traffic through an internet gateway, and AWS does not report that inbound internet traffic to the interface is denied. IPv4 rules (`0.0.0.0/0`) are matched to public IPv4 addresses and IPv6 rules (`::/0`) to IPv6 addresses.
 
         Interfaces with a value in the **Public IPv4 address** column under **Network Interfaces** in the EC2 console identify the resources in scope, and rules are revoked with `aws ec2 revoke-security-group-ingress` for ports 22 and 3389.
 
@@ -79378,6 +79378,7 @@ queries:
         2. In the left navigation pane, choose **Network Interfaces**, and note interfaces that show a value in the **Public IPv4 address** column — these belong to internet-facing instances, load balancers, and other services.
         3. For each such interface, review every attached security group's **Inbound rules**.
         4. Look for any inbound rule where the port range includes 22 (SSH) or 3389 (RDP) with a **Source** of `0.0.0.0/0` or `::/0`.
+        5. For interfaces with a value in the **IPv6 addresses** column, open the subnet's route table. Look for `::/0` rules only if it has a `::/0` route to an internet gateway (`igw-`).
 
         A passing internet-facing resource has no attached security group that allows port 22 or 3389 from `0.0.0.0/0` or `::/0`. A failing resource has at least one attached security group opening either administrative port to any address.
 
@@ -79387,6 +79388,13 @@ queries:
 
         ```bash
         aws ec2 describe-network-interfaces --query "NetworkInterfaces[?Association.PublicIp!=null].{NetworkInterfaceId:NetworkInterfaceId,PublicIp:Association.PublicIp,SecurityGroups:Groups[*].GroupId}"
+        ```
+
+        For IPv6, list the interfaces that have an IPv6 address, and the IPv6 default route of each subnet's route table. Only a route to an internet gateway (`igw-`) makes the address reachable from the internet. A subnet without a route table of its own uses the main route table of the VPC:
+
+        ```bash
+        aws ec2 describe-network-interfaces --query "NetworkInterfaces[?Ipv6Addresses[0]!=null].{NetworkInterfaceId:NetworkInterfaceId,Ipv6Addresses:Ipv6Addresses[*].Ipv6Address,SubnetId:SubnetId,VpcId:VpcId,SecurityGroups:Groups[*].GroupId}"
+        aws ec2 describe-route-tables --filters Name=route.destination-ipv6-cidr-block,Values=::/0 --query "RouteTables[].{VpcId:VpcId,Associations:Associations[*].[SubnetId,Main],Routes:Routes[?DestinationIpv6CidrBlock=='::/0'].GatewayId}"
         ```
 
         2. For each security group returned, check whether it opens SSH or RDP to the internet:
@@ -79475,20 +79483,42 @@ queries:
         title: Security Group Rules Reference
       - url: https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager.html
         title: AWS Systems Manager Session Manager
-  # No Terraform variants: this check correlates a security group with the public IPs of the Elastic Network Interfaces it is attached to, a runtime relationship that static Terraform HCL, plan, and state assets do not express. The Terraform remediation still shows how to scope the rules correctly.
+  # No Terraform variants: this check correlates a security group with the public addresses of the Elastic Network Interfaces it is attached to, a runtime relationship that static Terraform HCL, plan, and state assets do not express. The Terraform remediation still shows how to scope the rules correctly.
   - uid: mondoo-aws-security-secgroup-internet-facing-restrict-admin-ports-aws
     filters: asset.platform == "aws-security-group"
     mql: |
-      aws.ec2.securitygroup.networkInterfaces.none(publicIp != empty) ||
+      // Each address family on its own: a public IPv4 address is reachable from
+      // 0.0.0.0/0, an IPv6 address from ::/0.
       aws.ec2.securitygroup.networkInterfaces.where(publicIp != empty).all(
-        effectiveIngress.where(
-          securityGroup.id == aws.ec2.securitygroup.id
-        ).where(source == "0.0.0.0/0" || source == "::/0").where(
-          protocol == "-1" || fromPort <= 22 && toPort >= 22 && toPort != 0
-        ).none(reachable) &&
-        effectiveIngress.where(securityGroup.id == aws.ec2.securitygroup.id)
-          .where(source == "0.0.0.0/0" || source == "::/0")
-          .where(protocol == "-1" || fromPort <= 3389 && toPort >= 3389 && toPort != 0)
+        effectiveIngress
+          .where(securityGroup.id == aws.ec2.securitygroup.id)
+          .where(source == "0.0.0.0/0")
+          .where(
+            protocol == "-1" ||
+            fromPort <= 22 && toPort >= 22 && toPort != 0 ||
+            fromPort <= 3389 && toPort >= 3389 && toPort != 0
+          )
+          .none(reachable)
+      )
+      // IPv6 has no separate public address. An interface is in scope when it has an
+      // address outside the private ranges and its subnet routes IPv6 through an
+      // internet gateway that lets traffic in.
+      aws.ec2.securitygroup.networkInterfaces.where(
+        ipv6Addresses.any(_ != /^f[cd]/) &&
+        internetGatewayTrafficDenied != true &&
+        subnet.isPublic != false &&
+        subnet.routeTable.routeEntries.any(
+          destinationIpv6CidrBlock == /^::\/[01]$/ && gatewayId == /^igw-/ && state == "active"
+        )
+      ).all(
+        effectiveIngress
+          .where(securityGroup.id == aws.ec2.securitygroup.id)
+          .where(source == "::/0")
+          .where(
+            protocol == "-1" ||
+            fromPort <= 22 && toPort >= 22 && toPort != 0 ||
+            fromPort <= 3389 && toPort >= 3389 && toPort != 0
+          )
           .none(reachable)
       )
   - uid: mondoo-aws-security-secgroup-internet-facing-restrict-admin-ports-terraform-hcl
@@ -79555,7 +79585,7 @@ queries:
           mondoo.com/filter-icon: terraform
     docs:
       desc: |
-        This check verifies that security groups attached to internet-facing resources do not permit unrestricted inbound access on the common database engine ports: PostgreSQL `5432`, MySQL and MariaDB `3306`, Microsoft SQL Server `1433`, Oracle `1521`, MongoDB `27017`, and Redis `6379`. A security group is flagged only when it is attached to a network interface holding a public IP address and the traffic is still reachable after the subnet network ACL is applied.
+        This check verifies that security groups attached to internet-facing resources do not permit unrestricted inbound access on the common database engine ports: PostgreSQL `5432`, MySQL and MariaDB `3306`, Microsoft SQL Server `1433`, Oracle `1521`, MongoDB `27017`, and Redis `6379`. A security group is flagged only when it is attached to a network interface holding a public IP address and the traffic is still reachable after the subnet network ACL is applied. An IPv6 address counts as public when it is outside the private ranges, its subnet routes IPv6 traffic through an internet gateway, and AWS does not report that inbound internet traffic to the interface is denied. IPv4 rules (`0.0.0.0/0`) are matched to public IPv4 addresses and IPv6 rules (`::/0`) to IPv6 addresses.
 
         Interfaces with a value in the **Public IPv4 address** column under **Network Interfaces** in the EC2 console identify the resources in scope. Each exposed port is revoked with `aws ec2 revoke-security-group-ingress` and replaced with `aws ec2 authorize-security-group-ingress` scoped to the application security group.
 
@@ -79575,6 +79605,7 @@ queries:
         2. In the left navigation pane, choose **Network Interfaces**, and note interfaces that show a value in the **Public IPv4 address** column.
         3. For each such interface, review every attached security group's **Inbound rules**.
         4. Look for any inbound rule where the port range includes a database port (5432, 3306, 1433, 1521, 27017, or 6379) with a **Source** of `0.0.0.0/0` or `::/0`.
+        5. For interfaces with a value in the **IPv6 addresses** column, open the subnet's route table. Look for `::/0` rules only if it has a `::/0` route to an internet gateway (`igw-`).
 
         A passing internet-facing resource has no attached security group that allows a database port from `0.0.0.0/0` or `::/0`. A failing resource has at least one attached security group opening a database port to any address.
 
@@ -79584,6 +79615,13 @@ queries:
 
         ```bash
         aws ec2 describe-network-interfaces --query "NetworkInterfaces[?Association.PublicIp!=null].{NetworkInterfaceId:NetworkInterfaceId,PublicIp:Association.PublicIp,SecurityGroups:Groups[*].GroupId}"
+        ```
+
+        For IPv6, list the interfaces that have an IPv6 address, and the IPv6 default route of each subnet's route table. Only a route to an internet gateway (`igw-`) makes the address reachable from the internet. A subnet without a route table of its own uses the main route table of the VPC:
+
+        ```bash
+        aws ec2 describe-network-interfaces --query "NetworkInterfaces[?Ipv6Addresses[0]!=null].{NetworkInterfaceId:NetworkInterfaceId,Ipv6Addresses:Ipv6Addresses[*].Ipv6Address,SubnetId:SubnetId,VpcId:VpcId,SecurityGroups:Groups[*].GroupId}"
+        aws ec2 describe-route-tables --filters Name=route.destination-ipv6-cidr-block,Values=::/0 --query "RouteTables[].{VpcId:VpcId,Associations:Associations[*].[SubnetId,Main],Routes:Routes[?DestinationIpv6CidrBlock=='::/0'].GatewayId}"
         ```
 
         2. For each security group returned, check whether it opens a database port to the internet:
@@ -79657,40 +79695,50 @@ queries:
         title: Security Group Rules Reference
       - url: https://docs.aws.amazon.com/vpc/latest/userguide/vpc-security-best-practices.html
         title: AWS VPC Security Best Practices
-  # No Terraform variants: this check correlates a security group with the public IPs of the Elastic Network Interfaces it is attached to, a runtime relationship that static Terraform HCL, plan, and state assets do not express. The Terraform remediation still shows how to scope the rules correctly.
+  # No Terraform variants: this check correlates a security group with the public addresses of the Elastic Network Interfaces it is attached to, a runtime relationship that static Terraform HCL, plan, and state assets do not express. The Terraform remediation still shows how to scope the rules correctly.
   - uid: mondoo-aws-security-secgroup-internet-facing-restrict-database-ports-aws
     filters: asset.platform == "aws-security-group"
     mql: |
-      aws.ec2.securitygroup.networkInterfaces.none(publicIp != empty) ||
+      // Each address family on its own: a public IPv4 address is reachable from
+      // 0.0.0.0/0, an IPv6 address from ::/0.
       aws.ec2.securitygroup.networkInterfaces.where(publicIp != empty).all(
-        effectiveIngress.where(
-          securityGroup.id == aws.ec2.securitygroup.id
-        ).where(source == "0.0.0.0/0" || source == "::/0").where(
-          protocol == "-1" || fromPort <= 5432 && toPort >= 5432 && toPort != 0
-        ).none(reachable) &&
-        effectiveIngress.where(
-          securityGroup.id == aws.ec2.securitygroup.id
-        ).where(source == "0.0.0.0/0" || source == "::/0").where(
-          protocol == "-1" || fromPort <= 3306 && toPort >= 3306 && toPort != 0
-        ).none(reachable) &&
-        effectiveIngress.where(
-          securityGroup.id == aws.ec2.securitygroup.id
-        ).where(source == "0.0.0.0/0" || source == "::/0").where(
-          protocol == "-1" || fromPort <= 1433 && toPort >= 1433 && toPort != 0
-        ).none(reachable) &&
-        effectiveIngress.where(
-          securityGroup.id == aws.ec2.securitygroup.id
-        ).where(source == "0.0.0.0/0" || source == "::/0").where(
-          protocol == "-1" || fromPort <= 1521 && toPort >= 1521 && toPort != 0
-        ).none(reachable) &&
-        effectiveIngress.where(
-          securityGroup.id == aws.ec2.securitygroup.id
-        ).where(source == "0.0.0.0/0" || source == "::/0").where(
-          protocol == "-1" || fromPort <= 27017 && toPort >= 27017 && toPort != 0
-        ).none(reachable) &&
-        effectiveIngress.where(securityGroup.id == aws.ec2.securitygroup.id)
-          .where(source == "0.0.0.0/0" || source == "::/0")
-          .where(protocol == "-1" || fromPort <= 6379 && toPort >= 6379 && toPort != 0)
+        effectiveIngress
+          .where(securityGroup.id == aws.ec2.securitygroup.id)
+          .where(source == "0.0.0.0/0")
+          .where(
+            protocol == "-1" ||
+            fromPort <= 5432 && toPort >= 5432 && toPort != 0 ||
+            fromPort <= 3306 && toPort >= 3306 && toPort != 0 ||
+            fromPort <= 1433 && toPort >= 1433 && toPort != 0 ||
+            fromPort <= 1521 && toPort >= 1521 && toPort != 0 ||
+            fromPort <= 27017 && toPort >= 27017 && toPort != 0 ||
+            fromPort <= 6379 && toPort >= 6379 && toPort != 0
+          )
+          .none(reachable)
+      )
+      // IPv6 has no separate public address. An interface is in scope when it has an
+      // address outside the private ranges and its subnet routes IPv6 through an
+      // internet gateway that lets traffic in.
+      aws.ec2.securitygroup.networkInterfaces.where(
+        ipv6Addresses.any(_ != /^f[cd]/) &&
+        internetGatewayTrafficDenied != true &&
+        subnet.isPublic != false &&
+        subnet.routeTable.routeEntries.any(
+          destinationIpv6CidrBlock == /^::\/[01]$/ && gatewayId == /^igw-/ && state == "active"
+        )
+      ).all(
+        effectiveIngress
+          .where(securityGroup.id == aws.ec2.securitygroup.id)
+          .where(source == "::/0")
+          .where(
+            protocol == "-1" ||
+            fromPort <= 5432 && toPort >= 5432 && toPort != 0 ||
+            fromPort <= 3306 && toPort >= 3306 && toPort != 0 ||
+            fromPort <= 1433 && toPort >= 1433 && toPort != 0 ||
+            fromPort <= 1521 && toPort >= 1521 && toPort != 0 ||
+            fromPort <= 27017 && toPort >= 27017 && toPort != 0 ||
+            fromPort <= 6379 && toPort >= 6379 && toPort != 0
+          )
           .none(reachable)
       )
   - uid: mondoo-aws-security-secgroup-internet-facing-restrict-database-ports-terraform-hcl
