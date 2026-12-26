@@ -34,6 +34,8 @@ type ask struct {
 	since   time.Time
 	onYes   bool // the focused button; no by default
 	nudged  bool // a key that answers nothing was pressed
+	unread  bool // the end of detail was not on screen yet
+	read    bool // it was
 	// done acts on the answer; it runs on the UI goroutine.
 	done func(m *model, yes bool) tea.Cmd
 }
@@ -70,7 +72,12 @@ func (m *model) answerAsk(yes bool) tea.Cmd {
 	if k == nil || (yes && !k.settled()) {
 		return nil
 	}
+	if yes && k.unread {
+		k.nudged = true
+		return nil
+	}
 	a.asks = a.asks[1:]
+	a.scroll = 0
 	if next := a.asking(); next != nil {
 		next.since = now() // its own moment before it takes an answer
 	}
@@ -97,7 +104,7 @@ func (m *model) dropAsks(agentAsks bool) {
 
 // askKey handles a key while an ask shows: the arrows and tab move between
 // the buttons, enter presses the focused one, esc says no. Every other key
-// is swallowed: no letter answers an ask.
+// is swallowed: no letter answers an ask or moves its focus.
 func (m *model) askKey(k tea.KeyMsg) tea.Cmd {
 	a := m.agent
 	q := a.asking()
@@ -105,16 +112,16 @@ func (m *model) askKey(k tea.KeyMsg) tea.Cmd {
 		return nil
 	}
 	switch k.String() {
-	case "left", "right", "tab", "shift+tab", "h", "l":
+	case "left", "right", "tab", "shift+tab":
 		q.onYes = !q.onYes
 	case "enter":
 		return m.answerAsk(q.onYes)
 	case "esc":
 		return m.answerAsk(false)
 	case "up", "pgup":
-		a.scroll++
-	case "down", "pgdown":
 		a.scroll = max(a.scroll-1, 0)
+	case "down", "pgdown":
+		a.scroll++
 	default:
 		q.nudged = true // the key help says how to answer
 	}
@@ -142,12 +149,20 @@ func (m *model) askView(w, h int) ([]string, []hit) {
 		}
 		room := max(h-len(lines)-2, 1)
 		if len(detail) > room { // scroll it with ↑↓; the buttons stay
-			off := min(m.agent.scroll, len(detail)-room)
+			shown := max(room-1, 1) // the marker has its own line
+			off := min(m.agent.scroll, len(detail)-shown)
 			m.agent.scroll = off
-			end := len(detail) - off
-			detail = detail[max(end-room, 0):end]
-			detail[len(detail)-1] = styleDim.Render(ansi.Truncate("   ↑↓ more", w, ""))
+			end := off + shown
+			below := len(detail) - end
+			detail = detail[off:end:end]
+			if room > 1 {
+				detail = append(detail, styleDim.Render(ansi.Truncate(fmt.Sprintf("   ↑↓ more · %d above, %d below", off, below), w, "")))
+			}
+			k.read = k.read || below == 0
+		} else {
+			k.read = true
 		}
+		k.unread = !k.read
 		lines = append(lines, detail...)
 	}
 	button := func(label string, focused bool) string {
@@ -160,7 +175,10 @@ func (m *model) askView(w, h int) ([]string, []hit) {
 	nw, yw := ansi.StringWidth(no), ansi.StringWidth(yes)
 	y := len(lines)
 	hint := styleDim.Render("  tab · enter · esc")
-	if k.nudged {
+	switch {
+	case k.nudged && k.unread:
+		hint = styleWarn.Render("  read it to the end first: ↓ · esc " + strings.ToLower(k.no))
+	case k.nudged:
 		hint = styleWarn.Render("  answer first: enter " + strings.ToLower(map[bool]string{true: k.yes, false: k.no}[k.onYes]) + " · tab switch")
 	}
 	line := " " + yes + "  " + no + hint

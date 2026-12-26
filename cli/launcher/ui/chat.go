@@ -837,7 +837,11 @@ func toolWords(title string) string {
 			break
 		}
 	}
-	name = strings.Fields(name + " ")[0]
+	words := strings.Fields(name)
+	if len(words) == 0 {
+		return "used a tool"
+	}
+	name = words[0]
 	switch name {
 	case "query", "mql-run":
 		return "" // its "ran" line says it

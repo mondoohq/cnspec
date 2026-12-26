@@ -395,12 +395,23 @@ func limit(data string, max int) Result {
 func UserRule() Rule {
 	var p ResourcePermissions
 	_ = viper.UnmarshalKey("permissions", &p)
-	if len(p.Deny) == 1 && strings.Contains(p.Deny[0], ",") { // from the environment
+	if len(p.Deny) == 1 && strings.Contains(p.Deny[0], ",") {
 		p.Deny = strings.Split(p.Deny[0], ",")
+	}
+	// Read by name: UnmarshalKey does not look up the variables of nested keys.
+	// Like every variable, it takes the place of the config file's setting.
+	env := os.Getenv("MONDOO_PERMISSIONS_DENY")
+	if env != "" {
+		p.Deny = nil
+		for _, name := range strings.Split(env, ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				p.Deny = append(p.Deny, name)
+			}
+		}
 	}
 	source := ""
 	switch {
-	case os.Getenv("MONDOO_PERMISSIONS_DENY") != "":
+	case env != "":
 		source = "in MONDOO_PERMISSIONS_DENY"
 	case viper.ConfigFileUsed() != "":
 		source = "in " + viper.ConfigFileUsed()
@@ -413,7 +424,7 @@ func UserRule() Rule {
 func (s *Session) Needs(src string, names []string) ([]string, error) {
 	c, err := s.compile(src)
 	if err != nil {
-		return nil, err
+		return nil, &CompileError{err}
 	}
 	return Uses(c.bundle, s.schema(), names), nil
 }
