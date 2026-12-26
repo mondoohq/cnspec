@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-aws-security
     name: Mondoo AWS Security
-    version: 14.6.0
+    version: 14.7.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -123,6 +123,7 @@ policies:
           - uid: mondoo-aws-security-iam-user-console-mfa
           - uid: mondoo-aws-security-iam-user-no-stale-credentials
           - uid: mondoo-aws-security-iam-no-wildcards-policies
+          - uid: mondoo-aws-security-iam-policy-no-permissive-role-assumption
           - uid: mondoo-aws-security-iam-policy-no-privilege-escalation
           - uid: mondoo-aws-security-iam-inline-policy-no-privilege-escalation
           - uid: mondoo-aws-security-iam-role-confused-deputy-prevention
@@ -133,6 +134,8 @@ policies:
           - uid: mondoo-aws-security-iam-instance-role-no-admin-access
           - uid: mondoo-aws-security-iam-role-trust-policy-no-public-principals
           - uid: mondoo-aws-security-iam-role-cross-account-trust-scoped
+          - uid: mondoo-aws-security-iam-role-readonly-access-not-cross-account
+          - uid: mondoo-aws-security-iam-role-github-oidc-subject-restricted
           - uid: mondoo-aws-security-iam-root-not-recently-used
           - uid: mondoo-aws-security-iam-user-no-unused-initial-access-key
           - uid: mondoo-aws-security-iam-user-no-long-lived-service-credentials
@@ -16575,6 +16578,240 @@ queries:
             _['Effect'].downcase == "deny" ||
             [_['Resource']].flat.any(_.contains("*")) == false &&
             [_['Action']].flat.any(_.contains("*")) == false
+          )
+        )
+  - uid: mondoo-aws-security-iam-policy-no-permissive-role-assumption
+    title: Ensure IAM policies do not allow assuming every role
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-5-15
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-6
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-5
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-2
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    variants:
+      - uid: mondoo-aws-security-iam-policy-no-permissive-role-assumption-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-iam-policy-no-permissive-role-assumption-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-iam-policy-no-permissive-role-assumption-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-iam-policy-no-permissive-role-assumption-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-iam-policy-no-permissive-role-assumption-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that no identity may assume roles it was never meant to use.
+
+        The action `sts:AssumeRole` lets an identity switch into a role, and the `Resource` of the statement says which roles. The check reads the customer managed policies and the inline policies of users, groups and roles. It fails an `Allow` statement that grants `sts:AssumeRole`, `sts:*` or `*` on the resource `*`, on all roles of an account with `role/*`, or on a role ARN with a wildcard in the account ID.
+
+        **Why this matters**
+
+        A role can be assumed when two policies agree: the identity policy of the caller and the trust policy of the role. A wildcard in the identity policy leaves the decision to the trust policies alone, and those are often wider than their authors think.
+
+        Many roles trust the whole account with the principal `arn:aws:iam::<account-id>:root`. That principal means every identity of the account that is allowed to call `sts:AssumeRole` on the role. An attacker who takes over a user or a workload with a wildcard assume permission lists the roles, assumes the most powerful one that trusts the account, and holds administrator permissions without having changed a single policy. Roles in other accounts that trust this account can be reached the same way.
+
+        Name the roles in the `Resource` by their full ARN. A prefix such as `role/deploy-*` in one named account passes the check, and still deserves a second look when roles with different permissions share the prefix.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **IAM** console and choose **Policies**.
+        2. Set the filter **Type** to **Customer managed** and open each policy.
+        3. On the **Permissions** tab, read the JSON for statements that allow `sts:AssumeRole`, `sts:*` or `*`.
+        4. Repeat for the inline policies on the **Permissions** tab of each user, group and role.
+
+        A policy passes when the `Resource` of each such statement names roles by their ARN. A policy fails when the `Resource` is `*`, ends in `role/*`, or has a wildcard in the account ID.
+
+        ### Audit via CLI
+
+        1. List the customer managed policies:
+
+        ```bash
+        aws iam list-policies \
+          --scope Local \
+          --query "Policies[].{Arn:Arn,Version:DefaultVersionId}"
+        ```
+
+        2. Read the statements of each policy:
+
+        ```bash
+        aws iam get-policy-version \
+          --policy-arn <policy-arn> \
+          --version-id <version-id> \
+          --query "PolicyVersion.Document.Statement"
+        ```
+
+        A policy passes when no `Allow` statement with the action `sts:AssumeRole`, `sts:*` or `*` has the resource `*`, a resource that ends in `role/*`, or a role ARN with a wildcard in the account ID. A policy fails when one does.
+      remediation:
+        - id: console
+          desc: |
+            To limit role assumption in a policy using the AWS Console:
+
+            1. Open the **IAM** console, choose **Policies** and open the policy.
+            2. Choose **Edit**.
+            3. In the statement that allows `sts:AssumeRole`, replace the `Resource` with the ARNs of the roles the identity needs.
+            4. Choose **Next** and **Save changes**.
+        - id: cli
+          desc: |
+            To limit role assumption in a policy using the AWS CLI:
+
+            1. Write the policy to a file named `policy.json`:
+
+            ```json
+            {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": "sts:AssumeRole",
+                  "Resource": [
+                    "arn:aws:iam::<account-id>:role/<role-name>"
+                  ]
+                }
+              ]
+            }
+            ```
+
+            2. Save it as the new default version of the policy:
+
+            ```bash
+            aws iam create-policy-version \
+              --policy-arn <policy-arn> \
+              --policy-document file://policy.json \
+              --set-as-default
+            ```
+        - id: terraform
+          desc: |
+            To limit role assumption in a policy in Terraform, name the roles in `Resource`:
+
+            ```hcl
+            resource "aws_iam_policy" "deployer" {
+              name = "assume-deploy-roles"
+
+              policy = jsonencode({
+                Version = "2012-10-17"
+                Statement = [{
+                  Effect   = "Allow"
+                  Action   = "sts:AssumeRole"
+                  Resource = ["arn:aws:iam::111122223333:role/deploy", "arn:aws:iam::444455556666:role/deploy"]
+                }]
+              })
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To limit role assumption in a policy in CloudFormation, name the roles in `Resource`:
+
+            ```yaml
+            Resources:
+              AssumeDeployRoles:
+                Type: AWS::IAM::ManagedPolicy
+                Properties:
+                  PolicyDocument:
+                    Version: "2012-10-17"
+                    Statement:
+                      - Effect: Allow
+                        Action: sts:AssumeRole
+                        Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/deploy"
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_permissions-to-switch.html
+        title: AWS Documentation - Grant a user permissions to switch roles
+      - url: https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_principal.html
+        title: AWS Documentation - How the account principal is evaluated in a trust policy
+  - uid: mondoo-aws-security-iam-policy-no-permissive-role-assumption-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.iam.policies.where(scope == "local").all(
+        statements.where(effect == "Allow").none(
+          actions.any(_ == /^(sts:AssumeRole|sts:\*|\*)$/i) && resources.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*[*?][^:]*:|:role\/\*$/)
+        )
+      )
+      aws.iam.roles.all(inlinePolicyDetails.all(
+        statements.where(effect == "Allow").none(
+          actions.any(_ == /^(sts:AssumeRole|sts:\*|\*)$/i) && resources.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*[*?][^:]*:|:role\/\*$/)
+        )
+      ))
+      aws.iam.users.all(inlinePolicyDetails.all(
+        statements.where(effect == "Allow").none(
+          actions.any(_ == /^(sts:AssumeRole|sts:\*|\*)$/i) && resources.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*[*?][^:]*:|:role\/\*$/)
+        )
+      ))
+      aws.iam.groups.all(inlinePolicyDetails.all(
+        statements.where(effect == "Allow").none(
+          actions.any(_ == /^(sts:AssumeRole|sts:\*|\*)$/i) && resources.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*[*?][^:]*:|:role\/\*$/)
+        )
+      ))
+  - uid: mondoo-aws-security-iam-policy-no-permissive-role-assumption-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == /^aws_iam_(policy|role_policy|user_policy|group_policy)$/)
+    mql: |
+      # A policy written with jsonencode reads as a one-element list that holds the document, a
+      # heredoc as the JSON string. A policy from an aws_iam_policy_document data source is not read.
+      terraform.resources.where(nameLabel == /^aws_iam_(policy|role_policy|user_policy|group_policy)$/ && arguments["policy"].first["Statement"] != null).all(
+        [arguments["policy"].first["Statement"]].flat.none(
+          _["Effect"] == "Allow" &&
+          [_["Action"]].flat.any(_ == /^(sts:AssumeRole|sts:\*|\*)$/i) &&
+          [_["Resource"]].flat.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*[*?][^:]*:|:role\/\*$/)
+        )
+      )
+      terraform.resources.where(nameLabel == /^aws_iam_(policy|role_policy|user_policy|group_policy)$/ && arguments["policy"] == /^\s*\{/).all(
+        [arguments["policy"].json["Statement"]].flat.none(
+          _["Effect"] == "Allow" &&
+          [_["Action"]].flat.any(_ == /^(sts:AssumeRole|sts:\*|\*)$/i) &&
+          [_["Resource"]].flat.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*[*?][^:]*:|:role\/\*$/)
+        )
+      )
+  - uid: mondoo-aws-security-iam-policy-no-permissive-role-assumption-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == /^aws_iam_(policy|role_policy|user_policy|group_policy)$/)
+    mql: |
+      terraform.plan.resourceChanges.where(type == /^aws_iam_(policy|role_policy|user_policy|group_policy)$/ && change.after.policy != empty).all(
+        [change.after.policy.json["Statement"]].flat.none(
+          _["Effect"] == "Allow" &&
+          [_["Action"]].flat.any(_ == /^(sts:AssumeRole|sts:\*|\*)$/i) &&
+          [_["Resource"]].flat.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*[*?][^:]*:|:role\/\*$/)
+        )
+      )
+  - uid: mondoo-aws-security-iam-policy-no-permissive-role-assumption-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == /^aws_iam_(policy|role_policy|user_policy|group_policy)$/)
+    mql: |
+      terraform.state.resources.where(type == /^aws_iam_(policy|role_policy|user_policy|group_policy)$/ && values.policy != empty).all(
+        [values.policy.json["Statement"]].flat.none(
+          _["Effect"] == "Allow" &&
+          [_["Action"]].flat.any(_ == /^(sts:AssumeRole|sts:\*|\*)$/i) &&
+          [_["Resource"]].flat.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*[*?][^:]*:|:role\/\*$/)
+        )
+      )
+  - uid: mondoo-aws-security-iam-policy-no-permissive-role-assumption-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == /^AWS::IAM::(ManagedPolicy|Policy|RolePolicy|UserPolicy|GroupPolicy)$/)
+    mql: |
+      cloudformation.template.resources
+        .where(type == /^AWS::IAM::(ManagedPolicy|Policy|RolePolicy|UserPolicy|GroupPolicy)$/)
+        .where(properties['PolicyDocument']['Statement'] != null)
+        .all(
+          [properties['PolicyDocument']['Statement']].flat.none(
+          _["Effect"] == "Allow" &&
+          [_["Action"]].flat.any(_ == /^(sts:AssumeRole|sts:\*|\*)$/i) &&
+          [_["Resource"]].flat.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*[*?][^:]*:|:role\/\*$/ || _['Fn::Sub'] == /^\*$|^arn:[^:]*:iam::[^:]*[*?][^:]*:|:role\/\*$/)
           )
         )
   - uid: mondoo-aws-security-s3-bucket-versioning-enabled
@@ -56423,6 +56660,426 @@ queries:
         )
       )
 
+  # No Terraform variants: the check joins the trust policy of a role with the policies attached to it. A configuration
+  # declares the attachment in a separate resource, often in another module, and names the trusted account through a
+  # variable or a data source, so neither side of the join resolves from the source.
+  - uid: mondoo-aws-security-iam-role-readonly-access-not-cross-account
+    title: Ensure roles with ReadOnlyAccess cannot be assumed from other accounts
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-8-3
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-6
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-5
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-2
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    variants:
+      - uid: mondoo-aws-security-iam-role-readonly-access-not-cross-account-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+    docs:
+      desc: |
+        This check verifies that no other AWS account can read the data of this account through a role with the `ReadOnlyAccess` policy.
+
+        The AWS managed policy `ReadOnlyAccess` is often given to auditors, monitoring tools and partners because it changes nothing. It does read data: it allows `s3:Get*`, `dynamodb:Scan` and `dynamodb:Query`, `lambda:Get*`, `ssm:Get*`, `logs:Get*` and `codecommit:GitPull`, on every resource. The check requires that a role with this policy has no principal of another account and no public principal in its trust policy.
+
+        **Why this matters**
+
+        A role that another account can assume is as safe as that account. With `ReadOnlyAccess` on the role, a compromise of the other account is a read of everything here.
+
+        An attacker who gets into the account of a monitoring vendor or a former partner assumes the role and downloads the objects of every bucket, scans every DynamoDB table, pulls every CodeCommit repository, and reads Lambda function code with its environment variables and the parameters in Parameter Store. No resource is changed, so nothing breaks and the copy goes unnoticed unless someone reads the data events in CloudTrail.
+
+        Tools that assess configuration need metadata, not data. Give roles for other accounts the `SecurityAudit` or `ViewOnlyAccess` policy, which describe resources without reading their content, and add single read permissions where a tool needs them.
+
+        Roles that only accounts of the same organization can assume still fail, because the check reads the account of each principal. Record them as exceptions when the access is intended.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **IAM** console and choose **Policies**.
+        2. Search for `ReadOnlyAccess`, open the policy and open the **Entities attached** tab.
+        3. Open each listed role and read the **Trust relationships** tab.
+
+        A role passes when every `Principal` in its trust policy belongs to this account or is an AWS service. A role fails when a principal names another account or is `*`.
+
+        ### Audit via CLI
+
+        1. List the roles the policy is attached to:
+
+        ```bash
+        aws iam list-entities-for-policy \
+          --policy-arn arn:aws:iam::aws:policy/ReadOnlyAccess \
+          --entity-filter Role \
+          --query "PolicyRoles[].RoleName"
+        ```
+
+        2. Read the principals of each role's trust policy:
+
+        ```bash
+        aws iam get-role \
+          --role-name <role-name> \
+          --query "Role.AssumeRolePolicyDocument.Statement[].Principal"
+        ```
+
+        A role passes when every account ID in the output is the ID of this account. A role fails when the output names another account or `*`.
+      remediation:
+        - id: console
+          desc: |
+            To remove cross-account data access from a role using the AWS Console:
+
+            1. Open the **IAM** console, choose **Roles** and open the role.
+            2. On the **Permissions** tab, select `ReadOnlyAccess` and choose **Remove**.
+            3. Choose **Add permissions**, **Attach policies**, and attach `SecurityAudit` or `ViewOnlyAccess`.
+            4. Add a customer managed policy for the single read actions the other account needs.
+        - id: cli
+          desc: |
+            To remove cross-account data access from a role using the AWS CLI, replace the policy:
+
+            ```bash
+            aws iam detach-role-policy \
+              --role-name <role-name> \
+              --policy-arn arn:aws:iam::aws:policy/ReadOnlyAccess
+
+            aws iam attach-role-policy \
+              --role-name <role-name> \
+              --policy-arn arn:aws:iam::aws:policy/SecurityAudit
+            ```
+        - id: terraform
+          desc: |
+            To remove cross-account data access from a role in Terraform, attach `SecurityAudit` in place of `ReadOnlyAccess`:
+
+            ```hcl
+            resource "aws_iam_role" "auditor" {
+              name = "auditor"
+
+              assume_role_policy = jsonencode({
+                Version = "2012-10-17"
+                Statement = [{
+                  Effect    = "Allow"
+                  Principal = { AWS = "arn:aws:iam::111122223333:root" }
+                  Action    = "sts:AssumeRole"
+                  Condition = { StringEquals = { "sts:ExternalId" = "a1b2c3d4-5678-90ab-cdef-example11111" } }
+                }]
+              })
+            }
+
+            resource "aws_iam_role_policy_attachment" "auditor" {
+              role       = aws_iam_role.auditor.name
+              policy_arn = "arn:aws:iam::aws:policy/SecurityAudit"
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To remove cross-account data access from a role in CloudFormation, attach `SecurityAudit` in place of `ReadOnlyAccess`:
+
+            ```yaml
+            Resources:
+              AuditorRole:
+                Type: AWS::IAM::Role
+                Properties:
+                  AssumeRolePolicyDocument:
+                    Version: "2012-10-17"
+                    Statement:
+                      - Effect: Allow
+                        Principal:
+                          AWS: arn:aws:iam::111122223333:root
+                        Action: sts:AssumeRole
+                        Condition:
+                          StringEquals:
+                            sts:ExternalId: a1b2c3d4-5678-90ab-cdef-example11111
+                  ManagedPolicyArns:
+                    - !Sub "arn:${AWS::Partition}:iam::aws:policy/SecurityAudit"
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/aws-managed-policy/latest/reference/ReadOnlyAccess.html
+        title: AWS Managed Policy Reference - ReadOnlyAccess
+      - url: https://docs.aws.amazon.com/aws-managed-policy/latest/reference/SecurityAudit.html
+        title: AWS Managed Policy Reference - SecurityAudit
+  - uid: mondoo-aws-security-iam-role-readonly-access-not-cross-account-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.iam.roles.where(attachedPolicies.any(arn == /:iam::aws:policy\/ReadOnlyAccess$/)).all(
+        assumableByExternalAccounts == empty && assumableByPublic == false
+      )
+  - uid: mondoo-aws-security-iam-role-github-oidc-subject-restricted
+    title: Ensure roles for GitHub Actions restrict the repositories that assume them
+    impact: 85
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-16
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-5-15
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-6
+      compliance/nist-csf-2: nist-csf-2-pr-aa-04
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-3
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-2
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    variants:
+      - uid: mondoo-aws-security-iam-role-github-oidc-subject-restricted-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-iam-role-github-oidc-subject-restricted-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-iam-role-github-oidc-subject-restricted-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-iam-role-github-oidc-subject-restricted-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-iam-role-github-oidc-subject-restricted-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that a role for GitHub Actions can only be assumed by workflows of repositories its owner chose.
+
+        GitHub Actions signs in to AWS through OpenID Connect: a workflow presents a token issued by `token.actions.githubusercontent.com`, and a role that trusts this provider hands out credentials. Every repository on GitHub can get such a token. What ties a role to one organization or repository is a condition on the token's `sub` claim in the trust policy. The check requires that every trust statement for the GitHub provider has a `StringEquals` or `StringLike` condition on `token.actions.githubusercontent.com:sub`, and that every value starts with `repo:` followed by an owner without wildcards and a repository. A condition on `token.actions.githubusercontent.com:job_workflow_ref` that names the owner and repository of a reusable workflow is accepted in its place.
+
+        **Why this matters**
+
+        The identity provider in the account verifies that a token comes from GitHub. It does not verify whose workflow asked for it. A condition on the `aud` claim does not help either, because every workflow can request the audience `sts.amazonaws.com`.
+
+        An attacker who knows the ARN of such a role creates a repository of their own, adds a workflow that requests a token and calls `sts:AssumeRoleWithWebIdentity`, and receives the credentials of the role. Role ARNs are not secret: they appear in workflow files of public repositories, in logs and in error messages. Roles for deployment pipelines usually hold wide permissions, so this is often a direct path to the account. Misconfigured trust policies of this kind have been found in large numbers by researchers scanning public workflow files.
+
+        IAM rejects a new role for the GitHub provider that has no such condition. It accepts wildcards in the value, and roles created before that validation remain as they are. A value such as `repo:*` or `repo:my-org*/*` leaves the same door open, because the owner part still matches accounts that the attacker can register.
+
+        Scope the subject as narrowly as the pipeline allows: to one repository, and for roles with wide permissions to one branch or environment, as in `repo:my-org/my-repo:environment:production`.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **IAM** console and choose **Roles**.
+        2. Open each role whose **Trusted entities** column shows `token.actions.githubusercontent.com`.
+        3. On the **Trust relationships** tab, read the `Condition` of each statement.
+
+        A role passes when each statement has a condition on `token.actions.githubusercontent.com:sub` whose values name an owner and a repository, such as `repo:my-org/my-repo:*`. A role fails when the condition is missing or a value has a wildcard in the owner, such as `repo:*`.
+
+        ### Audit via CLI
+
+        List the roles that trust the GitHub provider with the conditions of their trust policy:
+
+        ```bash
+        aws iam list-roles \
+          --query "Roles[?contains(to_string(AssumeRolePolicyDocument), 'token.actions.githubusercontent.com')].{Role:RoleName,Conditions:AssumeRolePolicyDocument.Statement[].Condition}"
+        ```
+
+        A role passes when every entry of `Conditions` has a key `token.actions.githubusercontent.com:sub` under `StringEquals` or `StringLike`, with values that name an owner and a repository. A role fails when the key is missing, when an entry is `null`, or when a value has a wildcard in the owner.
+      remediation:
+        - id: console
+          desc: |
+            To restrict a role for GitHub Actions to a repository using the AWS Console:
+
+            1. Open the **IAM** console, choose **Roles** and open the role.
+            2. On the **Trust relationships** tab, choose **Edit trust policy**.
+            3. Add a condition on `token.actions.githubusercontent.com:sub` to the statement for the GitHub provider, with the value `repo:<owner>/<repository>:*` or a narrower one.
+            4. Choose **Update policy**.
+        - id: cli
+          desc: |
+            To restrict a role for GitHub Actions to a repository using the AWS CLI:
+
+            1. Write the trust policy to a file named `trust-policy.json`:
+
+            ```json
+            {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Principal": {
+                    "Federated": "arn:aws:iam::<account-id>:oidc-provider/token.actions.githubusercontent.com"
+                  },
+                  "Action": "sts:AssumeRoleWithWebIdentity",
+                  "Condition": {
+                    "StringEquals": {
+                      "token.actions.githubusercontent.com:aud": "sts.amazonaws.com"
+                    },
+                    "StringLike": {
+                      "token.actions.githubusercontent.com:sub": "repo:<owner>/<repository>:*"
+                    }
+                  }
+                }
+              ]
+            }
+            ```
+
+            2. Apply it to the role:
+
+            ```bash
+            aws iam update-assume-role-policy \
+              --role-name <role-name> \
+              --policy-document file://trust-policy.json
+            ```
+        - id: terraform
+          desc: |
+            To restrict a role for GitHub Actions to a repository in Terraform, add a condition on the `sub` claim to the trust policy:
+
+            ```hcl
+            resource "aws_iam_openid_connect_provider" "github" {
+              url            = "https://token.actions.githubusercontent.com"
+              client_id_list = ["sts.amazonaws.com"]
+            }
+
+            resource "aws_iam_role" "deploy" {
+              name = "github-deploy"
+
+              assume_role_policy = jsonencode({
+                Version = "2012-10-17"
+                Statement = [{
+                  Effect    = "Allow"
+                  Principal = { Federated = aws_iam_openid_connect_provider.github.arn }
+                  Action    = "sts:AssumeRoleWithWebIdentity"
+                  Condition = {
+                    StringEquals = { "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com" }
+                    StringLike = { "token.actions.githubusercontent.com:sub" = "repo:my-org/my-repo:*" }
+                  }
+                }]
+              })
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To restrict a role for GitHub Actions to a repository in CloudFormation, add a condition on the `sub` claim to the trust policy:
+
+            ```yaml
+            Resources:
+              GitHubProvider:
+                Type: AWS::IAM::OIDCProvider
+                Properties:
+                  Url: https://token.actions.githubusercontent.com
+                  ClientIdList:
+                    - sts.amazonaws.com
+              DeployRole:
+                Type: AWS::IAM::Role
+                Properties:
+                  RoleName: github-deploy
+                  AssumeRolePolicyDocument:
+                    Version: "2012-10-17"
+                    Statement:
+                      - Effect: Allow
+                        Principal:
+                          Federated: !Ref GitHubProvider
+                        Action: sts:AssumeRoleWithWebIdentity
+                        Condition:
+                          StringEquals:
+                            token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                          StringLike:
+                            token.actions.githubusercontent.com:sub: "repo:my-org/my-repo:*"
+            ```
+    refs:
+      - url: https://docs.github.com/en/actions/security-for-github-actions/security-hardening-your-deployments/configuring-openid-connect-in-amazon-web-services
+        title: GitHub Docs - Configuring OpenID Connect in Amazon Web Services
+      - url: https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-idp_oidc.html
+        title: AWS Documentation - Create a role for OpenID Connect federation
+  - uid: mondoo-aws-security-iam-role-github-oidc-subject-restricted-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.iam.roles.all(
+        assumeRolePolicyStatements.where(
+          effect == "Allow" && principals["Federated"].any(_ == /\/token\.actions\.githubusercontent\.com$/)
+        ).all(
+          conditions["StringEquals"]["token.actions.githubusercontent.com:sub"] != empty &&
+          [conditions["StringEquals"]["token.actions.githubusercontent.com:sub"]].flat.all(_ == /^repo:[^*?\/:]+\/[^:]+/) ||
+          conditions["StringLike"]["token.actions.githubusercontent.com:sub"] != empty &&
+          [conditions["StringLike"]["token.actions.githubusercontent.com:sub"]].flat.all(_ == /^repo:[^*?\/:]+\/[^:]+/) ||
+          conditions["StringEquals"]["token.actions.githubusercontent.com:job_workflow_ref"] != empty &&
+          [conditions["StringEquals"]["token.actions.githubusercontent.com:job_workflow_ref"]].flat.all(_ == /^[^*?\/:]+\/[^\/]+\/.+/) ||
+          conditions["StringLike"]["token.actions.githubusercontent.com:job_workflow_ref"] != empty &&
+          [conditions["StringLike"]["token.actions.githubusercontent.com:job_workflow_ref"]].flat.all(_ == /^[^*?\/:]+\/[^\/]+\/.+/)
+        )
+      )
+  - uid: mondoo-aws-security-iam-role-github-oidc-subject-restricted-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_iam_role")
+    mql: |
+      # A trust policy from an aws_iam_policy_document data source is not read here. A provider
+      # passed in as a reference is recognized by the condition keys of the statement, so a
+      # statement that has a reference and no condition at all is not selected.
+      terraform.resources("aws_iam_role").where(arguments["assume_role_policy"].first["Statement"] != null).all(
+        [arguments["assume_role_policy"].first["Statement"]].flat.where(
+          _["Effect"] == "Allow" && [_["Principal"]["Federated"]].flat.any(_ == /token\.actions\.githubusercontent\.com/) ||
+          _["Effect"] == "Allow" && _["Condition"].values.any(_.keys.any(_ == /^token\.actions\.githubusercontent\.com:/))
+        ).all(
+          _["Condition"]["StringEquals"]["token.actions.githubusercontent.com:sub"] != empty &&
+          [_["Condition"]["StringEquals"]["token.actions.githubusercontent.com:sub"]].flat.all(_ == /^repo:[^*?\/:]+\/[^:]+/) ||
+          _["Condition"]["StringLike"]["token.actions.githubusercontent.com:sub"] != empty &&
+          [_["Condition"]["StringLike"]["token.actions.githubusercontent.com:sub"]].flat.all(_ == /^repo:[^*?\/:]+\/[^:]+/) ||
+          _["Condition"]["StringEquals"]["token.actions.githubusercontent.com:job_workflow_ref"] != empty &&
+          [_["Condition"]["StringEquals"]["token.actions.githubusercontent.com:job_workflow_ref"]].flat.all(_ == /^[^*?\/:]+\/[^\/]+\/.+/) ||
+          _["Condition"]["StringLike"]["token.actions.githubusercontent.com:job_workflow_ref"] != empty &&
+          [_["Condition"]["StringLike"]["token.actions.githubusercontent.com:job_workflow_ref"]].flat.all(_ == /^[^*?\/:]+\/[^\/]+\/.+/)
+        )
+      )
+  - uid: mondoo-aws-security-iam-role-github-oidc-subject-restricted-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_iam_role")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_iam_role" && change.after.assume_role_policy != empty).all(
+        [change.after.assume_role_policy.json["Statement"]].flat.where(
+          _["Effect"] == "Allow" && [_["Principal"]["Federated"]].flat.any(_ == /token\.actions\.githubusercontent\.com/) ||
+          _["Effect"] == "Allow" && _["Condition"].values.any(_.keys.any(_ == /^token\.actions\.githubusercontent\.com:/))
+        ).all(
+          _["Condition"]["StringEquals"]["token.actions.githubusercontent.com:sub"] != empty &&
+          [_["Condition"]["StringEquals"]["token.actions.githubusercontent.com:sub"]].flat.all(_ == /^repo:[^*?\/:]+\/[^:]+/) ||
+          _["Condition"]["StringLike"]["token.actions.githubusercontent.com:sub"] != empty &&
+          [_["Condition"]["StringLike"]["token.actions.githubusercontent.com:sub"]].flat.all(_ == /^repo:[^*?\/:]+\/[^:]+/) ||
+          _["Condition"]["StringEquals"]["token.actions.githubusercontent.com:job_workflow_ref"] != empty &&
+          [_["Condition"]["StringEquals"]["token.actions.githubusercontent.com:job_workflow_ref"]].flat.all(_ == /^[^*?\/:]+\/[^\/]+\/.+/) ||
+          _["Condition"]["StringLike"]["token.actions.githubusercontent.com:job_workflow_ref"] != empty &&
+          [_["Condition"]["StringLike"]["token.actions.githubusercontent.com:job_workflow_ref"]].flat.all(_ == /^[^*?\/:]+\/[^\/]+\/.+/)
+        )
+      )
+  - uid: mondoo-aws-security-iam-role-github-oidc-subject-restricted-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_iam_role")
+    mql: |
+      terraform.state.resources.where(type == "aws_iam_role" && values.assume_role_policy != empty).all(
+        [values.assume_role_policy.json["Statement"]].flat.where(
+          _["Effect"] == "Allow" && [_["Principal"]["Federated"]].flat.any(_ == /token\.actions\.githubusercontent\.com/) ||
+          _["Effect"] == "Allow" && _["Condition"].values.any(_.keys.any(_ == /^token\.actions\.githubusercontent\.com:/))
+        ).all(
+          _["Condition"]["StringEquals"]["token.actions.githubusercontent.com:sub"] != empty &&
+          [_["Condition"]["StringEquals"]["token.actions.githubusercontent.com:sub"]].flat.all(_ == /^repo:[^*?\/:]+\/[^:]+/) ||
+          _["Condition"]["StringLike"]["token.actions.githubusercontent.com:sub"] != empty &&
+          [_["Condition"]["StringLike"]["token.actions.githubusercontent.com:sub"]].flat.all(_ == /^repo:[^*?\/:]+\/[^:]+/) ||
+          _["Condition"]["StringEquals"]["token.actions.githubusercontent.com:job_workflow_ref"] != empty &&
+          [_["Condition"]["StringEquals"]["token.actions.githubusercontent.com:job_workflow_ref"]].flat.all(_ == /^[^*?\/:]+\/[^\/]+\/.+/) ||
+          _["Condition"]["StringLike"]["token.actions.githubusercontent.com:job_workflow_ref"] != empty &&
+          [_["Condition"]["StringLike"]["token.actions.githubusercontent.com:job_workflow_ref"]].flat.all(_ == /^[^*?\/:]+\/[^\/]+\/.+/)
+        )
+      )
+  - uid: mondoo-aws-security-iam-role-github-oidc-subject-restricted-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::IAM::Role")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::IAM::Role" && properties['AssumeRolePolicyDocument']['Statement'] != null).all(
+        [properties['AssumeRolePolicyDocument']['Statement']].flat.where(
+          _["Effect"] == "Allow" && [_["Principal"]["Federated"]].flat.any(_ == /token\.actions\.githubusercontent\.com/) ||
+          _["Effect"] == "Allow" && _["Condition"].values.any(_.keys.any(_ == /^token\.actions\.githubusercontent\.com:/))
+        ).all(
+          _["Condition"]["StringEquals"]["token.actions.githubusercontent.com:sub"] != empty &&
+          [_["Condition"]["StringEquals"]["token.actions.githubusercontent.com:sub"]].flat.all(_ == /^repo:[^*?\/:]+\/[^:]+/) ||
+          _["Condition"]["StringLike"]["token.actions.githubusercontent.com:sub"] != empty &&
+          [_["Condition"]["StringLike"]["token.actions.githubusercontent.com:sub"]].flat.all(_ == /^repo:[^*?\/:]+\/[^:]+/) ||
+          _["Condition"]["StringEquals"]["token.actions.githubusercontent.com:job_workflow_ref"] != empty &&
+          [_["Condition"]["StringEquals"]["token.actions.githubusercontent.com:job_workflow_ref"]].flat.all(_ == /^[^*?\/:]+\/[^\/]+\/.+/) ||
+          _["Condition"]["StringLike"]["token.actions.githubusercontent.com:job_workflow_ref"] != empty &&
+          [_["Condition"]["StringLike"]["token.actions.githubusercontent.com:job_workflow_ref"]].flat.all(_ == /^[^*?\/:]+\/[^\/]+\/.+/)
+        )
+      )
   - uid: mondoo-aws-security-lambda-xray-tracing
     title: Ensure Lambda functions have X-Ray tracing enabled
     impact: 30
@@ -107890,19 +108547,86 @@ queries:
           mondoo.com/filter-icon: aws
     docs:
       desc: |
-        This check verifies that every IAM user with the `AdministratorAccess` managed policy attached has multi-factor authentication enabled. An administrator without MFA is a single stolen password or leaked key away from full control of the account, which is why MFA on privileged identities is the one control that most compliance frameworks state without exception.
+        This check verifies that every IAM user with administrator permissions signs in with multi-factor authentication.
 
-        The check correlates the credential report's `mfa_active` field with the policies attached to each user.
+        A user holds administrator permissions when the AWS managed policy `AdministratorAccess` is attached to the user or to a group the user is a member of. The check requires an MFA device for each of these users. The **Security credentials** tab of a user in the IAM console lists the devices under **Multi-factor authentication**.
+
+        **Why this matters**
+
+        Without MFA, the password is the only thing between an attacker and the account. Passwords are phished, reused from breached sites and guessed.
+
+        An attacker who signs in as an administrator creates users and access keys of their own, turns off logging, reads every secret and can delete every resource and backup. With MFA the stolen password alone does not open the console.
+
+        MFA on the user does not protect the user's access keys. A key works without a second factor unless the policies require `aws:MultiFactorAuthPresent`. Give people administrator permissions through IAM Identity Center or through a role whose trust policy requires MFA, and keep no standing `AdministratorAccess` on users or groups.
       audit: |
-        List users with `aws iam list-users`, check attached policies with `aws iam list-attached-user-policies --user-name <user>`, and compare against the `mfa_active` column of the credential report.
-      remediation: |
-        Enable MFA for the affected users (`aws iam enable-mfa-device`), or better, remove the standing `AdministratorAccess` attachment and grant administrative permissions through a role that requires MFA to assume, using a trust policy condition on `aws:MultiFactorAuthPresent`.
+        ### Audit via CLI
+
+        1. List the users and groups that `AdministratorAccess` is attached to:
+
+        ```bash
+        aws iam list-entities-for-policy \
+          --policy-arn arn:aws:iam::aws:policy/AdministratorAccess \
+          --query "{Users:PolicyUsers[].UserName,Groups:PolicyGroups[].GroupName}"
+        ```
+
+        2. List the members of each group:
+
+        ```bash
+        aws iam get-group \
+          --group-name <group-name> \
+          --query "Users[].UserName"
+        ```
+
+        3. List the MFA devices of each user from both steps:
+
+        ```bash
+        aws iam list-mfa-devices \
+          --user-name <user-name> \
+          --query "MFADevices[].SerialNumber"
+        ```
+
+        A user passes when the last command returns at least one device. A user fails when it returns an empty list.
+      remediation:
+        - id: console
+          desc: |
+            To enable MFA for an administrator using the AWS Console:
+
+            1. Open the **IAM** console, choose **Users** and open the user.
+            2. Open the **Security credentials** tab.
+            3. Under **Multi-factor authentication**, choose **Assign MFA device**.
+            4. Choose a passkey, a security key or an authenticator app, and follow the steps.
+        - id: cli
+          desc: |
+            To enable MFA for an administrator using the AWS CLI:
+
+            1. Create a virtual MFA device and save the QR code:
+
+            ```bash
+            aws iam create-virtual-mfa-device \
+              --virtual-mfa-device-name <user-name> \
+              --outfile qr-code.png \
+              --bootstrap-method QRCodePNG
+            ```
+
+            2. Scan the code with an authenticator app and enable the device with two consecutive codes:
+
+            ```bash
+            aws iam enable-mfa-device \
+              --user-name <user-name> \
+              --serial-number arn:aws:iam::<account-id>:mfa/<user-name> \
+              --authentication-code1 <code-1> \
+              --authentication-code2 <code-2>
+            ```
+        # No Terraform remediation: an MFA device is enrolled by the person who holds it, with codes from the device.
   - uid: mondoo-aws-security-iam-admin-access-requires-mfa-aws
     filters: asset.platform == "aws"
     mql: |
       aws.iam.credentialReport.where(isRoot == false && user != empty).where(
-        user.attachedPolicies.any(name == "AdministratorAccess")
+        user.attachedPolicies.any(arn == /:iam::aws:policy\/AdministratorAccess$/)
       ).all(mfaActive == true)
+      aws.iam.groups.where(
+        attachedPolicies.any(arn == /:iam::aws:policy\/AdministratorAccess$/)
+      ).all(users.all(assignedMfaDevices != empty))
   - uid: mondoo-aws-security-iam-cloudshell-full-access-not-attached
     title: Ensure the AWSCloudShellFullAccess policy is not attached
     impact: 60
