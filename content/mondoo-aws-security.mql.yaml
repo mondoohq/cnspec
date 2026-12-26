@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-aws-security
     name: Mondoo AWS Security
-    version: 14.7.0
+    version: 14.8.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -124,6 +124,10 @@ policies:
           - uid: mondoo-aws-security-iam-user-no-stale-credentials
           - uid: mondoo-aws-security-iam-no-wildcards-policies
           - uid: mondoo-aws-security-iam-policy-no-permissive-role-assumption
+          - uid: mondoo-aws-security-iam-policy-agentcore-workload-token-scoped
+          - uid: mondoo-aws-security-iam-policy-passrole-to-agentcore-restricted
+          - uid: mondoo-aws-security-iam-role-agentcore-payment-duties-separated
+          - uid: mondoo-aws-security-iam-user-bedrock-api-key-no-admin-access
           - uid: mondoo-aws-security-iam-policy-no-privilege-escalation
           - uid: mondoo-aws-security-iam-inline-policy-no-privilege-escalation
           - uid: mondoo-aws-security-iam-role-confused-deputy-prevention
@@ -423,6 +427,7 @@ policies:
           - uid: mondoo-aws-security-kms-key-origin-aws-kms
           - uid: mondoo-aws-security-kms-key-not-pending-deletion
           - uid: mondoo-aws-security-kms-key-no-public-access
+          - uid: mondoo-aws-security-kms-key-enclave-attestation-enforced
           - uid: mondoo-aws-security-kms-cmk-rotation-period
       - title: Amazon SageMaker
         filters: asset.platform == "aws" || asset.platform == "aws-sagemaker-model" || asset.platform == "aws-sagemaker-trainingjob" || asset.platform == "aws-sagemaker-processingjob" || asset.platform == "aws-sagemaker-domain" || asset.platform == "aws-sagemaker-endpoint" || asset.platform == "cloudformation" || asset.family.contains("terraform")
@@ -16818,6 +16823,1005 @@ queries:
           [_["Resource"]].flat.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*[*?][^:]*:|:role\/\*$/ || _['Fn::Sub'] == /^\*$|^arn:[^:]*:iam::[^:]*[*?][^:]*:|:role\/\*$/)
           )
         )
+  - uid: mondoo-aws-security-iam-policy-agentcore-workload-token-scoped
+    title: Ensure IAM policies scope AgentCore workload access tokens to an identity
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-5-15
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-6
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-5
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-2
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    variants:
+      - uid: mondoo-aws-security-iam-policy-agentcore-workload-token-scoped-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-iam-policy-agentcore-workload-token-scoped-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-iam-policy-agentcore-workload-token-scoped-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-iam-policy-agentcore-workload-token-scoped-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-iam-policy-agentcore-workload-token-scoped-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that an agent can only obtain workload access tokens for its own workload identity.
+
+        In Amazon Bedrock AgentCore every agent has a workload identity. With the actions `GetWorkloadAccessToken`, `GetWorkloadAccessTokenForJWT` and `GetWorkloadAccessTokenForUserId` the agent exchanges that identity for a token, and the token opens the credential providers that hold the OAuth tokens and API keys of the agent's users. The `Resource` of the statement says for which workload identities a caller may request tokens. The check reads the customer managed policies and the inline policies of users, groups and roles. It fails an `Allow` statement that grants one of the three actions on the resource `*` or on an AgentCore ARN whose resource part is a bare wildcard.
+
+        **Why this matters**
+
+        A workload access token stands for an agent acting for a user. Whoever can request it for any workload identity can act as any agent of the account.
+
+        An attacker who takes over one agent, for example through a prompt injection that makes it run code, calls `GetWorkloadAccessTokenForUserId` with the workload identity of a different agent and a user ID of their choice. AgentCore does not verify the user ID, so the IAM scope is the only binding. With the token the attacker reads that user's stored credentials from the token vault and reaches the mailbox, the repository or the CRM the other agent was connected to.
+
+        Name the workload identity directory and the workload identity of the agent in the `Resource`. A wildcard inside the directory passes the check and still lets one agent request tokens as another, so give each agent role the ARN of its own identity.
+
+        A statement that grants every action with `*` is not reported here. Administrator policies are the subject of other checks.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **IAM** console and choose **Policies**.
+        2. Set the filter **Type** to **Customer managed** and open each policy.
+        3. On the **Permissions** tab, read the JSON for statements that allow `bedrock-agentcore:GetWorkloadAccessToken`, `GetWorkloadAccessTokenForJWT`, `GetWorkloadAccessTokenForUserId` or a wildcard that covers them, such as `bedrock-agentcore:*`.
+        4. Repeat for the inline policies on the **Permissions** tab of each user, group and role.
+
+        A policy passes when the `Resource` of each such statement names a workload identity directory or a workload identity. A policy fails when the `Resource` is `*` or an AgentCore ARN that ends in a bare wildcard, such as `arn:aws:bedrock-agentcore:*:*:*`.
+
+        ### Audit via CLI
+
+        1. List the customer managed policies:
+
+        ```bash
+        aws iam list-policies \
+          --scope Local \
+          --query "Policies[].{Arn:Arn,Version:DefaultVersionId}"
+        ```
+
+        2. Read the statements of each policy:
+
+        ```bash
+        aws iam get-policy-version \
+          --policy-arn <policy-arn> \
+          --version-id <version-id> \
+          --query "PolicyVersion.Document.Statement"
+        ```
+
+        A policy passes when every `Allow` statement with one of the token actions has a `Resource` that starts with `arn:aws:bedrock-agentcore:<region>:<account-id>:workload-identity-directory/`. A policy fails when the `Resource` of such a statement is `*` or an AgentCore ARN that ends in a bare wildcard.
+      remediation:
+        - id: console
+          desc: |
+            To scope workload access tokens to one identity using the AWS Console:
+
+            1. Open the **IAM** console, choose **Policies** and open the policy.
+            2. Choose **Edit**.
+            3. In the statement that allows the token actions, replace the `Resource` with the ARN of the workload identity directory and the ARN of the agent's workload identity.
+            4. Choose **Next** and **Save changes**.
+        - id: cli
+          desc: |
+            To scope workload access tokens to one identity using the AWS CLI:
+
+            1. Write the policy to a file named `policy.json`:
+
+            ```json
+            {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "bedrock-agentcore:GetWorkloadAccessToken",
+                    "bedrock-agentcore:GetWorkloadAccessTokenForUserId"
+                  ],
+                  "Resource": [
+                    "arn:aws:bedrock-agentcore:<region>:<account-id>:workload-identity-directory/default",
+                    "arn:aws:bedrock-agentcore:<region>:<account-id>:workload-identity-directory/default/workload-identity/<agent-name>"
+                  ]
+                }
+              ]
+            }
+            ```
+
+            2. Save it as the new default version of the policy:
+
+            ```bash
+            aws iam create-policy-version \
+              --policy-arn <policy-arn> \
+              --policy-document file://policy.json \
+              --set-as-default
+            ```
+        - id: terraform
+          desc: |
+            To scope workload access tokens to one identity in Terraform, name the directory and the workload identity in `Resource`:
+
+            ```hcl
+            resource "aws_iam_policy" "agent" {
+              name = "agent"
+
+              policy = jsonencode({
+                Version = "2012-10-17"
+                Statement = [
+                  {
+                    Effect   = "Allow"
+                    Action   = ["bedrock-agentcore:GetWorkloadAccessToken", "bedrock-agentcore:GetWorkloadAccessTokenForUserId"]
+                    Resource = [
+                      "arn:aws:bedrock-agentcore:eu-central-1:111122223333:workload-identity-directory/default",
+                      "arn:aws:bedrock-agentcore:eu-central-1:111122223333:workload-identity-directory/default/workload-identity/support-agent"
+                    ]
+                  },
+                ]
+              })
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To scope workload access tokens to one identity in CloudFormation, name the directory and the workload identity in `Resource`:
+
+            ```yaml
+            Resources:
+              AgentPolicy:
+                Type: AWS::IAM::ManagedPolicy
+                Properties:
+                  PolicyDocument:
+                    Version: "2012-10-17"
+                    Statement:
+                      - Effect: Allow
+                        Action:
+                          - bedrock-agentcore:GetWorkloadAccessToken
+                          - bedrock-agentcore:GetWorkloadAccessTokenForUserId
+                        Resource:
+                          - !Sub "arn:${AWS::Partition}:bedrock-agentcore:${AWS::Region}:${AWS::AccountId}:workload-identity-directory/default"
+                          - !Sub "arn:${AWS::Partition}:bedrock-agentcore:${AWS::Region}:${AWS::AccountId}:workload-identity-directory/default/workload-identity/support-agent"
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonbedrockagentcore.html
+        title: AWS Service Authorization Reference - Amazon Bedrock AgentCore
+      - url: https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/get-workload-access-token.html
+        title: AWS Documentation - Get workload access token
+  - uid: mondoo-aws-security-iam-policy-agentcore-workload-token-scoped-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.iam.policies.where(scope == "local").all(
+        statements.where(effect == "Allow").none(
+          actions.any(_ == /^bedrock-(agentcore|\*):(\*|Get\*|GetW[A-Za-z]*\*?)$/i) && resources.any(_ == /^\*$|^arn:[^:]*:bedrock-agentcore:[^:]*:[^:]*:[a-z-]*\*$/)
+        )
+      )
+      aws.iam.roles.all(inlinePolicyDetails.all(
+        statements.where(effect == "Allow").none(
+          actions.any(_ == /^bedrock-(agentcore|\*):(\*|Get\*|GetW[A-Za-z]*\*?)$/i) && resources.any(_ == /^\*$|^arn:[^:]*:bedrock-agentcore:[^:]*:[^:]*:[a-z-]*\*$/)
+        )
+      ))
+      aws.iam.users.all(inlinePolicyDetails.all(
+        statements.where(effect == "Allow").none(
+          actions.any(_ == /^bedrock-(agentcore|\*):(\*|Get\*|GetW[A-Za-z]*\*?)$/i) && resources.any(_ == /^\*$|^arn:[^:]*:bedrock-agentcore:[^:]*:[^:]*:[a-z-]*\*$/)
+        )
+      ))
+      aws.iam.groups.all(inlinePolicyDetails.all(
+        statements.where(effect == "Allow").none(
+          actions.any(_ == /^bedrock-(agentcore|\*):(\*|Get\*|GetW[A-Za-z]*\*?)$/i) && resources.any(_ == /^\*$|^arn:[^:]*:bedrock-agentcore:[^:]*:[^:]*:[a-z-]*\*$/)
+        )
+      ))
+  - uid: mondoo-aws-security-iam-policy-agentcore-workload-token-scoped-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == /^aws_iam_(policy|role_policy|user_policy|group_policy)$/)
+    mql: |
+      # A policy written with jsonencode reads as a one-element list that holds the document, a
+      # heredoc as the JSON string. A policy from an aws_iam_policy_document data source is not read.
+      terraform.resources.where(nameLabel == /^aws_iam_(policy|role_policy|user_policy|group_policy)$/ && arguments["policy"].first["Statement"] != null).all(
+        [arguments["policy"].first["Statement"]].flat.none(
+          _["Effect"] == "Allow" &&
+          [_["Action"]].flat.any(_ == /^bedrock-(agentcore|\*):(\*|Get\*|GetW[A-Za-z]*\*?)$/i) &&
+          [_["Resource"]].flat.any(_ == /^\*$|^arn:[^:]*:bedrock-agentcore:[^:]*:[^:]*:[a-z-]*\*$/)
+        )
+      )
+      terraform.resources.where(nameLabel == /^aws_iam_(policy|role_policy|user_policy|group_policy)$/ && arguments["policy"] == /^\s*\{/).all(
+        [arguments["policy"].json["Statement"]].flat.none(
+          _["Effect"] == "Allow" &&
+          [_["Action"]].flat.any(_ == /^bedrock-(agentcore|\*):(\*|Get\*|GetW[A-Za-z]*\*?)$/i) &&
+          [_["Resource"]].flat.any(_ == /^\*$|^arn:[^:]*:bedrock-agentcore:[^:]*:[^:]*:[a-z-]*\*$/)
+        )
+      )
+  - uid: mondoo-aws-security-iam-policy-agentcore-workload-token-scoped-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == /^aws_iam_(policy|role_policy|user_policy|group_policy)$/)
+    mql: |
+      terraform.plan.resourceChanges.where(type == /^aws_iam_(policy|role_policy|user_policy|group_policy)$/ && change.after.policy != empty).all(
+        [change.after.policy.json["Statement"]].flat.none(
+          _["Effect"] == "Allow" &&
+          [_["Action"]].flat.any(_ == /^bedrock-(agentcore|\*):(\*|Get\*|GetW[A-Za-z]*\*?)$/i) &&
+          [_["Resource"]].flat.any(_ == /^\*$|^arn:[^:]*:bedrock-agentcore:[^:]*:[^:]*:[a-z-]*\*$/)
+        )
+      )
+  - uid: mondoo-aws-security-iam-policy-agentcore-workload-token-scoped-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == /^aws_iam_(policy|role_policy|user_policy|group_policy)$/)
+    mql: |
+      terraform.state.resources.where(type == /^aws_iam_(policy|role_policy|user_policy|group_policy)$/ && values.policy != empty).all(
+        [values.policy.json["Statement"]].flat.none(
+          _["Effect"] == "Allow" &&
+          [_["Action"]].flat.any(_ == /^bedrock-(agentcore|\*):(\*|Get\*|GetW[A-Za-z]*\*?)$/i) &&
+          [_["Resource"]].flat.any(_ == /^\*$|^arn:[^:]*:bedrock-agentcore:[^:]*:[^:]*:[a-z-]*\*$/)
+        )
+      )
+  - uid: mondoo-aws-security-iam-policy-agentcore-workload-token-scoped-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == /^AWS::IAM::(ManagedPolicy|Policy|RolePolicy|UserPolicy|GroupPolicy)$/)
+    mql: |
+      cloudformation.template.resources
+        .where(type == /^AWS::IAM::(ManagedPolicy|Policy|RolePolicy|UserPolicy|GroupPolicy)$/)
+        .where(properties['PolicyDocument']['Statement'] != null)
+        .all(
+          [properties['PolicyDocument']['Statement']].flat.none(
+          _["Effect"] == "Allow" &&
+          [_["Action"]].flat.any(_ == /^bedrock-(agentcore|\*):(\*|Get\*|GetW[A-Za-z]*\*?)$/i) &&
+          [_["Resource"]].flat.any(_ == /^\*$|^arn:[^:]*:bedrock-agentcore:[^:]*:[^:]*:[a-z-]*\*$/ || _['Fn::Sub'] == /^arn:.*:bedrock-agentcore:.*:[a-z-]*\*$/)
+        )
+        )
+  - uid: mondoo-aws-security-iam-policy-passrole-to-agentcore-restricted
+    title: Ensure IAM policies limit the roles that can be passed to AgentCore
+    impact: 85
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-5-15
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-6
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-5
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-2
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    variants:
+      - uid: mondoo-aws-security-iam-policy-passrole-to-agentcore-restricted-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-iam-policy-passrole-to-agentcore-restricted-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-iam-policy-passrole-to-agentcore-restricted-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-iam-policy-passrole-to-agentcore-restricted-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-iam-policy-passrole-to-agentcore-restricted-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that an identity that deploys agents cannot hand Amazon Bedrock AgentCore every role of the account.
+
+        An AgentCore runtime, gateway, code interpreter, browser or memory runs under an IAM role that the caller names when creating it. The caller needs `iam:PassRole` on that role. The check reads the customer managed policies and the inline policies of users, groups and roles. It fails an `Allow` statement that grants `iam:PassRole` on the resource `*` or on all roles with `role/*`, when the passed role can reach AgentCore: the statement has a condition `iam:PassedToService` that names an AgentCore service principal, or the statement has no such condition and the same policy allows an AgentCore action.
+
+        **Why this matters**
+
+        Passing a role is a way to use permissions one does not hold. The service runs code under the passed role, and whoever controls the code controls the role.
+
+        An attacker who takes over a developer or a pipeline with this permission creates an agent runtime, names the most powerful role that trusts AgentCore as its execution role, and deploys agent code of their own. The code runs with that role and sends its credentials out or acts with them directly. No policy is changed and no role is assumed by the attacker's own identity, so the usual alerts on privilege changes stay silent.
+
+        Name the execution roles in the `Resource` by their ARN or by a prefix reserved for agent roles, and add the condition `iam:PassedToService` with the value `bedrock-agentcore.amazonaws.com`.
+
+        A statement that grants every action with `*` is not reported here. A statement whose `iam:PassedToService` condition names only other services is out of scope.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **IAM** console and choose **Policies**.
+        2. Set the filter **Type** to **Customer managed** and open each policy that allows an action starting with `bedrock-agentcore:`.
+        3. On the **Permissions** tab, read the JSON for statements that allow `iam:PassRole`.
+        4. Repeat for the inline policies on the **Permissions** tab of each user, group and role.
+
+        A policy passes when the `Resource` of each `iam:PassRole` statement names roles by ARN or by a name prefix. A policy fails when the `Resource` is `*` or ends in `role/*` and the statement has no `iam:PassedToService` condition or one that names `bedrock-agentcore.amazonaws.com`.
+
+        ### Audit via CLI
+
+        1. List the customer managed policies:
+
+        ```bash
+        aws iam list-policies \
+          --scope Local \
+          --query "Policies[].{Arn:Arn,Version:DefaultVersionId}"
+        ```
+
+        2. Read the statements of each policy:
+
+        ```bash
+        aws iam get-policy-version \
+          --policy-arn <policy-arn> \
+          --version-id <version-id> \
+          --query "PolicyVersion.Document.Statement"
+        ```
+
+        A policy passes when no `Allow` statement with `iam:PassRole` has the resource `*` or a resource that ends in `role/*`, or when every such statement limits `iam:PassedToService` to services other than AgentCore. A policy fails when such a statement names an AgentCore principal in `iam:PassedToService`, or has no such condition while another statement of the policy allows a `bedrock-agentcore:` action.
+      remediation:
+        - id: console
+          desc: |
+            To limit the roles that can be passed to AgentCore using the AWS Console:
+
+            1. Open the **IAM** console, choose **Policies** and open the policy.
+            2. Choose **Edit**.
+            3. In the statement that allows `iam:PassRole`, replace the `Resource` with the ARNs of the agent execution roles.
+            4. Add a condition `StringEquals` on `iam:PassedToService` with the value `bedrock-agentcore.amazonaws.com`.
+            5. Choose **Next** and **Save changes**.
+        - id: cli
+          desc: |
+            To limit the roles that can be passed to AgentCore using the AWS CLI:
+
+            1. Write the policy to a file named `policy.json`:
+
+            ```json
+            {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "bedrock-agentcore:CreateAgentRuntime",
+                    "bedrock-agentcore:UpdateAgentRuntime"
+                  ],
+                  "Resource": "*"
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": "iam:PassRole",
+                  "Resource": "arn:aws:iam::<account-id>:role/<agent-role-name>",
+                  "Condition": {
+                    "StringEquals": {
+                      "iam:PassedToService": "bedrock-agentcore.amazonaws.com"
+                    }
+                  }
+                }
+              ]
+            }
+            ```
+
+            2. Save it as the new default version of the policy:
+
+            ```bash
+            aws iam create-policy-version \
+              --policy-arn <policy-arn> \
+              --policy-document file://policy.json \
+              --set-as-default
+            ```
+        - id: terraform
+          desc: |
+            To limit the roles that can be passed to AgentCore in Terraform, name the execution role in `Resource` and add the `iam:PassedToService` condition:
+
+            ```hcl
+            resource "aws_iam_policy" "deployer" {
+              name = "deployer"
+
+              policy = jsonencode({
+                Version = "2012-10-17"
+                Statement = [
+                  {
+                    Effect   = "Allow"
+                    Action   = ["bedrock-agentcore:CreateAgentRuntime", "bedrock-agentcore:UpdateAgentRuntime"]
+                    Resource = "*"
+                  },
+                  {
+                    Effect   = "Allow"
+                    Action   = "iam:PassRole"
+                    Resource = "arn:aws:iam::111122223333:role/agentcore-runtime-support"
+                    Condition = { StringEquals = { "iam:PassedToService" = "bedrock-agentcore.amazonaws.com" } }
+                  },
+                ]
+              })
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To limit the roles that can be passed to AgentCore in CloudFormation, name the execution role in `Resource` and add the `iam:PassedToService` condition:
+
+            ```yaml
+            Resources:
+              AgentPolicy:
+                Type: AWS::IAM::ManagedPolicy
+                Properties:
+                  PolicyDocument:
+                    Version: "2012-10-17"
+                    Statement:
+                      - Effect: Allow
+                        Action:
+                          - bedrock-agentcore:CreateAgentRuntime
+                          - bedrock-agentcore:UpdateAgentRuntime
+                        Resource: "*"
+                      - Effect: Allow
+                        Action: iam:PassRole
+                        Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/agentcore-runtime-support"
+                        Condition:
+                          StringEquals:
+                            iam:PassedToService: bedrock-agentcore.amazonaws.com
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_passrole.html
+        title: AWS Documentation - Grant a user permissions to pass a role to an AWS service
+      - url: https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonbedrockagentcore.html
+        title: AWS Service Authorization Reference - Amazon Bedrock AgentCore
+  - uid: mondoo-aws-security-iam-policy-passrole-to-agentcore-restricted-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.iam.policies.where(scope == "local").all(
+        statements.where(effect == "Allow").none(
+          actions.any(_ == /^(iam|\*):(\*|P\*|Pass\*|PassRole)$/i) && resources.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*:(role\/)?\*$/) && conditions != empty &&
+          conditions.values.any(_.keys.any(_ == /^iam:PassedToService$/i) && _.values.flat.any(_ == /bedrock-agentcore/i))
+        ) &&
+        statements.none(effect == "Allow" && actions.any(_ == /^bedrock-(agentcore|\*):/i)) ||
+        statements.where(effect == "Allow").none(
+          actions.any(_ == /^(iam|\*):(\*|P\*|Pass\*|PassRole)$/i) && resources.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*:(role\/)?\*$/) && conditions != empty &&
+          conditions.values.any(_.keys.any(_ == /^iam:PassedToService$/i) && _.values.flat.any(_ == /bedrock-agentcore/i))
+        ) &&
+        statements.where(effect == "Allow" && conditions == empty).none(actions.any(_ == /^(iam|\*):(\*|P\*|Pass\*|PassRole)$/i) && resources.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*:(role\/)?\*$/)) &&
+        statements.where(effect == "Allow" && conditions != empty).none(
+          actions.any(_ == /^(iam|\*):(\*|P\*|Pass\*|PassRole)$/i) && resources.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*:(role\/)?\*$/) && conditions.values.none(_.keys.any(_ == /^iam:PassedToService$/i))
+        )
+      )
+      aws.iam.roles.all(inlinePolicyDetails.all(
+        statements.where(effect == "Allow").none(
+          actions.any(_ == /^(iam|\*):(\*|P\*|Pass\*|PassRole)$/i) && resources.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*:(role\/)?\*$/) && conditions != empty &&
+          conditions.values.any(_.keys.any(_ == /^iam:PassedToService$/i) && _.values.flat.any(_ == /bedrock-agentcore/i))
+        ) &&
+        statements.none(effect == "Allow" && actions.any(_ == /^bedrock-(agentcore|\*):/i)) ||
+        statements.where(effect == "Allow").none(
+          actions.any(_ == /^(iam|\*):(\*|P\*|Pass\*|PassRole)$/i) && resources.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*:(role\/)?\*$/) && conditions != empty &&
+          conditions.values.any(_.keys.any(_ == /^iam:PassedToService$/i) && _.values.flat.any(_ == /bedrock-agentcore/i))
+        ) &&
+        statements.where(effect == "Allow" && conditions == empty).none(actions.any(_ == /^(iam|\*):(\*|P\*|Pass\*|PassRole)$/i) && resources.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*:(role\/)?\*$/)) &&
+        statements.where(effect == "Allow" && conditions != empty).none(
+          actions.any(_ == /^(iam|\*):(\*|P\*|Pass\*|PassRole)$/i) && resources.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*:(role\/)?\*$/) && conditions.values.none(_.keys.any(_ == /^iam:PassedToService$/i))
+        )
+      ))
+      aws.iam.users.all(inlinePolicyDetails.all(
+        statements.where(effect == "Allow").none(
+          actions.any(_ == /^(iam|\*):(\*|P\*|Pass\*|PassRole)$/i) && resources.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*:(role\/)?\*$/) && conditions != empty &&
+          conditions.values.any(_.keys.any(_ == /^iam:PassedToService$/i) && _.values.flat.any(_ == /bedrock-agentcore/i))
+        ) &&
+        statements.none(effect == "Allow" && actions.any(_ == /^bedrock-(agentcore|\*):/i)) ||
+        statements.where(effect == "Allow").none(
+          actions.any(_ == /^(iam|\*):(\*|P\*|Pass\*|PassRole)$/i) && resources.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*:(role\/)?\*$/) && conditions != empty &&
+          conditions.values.any(_.keys.any(_ == /^iam:PassedToService$/i) && _.values.flat.any(_ == /bedrock-agentcore/i))
+        ) &&
+        statements.where(effect == "Allow" && conditions == empty).none(actions.any(_ == /^(iam|\*):(\*|P\*|Pass\*|PassRole)$/i) && resources.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*:(role\/)?\*$/)) &&
+        statements.where(effect == "Allow" && conditions != empty).none(
+          actions.any(_ == /^(iam|\*):(\*|P\*|Pass\*|PassRole)$/i) && resources.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*:(role\/)?\*$/) && conditions.values.none(_.keys.any(_ == /^iam:PassedToService$/i))
+        )
+      ))
+      aws.iam.groups.all(inlinePolicyDetails.all(
+        statements.where(effect == "Allow").none(
+          actions.any(_ == /^(iam|\*):(\*|P\*|Pass\*|PassRole)$/i) && resources.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*:(role\/)?\*$/) && conditions != empty &&
+          conditions.values.any(_.keys.any(_ == /^iam:PassedToService$/i) && _.values.flat.any(_ == /bedrock-agentcore/i))
+        ) &&
+        statements.none(effect == "Allow" && actions.any(_ == /^bedrock-(agentcore|\*):/i)) ||
+        statements.where(effect == "Allow").none(
+          actions.any(_ == /^(iam|\*):(\*|P\*|Pass\*|PassRole)$/i) && resources.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*:(role\/)?\*$/) && conditions != empty &&
+          conditions.values.any(_.keys.any(_ == /^iam:PassedToService$/i) && _.values.flat.any(_ == /bedrock-agentcore/i))
+        ) &&
+        statements.where(effect == "Allow" && conditions == empty).none(actions.any(_ == /^(iam|\*):(\*|P\*|Pass\*|PassRole)$/i) && resources.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*:(role\/)?\*$/)) &&
+        statements.where(effect == "Allow" && conditions != empty).none(
+          actions.any(_ == /^(iam|\*):(\*|P\*|Pass\*|PassRole)$/i) && resources.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*:(role\/)?\*$/) && conditions.values.none(_.keys.any(_ == /^iam:PassedToService$/i))
+        )
+      ))
+  - uid: mondoo-aws-security-iam-policy-passrole-to-agentcore-restricted-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == /^aws_iam_(policy|role_policy|user_policy|group_policy)$/)
+    mql: |
+      # A policy written with jsonencode reads as a one-element list that holds the document, a
+      # heredoc as the JSON string. A policy from an aws_iam_policy_document data source is not read.
+      terraform.resources.where(nameLabel == /^aws_iam_(policy|role_policy|user_policy|group_policy)$/ && arguments["policy"].first["Statement"] != null).all(
+        [arguments["policy"].first["Statement"]].flat.where(_["Condition"] != null).none(
+            _["Effect"] == "Allow" && [_["Action"]].flat.any(_ == /^(iam|\*):(\*|P\*|Pass\*|PassRole)$/i) && [_["Resource"]].flat.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*:(role\/)?\*$/) &&
+            _["Condition"].values.any(_.keys.any(_ == /^iam:PassedToService$/i) && _.values.flat.any(_ == /bedrock-agentcore/i))
+          ) &&
+          [arguments["policy"].first["Statement"]].flat.none(_["Effect"] == "Allow" && [_["Action"]].flat.any(_ == /^bedrock-(agentcore|\*):/i)) ||
+          [arguments["policy"].first["Statement"]].flat.where(_["Condition"] != null).none(
+            _["Effect"] == "Allow" && [_["Action"]].flat.any(_ == /^(iam|\*):(\*|P\*|Pass\*|PassRole)$/i) && [_["Resource"]].flat.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*:(role\/)?\*$/) &&
+            _["Condition"].values.any(_.keys.any(_ == /^iam:PassedToService$/i) && _.values.flat.any(_ == /bedrock-agentcore/i))
+          ) &&
+          [arguments["policy"].first["Statement"]].flat.where(_["Condition"] == null).none(
+            _["Effect"] == "Allow" && [_["Action"]].flat.any(_ == /^(iam|\*):(\*|P\*|Pass\*|PassRole)$/i) && [_["Resource"]].flat.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*:(role\/)?\*$/)
+          ) &&
+          [arguments["policy"].first["Statement"]].flat.where(_["Condition"] != null).none(
+            _["Effect"] == "Allow" && [_["Action"]].flat.any(_ == /^(iam|\*):(\*|P\*|Pass\*|PassRole)$/i) && [_["Resource"]].flat.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*:(role\/)?\*$/) &&
+            _["Condition"].values.none(_.keys.any(_ == /^iam:PassedToService$/i))
+          )
+      )
+      terraform.resources.where(nameLabel == /^aws_iam_(policy|role_policy|user_policy|group_policy)$/ && arguments["policy"] == /^\s*\{/).all(
+        [arguments["policy"].json["Statement"]].flat.where(_["Condition"] != null).none(
+            _["Effect"] == "Allow" && [_["Action"]].flat.any(_ == /^(iam|\*):(\*|P\*|Pass\*|PassRole)$/i) && [_["Resource"]].flat.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*:(role\/)?\*$/) &&
+            _["Condition"].values.any(_.keys.any(_ == /^iam:PassedToService$/i) && _.values.flat.any(_ == /bedrock-agentcore/i))
+          ) &&
+          [arguments["policy"].json["Statement"]].flat.none(_["Effect"] == "Allow" && [_["Action"]].flat.any(_ == /^bedrock-(agentcore|\*):/i)) ||
+          [arguments["policy"].json["Statement"]].flat.where(_["Condition"] != null).none(
+            _["Effect"] == "Allow" && [_["Action"]].flat.any(_ == /^(iam|\*):(\*|P\*|Pass\*|PassRole)$/i) && [_["Resource"]].flat.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*:(role\/)?\*$/) &&
+            _["Condition"].values.any(_.keys.any(_ == /^iam:PassedToService$/i) && _.values.flat.any(_ == /bedrock-agentcore/i))
+          ) &&
+          [arguments["policy"].json["Statement"]].flat.where(_["Condition"] == null).none(
+            _["Effect"] == "Allow" && [_["Action"]].flat.any(_ == /^(iam|\*):(\*|P\*|Pass\*|PassRole)$/i) && [_["Resource"]].flat.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*:(role\/)?\*$/)
+          ) &&
+          [arguments["policy"].json["Statement"]].flat.where(_["Condition"] != null).none(
+            _["Effect"] == "Allow" && [_["Action"]].flat.any(_ == /^(iam|\*):(\*|P\*|Pass\*|PassRole)$/i) && [_["Resource"]].flat.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*:(role\/)?\*$/) &&
+            _["Condition"].values.none(_.keys.any(_ == /^iam:PassedToService$/i))
+          )
+      )
+  - uid: mondoo-aws-security-iam-policy-passrole-to-agentcore-restricted-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == /^aws_iam_(policy|role_policy|user_policy|group_policy)$/)
+    mql: |
+      terraform.plan.resourceChanges.where(type == /^aws_iam_(policy|role_policy|user_policy|group_policy)$/ && change.after.policy != empty).all(
+        [change.after.policy.json["Statement"]].flat.where(_["Condition"] != null).none(
+            _["Effect"] == "Allow" && [_["Action"]].flat.any(_ == /^(iam|\*):(\*|P\*|Pass\*|PassRole)$/i) && [_["Resource"]].flat.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*:(role\/)?\*$/) &&
+            _["Condition"].values.any(_.keys.any(_ == /^iam:PassedToService$/i) && _.values.flat.any(_ == /bedrock-agentcore/i))
+          ) &&
+          [change.after.policy.json["Statement"]].flat.none(_["Effect"] == "Allow" && [_["Action"]].flat.any(_ == /^bedrock-(agentcore|\*):/i)) ||
+          [change.after.policy.json["Statement"]].flat.where(_["Condition"] != null).none(
+            _["Effect"] == "Allow" && [_["Action"]].flat.any(_ == /^(iam|\*):(\*|P\*|Pass\*|PassRole)$/i) && [_["Resource"]].flat.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*:(role\/)?\*$/) &&
+            _["Condition"].values.any(_.keys.any(_ == /^iam:PassedToService$/i) && _.values.flat.any(_ == /bedrock-agentcore/i))
+          ) &&
+          [change.after.policy.json["Statement"]].flat.where(_["Condition"] == null).none(
+            _["Effect"] == "Allow" && [_["Action"]].flat.any(_ == /^(iam|\*):(\*|P\*|Pass\*|PassRole)$/i) && [_["Resource"]].flat.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*:(role\/)?\*$/)
+          ) &&
+          [change.after.policy.json["Statement"]].flat.where(_["Condition"] != null).none(
+            _["Effect"] == "Allow" && [_["Action"]].flat.any(_ == /^(iam|\*):(\*|P\*|Pass\*|PassRole)$/i) && [_["Resource"]].flat.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*:(role\/)?\*$/) &&
+            _["Condition"].values.none(_.keys.any(_ == /^iam:PassedToService$/i))
+          )
+      )
+  - uid: mondoo-aws-security-iam-policy-passrole-to-agentcore-restricted-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == /^aws_iam_(policy|role_policy|user_policy|group_policy)$/)
+    mql: |
+      terraform.state.resources.where(type == /^aws_iam_(policy|role_policy|user_policy|group_policy)$/ && values.policy != empty).all(
+        [values.policy.json["Statement"]].flat.where(_["Condition"] != null).none(
+            _["Effect"] == "Allow" && [_["Action"]].flat.any(_ == /^(iam|\*):(\*|P\*|Pass\*|PassRole)$/i) && [_["Resource"]].flat.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*:(role\/)?\*$/) &&
+            _["Condition"].values.any(_.keys.any(_ == /^iam:PassedToService$/i) && _.values.flat.any(_ == /bedrock-agentcore/i))
+          ) &&
+          [values.policy.json["Statement"]].flat.none(_["Effect"] == "Allow" && [_["Action"]].flat.any(_ == /^bedrock-(agentcore|\*):/i)) ||
+          [values.policy.json["Statement"]].flat.where(_["Condition"] != null).none(
+            _["Effect"] == "Allow" && [_["Action"]].flat.any(_ == /^(iam|\*):(\*|P\*|Pass\*|PassRole)$/i) && [_["Resource"]].flat.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*:(role\/)?\*$/) &&
+            _["Condition"].values.any(_.keys.any(_ == /^iam:PassedToService$/i) && _.values.flat.any(_ == /bedrock-agentcore/i))
+          ) &&
+          [values.policy.json["Statement"]].flat.where(_["Condition"] == null).none(
+            _["Effect"] == "Allow" && [_["Action"]].flat.any(_ == /^(iam|\*):(\*|P\*|Pass\*|PassRole)$/i) && [_["Resource"]].flat.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*:(role\/)?\*$/)
+          ) &&
+          [values.policy.json["Statement"]].flat.where(_["Condition"] != null).none(
+            _["Effect"] == "Allow" && [_["Action"]].flat.any(_ == /^(iam|\*):(\*|P\*|Pass\*|PassRole)$/i) && [_["Resource"]].flat.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*:(role\/)?\*$/) &&
+            _["Condition"].values.none(_.keys.any(_ == /^iam:PassedToService$/i))
+          )
+      )
+  - uid: mondoo-aws-security-iam-policy-passrole-to-agentcore-restricted-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == /^AWS::IAM::(ManagedPolicy|Policy|RolePolicy|UserPolicy|GroupPolicy)$/)
+    mql: |
+      cloudformation.template.resources
+        .where(type == /^AWS::IAM::(ManagedPolicy|Policy|RolePolicy|UserPolicy|GroupPolicy)$/)
+        .where(properties['PolicyDocument']['Statement'] != null)
+        .all(
+          [properties['PolicyDocument']['Statement']].flat.where(_["Condition"] != null).none(
+            _["Effect"] == "Allow" && [_["Action"]].flat.any(_ == /^(iam|\*):(\*|P\*|Pass\*|PassRole)$/i) && [_["Resource"]].flat.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*:(role\/)?\*$/ || _['Fn::Sub'] == /^arn:.*:iam::.*:(role\/)?\*$/) &&
+            _["Condition"].values.any(_.keys.any(_ == /^iam:PassedToService$/i) && _.values.flat.any(_ == /bedrock-agentcore/i))
+          ) &&
+          [properties['PolicyDocument']['Statement']].flat.none(_["Effect"] == "Allow" && [_["Action"]].flat.any(_ == /^bedrock-(agentcore|\*):/i)) ||
+          [properties['PolicyDocument']['Statement']].flat.where(_["Condition"] != null).none(
+            _["Effect"] == "Allow" && [_["Action"]].flat.any(_ == /^(iam|\*):(\*|P\*|Pass\*|PassRole)$/i) && [_["Resource"]].flat.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*:(role\/)?\*$/ || _['Fn::Sub'] == /^arn:.*:iam::.*:(role\/)?\*$/) &&
+            _["Condition"].values.any(_.keys.any(_ == /^iam:PassedToService$/i) && _.values.flat.any(_ == /bedrock-agentcore/i))
+          ) &&
+          [properties['PolicyDocument']['Statement']].flat.where(_["Condition"] == null).none(
+            _["Effect"] == "Allow" && [_["Action"]].flat.any(_ == /^(iam|\*):(\*|P\*|Pass\*|PassRole)$/i) && [_["Resource"]].flat.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*:(role\/)?\*$/ || _['Fn::Sub'] == /^arn:.*:iam::.*:(role\/)?\*$/)
+          ) &&
+          [properties['PolicyDocument']['Statement']].flat.where(_["Condition"] != null).none(
+            _["Effect"] == "Allow" && [_["Action"]].flat.any(_ == /^(iam|\*):(\*|P\*|Pass\*|PassRole)$/i) && [_["Resource"]].flat.any(_ == /^\*$|^arn:[^:]*:iam::[^:]*:(role\/)?\*$/ || _['Fn::Sub'] == /^arn:.*:iam::.*:(role\/)?\*$/) &&
+            _["Condition"].values.none(_.keys.any(_ == /^iam:PassedToService$/i))
+          )
+        )
+  # No Terraform variants: the check adds up every policy of a role. A configuration declares the policies and their
+  # attachments in separate resources, often in other modules, so the set of policies of one role does not resolve from
+  # the source.
+  - uid: mondoo-aws-security-iam-role-agentcore-payment-duties-separated
+    title: Ensure no role can both create and process AgentCore payments
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-04
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-5-3
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-5
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-4
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc5-1-6
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    variants:
+      - uid: mondoo-aws-security-iam-role-agentcore-payment-duties-separated-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+    docs:
+      desc: |
+        This check verifies that opening a payment and executing it are duties of two different roles.
+
+        Amazon Bedrock AgentCore splits a payment into two calls. `CreatePaymentSession` sets the terms: the amount, the payee and the limits. `ProcessPayment` moves the money. The check reads the managed and inline policies of every role and fails a role that is allowed both actions. A wildcard such as `bedrock-agentcore:*` counts for both.
+
+        **Why this matters**
+
+        The split exists so that a second party can refuse terms it did not expect. A role that holds both actions removes that party.
+
+        An agent that reads web pages, emails or documents can be steered by text hidden in them. An attacker plants an instruction, the agent opens a payment session with the attacker as payee and an amount of the attacker's choice, and the same role then processes it. Stolen credentials of that role do the same without any agent. A payment that has left is not undone by changing an IAM policy afterwards.
+
+        Give the agent that talks to the user the permission to create sessions, and a separate service or approval step the permission to process them.
+
+        The check does not weigh `Deny` statements or conditions, so a role that is allowed each action on a different payment manager still fails. Record such a role as an exception. A role that holds every action through `*` is not reported here.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **IAM** console and choose **Roles**.
+        2. Open each role that is used by an agent or a payment service.
+        3. On the **Permissions** tab, read each attached and inline policy for the actions `bedrock-agentcore:CreatePaymentSession` and `bedrock-agentcore:ProcessPayment`, and for wildcards that cover them.
+
+        A role passes when its policies allow at most one of the two actions. A role fails when they allow both.
+
+        ### Audit via CLI
+
+        1. List the policies attached to a role and its inline policies:
+
+        ```bash
+        aws iam list-attached-role-policies \
+          --role-name <role-name> \
+          --query "AttachedPolicies[].PolicyArn"
+
+        aws iam list-role-policies \
+          --role-name <role-name> \
+          --query "PolicyNames"
+        ```
+
+        2. Ask IAM whether the role is allowed each action:
+
+        ```bash
+        aws iam simulate-principal-policy \
+          --policy-source-arn arn:aws:iam::<account-id>:role/<role-name> \
+          --action-names bedrock-agentcore:CreatePaymentSession bedrock-agentcore:ProcessPayment \
+          --query "EvaluationResults[].{Action:EvalActionName,Decision:EvalDecision}"
+        ```
+
+        A role passes when at most one of the two actions shows `allowed`. A role fails when both do.
+      remediation:
+        - id: console
+          desc: |
+            To separate the payment duties using the AWS Console:
+
+            1. Open the **IAM** console, choose **Roles** and open the role that holds both actions.
+            2. On the **Permissions** tab, open the policy that allows `bedrock-agentcore:ProcessPayment` and choose **Edit**.
+            3. Remove `bedrock-agentcore:ProcessPayment` from the statement, or replace a wildcard with the actions the role needs. Save the policy.
+            4. Create a second role for the service that executes payments and give it a policy that allows `bedrock-agentcore:ProcessPayment` only.
+        - id: cli
+          desc: |
+            To separate the payment duties using the AWS CLI:
+
+            1. Write a policy for the role that opens payment sessions to a file named `payment-session.json`:
+
+            ```json
+            {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": "bedrock-agentcore:CreatePaymentSession",
+                  "Resource": "arn:aws:bedrock-agentcore:<region>:<account-id>:payment-manager/<payment-manager-id>"
+                }
+              ]
+            }
+            ```
+
+            2. Save it as the new default version of the policy that held both actions:
+
+            ```bash
+            aws iam create-policy-version \
+              --policy-arn <policy-arn> \
+              --policy-document file://payment-session.json \
+              --set-as-default
+            ```
+
+            3. Give `bedrock-agentcore:ProcessPayment` to a separate role through a policy of its own:
+
+            ```bash
+            aws iam put-role-policy \
+              --role-name <payment-service-role> \
+              --policy-name process-payment \
+              --policy-document file://process-payment.json
+            ```
+        - id: terraform
+          desc: |
+            To separate the payment duties in Terraform, attach each action to a different role:
+
+            ```hcl
+            resource "aws_iam_policy" "payment_session" {
+              name = "agentcore-payment-session"
+
+              policy = jsonencode({
+                Version = "2012-10-17"
+                Statement = [{
+                  Effect   = "Allow"
+                  Action   = "bedrock-agentcore:CreatePaymentSession"
+                  Resource = "arn:aws:bedrock-agentcore:eu-central-1:111122223333:payment-manager/checkout"
+                }]
+              })
+            }
+
+            resource "aws_iam_policy" "payment_processing" {
+              name = "agentcore-payment-processing"
+
+              policy = jsonencode({
+                Version = "2012-10-17"
+                Statement = [{
+                  Effect   = "Allow"
+                  Action   = "bedrock-agentcore:ProcessPayment"
+                  Resource = "arn:aws:bedrock-agentcore:eu-central-1:111122223333:payment-manager/checkout"
+                }]
+              })
+            }
+
+            resource "aws_iam_role_policy_attachment" "shopping_agent" {
+              role       = "shopping-agent"
+              policy_arn = aws_iam_policy.payment_session.arn
+            }
+
+            resource "aws_iam_role_policy_attachment" "payment_service" {
+              role       = "payment-service"
+              policy_arn = aws_iam_policy.payment_processing.arn
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To separate the payment duties in CloudFormation, attach each action to a different role:
+
+            ```yaml
+            Resources:
+              PaymentSessionPolicy:
+                Type: AWS::IAM::ManagedPolicy
+                Properties:
+                  Roles:
+                    - shopping-agent
+                  PolicyDocument:
+                    Version: "2012-10-17"
+                    Statement:
+                      - Effect: Allow
+                        Action: bedrock-agentcore:CreatePaymentSession
+                        Resource: !Sub "arn:${AWS::Partition}:bedrock-agentcore:${AWS::Region}:${AWS::AccountId}:payment-manager/checkout"
+              PaymentProcessingPolicy:
+                Type: AWS::IAM::ManagedPolicy
+                Properties:
+                  Roles:
+                    - payment-service
+                  PolicyDocument:
+                    Version: "2012-10-17"
+                    Statement:
+                      - Effect: Allow
+                        Action: bedrock-agentcore:ProcessPayment
+                        Resource: !Sub "arn:${AWS::Partition}:bedrock-agentcore:${AWS::Region}:${AWS::AccountId}:payment-manager/checkout"
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonbedrockagentcore.html
+        title: AWS Service Authorization Reference - Amazon Bedrock AgentCore
+  - uid: mondoo-aws-security-iam-role-agentcore-payment-duties-separated-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.iam.roles.where(isServiceLinked == false).where(
+        attachedPolicies.any(statements.any(effect == "Allow" && actions.any(_ == /^bedrock-(agentcore|\*):(\*|C\*|Create\*|CreateP[A-Za-z]*\*|CreatePaymentSession)$/i))) ||
+        inlinePolicyDetails.any(statements.any(effect == "Allow" && actions.any(_ == /^bedrock-(agentcore|\*):(\*|C\*|Create\*|CreateP[A-Za-z]*\*|CreatePaymentSession)$/i)))
+      ).none(
+        attachedPolicies.any(statements.any(effect == "Allow" && actions.any(_ == /^bedrock-(agentcore|\*):(\*|P\*|Process\*|ProcessP[A-Za-z]*\*|ProcessPayment)$/i))) ||
+        inlinePolicyDetails.any(statements.any(effect == "Allow" && actions.any(_ == /^bedrock-(agentcore|\*):(\*|P\*|Process\*|ProcessP[A-Za-z]*\*|ProcessPayment)$/i)))
+      )
+  # No Terraform variants: the check joins a service-specific credential with every policy of its user and of the
+  # user's groups. A configuration declares these in separate resources, and an API key created in the console has no
+  # resource at all.
+  - uid: mondoo-aws-security-iam-user-bedrock-api-key-no-admin-access
+    title: Ensure users with a Bedrock API key do not have administrator access
+    impact: 85
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-5-15
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-6
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-5
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-2
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    variants:
+      - uid: mondoo-aws-security-iam-user-bedrock-api-key-no-admin-access-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+    docs:
+      desc: |
+        This check verifies that a long-term Amazon Bedrock API key cannot be used for more than calling models.
+
+        A long-term Bedrock API key is a service-specific credential of an IAM user. It is a single string that an application sends as a bearer token, and it carries the permissions of that user for Amazon Bedrock. The check reads every user with an active credential for `bedrock.amazonaws.com`. It fails the user when a policy attached to the user, an inline policy, or a policy of one of the user's groups allows `*` or `bedrock:*` on every resource.
+
+        **Why this matters**
+
+        An API key is made to be copied into applications, notebooks and environment files, and it leaks from there: into repositories, logs, screenshots and chat messages. It has no second factor and, unless an expiry was set, no end date.
+
+        An attacker who finds such a key with `bedrock:*` runs the most expensive models at the owner's cost, a pattern known as LLMjacking that has produced five-figure bills within days. The same key reads and changes guardrails, deletes custom models, reads the invocation logging configuration and starts model customization jobs that read training data from S3. When the user holds `AdministratorAccess`, the damage is bounded only by what the key is accepted for today.
+
+        Give the user of an API key the actions `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream` on the models the application uses. Prefer short-term keys, which expire with the session that created them.
+
+        The check reads wildcards on every resource. Policies that allow privilege escalation through single actions are the subject of other checks.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **IAM** console and choose **Users**.
+        2. Open each user and open the **Security credentials** tab.
+        3. Under **API keys for Amazon Bedrock**, note the users with an active key.
+        4. On the **Permissions** tab of each of these users, read the attached policies, the inline policies and the policies that come from groups.
+
+        A user passes when no policy allows `*` or `bedrock:*` on the resource `*`. A user fails when one does, for example `AdministratorAccess` or `AmazonBedrockFullAccess`.
+
+        ### Audit via CLI
+
+        1. List the Bedrock API keys of a user:
+
+        ```bash
+        aws iam list-service-specific-credentials \
+          --user-name <user-name> \
+          --service-name bedrock.amazonaws.com \
+          --query "ServiceSpecificCredentials[?Status=='Active'].ServiceSpecificCredentialId"
+        ```
+
+        2. For each user with an active key, list the attached policies and the groups:
+
+        ```bash
+        aws iam list-attached-user-policies \
+          --user-name <user-name> \
+          --query "AttachedPolicies[].PolicyArn"
+
+        aws iam list-groups-for-user \
+          --user-name <user-name> \
+          --query "Groups[].GroupName"
+        ```
+
+        A user passes when none of the policies allows `*` or `bedrock:*` on the resource `*`. A user fails when the list holds `AdministratorAccess`, `AmazonBedrockFullAccess` or a customer managed policy with such a statement.
+      remediation:
+        - id: console
+          desc: |
+            To limit a user with a Bedrock API key using the AWS Console:
+
+            1. Open the **IAM** console, choose **Users** and open the user.
+            2. On the **Permissions** tab, select the policy that grants full access and choose **Remove**.
+            3. Choose **Add permissions**, **Create inline policy**, and allow `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream` on the models the application uses.
+            4. Remove the user from groups that grant full access.
+        - id: cli
+          desc: |
+            To limit a user with a Bedrock API key using the AWS CLI:
+
+            1. Detach the policy that grants full access:
+
+            ```bash
+            aws iam detach-user-policy \
+              --user-name <user-name> \
+              --policy-arn arn:aws:iam::aws:policy/AmazonBedrockFullAccess
+            ```
+
+            2. Write the permissions the application needs to a file named `invoke.json`:
+
+            ```json
+            {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "bedrock:InvokeModel",
+                    "bedrock:InvokeModelWithResponseStream"
+                  ],
+                  "Resource": "arn:aws:bedrock:<region>::foundation-model/<model-id>"
+                }
+              ]
+            }
+            ```
+
+            3. Attach them to the user:
+
+            ```bash
+            aws iam put-user-policy \
+              --user-name <user-name> \
+              --policy-name invoke-one-model \
+              --policy-document file://invoke.json
+            ```
+        - id: terraform
+          desc: |
+            To limit a user with a Bedrock API key in Terraform, give the user the invoke actions on named models:
+
+            ```hcl
+            resource "aws_iam_user" "bedrock_api" {
+              name = "bedrock-api-reporting"
+            }
+
+            resource "aws_iam_user_policy" "invoke" {
+              name = "invoke-one-model"
+              user = aws_iam_user.bedrock_api.name
+
+              policy = jsonencode({
+                Version = "2012-10-17"
+                Statement = [{
+                  Effect   = "Allow"
+                  Action   = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
+                  Resource = "arn:aws:bedrock:eu-central-1::foundation-model/anthropic.claude-sonnet-4-5-20250929-v1:0"
+                }]
+              })
+            }
+
+            resource "aws_iam_service_specific_credential" "bedrock" {
+              service_name = "bedrock.amazonaws.com"
+              user_name    = aws_iam_user.bedrock_api.name
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To limit a user with a Bedrock API key in CloudFormation, give the user the invoke actions on named models:
+
+            ```yaml
+            Resources:
+              BedrockApiUser:
+                Type: AWS::IAM::User
+                Properties:
+                  UserName: bedrock-api-reporting
+                  Policies:
+                    - PolicyName: invoke-one-model
+                      PolicyDocument:
+                        Version: "2012-10-17"
+                        Statement:
+                          - Effect: Allow
+                            Action:
+                              - bedrock:InvokeModel
+                              - bedrock:InvokeModelWithResponseStream
+                            Resource: !Sub "arn:${AWS::Partition}:bedrock:${AWS::Region}::foundation-model/anthropic.claude-sonnet-4-5-20250929-v1:0"
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys.html
+        title: AWS Documentation - Amazon Bedrock API keys
+      - url: https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_bedrock.html
+        title: AWS Documentation - API keys for Amazon Bedrock
+  - uid: mondoo-aws-security-iam-user-bedrock-api-key-no-admin-access-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.iam.users.where(
+        serviceSpecificCredentials.any(serviceName == "bedrock.amazonaws.com" && status == "Active")
+      ).all(
+        attachedPolicies.all(statements.none(effect == "Allow" && actions.any(_ == /^(\*|bedrock:\*)$/) && resources.any(_ == "*"))) &&
+        inlinePolicyDetails.all(statements.none(effect == "Allow" && actions.any(_ == /^(\*|bedrock:\*)$/) && resources.any(_ == "*"))) &&
+        groupDetails.all(
+          attachedPolicies.all(statements.none(effect == "Allow" && actions.any(_ == /^(\*|bedrock:\*)$/) && resources.any(_ == "*"))) &&
+          inlinePolicyDetails.all(statements.none(effect == "Allow" && actions.any(_ == /^(\*|bedrock:\*)$/) && resources.any(_ == "*")))
+        )
+      )
   - uid: mondoo-aws-security-s3-bucket-versioning-enabled
     title: Ensure S3 bucket versioning is enabled
     impact: 60
@@ -95450,6 +96454,283 @@ queries:
           )
       )
 
+  - uid: mondoo-aws-security-kms-key-enclave-attestation-enforced
+    title: Ensure KMS keys for Nitro Enclaves require attestation on every path
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-11
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-12
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-10
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-3-6-1
+      compliance/soc2-2017: soc2-control-cc6-1-11
+      compliance/vda-isa-5: vda-isa-5-5-1-1
+    variants:
+      - uid: mondoo-aws-security-kms-key-enclave-attestation-enforced-aws
+        tags:
+          mondoo.com/filter-title: AWS KMS Key
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-kms-key-enclave-attestation-enforced-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-kms-key-enclave-attestation-enforced-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-kms-key-enclave-attestation-enforced-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-kms-key-enclave-attestation-enforced-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that a KMS key meant for a Nitro Enclave can only be used from inside the attested enclave.
+
+        AWS Nitro Enclaves isolate a workload so that not even an administrator of the parent instance can read its memory. The enclave proves what code it runs with a signed attestation document, and AWS KMS can require that proof: a key policy condition on `kms:RecipientAttestation:ImageSha384` or `kms:RecipientAttestation:PCR<n>` lets a request through only when the document carries the expected measurements. The check reads the enabled customer managed keys that are marked as enclave keys: the word `enclave` appears in the description, an alias or a tag, or the key policy already uses an attestation condition. Every `Allow` statement of the key policy that grants `kms:Decrypt`, `kms:GenerateDataKey`, `kms:GenerateDataKeyPair`, `kms:GenerateRandom`, `kms:DeriveSharedSecret` or a wildcard covering them must carry an attestation condition. A policy also passes when a `Deny` statement with an attestation condition covers these actions.
+
+        **Why this matters**
+
+        Attestation protects a key only as far as its weakest statement. One statement without the condition is a path around the enclave.
+
+        The usual gap is the statement that every default key policy starts with: the account root principal with `kms:*`. It hands control to IAM, so any identity whose IAM policy allows `kms:Decrypt` on the key can decrypt without an enclave. An attacker who takes over the parent instance role, or an administrator the enclave was built to keep out, calls `kms:Decrypt` on the ciphertext directly and reads the secret the enclave was supposed to guard. A debug enclave gets past a weak condition the same way, since its measurements are all zeros.
+
+        Split the key policy: give administrators the management actions without the cryptographic ones, and give the cryptographic actions only with an attestation condition. Where the root statement must stay, add a `Deny` on the cryptographic actions with the condition `Null` on `kms:RecipientAttestation:ImageSha384` set to `true`.
+
+        The check does not read KMS grants, and it does not compare the measurements in the condition with a deployed image.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **AWS KMS** console and choose **Customer managed keys**.
+        2. Open each key that is used by a Nitro Enclave.
+        3. On the **Key policy** tab, switch to the policy view and read each statement with the effect `Allow`.
+
+        A key passes when every statement that allows `kms:Decrypt`, `kms:GenerateDataKey`, `kms:GenerateDataKeyPair`, `kms:GenerateRandom`, `kms:DeriveSharedSecret`, `kms:*` or `*` has a condition on a key that starts with `kms:RecipientAttestation:`, or when a `Deny` statement with such a condition covers these actions. A key fails when one of these statements has no such condition and no `Deny` statement closes the gap.
+
+        ### Audit via CLI
+
+        1. List the keys and read the description of each:
+
+        ```bash
+        aws kms list-keys \
+          --query "Keys[].KeyId"
+
+        aws kms describe-key \
+          --key-id <key-id> \
+          --query "KeyMetadata.{Description:Description,Manager:KeyManager,State:KeyState}"
+        ```
+
+        2. Read the key policy of each enclave key:
+
+        ```bash
+        aws kms get-key-policy \
+          --key-id <key-id> \
+          --policy-name default \
+          --query Policy \
+          --output text
+        ```
+
+        A key passes when every `Allow` statement with one of the cryptographic actions has a `Condition` on a `kms:RecipientAttestation:` key, or when a `Deny` statement with such a condition covers them. A key fails when a statement such as the root principal with `kms:*` has no condition and no `Deny` statement closes the gap.
+      remediation:
+        - id: console
+          desc: |
+            To require attestation on every path using the AWS Console:
+
+            1. Open the **AWS KMS** console, choose **Customer managed keys** and open the key.
+            2. On the **Key policy** tab, choose **Edit**.
+            3. Replace `kms:*` in the statement for administrators with the management actions, such as `kms:Describe*`, `kms:Put*`, `kms:Enable*` and `kms:ScheduleKeyDeletion`.
+            4. Add the condition `StringEqualsIgnoreCase` on `kms:RecipientAttestation:ImageSha384` with the measurement of the enclave image to each statement that allows a cryptographic action.
+            5. Choose **Save changes**.
+        - id: cli
+          desc: |
+            To require attestation on every path using the AWS CLI:
+
+            1. Write the key policy to a file named `key-policy.json`:
+
+            ```json
+            {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Sid": "KeyAdministration",
+                  "Effect": "Allow",
+                  "Principal": { "AWS": "arn:aws:iam::<account-id>:role/<admin-role>" },
+                  "Action": [
+                    "kms:Create*", "kms:Describe*", "kms:Enable*", "kms:List*", "kms:Put*",
+                    "kms:Update*", "kms:Revoke*", "kms:Disable*", "kms:Get*", "kms:Delete*",
+                    "kms:TagResource", "kms:UntagResource", "kms:ScheduleKeyDeletion", "kms:CancelKeyDeletion"
+                  ],
+                  "Resource": "*"
+                },
+                {
+                  "Sid": "EnclaveDecrypt",
+                  "Effect": "Allow",
+                  "Principal": { "AWS": "arn:aws:iam::<account-id>:role/<parent-instance-role>" },
+                  "Action": "kms:Decrypt",
+                  "Resource": "*",
+                  "Condition": {
+                    "StringEqualsIgnoreCase": {
+                      "kms:RecipientAttestation:ImageSha384": "<enclave-image-sha384>"
+                    }
+                  }
+                }
+              ]
+            }
+            ```
+
+            2. Apply it to the key:
+
+            ```bash
+            aws kms put-key-policy \
+              --key-id <key-id> \
+              --policy-name default \
+              --policy file://key-policy.json
+            ```
+        - id: terraform
+          desc: |
+            To require attestation on every path in Terraform, give administrators the management actions and the enclave role the cryptographic action with an attestation condition:
+
+            ```hcl
+            resource "aws_kms_key" "enclave" {
+              description         = "Data key for the signing enclave"
+              enable_key_rotation = true
+
+              policy = jsonencode({
+                Version = "2012-10-17"
+                Statement = [
+                  {
+                    Sid       = "KeyAdministration"
+                    Effect    = "Allow"
+                    Principal = { AWS = "arn:aws:iam::111122223333:role/kms-admin" }
+                    Action    = ["kms:Create*", "kms:Describe*", "kms:Enable*", "kms:List*", "kms:Put*", "kms:Update*", "kms:Revoke*", "kms:Disable*", "kms:Get*", "kms:Delete*", "kms:TagResource", "kms:UntagResource", "kms:ScheduleKeyDeletion", "kms:CancelKeyDeletion"]
+                    Resource  = "*"
+                  },
+                  {
+                    Sid       = "EnclaveDecrypt"
+                    Effect    = "Allow"
+                    Principal = { AWS = "arn:aws:iam::111122223333:role/enclave-parent-instance" }
+                    Action    = "kms:Decrypt"
+                    Resource  = "*"
+                    Condition = { StringEqualsIgnoreCase = { "kms:RecipientAttestation:ImageSha384" = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0" } }
+                  },
+                ]
+              })
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To require attestation on every path in CloudFormation, give administrators the management actions and the enclave role the cryptographic action with an attestation condition:
+
+            ```yaml
+            Resources:
+              EnclaveKey:
+                Type: AWS::KMS::Key
+                Properties:
+                  Description: Data key for the signing enclave
+                  EnableKeyRotation: true
+                  KeyPolicy:
+                    Version: "2012-10-17"
+                    Statement:
+                      - Sid: KeyAdministration
+                        Effect: Allow
+                        Principal:
+                          AWS: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/kms-admin"
+                        Action:
+                          - kms:Create*
+                          - kms:Describe*
+                          - kms:Enable*
+                          - kms:List*
+                          - kms:Put*
+                          - kms:Update*
+                          - kms:Revoke*
+                          - kms:Disable*
+                          - kms:Get*
+                          - kms:Delete*
+                          - kms:TagResource
+                          - kms:UntagResource
+                          - kms:ScheduleKeyDeletion
+                          - kms:CancelKeyDeletion
+                        Resource: "*"
+                      - Sid: EnclaveDecrypt
+                        Effect: Allow
+                        Principal:
+                          AWS: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/enclave-parent-instance"
+                        Action: kms:Decrypt
+                        Resource: "*"
+                        Condition:
+                          StringEqualsIgnoreCase:
+                            kms:RecipientAttestation:ImageSha384: 0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-enclaves.html
+        title: AWS Documentation - Condition keys for AWS Nitro Enclaves
+      - url: https://docs.aws.amazon.com/enclaves/latest/user/kms.html
+        title: AWS Documentation - Using cryptographic attestation with AWS KMS
+  - uid: mondoo-aws-security-kms-key-enclave-attestation-enforced-aws
+    filters: asset.platform == "aws-kms-key" && aws.kms.key.keyManager == "CUSTOMER" && aws.kms.key.keyState == "Enabled"
+    mql: |
+      aws.kms.key.description != /enclave/i &&
+        aws.kms.key.aliases.none(_ == /enclave/i) &&
+        aws.kms.key.tags.keys.none(_ == /enclave/i) &&
+        aws.kms.key.tags.values.none(_ == /enclave/i) &&
+        aws.kms.key.policy != /kms:RecipientAttestation:/i ||
+      aws.kms.key.policyStatements.any(effect == "Deny" && actions.any(_ == /^(\*|kms:(\*|Decrypt|DeriveSharedSecret|GenerateDataKey|GenerateDataKeyPair|GenerateRandom|D\*|De\*|Dec[a-z]*\*|Der[A-Za-z]*\*|G\*|Ge\*|Gen[A-Za-z]*\*))$/i) && conditions != empty && conditions.values.any(_.keys.any(_ == /^kms:RecipientAttestation:/i))) ||
+      aws.kms.key.policyStatements.where(effect == "Allow" && actions.any(_ == /^(\*|kms:(\*|Decrypt|DeriveSharedSecret|GenerateDataKey|GenerateDataKeyPair|GenerateRandom|D\*|De\*|Dec[a-z]*\*|Der[A-Za-z]*\*|G\*|Ge\*|Gen[A-Za-z]*\*))$/i)).all(
+        conditions != empty && conditions.values.any(_.keys.any(_ == /^kms:RecipientAttestation:/i))
+      )
+  - uid: mondoo-aws-security-kms-key-enclave-attestation-enforced-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_kms_key")
+    mql: |
+      # A key is selected by its description. A key without a policy argument is not evaluated
+      # here, because the policy may come from an aws_kms_key_policy resource.
+      terraform.resources("aws_kms_key").where(
+        arguments["description"] == /enclave/i && arguments["policy"].first["Statement"] != null
+      ).all(
+        [arguments["policy"].first["Statement"]].flat.any(_["Effect"] == "Deny" && [_["Action"]].flat.any(_ == /^(\*|kms:(\*|Decrypt|DeriveSharedSecret|GenerateDataKey|GenerateDataKeyPair|GenerateRandom|D\*|De\*|Dec[a-z]*\*|Der[A-Za-z]*\*|G\*|Ge\*|Gen[A-Za-z]*\*))$/i) && _["Condition"] != null && _["Condition"].values.any(_.keys.any(_ == /^kms:RecipientAttestation:/i))) ||
+        [arguments["policy"].first["Statement"]].flat.where(_["Effect"] == "Allow" && [_["Action"]].flat.any(_ == /^(\*|kms:(\*|Decrypt|DeriveSharedSecret|GenerateDataKey|GenerateDataKeyPair|GenerateRandom|D\*|De\*|Dec[a-z]*\*|Der[A-Za-z]*\*|G\*|Ge\*|Gen[A-Za-z]*\*))$/i)).all(
+          _["Condition"] != null && _["Condition"].values.any(_.keys.any(_ == /^kms:RecipientAttestation:/i))
+        )
+      )
+  - uid: mondoo-aws-security-kms-key-enclave-attestation-enforced-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_kms_key")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_kms_key" && change.after.description == /enclave/i && change.after.policy != empty).all(
+        [change.after.policy.json["Statement"]].flat.any(_["Effect"] == "Deny" && [_["Action"]].flat.any(_ == /^(\*|kms:(\*|Decrypt|DeriveSharedSecret|GenerateDataKey|GenerateDataKeyPair|GenerateRandom|D\*|De\*|Dec[a-z]*\*|Der[A-Za-z]*\*|G\*|Ge\*|Gen[A-Za-z]*\*))$/i) && _["Condition"] != null && _["Condition"].values.any(_.keys.any(_ == /^kms:RecipientAttestation:/i))) ||
+        [change.after.policy.json["Statement"]].flat.where(_["Effect"] == "Allow" && [_["Action"]].flat.any(_ == /^(\*|kms:(\*|Decrypt|DeriveSharedSecret|GenerateDataKey|GenerateDataKeyPair|GenerateRandom|D\*|De\*|Dec[a-z]*\*|Der[A-Za-z]*\*|G\*|Ge\*|Gen[A-Za-z]*\*))$/i)).all(
+          _["Condition"] != null && _["Condition"].values.any(_.keys.any(_ == /^kms:RecipientAttestation:/i))
+        )
+      )
+  - uid: mondoo-aws-security-kms-key-enclave-attestation-enforced-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_kms_key")
+    mql: |
+      terraform.state.resources.where(type == "aws_kms_key" && values.description == /enclave/i && values.policy != empty).all(
+        [values.policy.json["Statement"]].flat.any(_["Effect"] == "Deny" && [_["Action"]].flat.any(_ == /^(\*|kms:(\*|Decrypt|DeriveSharedSecret|GenerateDataKey|GenerateDataKeyPair|GenerateRandom|D\*|De\*|Dec[a-z]*\*|Der[A-Za-z]*\*|G\*|Ge\*|Gen[A-Za-z]*\*))$/i) && _["Condition"] != null && _["Condition"].values.any(_.keys.any(_ == /^kms:RecipientAttestation:/i))) ||
+        [values.policy.json["Statement"]].flat.where(_["Effect"] == "Allow" && [_["Action"]].flat.any(_ == /^(\*|kms:(\*|Decrypt|DeriveSharedSecret|GenerateDataKey|GenerateDataKeyPair|GenerateRandom|D\*|De\*|Dec[a-z]*\*|Der[A-Za-z]*\*|G\*|Ge\*|Gen[A-Za-z]*\*))$/i)).all(
+          _["Condition"] != null && _["Condition"].values.any(_.keys.any(_ == /^kms:RecipientAttestation:/i))
+        )
+      )
+  - uid: mondoo-aws-security-kms-key-enclave-attestation-enforced-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::KMS::Key")
+    mql: |
+      cloudformation.template.resources
+        .where(type == "AWS::KMS::Key" && properties['Description'] == /enclave/i)
+        .where(properties['KeyPolicy']['Statement'] != null)
+        .all(
+        [properties['KeyPolicy']['Statement']].flat.any(_["Effect"] == "Deny" && [_["Action"]].flat.any(_ == /^(\*|kms:(\*|Decrypt|DeriveSharedSecret|GenerateDataKey|GenerateDataKeyPair|GenerateRandom|D\*|De\*|Dec[a-z]*\*|Der[A-Za-z]*\*|G\*|Ge\*|Gen[A-Za-z]*\*))$/i) && _["Condition"] != null && _["Condition"].values.any(_.keys.any(_ == /^kms:RecipientAttestation:/i))) ||
+        [properties['KeyPolicy']['Statement']].flat.where(_["Effect"] == "Allow" && [_["Action"]].flat.any(_ == /^(\*|kms:(\*|Decrypt|DeriveSharedSecret|GenerateDataKey|GenerateDataKeyPair|GenerateRandom|D\*|De\*|Dec[a-z]*\*|Der[A-Za-z]*\*|G\*|Ge\*|Gen[A-Za-z]*\*))$/i)).all(
+          _["Condition"] != null && _["Condition"].values.any(_.keys.any(_ == /^kms:RecipientAttestation:/i))
+        )
+        )
   - uid: mondoo-aws-security-lakeformation-no-iam-allowed-principals
     title: Ensure Lake Formation default permissions exclude IAM_ALLOWED_PRINCIPALS
     impact: 80
