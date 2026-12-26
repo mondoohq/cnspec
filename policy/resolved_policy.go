@@ -38,6 +38,8 @@ func reportingJobsBaseChecksum(graphExecutionChecksum, filtersChecksum string) s
 func (r *ResolvedPolicy) ExecutedCodeID(query *Mquery) string {
 	jobs := r.GetCollectorJob().GetReportingJobs()
 	uuid := checksumStrings(reportingJobsBaseChecksum(r.GetGraphExecutionChecksum(), r.GetFiltersChecksum()), query.GetMrn())
+	// a query has at most one child that is an enabled execution query, so the
+	// order in which the map is read does not matter
 	for child, impact := range jobs[uuid].GetChildJobs() {
 		// a disabled query is connected to a stand-in
 		if impact.GetScoring() == ScoringSystem_DISABLED {
