@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-aws-security
     name: Mondoo AWS Security
-    version: 14.6.0
+    version: 14.7.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -139,6 +139,10 @@ policies:
           - uid: mondoo-aws-security-iam-user-hardware-mfa
           - uid: mondoo-aws-security-iam-admin-access-requires-mfa
           - uid: mondoo-aws-security-iam-cloudshell-full-access-not-attached
+          - uid: mondoo-aws-security-iam-role-no-admin-access
+          - uid: mondoo-aws-security-iam-bedrock-full-access-not-attached
+          - uid: mondoo-aws-security-iam-sagemaker-full-access-not-attached
+          - uid: mondoo-aws-security-iam-bedrock-agentcore-full-access-not-attached
           - uid: mondoo-aws-security-iam-securityaudit-role-exists
           - uid: mondoo-aws-security-iam-bedrock-api-key-expires
       - title: AWS Lambda Function
@@ -108099,6 +108103,889 @@ queries:
       cloudformation.template.resources.where(type == /^AWS::IAM::(User|Group|Role)$/).all(
         properties['ManagedPolicyArns'] == empty ||
         properties['ManagedPolicyArns'].none(_ == /AWSCloudShellFullAccess$/ || _['Fn::Sub'] == /AWSCloudShellFullAccess$/)
+      )
+  - uid: mondoo-aws-security-iam-role-no-admin-access
+    title: Ensure IAM roles do not attach the AdministratorAccess policy
+    impact: 75
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-8-2
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-6
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-5
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-2
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    variants:
+      - uid: mondoo-aws-security-iam-role-no-admin-access-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-iam-role-no-admin-access-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-iam-role-no-admin-access-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-iam-role-no-admin-access-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-iam-role-no-admin-access-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that no IAM role grants unrestricted access to the whole AWS account.
+
+        The AWS managed policy `AdministratorAccess` allows every action on every resource. Whoever can assume a role that carries it controls the account. The check requires that the policy is attached to no role. Service-linked roles and the roles that IAM Identity Center manages under the path `/aws-reserved/` are not evaluated, because their policies cannot be changed in IAM.
+
+        **Why this matters**
+
+        A role is assumed by whatever its trust policy names: a workload, a pipeline, another account or a federated user. Each of these is a way into the role, and with `AdministratorAccess` each of them is a way to everything.
+
+        An attacker who compromises a build job, an instance or a partner account that can assume such a role creates IAM users and access keys for persistence, turns off CloudTrail and GuardDuty, reads every secret and every bucket, and deletes backups. Nothing in the account can limit the role, apart from a service control policy of the organization or a permissions boundary.
+
+        Roles for workloads and pipelines need a policy that names their actions and resources. Deployment roles that create IAM resources need a permissions boundary.
+
+        A small number of administrator roles for people is normal. Keep them to a break-glass role and the administrator permission set of IAM Identity Center, require MFA in the trust policy, and record the remaining roles as exceptions. In a member account of an organization this includes `OrganizationAccountAccessRole`, which AWS Organizations creates with `AdministratorAccess` for the management account.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **IAM** console and choose **Policies**.
+        2. Search for `AdministratorAccess` and open the policy.
+        3. Open the **Entities attached** tab.
+
+        The account passes when the tab lists no role, or only roles under the path `/aws-reserved/`. The account fails when it lists any other role.
+
+        ### Audit via CLI
+
+        List the roles the policy is attached to:
+
+        ```bash
+        aws iam list-entities-for-policy \
+          --policy-arn arn:aws:iam::aws:policy/AdministratorAccess --entity-filter Role
+        ```
+
+        The account passes when `PolicyRoles` is empty or names only roles that IAM Identity Center manages, which start with `AWSReservedSSO_`. The account fails when it names any other role.
+      remediation:
+        - id: console
+          desc: |
+            To detach the AdministratorAccess policy using the AWS Console:
+
+            1. Open the **IAM** console and choose **Policies**.
+            2. Search for `AdministratorAccess` and open the policy.
+            3. Open the **Entities attached** tab.
+            4. Select every role and choose **Detach**.
+            5. Attach a policy that names the actions and resources the role needs.
+        - id: cli
+          desc: |
+            To detach the AdministratorAccess policy using the AWS CLI, run the command for each role the audit listed:
+
+            ```bash
+            aws iam detach-role-policy \
+              --role-name <role-name> \
+              --policy-arn arn:aws:iam::aws:policy/AdministratorAccess
+            ```
+
+            Attach a policy that names the actions and resources the role needs.
+        - id: terraform
+          desc: |
+            To replace the AdministratorAccess policy in Terraform, attach a policy that names the actions and resources the role needs:
+
+            ```hcl
+            resource "aws_iam_role" "deployer" {
+              name = "deployer"
+
+              assume_role_policy = jsonencode({
+                Version = "2012-10-17"
+                Statement = [{
+                  Effect    = "Allow"
+                  Principal = { Service = "codebuild.amazonaws.com" }
+                  Action    = "sts:AssumeRole"
+                }]
+              })
+            }
+
+            resource "aws_iam_policy" "deployer" {
+              name = "deployer"
+
+              policy = jsonencode({
+                Version = "2012-10-17"
+                Statement = [{
+                  Effect   = "Allow"
+                  Action   = ["s3:GetObject", "s3:PutObject"]
+                  Resource = "arn:aws:s3:::example-artifacts/*"
+                }]
+              })
+            }
+
+            resource "aws_iam_role_policy_attachment" "deployer" {
+              role       = aws_iam_role.deployer.name
+              policy_arn = aws_iam_policy.deployer.arn
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To replace the AdministratorAccess policy in CloudFormation, attach a policy that names the actions and resources the role needs:
+
+            ```yaml
+            Resources:
+              ScopedPolicy:
+                Type: AWS::IAM::ManagedPolicy
+                Properties:
+                  PolicyDocument:
+                    Version: "2012-10-17"
+                    Statement:
+                      - Effect: Allow
+                        Action:
+                          - s3:GetObject
+                          - s3:PutObject
+                        Resource: !Sub "arn:${AWS::Partition}:s3:::example-artifacts/*"
+              DeployerRole:
+                Type: AWS::IAM::Role
+                Properties:
+                  AssumeRolePolicyDocument:
+                    Version: "2012-10-17"
+                    Statement:
+                      - Effect: Allow
+                        Principal:
+                          Service: codebuild.amazonaws.com
+                        Action: sts:AssumeRole
+                  ManagedPolicyArns:
+                    - !Ref ScopedPolicy
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/IAM/latest/UserGuide/best-practices.html#grant-least-privilege
+        title: AWS Documentation - Apply least-privilege permissions
+      - url: https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AdministratorAccess.html
+        title: AWS Managed Policy Reference - AdministratorAccess
+  - uid: mondoo-aws-security-iam-role-no-admin-access-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.iam.roles.where(isServiceLinked == false && path != /^\/aws-reserved\//).all(
+        attachedPolicies.none(arn == /:iam::aws:policy\/AdministratorAccess$/)
+      )
+  - uid: mondoo-aws-security-iam-role-no-admin-access-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == /^aws_iam_(role|role_policy_attachment|policy_attachment|role_policy_attachments_exclusive)$/)
+    mql: |
+      terraform.resources.where(nameLabel == "aws_iam_role_policy_attachment" || nameLabel == "aws_iam_policy_attachment" && arguments.roles != empty).none(
+        arguments.policy_arn == /policy\/AdministratorAccess$/
+      )
+      terraform.resources.where(nameLabel == /^aws_iam_role_policy_attachments_exclusive$/).all(
+        arguments.policy_arns == empty || arguments.policy_arns.none(_ == /policy\/AdministratorAccess$/)
+      )
+      terraform.resources.where(nameLabel == "aws_iam_role").all(
+        arguments.managed_policy_arns == empty || arguments.managed_policy_arns.none(_ == /policy\/AdministratorAccess$/)
+      )
+  - uid: mondoo-aws-security-iam-role-no-admin-access-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == /^aws_iam_(role|role_policy_attachment|policy_attachment|role_policy_attachments_exclusive)$/)
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_iam_role_policy_attachment" || type == "aws_iam_policy_attachment" && change.after.roles != empty).none(
+        change.after.policy_arn == /policy\/AdministratorAccess$/
+      )
+      terraform.plan.resourceChanges.where(type == /^aws_iam_role_policy_attachments_exclusive$/).all(
+        change.after.policy_arns == empty || change.after.policy_arns.none(_ == /policy\/AdministratorAccess$/)
+      )
+      # managed_policy_arns of aws_iam_role is not read here. Plan and state hold it as a
+      # computed copy of the attachments from the last refresh, which is one apply behind
+      # after an attachment changes. The attachment resources above carry the current value.
+  - uid: mondoo-aws-security-iam-role-no-admin-access-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == /^aws_iam_(role|role_policy_attachment|policy_attachment|role_policy_attachments_exclusive)$/)
+    mql: |
+      terraform.state.resources.where(type == "aws_iam_role_policy_attachment" || type == "aws_iam_policy_attachment" && values.roles != empty).none(
+        values.policy_arn == /policy\/AdministratorAccess$/
+      )
+      terraform.state.resources.where(type == /^aws_iam_role_policy_attachments_exclusive$/).all(
+        values.policy_arns == empty || values.policy_arns.none(_ == /policy\/AdministratorAccess$/)
+      )
+      # managed_policy_arns of aws_iam_role is not read here. Plan and state hold it as a
+      # computed copy of the attachments from the last refresh, which is one apply behind
+      # after an attachment changes. The attachment resources above carry the current value.
+  - uid: mondoo-aws-security-iam-role-no-admin-access-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == /^AWS::IAM::Role$/)
+    mql: |
+      cloudformation.template.resources.where(type == /^AWS::IAM::Role$/).all(
+        properties['ManagedPolicyArns'] == empty ||
+        properties['ManagedPolicyArns'].none(_ == /policy\/AdministratorAccess$/ || _['Fn::Sub'] == /policy\/AdministratorAccess$/)
+      )
+  - uid: mondoo-aws-security-iam-bedrock-full-access-not-attached
+    title: Ensure the AmazonBedrockFullAccess policy is not attached
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-5-15
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-6
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-5
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-2
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    variants:
+      - uid: mondoo-aws-security-iam-bedrock-full-access-not-attached-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-iam-bedrock-full-access-not-attached-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-iam-bedrock-full-access-not-attached-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-iam-bedrock-full-access-not-attached-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-iam-bedrock-full-access-not-attached-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that no IAM user, group or role has unrestricted access to Amazon Bedrock.
+
+        The AWS managed policy `AmazonBedrockFullAccess` allows every Bedrock action on every resource of the account. That covers invoking any model, and also the controls around the models: guardrails, model invocation logging, agents, knowledge bases, custom models and provisioned throughput. The check requires that the policy is attached to no user, group or role.
+
+        **Why this matters**
+
+        An application that calls a model needs two actions, `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream`, on the models it uses. The full access policy adds the administration of the service to that.
+
+        An attacker who takes over such an identity deletes or weakens the guardrails that filter prompts and responses, and turns off model invocation logging so that later calls leave no record. The same identity reads the instructions of every agent and queries every knowledge base, which often hold internal documents.
+
+        The policy also allows subscribing to models through AWS Marketplace and buying provisioned throughput. Stolen credentials with Bedrock access are sold and used to run other people's workloads on the victim's bill, an attack known as LLMjacking.
+
+        Give applications a policy with the invoke actions on named models or inference profiles. Keep the administration of guardrails and logging in a separate role for the team that owns them.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **IAM** console and choose **Policies**.
+        2. Search for `AmazonBedrockFullAccess` and open the policy.
+        3. Open the **Entities attached** tab.
+
+        The account passes when the tab lists no users, groups or roles. The account fails when it lists at least one.
+
+        ### Audit via CLI
+
+        List the entities the policy is attached to:
+
+        ```bash
+        aws iam list-entities-for-policy \
+          --policy-arn arn:aws:iam::aws:policy/AmazonBedrockFullAccess
+        ```
+
+        The account passes when `PolicyUsers`, `PolicyGroups` and `PolicyRoles` are all empty. The account fails when one of them has an entry.
+      remediation:
+        - id: console
+          desc: |
+            To detach the AmazonBedrockFullAccess policy using the AWS Console:
+
+            1. Open the **IAM** console and choose **Policies**.
+            2. Search for `AmazonBedrockFullAccess` and open the policy.
+            3. Open the **Entities attached** tab.
+            4. Select every user, group or role and choose **Detach**.
+            5. Attach a policy that allows the Bedrock actions the identity needs on named models. The AWS managed policy `AmazonBedrockLimitedAccess` is a narrower starting point.
+        - id: cli
+          desc: |
+            To detach the AmazonBedrockFullAccess policy using the AWS CLI, run the command that matches each entity the audit listed:
+
+            ```bash
+            aws iam detach-user-policy \
+              --user-name <user-name> \
+              --policy-arn arn:aws:iam::aws:policy/AmazonBedrockFullAccess
+
+            aws iam detach-group-policy \
+              --group-name <group-name> \
+              --policy-arn arn:aws:iam::aws:policy/AmazonBedrockFullAccess
+
+            aws iam detach-role-policy \
+              --role-name <role-name> \
+              --policy-arn arn:aws:iam::aws:policy/AmazonBedrockFullAccess
+            ```
+
+            Attach a policy that allows the Bedrock actions the identity needs on named models. The AWS managed policy `AmazonBedrockLimitedAccess` is a narrower starting point.
+        - id: terraform
+          desc: |
+            To replace the AmazonBedrockFullAccess policy in Terraform, attach a policy that names the actions and resources the identity needs:
+
+            ```hcl
+            resource "aws_iam_role" "chat_app" {
+              name = "chat-app"
+
+              assume_role_policy = jsonencode({
+                Version = "2012-10-17"
+                Statement = [{
+                  Effect    = "Allow"
+                  Principal = { Service = "lambda.amazonaws.com" }
+                  Action    = "sts:AssumeRole"
+                }]
+              })
+            }
+
+            resource "aws_iam_policy" "chat_app" {
+              name = "chat-app"
+
+              policy = jsonencode({
+                Version = "2012-10-17"
+                Statement = [{
+                  Effect   = "Allow"
+                  Action   = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
+                  Resource = "arn:aws:bedrock:eu-central-1::foundation-model/anthropic.claude-sonnet-4-5-20250929-v1:0"
+                }]
+              })
+            }
+
+            resource "aws_iam_role_policy_attachment" "chat_app" {
+              role       = aws_iam_role.chat_app.name
+              policy_arn = aws_iam_policy.chat_app.arn
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To replace the AmazonBedrockFullAccess policy in CloudFormation, attach a policy that names the actions and resources the identity needs:
+
+            ```yaml
+            Resources:
+              ScopedPolicy:
+                Type: AWS::IAM::ManagedPolicy
+                Properties:
+                  PolicyDocument:
+                    Version: "2012-10-17"
+                    Statement:
+                      - Effect: Allow
+                        Action:
+                          - bedrock:InvokeModel
+                          - bedrock:InvokeModelWithResponseStream
+                        Resource: !Sub "arn:${AWS::Partition}:bedrock:${AWS::Region}::foundation-model/anthropic.claude-sonnet-4-5-20250929-v1:0"
+              ChatAppRole:
+                Type: AWS::IAM::Role
+                Properties:
+                  AssumeRolePolicyDocument:
+                    Version: "2012-10-17"
+                    Statement:
+                      - Effect: Allow
+                        Principal:
+                          Service: lambda.amazonaws.com
+                        Action: sts:AssumeRole
+                  ManagedPolicyArns:
+                    - !Ref ScopedPolicy
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AmazonBedrockFullAccess.html
+        title: AWS Managed Policy Reference - AmazonBedrockFullAccess
+      - url: https://docs.aws.amazon.com/bedrock/latest/userguide/security_iam_id-based-policy-examples.html
+        title: AWS Documentation - Identity-based policy examples for Amazon Bedrock
+  - uid: mondoo-aws-security-iam-bedrock-full-access-not-attached-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.iam.policies.where(arn == /:iam::aws:policy\/AmazonBedrockFullAccess$/).all(
+        attachmentCount == 0
+      )
+  - uid: mondoo-aws-security-iam-bedrock-full-access-not-attached-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == /^aws_iam_(role|(user_|group_|role_)?policy_attachment|(user|group|role)_policy_attachments_exclusive)$/)
+    mql: |
+      terraform.resources.where(nameLabel == /^aws_iam_(user_|group_|role_)?policy_attachment$/).none(
+        arguments.policy_arn == /policy\/AmazonBedrockFullAccess$/
+      )
+      terraform.resources.where(nameLabel == /^aws_iam_(user|group|role)_policy_attachments_exclusive$/).all(
+        arguments.policy_arns == empty || arguments.policy_arns.none(_ == /policy\/AmazonBedrockFullAccess$/)
+      )
+      terraform.resources.where(nameLabel == "aws_iam_role").all(
+        arguments.managed_policy_arns == empty || arguments.managed_policy_arns.none(_ == /policy\/AmazonBedrockFullAccess$/)
+      )
+  - uid: mondoo-aws-security-iam-bedrock-full-access-not-attached-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == /^aws_iam_(role|(user_|group_|role_)?policy_attachment|(user|group|role)_policy_attachments_exclusive)$/)
+    mql: |
+      terraform.plan.resourceChanges.where(type == /^aws_iam_(user_|group_|role_)?policy_attachment$/).none(
+        change.after.policy_arn == /policy\/AmazonBedrockFullAccess$/
+      )
+      terraform.plan.resourceChanges.where(type == /^aws_iam_(user|group|role)_policy_attachments_exclusive$/).all(
+        change.after.policy_arns == empty || change.after.policy_arns.none(_ == /policy\/AmazonBedrockFullAccess$/)
+      )
+      # managed_policy_arns of aws_iam_role is not read here. Plan and state hold it as a
+      # computed copy of the attachments from the last refresh, which is one apply behind
+      # after an attachment changes. The attachment resources above carry the current value.
+  - uid: mondoo-aws-security-iam-bedrock-full-access-not-attached-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == /^aws_iam_(role|(user_|group_|role_)?policy_attachment|(user|group|role)_policy_attachments_exclusive)$/)
+    mql: |
+      terraform.state.resources.where(type == /^aws_iam_(user_|group_|role_)?policy_attachment$/).none(
+        values.policy_arn == /policy\/AmazonBedrockFullAccess$/
+      )
+      terraform.state.resources.where(type == /^aws_iam_(user|group|role)_policy_attachments_exclusive$/).all(
+        values.policy_arns == empty || values.policy_arns.none(_ == /policy\/AmazonBedrockFullAccess$/)
+      )
+      # managed_policy_arns of aws_iam_role is not read here. Plan and state hold it as a
+      # computed copy of the attachments from the last refresh, which is one apply behind
+      # after an attachment changes. The attachment resources above carry the current value.
+  - uid: mondoo-aws-security-iam-bedrock-full-access-not-attached-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == /^AWS::IAM::(User|Group|Role)$/)
+    mql: |
+      cloudformation.template.resources.where(type == /^AWS::IAM::(User|Group|Role)$/).all(
+        properties['ManagedPolicyArns'] == empty ||
+        properties['ManagedPolicyArns'].none(_ == /policy\/AmazonBedrockFullAccess$/ || _['Fn::Sub'] == /policy\/AmazonBedrockFullAccess$/)
+      )
+  - uid: mondoo-aws-security-iam-sagemaker-full-access-not-attached
+    title: Ensure the AmazonSageMakerFullAccess policy is not attached
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-5-15
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-6
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-5
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-2
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    variants:
+      - uid: mondoo-aws-security-iam-sagemaker-full-access-not-attached-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-iam-sagemaker-full-access-not-attached-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-iam-sagemaker-full-access-not-attached-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-iam-sagemaker-full-access-not-attached-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-iam-sagemaker-full-access-not-attached-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that no IAM user, group or role has unrestricted access to Amazon SageMaker AI.
+
+        The AWS managed policy `AmazonSageMakerFullAccess` allows every SageMaker action on every resource. It also allows passing any role of the account to SageMaker, reading and deleting objects in every bucket whose name contains `sagemaker`, and running statements through the Redshift Data API and Athena. The check requires that the policy is attached to no user, group or role.
+
+        **Why this matters**
+
+        SageMaker runs code that the caller supplies, in notebooks, training jobs and processing jobs, under an execution role that the caller chooses. With `AmazonSageMakerFullAccess` the caller may choose any role that SageMaker is allowed to assume.
+
+        An attacker who takes over such an identity starts a notebook instance or a processing job with the most powerful execution role in the account and runs their own code under it. The identity itself never held those permissions. This is a documented privilege escalation path through `iam:PassRole` together with `sagemaker:CreateNotebookInstance` or `sagemaker:CreateProcessingJob`.
+
+        Without any escalation, the same identity reads training data and model artifacts from the SageMaker buckets, replaces a model behind a production endpoint, and creates presigned URLs that open another user's Studio session.
+
+        Data scientists and pipelines need a policy scoped to their own domain, their own buckets and one execution role. Restrict `iam:PassRole` to that role by its ARN.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **IAM** console and choose **Policies**.
+        2. Search for `AmazonSageMakerFullAccess` and open the policy.
+        3. Open the **Entities attached** tab.
+
+        The account passes when the tab lists no users, groups or roles. The account fails when it lists at least one.
+
+        ### Audit via CLI
+
+        List the entities the policy is attached to:
+
+        ```bash
+        aws iam list-entities-for-policy \
+          --policy-arn arn:aws:iam::aws:policy/AmazonSageMakerFullAccess
+        ```
+
+        The account passes when `PolicyUsers`, `PolicyGroups` and `PolicyRoles` are all empty. The account fails when one of them has an entry.
+      remediation:
+        - id: console
+          desc: |
+            To detach the AmazonSageMakerFullAccess policy using the AWS Console:
+
+            1. Open the **IAM** console and choose **Policies**.
+            2. Search for `AmazonSageMakerFullAccess` and open the policy.
+            3. Open the **Entities attached** tab.
+            4. Select every user, group or role and choose **Detach**.
+            5. Attach a policy that allows the SageMaker actions the identity needs, and that limits `iam:PassRole` to one execution role by its ARN.
+        - id: cli
+          desc: |
+            To detach the AmazonSageMakerFullAccess policy using the AWS CLI, run the command that matches each entity the audit listed:
+
+            ```bash
+            aws iam detach-user-policy \
+              --user-name <user-name> \
+              --policy-arn arn:aws:iam::aws:policy/AmazonSageMakerFullAccess
+
+            aws iam detach-group-policy \
+              --group-name <group-name> \
+              --policy-arn arn:aws:iam::aws:policy/AmazonSageMakerFullAccess
+
+            aws iam detach-role-policy \
+              --role-name <role-name> \
+              --policy-arn arn:aws:iam::aws:policy/AmazonSageMakerFullAccess
+            ```
+
+            Attach a policy that allows the SageMaker actions the identity needs, and that limits `iam:PassRole` to one execution role by its ARN.
+        - id: terraform
+          desc: |
+            To replace the AmazonSageMakerFullAccess policy in Terraform, attach a policy that names the actions and resources the identity needs:
+
+            ```hcl
+            resource "aws_iam_role" "inference_client" {
+              name = "inference-client"
+
+              assume_role_policy = jsonencode({
+                Version = "2012-10-17"
+                Statement = [{
+                  Effect    = "Allow"
+                  Principal = { Service = "lambda.amazonaws.com" }
+                  Action    = "sts:AssumeRole"
+                }]
+              })
+            }
+
+            resource "aws_iam_policy" "inference_client" {
+              name = "inference-client"
+
+              policy = jsonencode({
+                Version = "2012-10-17"
+                Statement = [{
+                  Effect   = "Allow"
+                  Action   = ["sagemaker:InvokeEndpoint"]
+                  Resource = "arn:aws:sagemaker:eu-central-1:111122223333:endpoint/churn-model"
+                }]
+              })
+            }
+
+            resource "aws_iam_role_policy_attachment" "inference_client" {
+              role       = aws_iam_role.inference_client.name
+              policy_arn = aws_iam_policy.inference_client.arn
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To replace the AmazonSageMakerFullAccess policy in CloudFormation, attach a policy that names the actions and resources the identity needs:
+
+            ```yaml
+            Resources:
+              ScopedPolicy:
+                Type: AWS::IAM::ManagedPolicy
+                Properties:
+                  PolicyDocument:
+                    Version: "2012-10-17"
+                    Statement:
+                      - Effect: Allow
+                        Action:
+                          - sagemaker:InvokeEndpoint
+                        Resource: !Sub "arn:${AWS::Partition}:sagemaker:${AWS::Region}:${AWS::AccountId}:endpoint/churn-model"
+              InferenceClientRole:
+                Type: AWS::IAM::Role
+                Properties:
+                  AssumeRolePolicyDocument:
+                    Version: "2012-10-17"
+                    Statement:
+                      - Effect: Allow
+                        Principal:
+                          Service: lambda.amazonaws.com
+                        Action: sts:AssumeRole
+                  ManagedPolicyArns:
+                    - !Ref ScopedPolicy
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AmazonSageMakerFullAccess.html
+        title: AWS Managed Policy Reference - AmazonSageMakerFullAccess
+      - url: https://docs.aws.amazon.com/sagemaker/latest/dg/security-iam-awsmanpol.html
+        title: AWS Documentation - AWS managed policies for Amazon SageMaker AI
+  - uid: mondoo-aws-security-iam-sagemaker-full-access-not-attached-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.iam.policies.where(arn == /:iam::aws:policy\/AmazonSageMakerFullAccess$/).all(
+        attachmentCount == 0
+      )
+  - uid: mondoo-aws-security-iam-sagemaker-full-access-not-attached-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == /^aws_iam_(role|(user_|group_|role_)?policy_attachment|(user|group|role)_policy_attachments_exclusive)$/)
+    mql: |
+      terraform.resources.where(nameLabel == /^aws_iam_(user_|group_|role_)?policy_attachment$/).none(
+        arguments.policy_arn == /policy\/AmazonSageMakerFullAccess$/
+      )
+      terraform.resources.where(nameLabel == /^aws_iam_(user|group|role)_policy_attachments_exclusive$/).all(
+        arguments.policy_arns == empty || arguments.policy_arns.none(_ == /policy\/AmazonSageMakerFullAccess$/)
+      )
+      terraform.resources.where(nameLabel == "aws_iam_role").all(
+        arguments.managed_policy_arns == empty || arguments.managed_policy_arns.none(_ == /policy\/AmazonSageMakerFullAccess$/)
+      )
+  - uid: mondoo-aws-security-iam-sagemaker-full-access-not-attached-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == /^aws_iam_(role|(user_|group_|role_)?policy_attachment|(user|group|role)_policy_attachments_exclusive)$/)
+    mql: |
+      terraform.plan.resourceChanges.where(type == /^aws_iam_(user_|group_|role_)?policy_attachment$/).none(
+        change.after.policy_arn == /policy\/AmazonSageMakerFullAccess$/
+      )
+      terraform.plan.resourceChanges.where(type == /^aws_iam_(user|group|role)_policy_attachments_exclusive$/).all(
+        change.after.policy_arns == empty || change.after.policy_arns.none(_ == /policy\/AmazonSageMakerFullAccess$/)
+      )
+      # managed_policy_arns of aws_iam_role is not read here. Plan and state hold it as a
+      # computed copy of the attachments from the last refresh, which is one apply behind
+      # after an attachment changes. The attachment resources above carry the current value.
+  - uid: mondoo-aws-security-iam-sagemaker-full-access-not-attached-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == /^aws_iam_(role|(user_|group_|role_)?policy_attachment|(user|group|role)_policy_attachments_exclusive)$/)
+    mql: |
+      terraform.state.resources.where(type == /^aws_iam_(user_|group_|role_)?policy_attachment$/).none(
+        values.policy_arn == /policy\/AmazonSageMakerFullAccess$/
+      )
+      terraform.state.resources.where(type == /^aws_iam_(user|group|role)_policy_attachments_exclusive$/).all(
+        values.policy_arns == empty || values.policy_arns.none(_ == /policy\/AmazonSageMakerFullAccess$/)
+      )
+      # managed_policy_arns of aws_iam_role is not read here. Plan and state hold it as a
+      # computed copy of the attachments from the last refresh, which is one apply behind
+      # after an attachment changes. The attachment resources above carry the current value.
+  - uid: mondoo-aws-security-iam-sagemaker-full-access-not-attached-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == /^AWS::IAM::(User|Group|Role)$/)
+    mql: |
+      cloudformation.template.resources.where(type == /^AWS::IAM::(User|Group|Role)$/).all(
+        properties['ManagedPolicyArns'] == empty ||
+        properties['ManagedPolicyArns'].none(_ == /policy\/AmazonSageMakerFullAccess$/ || _['Fn::Sub'] == /policy\/AmazonSageMakerFullAccess$/)
+      )
+  - uid: mondoo-aws-security-iam-bedrock-agentcore-full-access-not-attached
+    title: Ensure the Bedrock AgentCore full access policies are not attached
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-5-15
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-6
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-5
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-2
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    variants:
+      - uid: mondoo-aws-security-iam-bedrock-agentcore-full-access-not-attached-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-iam-bedrock-agentcore-full-access-not-attached-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-iam-bedrock-agentcore-full-access-not-attached-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-iam-bedrock-agentcore-full-access-not-attached-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-iam-bedrock-agentcore-full-access-not-attached-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that no IAM user, group or role has unrestricted access to Amazon Bedrock AgentCore.
+
+        Two AWS managed policies grant it. `BedrockAgentCoreFullAccess` allows every AgentCore action, and with it invoking every Lambda function and reading every object in every bucket of the account. `AgentRegistryFullAccess` allows every action on the agent registry, and with it reading every secret in Secrets Manager and passing any role to the registry. The check requires that neither policy is attached to a user, group or role.
+
+        **Why this matters**
+
+        AgentCore runs agents that act with credentials: a runtime has an execution role, a gateway calls tools, and the identity service hands out access tokens for workloads and for the users an agent acts for. Full access to the service is access to all of these.
+
+        An attacker who takes over such an identity deploys their own agent runtime under an existing execution role, or changes the tools behind a gateway, and so runs code and API calls with permissions they were never given. They request workload access tokens and the OAuth tokens stored for third-party services, and act as the agents and their users.
+
+        The permissions outside AgentCore matter as much. Reading every bucket and invoking every function is broad access to data and to other workloads, and `secretsmanager:GetSecretValue` on every secret gives away database passwords and API keys that have nothing to do with agents.
+
+        Give each identity a policy with the AgentCore actions it needs on named runtimes, gateways and memories. Keep both policies for short experiments in a sandbox account.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **IAM** console and choose **Policies**.
+        2. Search for `BedrockAgentCoreFullAccess` and open the policy.
+        3. Open the **Entities attached** tab. Repeat the steps for `AgentRegistryFullAccess`.
+
+        The account passes when the tab lists no users, groups or roles. The account fails when it lists at least one.
+
+        ### Audit via CLI
+
+        List the entities the policies are attached to:
+
+        ```bash
+        aws iam list-entities-for-policy \
+          --policy-arn arn:aws:iam::aws:policy/BedrockAgentCoreFullAccess
+        ```
+
+        ```bash
+        aws iam list-entities-for-policy \
+          --policy-arn arn:aws:iam::aws:policy/AgentRegistryFullAccess
+        ```
+
+        The account passes when `PolicyUsers`, `PolicyGroups` and `PolicyRoles` are all empty. The account fails when one of them has an entry.
+      remediation:
+        - id: console
+          desc: |
+            To detach the BedrockAgentCoreFullAccess policy using the AWS Console:
+
+            1. Open the **IAM** console and choose **Policies**.
+            2. Search for `BedrockAgentCoreFullAccess` and open the policy.
+            3. Open the **Entities attached** tab.
+            4. Select every user, group or role and choose **Detach**.
+            5. Attach a policy that allows the AgentCore actions the identity needs on named resources. Repeat the steps for `AgentRegistryFullAccess`.
+        - id: cli
+          desc: |
+            To detach the BedrockAgentCoreFullAccess policy using the AWS CLI, run the command that matches each entity the audit listed:
+
+            ```bash
+            aws iam detach-user-policy \
+              --user-name <user-name> \
+              --policy-arn arn:aws:iam::aws:policy/BedrockAgentCoreFullAccess
+
+            aws iam detach-group-policy \
+              --group-name <group-name> \
+              --policy-arn arn:aws:iam::aws:policy/BedrockAgentCoreFullAccess
+
+            aws iam detach-role-policy \
+              --role-name <role-name> \
+              --policy-arn arn:aws:iam::aws:policy/BedrockAgentCoreFullAccess
+            ```
+
+            Attach a policy that allows the AgentCore actions the identity needs on named resources. Use the same commands with `arn:aws:iam::aws:policy/AgentRegistryFullAccess` for the second policy.
+        - id: terraform
+          desc: |
+            To replace the BedrockAgentCoreFullAccess policy in Terraform, attach a policy that names the actions and resources the identity needs:
+
+            ```hcl
+            resource "aws_iam_role" "agent_caller" {
+              name = "agent-caller"
+
+              assume_role_policy = jsonencode({
+                Version = "2012-10-17"
+                Statement = [{
+                  Effect    = "Allow"
+                  Principal = { Service = "lambda.amazonaws.com" }
+                  Action    = "sts:AssumeRole"
+                }]
+              })
+            }
+
+            resource "aws_iam_policy" "agent_caller" {
+              name = "agent-caller"
+
+              policy = jsonencode({
+                Version = "2012-10-17"
+                Statement = [{
+                  Effect   = "Allow"
+                  Action   = ["bedrock-agentcore:InvokeAgentRuntime"]
+                  Resource = "arn:aws:bedrock-agentcore:eu-central-1:111122223333:runtime/support_agent-a1b2c3d4e5"
+                }]
+              })
+            }
+
+            resource "aws_iam_role_policy_attachment" "agent_caller" {
+              role       = aws_iam_role.agent_caller.name
+              policy_arn = aws_iam_policy.agent_caller.arn
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To replace the BedrockAgentCoreFullAccess policy in CloudFormation, attach a policy that names the actions and resources the identity needs:
+
+            ```yaml
+            Resources:
+              ScopedPolicy:
+                Type: AWS::IAM::ManagedPolicy
+                Properties:
+                  PolicyDocument:
+                    Version: "2012-10-17"
+                    Statement:
+                      - Effect: Allow
+                        Action:
+                          - bedrock-agentcore:InvokeAgentRuntime
+                        Resource: !Sub "arn:${AWS::Partition}:bedrock-agentcore:${AWS::Region}:${AWS::AccountId}:runtime/support_agent-a1b2c3d4e5"
+              AgentCallerRole:
+                Type: AWS::IAM::Role
+                Properties:
+                  AssumeRolePolicyDocument:
+                    Version: "2012-10-17"
+                    Statement:
+                      - Effect: Allow
+                        Principal:
+                          Service: lambda.amazonaws.com
+                        Action: sts:AssumeRole
+                  ManagedPolicyArns:
+                    - !Ref ScopedPolicy
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/aws-managed-policy/latest/reference/BedrockAgentCoreFullAccess.html
+        title: AWS Managed Policy Reference - BedrockAgentCoreFullAccess
+      - url: https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/security-iam.html
+        title: AWS Documentation - Identity and access management for Amazon Bedrock AgentCore
+  - uid: mondoo-aws-security-iam-bedrock-agentcore-full-access-not-attached-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.iam.policies.where(arn == /:iam::aws:policy\/(BedrockAgentCoreFullAccess|AgentRegistryFullAccess)$/).all(
+        attachmentCount == 0
+      )
+  - uid: mondoo-aws-security-iam-bedrock-agentcore-full-access-not-attached-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == /^aws_iam_(role|(user_|group_|role_)?policy_attachment|(user|group|role)_policy_attachments_exclusive)$/)
+    mql: |
+      terraform.resources.where(nameLabel == /^aws_iam_(user_|group_|role_)?policy_attachment$/).none(
+        arguments.policy_arn == /policy\/(BedrockAgentCoreFullAccess|AgentRegistryFullAccess)$/
+      )
+      terraform.resources.where(nameLabel == /^aws_iam_(user|group|role)_policy_attachments_exclusive$/).all(
+        arguments.policy_arns == empty || arguments.policy_arns.none(_ == /policy\/(BedrockAgentCoreFullAccess|AgentRegistryFullAccess)$/)
+      )
+      terraform.resources.where(nameLabel == "aws_iam_role").all(
+        arguments.managed_policy_arns == empty || arguments.managed_policy_arns.none(_ == /policy\/(BedrockAgentCoreFullAccess|AgentRegistryFullAccess)$/)
+      )
+  - uid: mondoo-aws-security-iam-bedrock-agentcore-full-access-not-attached-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == /^aws_iam_(role|(user_|group_|role_)?policy_attachment|(user|group|role)_policy_attachments_exclusive)$/)
+    mql: |
+      terraform.plan.resourceChanges.where(type == /^aws_iam_(user_|group_|role_)?policy_attachment$/).none(
+        change.after.policy_arn == /policy\/(BedrockAgentCoreFullAccess|AgentRegistryFullAccess)$/
+      )
+      terraform.plan.resourceChanges.where(type == /^aws_iam_(user|group|role)_policy_attachments_exclusive$/).all(
+        change.after.policy_arns == empty || change.after.policy_arns.none(_ == /policy\/(BedrockAgentCoreFullAccess|AgentRegistryFullAccess)$/)
+      )
+      # managed_policy_arns of aws_iam_role is not read here. Plan and state hold it as a
+      # computed copy of the attachments from the last refresh, which is one apply behind
+      # after an attachment changes. The attachment resources above carry the current value.
+  - uid: mondoo-aws-security-iam-bedrock-agentcore-full-access-not-attached-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == /^aws_iam_(role|(user_|group_|role_)?policy_attachment|(user|group|role)_policy_attachments_exclusive)$/)
+    mql: |
+      terraform.state.resources.where(type == /^aws_iam_(user_|group_|role_)?policy_attachment$/).none(
+        values.policy_arn == /policy\/(BedrockAgentCoreFullAccess|AgentRegistryFullAccess)$/
+      )
+      terraform.state.resources.where(type == /^aws_iam_(user|group|role)_policy_attachments_exclusive$/).all(
+        values.policy_arns == empty || values.policy_arns.none(_ == /policy\/(BedrockAgentCoreFullAccess|AgentRegistryFullAccess)$/)
+      )
+      # managed_policy_arns of aws_iam_role is not read here. Plan and state hold it as a
+      # computed copy of the attachments from the last refresh, which is one apply behind
+      # after an attachment changes. The attachment resources above carry the current value.
+  - uid: mondoo-aws-security-iam-bedrock-agentcore-full-access-not-attached-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == /^AWS::IAM::(User|Group|Role)$/)
+    mql: |
+      cloudformation.template.resources.where(type == /^AWS::IAM::(User|Group|Role)$/).all(
+        properties['ManagedPolicyArns'] == empty ||
+        properties['ManagedPolicyArns'].none(_ == /policy\/(BedrockAgentCoreFullAccess|AgentRegistryFullAccess)$/ || _['Fn::Sub'] == /policy\/(BedrockAgentCoreFullAccess|AgentRegistryFullAccess)$/)
       )
   - uid: mondoo-aws-security-iam-securityaudit-role-exists
     title: Ensure a role with the SecurityAudit managed policy exists
