@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-tls-security
     name: Mondoo TLS/SSL Security
-    version: 1.10.3
+    version: 1.10.4
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -31,33 +31,38 @@ policies:
 
         Have suggestions for new checks in this policy? Visit our [cnspec repository](https://github.com/mondoohq/cnspec).
     # STARTTLS ports. The `tls` resource upgrades a cleartext connection only
-    # when the query names the protocol, so the two connection filters below
-    # and every check choose it from the scanned port with the same expression:
+    # when the query names the protocol, so every check and the connection
+    # filter of each check choose it from the scanned port with the same
+    # expression:
     #
     #   switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }
     #
     # The mapping is 25 and 587 smtp, 143 imap, 110 pop3, 389 ldap, and empty
     # for every other port, which is TLS from the first byte. A policy has no
-    # value that several checks share, so the expression appears 29 times: twice
-    # in each of the two filters and once in each of the 25 checks. Change all
-    # of them together.
+    # value that several checks share, so the expression appears 73 times: once
+    # in each of the 25 checks and twice in the filter of each of the 24 checks
+    # of the two detail groups. Change all of them together.
+    #
+    # A group filter reads only the asset, so a scan of any other asset does
+    # not load the network provider to evaluate it. The connection condition
+    # sits on each check of the two detail groups.
     groups:
-      # This group's filter is deterministic on purpose. Every other group here
-      # selects on `tls.params != empty`, which opens a TLS connection to decide
-      # whether the group applies — and when that connection cannot be made, the
+      # This group's check carries no connection filter, on purpose. Every check
+      # of the other groups selects on `tls.params != empty`, which opens a TLS
+      # connection to decide whether the check applies — and when that connection cannot be made, the
       # expression errors rather than returning empty. A filter that errors is
       # not a filter that is false: the resolver drops the checks behind it from
       # the resolved policy, so a host with nothing listening on the scanned port
       # came back with zero checks and a clean score, which is the worst possible
       # answer from a TLS policy. A comparison on `asset.platform` cannot fail, so this
       # one check always runs and reports the unreachable endpoint as the finding
-      # it is. The detail groups keep their connection filter, so a host that
+      # it is. The detail checks keep their connection filter, so a host that
       # legitimately serves no TLS still gets one row here rather than a wall of
       # failures for ciphers and certificates that were never negotiated.
       #
       # That leaves the partial case open: when the host answers but the
-      # handshake behind a detail group's filter fails transiently, that group
-      # still disappears without a trace, and this check passes. Closing that
+      # handshake behind the filter of a detail check fails transiently, that
+      # check still disappears without a trace, and this check passes. Closing that
       # means teaching the resolver to tell a filter that errored from one that
       # was false, rather than dropping both.
       - title: TLS/SSL endpoint
@@ -66,9 +71,7 @@ policies:
         checks:
           - uid: mondoo-tls-security-endpoint-negotiates-tls
       - title: Secure TLS/SSL connection
-        filters: |
-          asset.platform == 'host' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty ||
-            asset.platform == 'domain' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty
+        filters: asset.platform == 'host' || asset.platform == 'domain'
         checks:
           - uid: mondoo-tls-security-ciphers-include-aead-ciphers
           - uid: mondoo-tls-security-ciphers-include-pfs
@@ -85,9 +88,7 @@ policies:
           - uid: mondoo-tls-security-tls13-supported
           - uid: mondoo-tls-security-no-sni-certificate-leak
       - title: Valid TLS/SSL certificate
-        filters: |
-          asset.platform == 'host' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty ||
-            asset.platform == 'domain' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty
+        filters: asset.platform == 'host' || asset.platform == 'domain'
         checks:
           - uid: mondoo-tls-security-cert-domain-name-match
           - uid: mondoo-tls-security-cert-is-valid
@@ -146,6 +147,9 @@ queries:
         - Dovecot: set `ssl = yes` or `ssl = required` together with the certificate and key settings of your Dovecot version, then run `doveadm reload`.
         - OpenLDAP: set `olcTLSCertificateFile` and `olcTLSCertificateKeyFile` on `cn=config` with `ldapmodify`. The key file must be readable by the user that runs `slapd`.
   - uid: mondoo-tls-security-cert-domain-name-match
+    filters: |
+      asset.platform == 'host' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty ||
+      asset.platform == 'domain' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty
     title: Certificate's domain name must match
     impact: 90
     tags:
@@ -306,6 +310,9 @@ queries:
       - url: https://datatracker.ietf.org/doc/html/rfc8446
         title: TLS 1.3 RFC 8446
   - uid: mondoo-tls-security-cert-is-valid
+    filters: |
+      asset.platform == 'host' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty ||
+      asset.platform == 'domain' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty
     title: Certificate is valid
     impact: 95
     tags:
@@ -469,6 +476,9 @@ queries:
       - url: https://www.ssllabs.com/projects/best-practices/
         title: SSL/TLS Deployment Best Practices
   - uid: mondoo-tls-security-cert-no-cert-expired
+    filters: |
+      asset.platform == 'host' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty ||
+      asset.platform == 'domain' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty
     title: Certificate is not near expiration or expired
     impact: 95
     tags:
@@ -625,6 +635,9 @@ queries:
       - url: https://www.ssllabs.com/projects/best-practices/
         title: SSL/TLS Deployment Best Practices
   - uid: mondoo-tls-security-cert-no-certs-expired
+    filters: |
+      asset.platform == 'host' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty ||
+      asset.platform == 'domain' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty
     title: None of the certificates (intermediate or root) have expired
     impact: 90
     tags:
@@ -771,6 +784,9 @@ queries:
       - url: https://www.ssllabs.com/projects/best-practices/
         title: SSL/TLS Deployment Best Practices
   - uid: mondoo-tls-security-cert-not-self-signed
+    filters: |
+      asset.platform == 'host' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty ||
+      asset.platform == 'domain' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty
     title: Do not use a self-signed certificate
     impact: 85
     tags:
@@ -952,6 +968,9 @@ queries:
       - url: https://www.ssllabs.com/projects/best-practices/
         title: SSL/TLS Deployment Best Practices
   - uid: mondoo-tls-security-cert-not-revoked
+    filters: |
+      asset.platform == 'host' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty ||
+      asset.platform == 'domain' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty
     title: Do not use revoked certificates
     impact: 100
     tags:
@@ -1169,6 +1188,9 @@ queries:
       - url: https://www.ssllabs.com/projects/best-practices/
         title: SSL/TLS Deployment Best Practices
   - uid: mondoo-tls-security-cert-no-weak-signature
+    filters: |
+      asset.platform == 'host' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty ||
+      asset.platform == 'domain' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty
     title: Do not use weak certificate signatures
     impact: 90
     tags:
@@ -1347,6 +1369,9 @@ queries:
       - url: https://www.ssllabs.com/projects/best-practices/
         title: SSL/TLS Deployment Best Practices
   - uid: mondoo-tls-security-no-weak-tls-versions
+    filters: |
+      asset.platform == 'host' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty ||
+      asset.platform == 'domain' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty
     title: Avoid weak SSL and TLS versions
     impact: 95
     tags:
@@ -1546,6 +1571,9 @@ queries:
       - url: https://www.ssllabs.com/projects/best-practices/
         title: SSL/TLS Deployment Best Practices
   - uid: mondoo-tls-security-no-rc4-ciphers
+    filters: |
+      asset.platform == 'host' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty ||
+      asset.platform == 'domain' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty
     title: Avoid RC4 ciphers
     impact: 90
     tags:
@@ -1670,6 +1698,9 @@ queries:
       - url: https://www.ssllabs.com/projects/best-practices/
         title: SSL/TLS Deployment Best Practices
   - uid: mondoo-tls-security-no-null-cipher-suites
+    filters: |
+      asset.platform == 'host' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty ||
+      asset.platform == 'domain' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty
     title: Avoid NULL cipher suites
     impact: 100
     tags:
@@ -1799,6 +1830,9 @@ queries:
       - url: https://www.ssllabs.com/projects/best-practices/
         title: SSL/TLS Deployment Best Practices
   - uid: mondoo-tls-security-no-export-cipher-suites
+    filters: |
+      asset.platform == 'host' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty ||
+      asset.platform == 'domain' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty
     title: Avoid export cipher suites
     impact: 95
     tags:
@@ -1925,6 +1959,9 @@ queries:
       - url: https://www.ssllabs.com/projects/best-practices/
         title: SSL/TLS Deployment Best Practices
   - uid: mondoo-tls-security-no-diffie-hellman-cipher-suites
+    filters: |
+      asset.platform == 'host' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty ||
+      asset.platform == 'domain' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty
     title: Avoid anonymous Diffie-Hellman suites
     impact: 95
     tags:
@@ -2049,6 +2086,9 @@ queries:
       - url: https://www.ssllabs.com/projects/best-practices/
         title: SSL/TLS Deployment Best Practices
   - uid: mondoo-tls-security-no-weak-block-ciphers
+    filters: |
+      asset.platform == 'host' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty ||
+      asset.platform == 'domain' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty
     title: Avoid weak block ciphers
     impact: 85
     tags:
@@ -2189,6 +2229,9 @@ queries:
       - url: https://www.ssllabs.com/projects/best-practices/
         title: SSL/TLS Deployment Best Practices
   - uid: mondoo-tls-security-no-weak-block-cipher-modes
+    filters: |
+      asset.platform == 'host' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty ||
+      asset.platform == 'domain' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty
     title: Avoid weak block cipher modes
     impact: 90
     tags:
@@ -2337,6 +2380,9 @@ queries:
       - url: https://datatracker.ietf.org/doc/html/rfc8446
         title: TLS 1.3 RFC 8446
   - uid: mondoo-tls-security-no-rsa-key-exchange
+    filters: |
+      asset.platform == 'host' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty ||
+      asset.platform == 'domain' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty
     title: Avoid cipher suites with RSA key exchange
     impact: 85
     tags:
@@ -2475,6 +2521,9 @@ queries:
       - url: https://datatracker.ietf.org/doc/html/rfc8446
         title: TLS 1.3 RFC 8446
   - uid: mondoo-tls-security-no-old-cipher-suites
+    filters: |
+      asset.platform == 'host' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty ||
+      asset.platform == 'domain' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty
     title: Avoid draft ChaCha20-Poly1305 cipher suites
     impact: 90
     tags:
@@ -2632,6 +2681,9 @@ queries:
       - url: https://datatracker.ietf.org/doc/html/rfc8446
         title: TLS 1.3 RFC 8446
   - uid: mondoo-tls-security-ciphers-include-aead-ciphers
+    filters: |
+      asset.platform == 'host' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty ||
+      asset.platform == 'domain' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty
     title: Preferred ciphers must include AEAD ciphers
     impact: 85
     tags:
@@ -2775,6 +2827,9 @@ queries:
       - url: https://datatracker.ietf.org/doc/html/rfc8446
         title: TLS 1.3 RFC 8446
   - uid: mondoo-tls-security-ciphers-include-pfs
+    filters: |
+      asset.platform == 'host' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty ||
+      asset.platform == 'domain' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty
     title: Preferred ciphers must include perfect forward secrecy (PFS)
     impact: 95
     tags:
@@ -2921,6 +2976,9 @@ queries:
       - url: https://datatracker.ietf.org/doc/html/rfc8446
         title: TLS 1.3 RFC 8446
   - uid: mondoo-tls-security-mitigate-beast
+    filters: |
+      asset.platform == 'host' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty ||
+      asset.platform == 'domain' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty
     title: Mitigate BEAST attacks on the server-side
     impact: 70
     tags:
@@ -3082,6 +3140,9 @@ queries:
       - url: https://nvd.nist.gov/vuln/detail/CVE-2011-3389
         title: CVE-2011-3389 (BEAST) in the National Vulnerability Database
   - uid: mondoo-tls-security-cert-chain-verified
+    filters: |
+      asset.platform == 'host' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty ||
+      asset.platform == 'domain' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty
     title: Ensure the certificate chain is verified and trusted
     impact: 95
     tags:
@@ -3272,6 +3333,9 @@ queries:
       - url: https://docs.openssl.org/1.1.1/man1/verify/
         title: OpenSSL certificate chain verification
   - uid: mondoo-tls-security-cert-no-p256-ca-in-chain
+    filters: |
+      asset.platform == 'host' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty ||
+      asset.platform == 'domain' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty
     title: Ensure no certificate authority in the chain uses an ECDSA P-256 key
     impact: 80
     tags:
@@ -3383,6 +3447,9 @@ queries:
       - url: https://blog.google/security/keeping-https-connections-safe-in-chrome/
         title: Keeping HTTPS Connections Safe in Chrome
   - uid: mondoo-tls-security-tls13-supported
+    filters: |
+      asset.platform == 'host' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty ||
+      asset.platform == 'domain' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty
     title: Ensure TLS 1.3 is supported
     impact: 60
     tags:
@@ -3522,6 +3589,9 @@ queries:
   # existing exceptions and the framework maps that reference it. The assertion is
   # revocation availability by either mechanism, as the title and docs describe.
   - uid: mondoo-tls-security-cert-ocsp-configured
+    filters: |
+      asset.platform == 'host' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty ||
+      asset.platform == 'domain' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty
     title: Ensure the certificate publishes OCSP or CRL revocation information
     impact: 60
     tags:
@@ -3704,6 +3774,9 @@ queries:
       - url: https://datatracker.ietf.org/doc/html/rfc6960
         title: OCSP RFC 6960
   - uid: mondoo-tls-security-no-sni-certificate-leak
+    filters: |
+      asset.platform == 'host' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty ||
+      asset.platform == 'domain' && tls(startTls: switch(tls.socket.port) { case _ == 25: return "smtp"; case _ == 587: return "smtp"; case _ == 143: return "imap"; case _ == 110: return "pop3"; case _ == 389: return "ldap"; default: return ""; }).params != empty
     title: Ensure non-SNI connections do not expose a different certificate
     impact: 50
     tags:
