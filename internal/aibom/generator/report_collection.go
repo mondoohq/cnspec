@@ -455,18 +455,18 @@ type CodingAgentAccount struct {
 
 // AWSLambdaFunction represents an AWS Lambda function with IAM chain.
 type AWSLambdaFunction struct {
-	Arn              string            `json:"arn,omitempty"`
-	Name             string            `json:"name,omitempty"`
-	Runtime          string            `json:"runtime,omitempty"`
-	Handler          string            `json:"handler,omitempty"`
-	CodeSha256       string            `json:"codeSha256,omitempty"`
-	CodeSize         int64             `json:"codeSize,omitempty"`
-	PackageType      string            `json:"packageType,omitempty"`
-	ImageUri         string            `json:"imageUri,omitempty"`
-	ResolvedImageUri string            `json:"resolvedImageUri,omitempty"`
-	Environment      map[string]string `json:"environment,omitempty"`
-	Layers           []AWSLambdaLayer  `json:"layers,omitempty"`
-	Role             *AWSIAMRole       `json:"role,omitempty"`
+	Arn              string           `json:"arn,omitempty"`
+	Name             string           `json:"name,omitempty"`
+	Runtime          string           `json:"runtime,omitempty"`
+	Handler          string           `json:"handler,omitempty"`
+	CodeSha256       string           `json:"codeSha256,omitempty"`
+	CodeSize         int64            `json:"codeSize,omitempty"`
+	PackageType      string           `json:"packageType,omitempty"`
+	ImageUri         string           `json:"imageUri,omitempty"`
+	ResolvedImageUri string           `json:"resolvedImageUri,omitempty"`
+	EnvironmentNames []string         `json:"environment.keys,omitempty"`
+	Layers           []AWSLambdaLayer `json:"layers,omitempty"`
+	Role             *AWSIAMRole      `json:"role,omitempty"`
 }
 
 type AWSLambdaLayer struct {
@@ -508,9 +508,9 @@ type GCPCloudFuncBuildConfig struct {
 }
 
 type GCPCloudFuncSvcConfig struct {
-	ServiceAccountEmail  string            `json:"serviceAccountEmail,omitempty"`
-	AvailableMemory      string            `json:"availableMemory,omitempty"`
-	EnvironmentVariables map[string]string `json:"environmentVariables,omitempty"`
+	ServiceAccountEmail string   `json:"serviceAccountEmail,omitempty"`
+	AvailableMemory     string   `json:"availableMemory,omitempty"`
+	EnvironmentNames    []string `json:"environmentVariables.keys,omitempty"`
 }
 
 // GCPCloudRunService represents a GCP Cloud Run service.
@@ -527,9 +527,10 @@ type GCPCloudRunTemplate struct {
 }
 
 type GCPCloudRunContainer struct {
-	Name  string            `json:"name,omitempty"`
-	Image string            `json:"image,omitempty"`
-	Env   map[string]string `json:"env,omitempty"`
+	Name  string `json:"name,omitempty"`
+	Image string `json:"image,omitempty"`
+	// EnvNames is the result of `env.map(_["name"])` in the query pack.
+	EnvNames []string `json:"env.map,omitempty"`
 }
 
 // GCPIAMBinding represents a GCP IAM binding for an AI-related role.

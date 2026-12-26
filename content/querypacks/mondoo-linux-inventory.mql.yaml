@@ -4,7 +4,7 @@
 packs:
   - uid: mondoo-linux-inventory
     name: Linux Inventory Pack
-    version: 1.14.3
+    version: 1.14.4
     license: BUSL-1.1
     require:
       - provider: os
@@ -64,11 +64,48 @@ packs:
               desc: |
                 Cloud instance identity from the metadata service.
 
-                Covers public and private IPs and hostnames plus the raw metadata carrying account or subscription, region, and instance type. Runs only on hosts that detect as a cloud instance; other hosts skip it.
+                Covers public and private IPs and hostnames plus the account or subscription, region, zone, instance ID, instance type, and image. The rest of the metadata document, such as user data, custom attributes, and tags, is not collected. A field that the provider of the host does not have is null. Runs only on hosts that detect as a cloud instance; other hosts skip it.
             filters: cloud.provider != "Unknown"
             mql: |-
               cloud {
-                provider instance { publicHostname privateHostname publicIpv4 { ip } privateIpv4 { ip } metadata }
+                provider
+                instance {
+                  publicHostname
+                  privateHostname
+                  publicIpv4 { ip }
+                  privateIpv4 { ip }
+                  // AWS
+                  metadata["instance-id"]
+                  metadata["instance-type"]
+                  metadata["ami-id"]
+                  metadata["placement"]["region"]
+                  metadata["placement"]["availability-zone"]
+                  metadata["identity-credentials"]["ec2"]["info"]["AccountId"]
+                  // Azure
+                  metadata["instance"]["compute"]["vmId"]
+                  metadata["instance"]["compute"]["name"]
+                  metadata["instance"]["compute"]["resourceId"]
+                  metadata["instance"]["compute"]["subscriptionId"]
+                  metadata["instance"]["compute"]["resourceGroupName"]
+                  metadata["instance"]["compute"]["location"]
+                  metadata["instance"]["compute"]["zone"]
+                  metadata["instance"]["compute"]["vmSize"]
+                  metadata["instance"]["compute"]["publisher"]
+                  metadata["instance"]["compute"]["offer"]
+                  metadata["instance"]["compute"]["sku"]
+                  metadata["instance"]["compute"]["version"]
+                  // Google Cloud, where the zone and machine type paths name the project, and IBM Cloud
+                  metadata["id"]
+                  metadata["name"]
+                  metadata["zone"]
+                  metadata["image"]
+                  metadata["machine-type"]
+                  metadata["crn"]
+                  metadata["profile"]["name"]
+                  // Hetzner Cloud, which also sets the instance ID above
+                  metadata["region"]
+                  metadata["availability-zone"]
+                }
               }
       - uid: mondoo-linux-inventory-identity-group
         title: Identity & Access
@@ -128,9 +165,9 @@ packs:
           - uid: mondoo-linux-processes
             title: Running processes
             docs:
-              desc: Lists running processes with their PID, command, and flags.
+              desc: Running processes with their PID and executable name.
             filters: asset.family.contains("linux") && mondoo.capabilities.contains("run-command") || asset.family.contains("linux") && file("/proc/1/status").exists
-            mql: processes { pid command flags }
+            mql: processes { pid executable }
           - uid: mondoo-linux-running-services
             title: Running services
             docs:
@@ -164,9 +201,9 @@ packs:
               desc: |
                 Docker containers with image, state, and port bindings.
 
-                Covers only the system Docker daemon at /var/run/docker.sock. Rootless Docker and Podman sockets are not inspected.
+                The command is only the program the container starts, without its arguments. Covers only the system Docker daemon at /var/run/docker.sock. Rootless Docker and Podman sockets are not inspected.
             filters: asset.family.contains("linux") && file("/var/run/docker.sock").exists
-            mql: docker.containers { id image imageid command names state status labels hostConfig }
+            mql: docker.containers { id image imageid command.split(" ").first names state status labels hostConfig }
       - uid: mondoo-linux-inventory-network-group
         title: Network
         filters: asset.family.contains("linux")

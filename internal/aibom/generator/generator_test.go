@@ -689,3 +689,39 @@ func TestPipelineTagToModalities(t *testing.T) {
 		})
 	}
 }
+
+// Synthetic: the blocks of the Lambda, Cloud Functions and Cloud Run queries,
+// with the labels that the query pack gives them.
+func TestComputeAIAccess_EnvironmentNames(t *testing.T) {
+	const dataPoint = `{
+  "aws.lambda.functions": [
+    {"name": "chat", "environment.keys": ["OPENAI_API_KEY", "STAGE"]},
+    {"name": "plain", "environment.keys": ["STAGE"]},
+    {"name": "none", "environment.keys": []}
+  ],
+  "gcp.project.cloudFunctions": [
+    {"name": "summarize", "serviceConfig": {"environmentVariables.keys": ["CLAUDE_MODEL"]}}
+  ],
+  "gcp.project.cloudRunService.services": [
+    {"name": "agent", "template": {"containers": [
+      {"name": "a", "env.map": ["GEMINI_API_KEY", "PORT"]},
+      {"name": "b", "env.map": []}
+    ]}}
+  ]
+}`
+	var fields AiBomFields
+	require.NoError(t, json.Unmarshal([]byte(dataPoint), &fields))
+
+	bom := &aibom.AiBom{}
+	detectComputeAIAccess(bom, fields.LambdaFunctions, fields.GCPCloudFunctions, fields.GCPCloudRunServices, nil, nil)
+
+	hints := map[string]map[string]string{}
+	for _, ca := range bom.ComputeAccess {
+		hints[ca.Name] = ca.EnvHints
+	}
+	assert.Equal(t, map[string]map[string]string{
+		"chat":      {"OPENAI_API_KEY": "(configured)"},
+		"summarize": {"CLAUDE_MODEL": "(configured)"},
+		"agent":     {"GEMINI_API_KEY": "(configured)"},
+	}, hints)
+}

@@ -4,7 +4,7 @@
 packs:
   - uid: mondoo-windows-asset-inventory
     name: Windows Asset Inventory Pack
-    version: 1.13.1
+    version: 1.13.2
     license: BUSL-1.1
     require:
       - provider: os
@@ -58,11 +58,45 @@ packs:
               desc: |
                 Cloud instance identity from the metadata service.
 
-                Covers public and private IPs and hostnames plus the raw metadata dict carrying account or subscription, region, and instance type. Runs only on hosts that detect as a cloud instance; other hosts skip it.
+                Covers public and private IPs and hostnames plus the account or subscription, region, zone, instance ID, instance type, and image. The rest of the metadata document, such as user data, custom attributes, and tags, is not collected. A field that the provider of the host does not have is null. Runs only on hosts that detect as a cloud instance; other hosts skip it.
             filters: cloud.provider != "Unknown"
             mql: |-
               cloud {
-                provider instance { publicHostname privateHostname publicIpv4 { ip } privateIpv4 { ip } metadata }
+                provider
+                instance {
+                  publicHostname
+                  privateHostname
+                  publicIpv4 { ip }
+                  privateIpv4 { ip }
+                  // AWS
+                  metadata["instance-id"]
+                  metadata["instance-type"]
+                  metadata["ami-id"]
+                  metadata["placement"]["region"]
+                  metadata["placement"]["availability-zone"]
+                  metadata["identity-credentials"]["ec2"]["info"]["AccountId"]
+                  // Azure
+                  metadata["instance"]["compute"]["vmId"]
+                  metadata["instance"]["compute"]["name"]
+                  metadata["instance"]["compute"]["resourceId"]
+                  metadata["instance"]["compute"]["subscriptionId"]
+                  metadata["instance"]["compute"]["resourceGroupName"]
+                  metadata["instance"]["compute"]["location"]
+                  metadata["instance"]["compute"]["zone"]
+                  metadata["instance"]["compute"]["vmSize"]
+                  metadata["instance"]["compute"]["publisher"]
+                  metadata["instance"]["compute"]["offer"]
+                  metadata["instance"]["compute"]["sku"]
+                  metadata["instance"]["compute"]["version"]
+                  // Google Cloud, where the zone and machine type paths name the project, and IBM Cloud
+                  metadata["id"]
+                  metadata["name"]
+                  metadata["zone"]
+                  metadata["image"]
+                  metadata["machine-type"]
+                  metadata["crn"]
+                  metadata["profile"]["name"]
+                }
               }
           - uid: mondoo-windows-computer-info
             title: Windows Computer/ System information
@@ -190,7 +224,10 @@ packs:
           - uid: mondoo-windows-scheduled-tasks
             title: Scheduled tasks
             docs:
-              desc: Scheduled tasks with run-as account, actions, and triggers.
+              desc: |
+                Scheduled tasks with run-as account, program, and triggers.
+
+                The arguments of an action are not collected.
             mql: |
               windows.scheduledTasks {
                 path
@@ -199,7 +236,7 @@ packs:
                 enabled
                 author
                 principal { userId groupId logonType runLevel }
-                actions { execute arguments workingDirectory }
+                actions { execute workingDirectory }
                 triggers { type enabled startBoundary }
               }
       - uid: mondoo-windows-asset-inventory-packages-group

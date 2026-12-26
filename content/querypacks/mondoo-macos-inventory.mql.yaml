@@ -4,7 +4,7 @@
 packs:
   - uid: mondoo-macos-inventory
     name: macOS Inventory Pack
-    version: 1.11.2
+    version: 1.11.3
     license: BUSL-1.1
     require:
       - provider: os
@@ -57,11 +57,23 @@ packs:
               desc: |
                 Cloud instance identity from the metadata service.
 
-                Covers public and private hostnames and IPs plus the raw instance metadata carrying account or subscription, region, and instance type. Runs only on hosts that detect as a cloud instance; other hosts skip it.
+                Covers public and private hostnames and IPs plus the AWS account, region, zone, instance ID, instance type, and image. The rest of the metadata document, such as user data, custom attributes, and tags, is not collected. Runs only on hosts that detect as a cloud instance; other hosts skip it.
             filters: cloud.provider != "Unknown"
             mql: |-
               cloud {
-                provider instance { publicHostname privateHostname publicIpv4 { ip } privateIpv4 { ip } metadata }
+                provider
+                instance {
+                  publicHostname
+                  privateHostname
+                  publicIpv4 { ip }
+                  privateIpv4 { ip }
+                  metadata["instance-id"]
+                  metadata["instance-type"]
+                  metadata["ami-id"]
+                  metadata["placement"]["region"]
+                  metadata["placement"]["availability-zone"]
+                  metadata["identity-credentials"]["ec2"]["info"]["AccountId"]
+                }
               }
           - uid: mondoo-macos-logged-in-users
             title: Logged-in users
@@ -182,9 +194,9 @@ packs:
           - uid: mondoo-macos-processes
             title: Running processes
             docs:
-              desc: Lists running processes with PID, command, and flags.
+              desc: Running processes with their PID and executable name.
             filters: mondoo.capabilities.contains("run-command")
-            mql: processes { pid command flags }
+            mql: processes { pid executable }
           - uid: mondoo-macos-running-services
             title: Running services
             docs:
@@ -289,11 +301,15 @@ packs:
           - uid: mondoo-macos-profile
             title: Configuration Profile Data
             docs:
-              desc: Installed configuration profiles, with scope and payloads.
+              desc: |
+                Installed configuration profiles, with scope and payloads.
+
+                Each payload lists its type, identifier, and the names of the settings it carries. The values of the settings are not collected.
             filters: os.base.elevated == true
             mql: |-
               macos.profiles.list {
-                identifier uuid displayName description organization type removalDisallowed scope payloads
+                identifier uuid displayName description organization type removalDisallowed scope
+                payloads { type identifier uuid displayName content.keys }
               }
       - uid: mondoo-macos-inventory-security-group
         title: Security & Encryption
