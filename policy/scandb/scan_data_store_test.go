@@ -16,6 +16,8 @@ import (
 
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/mql/llx"
+	"go.mondoo.com/mql/providers-sdk/v1/inventory"
+	"go.mondoo.com/mql/providers-sdk/v1/vault"
 )
 
 func TestSqliteScanDataStore(t *testing.T) {
@@ -919,4 +921,31 @@ func TestSqliteScanDataStore_StreamResources(t *testing.T) {
 	got, err := store.GetResource(ctx, "beta-resource", "id-1")
 	require.NoError(t, err)
 	assert.Equal(t, llx.StringPrimitive("beta"), got.Fields["name"].Data)
+}
+
+func TestSqliteScanDataStore_AssetHasNoConnectionCredentials(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "scan.db")
+	store, err := NewSqliteScanDataStore(path, "//assets/1")
+	require.NoError(t, err)
+	defer store.Close()
+
+	asset := &inventory.Asset{
+		Mrn:         "//assets/1",
+		Name:        "web",
+		PlatformIds: []string{"//platformid/web"},
+		Connections: []*inventory.Config{{
+			Type: "ssh", Host: "web.example.com",
+			Credentials: []*vault.Credential{{Type: vault.CredentialType_password, User: "me", Secret: []byte("s3cret")}},
+		}},
+	}
+	require.NoError(t, store.WriteAsset(ctx, asset))
+	assert.Len(t, asset.Connections[0].Credentials, 1, "the asset that is written stays as it was")
+
+	got, err := store.GetAsset(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, asset.PlatformIds, got.PlatformIds)
+	require.Len(t, got.Connections, 1)
+	assert.Equal(t, "web.example.com", got.Connections[0].Host)
+	assert.Empty(t, got.Connections[0].Credentials)
 }

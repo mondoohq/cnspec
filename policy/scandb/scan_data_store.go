@@ -18,6 +18,7 @@ import (
 
 	"github.com/rs/zerolog/log"
 	"go.mondoo.com/cnspec"
+	"go.mondoo.com/cnspec/internal/assetcopy"
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/cnspec/policy/checksum"
 	"go.mondoo.com/cnspec/policy/scandb/sqlc"
@@ -489,7 +490,8 @@ func isMissingAssetFiltersTable(err error) bool {
 // The asset table is optional and announced by its own presence — the
 // stamped schema_version stays "1.0" (see SchemaVersion). It enables
 // consumers (e.g. cnspec loadtest) to replay scan databases against
-// SynchronizeAssets without out-of-band asset metadata.
+// SynchronizeAssets without out-of-band asset metadata. Connection credentials
+// are left out: a replay never connects to the asset.
 func (s *SqliteScanDataStore) WriteAsset(ctx context.Context, asset *inventory.Asset) error {
 	if s.readOnly {
 		return fmt.Errorf("cannot write asset in read-only mode")
@@ -497,7 +499,7 @@ func (s *SqliteScanDataStore) WriteAsset(ctx context.Context, asset *inventory.A
 	if asset == nil {
 		return fmt.Errorf("cannot write nil asset")
 	}
-	data, err := proto.Marshal(asset)
+	data, err := proto.Marshal(assetcopy.WithoutCredentials(asset))
 	if err != nil {
 		return fmt.Errorf("failed to marshal asset: %w", err)
 	}
