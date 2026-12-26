@@ -16,12 +16,15 @@ func Owned(info os.FileInfo) bool {
 	return ok && int64(st.Uid) == int64(os.Geteuid())
 }
 
+// Private reports whether only the owner can access the file info describes.
+func Private(info os.FileInfo) bool { return info.Mode().Perm()&0o077 == 0 }
+
 func restrict(path string) error {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return err
 	}
-	if info.Mode().Perm()&0o077 == 0 {
+	if Private(info) {
 		return nil
 	}
 	return os.Chmod(path, 0o700)

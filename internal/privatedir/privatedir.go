@@ -14,7 +14,8 @@ import (
 
 // Ensure creates path with mode 0700, together with missing parents. A
 // directory that already exists is used if Check accepts it, and is changed to
-// mode 0700 if other accounts have any access to it.
+// mode 0700 if other accounts have any access to it. Use it only for directories
+// that belong to cnspec, not for one that the user named.
 func Ensure(path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err

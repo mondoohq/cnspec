@@ -97,6 +97,48 @@ func TestNew_ExplicitPath_IsUsedVerbatim(t *testing.T) {
 	assert.True(t, info.IsDir())
 }
 
+// The directory can be one that others use, such as /tmp, or hold files of the
+// user. It keeps its mode and its content; the bundle gets a directory in it.
+func TestNew_ExistingDirIsLeftAlone(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no permission bits")
+	}
+	for name, mode := range map[string]os.FileMode{"shared": 0o777 | os.ModeSticky, "private": 0o700} {
+		t.Run(name, func(t *testing.T) {
+			resetGlobals(t)
+			dir := filepath.Join(t.TempDir(), "dir")
+			require.NoError(t, os.Mkdir(dir, 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "mine"), []byte("keep"), 0o644))
+			require.NoError(t, os.Chmod(dir, mode))
+
+			b, err := New(dir)
+			require.NoError(t, err)
+			assert.Equal(t, dir, filepath.Dir(b.Dir))
+			_, err = b.Activate(context.Background())
+			require.NoError(t, err)
+			require.NoError(t, b.Finalize())
+
+			info, err := os.Stat(dir)
+			require.NoError(t, err)
+			assert.Equal(t, mode, info.Mode()&^os.ModeDir)
+			kept, err := os.ReadFile(filepath.Join(dir, "mine"))
+			require.NoError(t, err)
+			assert.Equal(t, "keep", string(kept))
+			assert.NoDirExists(t, b.Dir)
+			assert.FileExists(t, b.Archive)
+		})
+	}
+}
+
+// Scripts create a directory with mktemp -d and expect <dir>.tar.gz.
+func TestNew_EmptyPrivateDirIsUsedVerbatim(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "dir")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	b, err := New(dir)
+	require.NoError(t, err)
+	assert.Equal(t, dir, b.Dir)
+}
+
 func TestActivate_AttachesScandumpRunToContext(t *testing.T) {
 	resetGlobals(t)
 	zerolog.SetGlobalLevel(zerolog.InfoLevel)

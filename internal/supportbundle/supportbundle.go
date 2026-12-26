@@ -112,13 +112,17 @@ type Bundle struct {
 func New(path string) (*Bundle, error) {
 	started := time.Now().UTC()
 
+	name := "cnspec-support-bundle-" + started.Format("20060102T150405Z")
 	if path == "" {
-		path = "cnspec-support-bundle-" + started.Format("20060102T150405Z")
+		path = name
 	}
 
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to resolve support-bundle path")
+	}
+	if exists, reusable := existingDir(abs); exists && !reusable {
+		abs = filepath.Join(abs, name)
 	}
 	if err := privatedir.Ensure(abs); err != nil {
 		return nil, errors.Wrap(err, "failed to create support-bundle directory")
@@ -129,6 +133,23 @@ func New(path string) (*Bundle, error) {
 		started:  started,
 		debugDir: filepath.Join(abs, debugSubdir),
 	}, nil
+}
+
+// existingDir reports whether path is a directory, and whether the bundle can take
+// it over: only an empty one that nobody else can access. Finalize removes the
+// bundle's directory with everything in it, and the bundle must not change who can
+// access a directory that others use, such as /tmp. In any other directory the
+// bundle gets a new one of its own.
+func existingDir(path string) (exists, reusable bool) {
+	info, err := os.Stat(path)
+	if err != nil || !info.IsDir() {
+		return false, false
+	}
+	if privatedir.Check(path) != nil || !privatedir.Private(info) {
+		return true, false
+	}
+	entries, err := os.ReadDir(path)
+	return true, err == nil && len(entries) == 0
 }
 
 // Activate stands up the dump pipeline:
