@@ -14,6 +14,7 @@ import (
 
 	"github.com/cockroachdb/errors"
 	"github.com/rs/zerolog/log"
+	"go.mondoo.com/cnspec/internal/termtext"
 	"go.mondoo.com/mql"
 	"go.mondoo.com/mql/checksums"
 	"go.mondoo.com/mql/llx"
@@ -486,9 +487,9 @@ func (n docsWriter) Write(section string, data string) {
 	if data == "" {
 		return
 	}
-	_, _ = io.WriteString(n.out, section)
+	_, _ = io.WriteString(n.out, termtext.Line(section))
 	_, _ = io.WriteString(n.out, ": ")
-	_, _ = io.WriteString(n.out, data)
+	_, _ = io.WriteString(n.out, termtext.Clean(data))
 	_, _ = n.out.Write([]byte{'\n'})
 }
 

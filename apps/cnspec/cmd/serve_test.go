@@ -315,3 +315,23 @@ func TestReloadInventory_PicksUpInventoryAddedAfterStartup(t *testing.T) {
 	assert.Equal(t, "added-after-startup", scanConf.Inventory.Spec.Assets[0].Name,
 		"the scan loop must see an inventory.yml added after the service started")
 }
+
+// TestLoadInventory_NoDiscoveryWithoutConfigFile covers a configuration that
+// did not come from a file (MONDOO_CONFIG_BASE64). There is no mondoo.yml whose
+// directory could hold an inventory, and the working directory does not stand in
+// for it.
+func TestLoadInventory_NoDiscoveryWithoutConfigFile(t *testing.T) {
+	previous := viper.ConfigFileUsed()
+	viper.SetConfigFile("")
+	t.Cleanup(func() { viper.SetConfigFile(previous) })
+	withInventoryFile(t, "")
+	dir := t.TempDir()
+	writeInventoryFile(t, dir, "in-working-directory")
+	t.Chdir(dir)
+
+	inv, err := loadInventory(&cnspec_config.CliConfig{}, testRuntimeEnv, false)
+	require.NoError(t, err)
+	require.Len(t, inv.Spec.Assets, 1)
+	assert.NotEqual(t, "in-working-directory", inv.Spec.Assets[0].Name)
+	assert.Empty(t, viper.GetString("inventory-file"))
+}

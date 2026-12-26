@@ -15,6 +15,7 @@ import (
 
 	"github.com/cockroachdb/errors"
 	"github.com/rs/zerolog/log"
+	"go.mondoo.com/cnspec/internal/reportfile"
 	"go.mondoo.com/mql/providers-sdk/v1/inventory"
 )
 
@@ -25,7 +26,8 @@ import (
 //
 //	/path/to/file    an absolute or relative path. A named pipe (FIFO) works
 //	                 and is usually what a live consumer wants; a regular file
-//	                 is truncated on open.
+//	                 is truncated on open. A symlink is refused, except for
+//	                 names such as /dev/stdout and /dev/fd/3.
 //	fd:3             a file descriptor the parent passed down, e.g. via
 //	                 exec.Cmd.ExtraFiles (the first extra file is fd 3).
 //
@@ -270,7 +272,8 @@ func openStreamTarget(target string) (*os.File, error) {
 	}
 
 	// Unbuffered: consumers read the stream while the scan runs.
-	f, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	// A symlink at the path is refused, except for the /dev names of open files.
+	f, err := reportfile.Create(target)
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to open progress stream %q", target)
 	}

@@ -62,3 +62,14 @@ func TestResults_PromoteWarnings(t *testing.T) {
 		assert.NotPanics(t, func() { r.PromoteWarnings([]string{StrictRuleAll}) })
 	})
 }
+
+func TestToCliPrintsPlainText(t *testing.T) {
+	r := &Results{Entries: []*Entry{{
+		RuleID: "rule", Level: LevelError, Message: "group 'a\x1b[2K\u009b' has no\r title",
+		Location: []Location{{File: "dir/b\x1b[2J.mql.yaml", Line: 3}},
+	}}}
+	out := string(r.ToCli())
+	assert.Contains(t, out, "group 'a[2K' has no title")
+	assert.Contains(t, out, "b[2J.mql.yaml")
+	assert.NotContains(t, out, "\x1b")
+}
