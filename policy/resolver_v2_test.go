@@ -5,6 +5,7 @@ package policy_test
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"testing"
 	"time"
@@ -3071,4 +3072,33 @@ policies:
 	_, err := b.Compile(context.Background(), testutils.LinuxMock().Schema(), nil)
 	require.ErrorContains(t, err, "failed to compile property")
 	require.ErrorContains(t, err, "invalid escape sequence")
+}
+
+// Queries share variants that do not apply to the asset: each is looked at once.
+func TestResolveV2_SharedVariantsThatDoNotApply(t *testing.T) {
+	const depth = 40
+	doc := "owner_mrn: //test.sth\npolicies: [{uid: policy1, groups: [{type: chapter, filters: 'true', checks: [{uid: query0}, {uid: other}]}]}]\nqueries:\n  - {uid: other, mql: 1 == 1}\n"
+	for i := range depth {
+		doc += fmt.Sprintf("  - {uid: query%d, title: t, variants: [{uid: query%d}, {uid: query%d}]}\n", i, i+1, i+1)
+	}
+	doc += fmt.Sprintf("  - {uid: query%d, title: t, filters: 'false', mql: 1 == 2}\n", depth)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		b := parseBundle(t, doc)
+		srv := initResolver(t, []*testAsset{{asset: "asset1", policies: []string{policyMrn("policy1")}}}, []*policy.Bundle{b})
+		rp, err := srv.Resolve(context.Background(), &policy.ResolveReq{
+			PolicyMrn:    policyMrn("policy1"),
+			AssetFilters: []*policy.Mquery{{Mql: "true"}},
+		})
+		if assert.NoError(t, err) {
+			assert.Len(t, rp.ExecutionJob.Queries, 1, "only the other check runs")
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("resolving does not end")
+	}
 }

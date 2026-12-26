@@ -57,6 +57,7 @@ func buildResolvedPolicy(ctx context.Context, bundleMrn string, bundle *Bundle, 
 		now:                  now,
 		disabledQuery:        disabledQuery,
 		riskDataQueryInfos:   map[string][]riskDataQueryRef{},
+		unmatchedVariants:    map[string]struct{}{},
 		foldedOverrideMql:    map[string]string{},
 	}
 
@@ -273,6 +274,9 @@ type resolvedPolicyBuilder struct {
 	// riskDataQueryInfos maps risk factor MRN → list of data query refs.
 	// Populated during addRiskFactor, consumed after graph walk to build RiskDataQueries.
 	riskDataQueryInfos map[string][]riskDataQueryRef
+	// unmatchedVariants are the MRNs of the variants that do not apply to the
+	// asset. Queries can share variants, so they are looked at once.
+	unmatchedVariants map[string]struct{}
 	// foldedOverrideMql records the replacement MQL each override folded onto a
 	// check, keyed by check MRN. Only used to spot two overlays replacing the
 	// same check's implementation, which is last-writer-wins and otherwise
@@ -1054,6 +1058,9 @@ func (b *resolvedPolicyBuilder) addQuery(query *Mquery) (string, bool) {
 		var matchingVariant *Mquery
 		var selectedCodeId string
 		for _, v := range query.Variants {
+			if _, ok := b.unmatchedVariants[v.Mrn]; ok {
+				continue
+			}
 			q, ok := b.bundleMap.Queries[v.Mrn]
 			if !ok {
 				log.Warn().Str("mrn", v.Mrn).Msg("variant not found in bundle")
@@ -1074,6 +1081,7 @@ func (b *resolvedPolicyBuilder) addQuery(query *Mquery) (string, bool) {
 				selectedCodeId = codeId
 				break
 			}
+			b.unmatchedVariants[v.Mrn] = struct{}{}
 		}
 
 		if matchingVariant == nil {

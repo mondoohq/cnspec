@@ -11,6 +11,7 @@ import (
 
 	"github.com/cockroachdb/errors"
 	"github.com/rs/zerolog/log"
+	"go.mondoo.com/cnspec/internal/nullentry"
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/mql/mqlc/format"
 	"gopkg.in/yaml.v3"
@@ -21,6 +22,9 @@ func ParseYaml(data []byte) (*Bundle, error) {
 	baseline := Bundle{}
 
 	err := yaml.Unmarshal([]byte(data), &baseline)
+	if err == nil {
+		err = nullentry.Check(&baseline)
+	}
 	return &baseline, err
 }
 

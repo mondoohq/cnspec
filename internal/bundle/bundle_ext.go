@@ -127,6 +127,15 @@ func (x *Filters) UnmarshalYAML(node *yaml.Node) error {
 		for i := range arr {
 			x.Items[strconv.Itoa(i)] = &Mquery{Mql: arr[i]}
 		}
+		// A null entry decodes to "" here. Keep it as null, so that the bundle is
+		// rejected instead of getting an empty filter.
+		if node.Kind == yaml.SequenceNode {
+			for i, entry := range node.Content {
+				if entry.Tag == "!!null" {
+					x.Items[strconv.Itoa(i)] = nil
+				}
+			}
+		}
 		return nil
 	}
 	// ^^
