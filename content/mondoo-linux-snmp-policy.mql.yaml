@@ -3,7 +3,7 @@
 policies:
   - uid: linux-snmp-policy
     name: Linux Server SNMP Policy
-    version: 1.2.0
+    version: 1.2.1
     license: BUSL-1.1
     tags:
       mondoo.com/category: best-practices
@@ -81,9 +81,15 @@ queries:
             On Debian-based distributions the file is owned by the `Debian-snmp` user and group and lives at `/var/lib/snmp/snmpd.conf`. Run these commands to set proper permissions so the file is readable only by the owner (no group or other access):
 
             ```bash
-            chown Debian-snmp:Debian-snmp /var/lib/snmp/snmpd.conf
-            chmod 600 /var/lib/snmp/snmpd.conf
+            if [ -L /var/lib/snmp/snmpd.conf ]; then
+              echo "/var/lib/snmp/snmpd.conf is a symbolic link, inspect it before changing it" >&2
+            else
+              chown -h Debian-snmp:Debian-snmp /var/lib/snmp/snmpd.conf
+              chmod 600 /var/lib/snmp/snmpd.conf
+            fi
             ```
+
+            The `Debian-snmp` account can write to this directory, so the commands change nothing when the path is a symbolic link: changing the owner and mode would then apply to the file the link points to.
 
             The `Debian-snmp` owner and the `/var/lib/snmp/snmpd.conf` path are specific to Debian-based distributions. On RHEL-family and SUSE distributions the net-snmp daemon runs as a different user and group, and it stores its persistent SNMPv3 data in a different location. On those systems, substitute the net-snmp service account for the owner and group, and point the commands at the path your distribution uses for net-snmp persistent data.
         - id: bash
@@ -96,10 +102,17 @@ queries:
             #!/bin/bash
             set -e
 
+            if [ -L /var/lib/snmp/snmpd.conf ]; then
+              echo "/var/lib/snmp/snmpd.conf is a symbolic link, inspect it before changing it" >&2
+              exit 1
+            fi
+
             echo "Setting permissions on /var/lib/snmp/snmpd.conf"
-            chown Debian-snmp:Debian-snmp /var/lib/snmp/snmpd.conf
+            chown -h Debian-snmp:Debian-snmp /var/lib/snmp/snmpd.conf
             chmod 600 /var/lib/snmp/snmpd.conf
             ```
+
+            The `Debian-snmp` account can write to this directory, so the script stops when the path is a symbolic link: changing the owner and mode would then apply to the file the link points to.
 
             The `Debian-snmp` owner and the `/var/lib/snmp/snmpd.conf` path are specific to Debian-based distributions. On RHEL-family and SUSE distributions, the net-snmp daemon runs as a different user and group and stores its persistent SNMPv3 data in a different location, so adjust the owner, group, and path in the script to match your distribution.
         - id: ansible
@@ -118,10 +131,14 @@ queries:
                 - name: Ensure /var/lib/snmp/snmpd.conf has correct permissions
                   ansible.builtin.file:
                     path: /var/lib/snmp/snmpd.conf
+                    state: file
+                    follow: false
                     owner: Debian-snmp
                     group: Debian-snmp
                     mode: '0600'
             ```
+
+            The `Debian-snmp` account can write to this directory, so the task sets `follow: false` and fails when the path is a symbolic link: changing the owner and mode would then apply to the file the link points to.
 
             The `Debian-snmp` owner and the `/var/lib/snmp/snmpd.conf` path are specific to Debian-based distributions. On RHEL-family and SUSE distributions, the net-snmp daemon runs as a different user and group and stores its persistent SNMPv3 data in a different location, so set the `owner`, `group`, and `path` values to match your distribution.
   - uid: linux-snmp-contains-no-read-write-community-strings
@@ -133,7 +150,7 @@ queries:
       desc: |
         This check verifies that the SNMP daemon defines no read-write community strings.
 
-        A community string is the entire authentication mechanism in SNMPv1 and SNMPv2c: a shared word carried in cleartext in every request. The `rwcommunity` and `rwcommunity6` directives grant write access to whoever presents the right word. The check requires that neither appears in `/etc/snmp/snmpd.conf` or in any file under `/etc/snmp/snmpd.conf.d`.
+        A community string is the entire authentication mechanism in SNMPv1 and SNMPv2c: a shared word carried in cleartext in every request. The `rwcommunity` and `rwcommunity6` directives grant write access to whoever presents the right word. So does an `authcommunity` line whose access types include `write`, and a `com2sec` line whose group reaches a write view through an `access` line. The check requires that none of these grants write access in the SNMP daemon configuration, which starts at `/etc/snmp/snmpd.conf` and takes in the files it includes.
 
         **Why this matters**
 
@@ -148,23 +165,29 @@ queries:
         Run this command to search for read-write community string directives:
 
         ```bash
-        grep -riE '^\s*(rwcommunity|rwcommunity6)\s' /etc/snmp/snmpd.conf /etc/snmp/snmpd.conf.d/ 2>/dev/null
+        grep -riE '^\s*(rwcommunity6?|authcommunity\s+\S*write\S*|com2sec6?|com2secunix|group|access)\s' /etc/snmp/snmpd.conf /etc/snmp/snmpd.conf.d/ 2>/dev/null
         ```
 
-        A passing result returns no output. A failing result lists one or more `rwcommunity` or `rwcommunity6` directives.
+        A failing result lists an `rwcommunity` or `rwcommunity6` directive, or an `authcommunity` directive that grants `write`. It also fails when a `com2sec` line maps a community to a security name, a `group` line for the `v1` or `v2c` model puts that name in a group, and the `access` line of that group names a declared view in its write column, the second to last one. Any other output passes. The command does not follow `includeFile` or `includeDir` directives, so search any file they name as well.
       remediation:
         - id: cli
           desc: |
             **Using the CLI**
 
-            Remove the `rwcommunity` and `rwcommunity6` directives from your SNMP configuration files. Directive keywords are case-insensitive, so the sed `I` flag is used to match any capitalization:
+            Remove the `rwcommunity` and `rwcommunity6` directives, and the `authcommunity` directives that grant `write`, from your SNMP configuration files. Directive keywords are case-insensitive, so the sed `I` flag is used to match any capitalization:
 
             ```bash
-            sed -i '/^[[:space:]]*\(rwcommunity\|rwcommunity6\)[[:space:]]/Id' /etc/snmp/snmpd.conf
+            sed -i '/^[[:space:]]*\(rwcommunity6\?\|authcommunity[[:space:]]\+[^[:space:]]*write[^[:space:]]*\)[[:space:]]/Id' /etc/snmp/snmpd.conf
             if [ -d /etc/snmp/snmpd.conf.d ]; then
-              find /etc/snmp/snmpd.conf.d -type f -exec sed -i '/^[[:space:]]*\(rwcommunity\|rwcommunity6\)[[:space:]]/Id' {} +
+              find /etc/snmp/snmpd.conf.d -type f -exec sed -i '/^[[:space:]]*\(rwcommunity6\?\|authcommunity[[:space:]]\+[^[:space:]]*write[^[:space:]]*\)[[:space:]]/Id' {} +
             fi
             systemctl restart snmpd
+            ```
+
+            The commands leave `access` lines alone. Where one gives a community group a write view, change its write column to `none`:
+
+            ```text
+            access monitoring "" any noauth exact all none none
             ```
 
             If management systems still need SNMP read access, replace the removed directives with `rocommunity` entries restricted to a source network, or migrate to authenticated SNMPv3 users.
@@ -172,13 +195,13 @@ queries:
           desc: |
             **Using a Bash Script**
 
-            To remove read-write community strings from your SNMP configuration, you can use this bash script:
+            To remove read-write community strings from your SNMP configuration, you can use this bash script. It leaves `access` lines alone, so set the write column to `none` yourself where one gives a community group a write view:
 
             ```bash
             #!/bin/bash
             set -euo pipefail
 
-            remove_rw='/^[[:space:]]*\(rwcommunity\|rwcommunity6\)[[:space:]]/Id'
+            remove_rw='/^[[:space:]]*\(rwcommunity6\?\|authcommunity[[:space:]]\+[^[:space:]]*write[^[:space:]]*\)[[:space:]]/Id'
 
             echo "Removing read-write community strings from snmpd configuration"
             sed -i "$remove_rw" /etc/snmp/snmpd.conf
@@ -193,7 +216,7 @@ queries:
           desc: |
             **Using Ansible**
 
-            Remove read-write community strings from SNMP configuration files using the following Ansible playbook:
+            Remove read-write community strings from SNMP configuration files using the following Ansible playbook. It leaves `access` lines alone, so set the write column to `none` yourself where one gives a community group a write view:
 
             ```yaml
             ---
@@ -202,10 +225,10 @@ queries:
               become: true
 
               tasks:
-                - name: Remove rwcommunity lines from /etc/snmp/snmpd.conf
+                - name: Remove read-write community lines from /etc/snmp/snmpd.conf
                   ansible.builtin.lineinfile:
                     path: /etc/snmp/snmpd.conf
-                    regexp: '(?i)^\s*(rwcommunity|rwcommunity6)\s'
+                    regexp: '(?i)^\s*(rwcommunity6?|authcommunity\s+\S*write\S*)\s'
                     state: absent
                   notify: Restart snmpd
 
@@ -215,10 +238,10 @@ queries:
                     file_type: file
                   register: snmp_conf_files
 
-                - name: Remove rwcommunity lines from snmpd.conf.d files
+                - name: Remove read-write community lines from snmpd.conf.d files
                   ansible.builtin.lineinfile:
                     path: "{{ item.path }}"
-                    regexp: '(?i)^\s*(rwcommunity|rwcommunity6)\s'
+                    regexp: '(?i)^\s*(rwcommunity6?|authcommunity\s+\S*write\S*)\s'
                     state: absent
                   loop: "{{ snmp_conf_files.files }}"
                   notify: Restart snmpd
