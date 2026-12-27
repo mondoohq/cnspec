@@ -31,7 +31,7 @@ var titles = map[string]string{
 	"junos": "Junos OS", "fortios": "FortiOS", "arista": "Arista EOS",
 	"mikrotik": "MikroTik", "unifi": "UniFi", "meraki": "Cisco Meraki", "opcua": "OPC UA", "jamf": "Jamf Pro",
 	"cloudformation": "CloudFormation", "docker": "Docker", "vllm": "vLLM", "dropbox": "Dropbox", "bicep": "Bicep", "alicloud": "Alibaba Cloud",
-	"equinix": "Equinix Metal", "google-workspace": "Google Workspace",
+	"equinix": "Equinix Metal", "salesforce": "Salesforce", "sapbtp": "SAP BTP", "google-workspace": "Google Workspace",
 }
 
 // Title is the product name a connector is known by: from titles, or
