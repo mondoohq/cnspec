@@ -7,9 +7,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
 	_ "github.com/glebarez/go-sqlite"
 
@@ -1074,4 +1077,65 @@ func TestSqliteScanDataStore_FindingSourcesMerge(t *testing.T) {
 			assert.Equal(t, want, readChecksum(t, path, `SELECT checksum FROM finding_sources WHERE source = ?`, "yara"))
 		})
 	}
+}
+
+// TestSqliteScanDataStore_ConcurrentWriters: findings a provider streams are
+// written while the policy executor writes scores and data into the same
+// store. Every write succeeds (no SQLITE_BUSY) and every row is kept.
+// Without the store's single shared connection this test does not finish:
+// the second connection waits on the first one's exclusive lock.
+func TestSqliteScanDataStore_ConcurrentWriters(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	path := filepath.Join(t.TempDir(), "c.db")
+	store, err := NewSqliteScanDataStore(path, "//assets/a1", WithWriteTimeChecksums())
+	require.NoError(t, err)
+
+	const writers, batches, batchSize, rows = 4, 20, 256, 300
+	var wg sync.WaitGroup
+	errs := make(chan error, writers*(batches+3*rows))
+	for w := range writers {
+		wg.Go(func() {
+			for b := range batches {
+				batch := make([]*fex.FindingDocument, 0, batchSize)
+				for i := range batchSize {
+					batch = append(batch, testFinding("yara", fmt.Sprintf("%d-%d-%d", w, b, i), "s"))
+				}
+				errs <- store.WriteFindings(ctx, batch)
+			}
+		})
+		wg.Go(func() {
+			for i := range rows {
+				id := fmt.Sprintf("%d-%d", w, i)
+				errs <- store.WriteData(ctx, []*llx.Result{{CodeId: id, Data: llx.StringPrimitive("x")}})
+				errs <- store.WriteScores(ctx, []*policy.Score{{QrId: id, Value: 100, ScoreCompletion: 100, DataCompletion: 100}})
+				errs <- store.WriteFindingSources(ctx, []policy.FindingSource{{Source: fmt.Sprintf("s%d", w), Complete: i%2 == 0}})
+			}
+		})
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
+	}
+	_, err = store.Finalize()
+	require.NoError(t, err)
+	require.NoError(t, store.Close())
+
+	db, err := sql.Open("sqlite", path)
+	require.NoError(t, err)
+	defer db.Close() //nolint:errcheck
+	for table, want := range map[string]int{
+		"findings":        writers * batches * batchSize,
+		"data":            writers * rows,
+		"scores":          writers * rows,
+		"finding_sources": writers,
+	} {
+		var n int
+		require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM `+table).Scan(&n))
+		assert.Equal(t, want, n, table)
+	}
+	var complete int
+	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM finding_sources WHERE complete`).Scan(&complete))
+	assert.Zero(t, complete, "every source was written incomplete at least once")
 }
