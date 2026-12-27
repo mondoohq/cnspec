@@ -66,15 +66,17 @@ type findingsRuntime interface {
 
 // keepsStreamedFindings reports whether a scan run with ctx writes a scan
 // file, the only data store that keeps findings. It is the switch WithServices
-// takes the SQLite datalake on, read before that datalake exists, because a
-// sink must be installed before providers connect.
+// takes the SQLite datalake on, read before that datalake exists, because the
+// sink is installed when the asset's scan starts.
 func keepsStreamedFindings(ctx context.Context) bool {
 	return mql.IsFeatureActive(ctx, mql.UploadResultsV2)
 }
 
 // installFindingsSink installs a findings sink on the asset's runtime when
-// the scan keeps findings, and returns it; it returns nil otherwise. Every
-// provider the runtime connects afterwards is told it may stream.
+// the scan keeps findings, and returns it; it returns nil otherwise. It takes
+// the streams every provider of the runtime opens afterwards, including the
+// providers connected before it was installed: mql's runtime decides whether
+// a sink exists when a stream is opened, not when a provider connects.
 func installFindingsSink(ctx context.Context, runtime findingsRuntime) *streamedFindings {
 	if runtime == nil || !keepsStreamedFindings(ctx) {
 		return nil
