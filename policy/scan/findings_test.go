@@ -252,15 +252,12 @@ func TestFindingsCollectorWrite_UncollectedQuery(t *testing.T) {
 }
 
 // TestFindingsEndToEnd runs real queries through the executor against the
-// mock runtime and writes their findings into a scan database. It needs an
-// mql whose core provider has the finding.exchange resource (not yet
-// released); with the pinned release it is skipped.
+// mock runtime and writes their findings into a scan database.
 func TestFindingsEndToEnd(t *testing.T) {
 	ctx := context.Background()
 	runtime := testutils.LinuxMock()
-	if runtime.Schema().Lookup(findingexchange.ResourceName) == nil {
-		t.Skip("the mql in go.mod has no finding.exchange resource")
-	}
+	require.NotNil(t, runtime.Schema().Lookup(findingexchange.ResourceName),
+		"the mql in go.mod has no finding.exchange resource")
 
 	assetMrn := "asset1"
 	path := filepath.Join(t.TempDir(), "scan.db")
