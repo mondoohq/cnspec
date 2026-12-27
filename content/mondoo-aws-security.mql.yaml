@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-aws-security
     name: Mondoo AWS Security
-    version: 14.9.0
+    version: 14.10.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -166,6 +166,7 @@ policies:
           - uid: mondoo-aws-security-lambda-in-vpc
           - uid: mondoo-aws-security-lambda-no-deprecated-runtime
           - uid: mondoo-aws-security-lambda-function-env-no-secrets
+          - uid: mondoo-aws-security-lambda-function-layers-from-trusted-accounts
       - title: Amazon S3 Bucket
         filters: asset.platform == "aws" || asset.platform == "aws-s3-bucket" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
@@ -181,6 +182,7 @@ policies:
           - uid: mondoo-aws-security-s3-mfa-delete
           - uid: mondoo-aws-security-s3-ownership-controls-enforced
           - uid: mondoo-aws-security-s3-bucket-policy-no-public-principal
+          - uid: mondoo-aws-security-s3-bucket-policy-no-untrusted-account-access
           - uid: mondoo-aws-security-s3-bucket-policy-secure-transport
           - uid: mondoo-aws-security-s3-bucket-ownership-bucket-owner-enforced
       - title: AWS Security Group
@@ -560,6 +562,7 @@ policies:
         filters: asset.platform == "aws" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
           - uid: mondoo-aws-security-eventbridge-bus-policy-no-public-access
+          - uid: mondoo-aws-security-eventbridge-bus-policy-no-untrusted-account-access
       - title: Amazon ElastiCache
         filters: asset.platform == "aws" || asset.platform == "aws-elasticache-cluster" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
@@ -2910,6 +2913,212 @@ queries:
           value != empty &&
           value != /^(arn:aws|\/)|\.(arn|name|id)$/
         ) == empty
+      )
+  - uid: mondoo-aws-security-lambda-function-layers-from-trusted-accounts
+    title: Ensure Lambda functions use layers only from trusted accounts
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: false
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-19
+      compliance/nis-2: nis-2-21-2-d
+      compliance/nist-csf-1: false
+      compliance/nist-csf-2: nist-csf-2-pr-ps-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cm-7
+      compliance/nist-sp-800-171: nist-sp-800-171--3-4-8
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a08
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: false
+      compliance/vda-isa-5: false
+    props:
+      - uid: mondooAWSSecurityTrustedAccountIds
+        title: AWS account IDs that are trusted for cross-account access, each as a 12-digit string
+        desc: Empty means that no other account is trusted.
+        mql: |
+          # An empty list of strings. A bare `[]` has no element type, and a
+          # list of account IDs set in its place then fails to compile.
+          return [""].where(_ != "")
+    variants:
+      - uid: mondoo-aws-security-lambda-function-layers-from-trusted-accounts-aws
+        tags:
+          mondoo.com/filter-title: AWS Lambda Function
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-lambda-function-layers-from-trusted-accounts-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-lambda-function-layers-from-trusted-accounts-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-lambda-function-layers-from-trusted-accounts-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-lambda-function-layers-from-trusted-accounts-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that the code a Lambda function loads through layers comes from this account or from an account on a list of trusted accounts.
+
+        A layer is a code archive that Lambda unpacks into the function at start. It runs with the same execution role, environment variables and network access as the function code. A layer from another account is code that this account does not build, review or store. The check takes the account ID from the ARN of each layer of each function. A function passes when every layer belongs to the account of the function or to a trusted account, and when it has no layers.
+
+        The list of trusted accounts is a property of this check and is empty by default, so every grant to another account fails until the account is added. In Terraform and CloudFormation the account that owns the resources is not known, so an account ID written into the code passes only when it is on the list. A Terraform state and a plan for an existing function carry the account in the function ARN, and layers of that account pass there. Layers that AWS and tool vendors publish, such as Lambda Insights or observability agents, come from accounts of those publishers, and these accounts belong on the list once the layer is approved.
+
+        **Why this matters**
+
+        Whoever publishes a layer decides what runs inside the function. That is a software supply chain through an account nobody here controls.
+
+        An attacker who takes over the publishing account, or a publisher who turns hostile, ships a new layer version with code that reads the credentials of the execution role from the environment and sends them out. A function pinned to a version keeps the old code, but the next deployment that moves to the latest version brings the change in, and no build or review in this account sees it. The owner can also delete a layer version or withdraw the permission to use it, and the next update of the function then fails.
+
+        Copy the layers the functions need into this account and publish them from a reviewed build. Where a layer of a publisher is used as it is, approve the publisher and add the account to the list of trusted accounts.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **AWS Lambda** console and choose **Functions**.
+        2. Open each function and scroll to **Layers**.
+        3. Read the account ID in the **Version ARN** of each layer.
+
+        A function passes when it has no layers or when each layer ARN carries the account ID of the function or of a trusted account. A function fails when a layer belongs to another account.
+
+        ### Audit via CLI
+
+        List the layers of each function:
+
+        ```bash
+        aws lambda list-functions \
+          --query "Functions[?Layers].{Function:FunctionName,Layers:Layers[].Arn}"
+        ```
+
+        The fifth field of each layer ARN is the account that owns the layer. A function passes when that field is the account of the function or a trusted account for every layer. A function fails when one layer belongs to another account.
+      remediation:
+        - id: console
+          desc: |
+            To replace a layer from another account using the AWS Console:
+
+            1. Open the **AWS Lambda** console and choose **Layers**.
+            2. Choose **Create layer** and upload the reviewed archive of the libraries the function needs.
+            3. Open the function and choose **Edit** under **Layers**.
+            4. Remove the layer from the other account and add the new layer from **Custom layers**.
+            5. Choose **Save**.
+        - id: cli
+          desc: |
+            To replace a layer from another account using the AWS CLI:
+
+            1. Upload the reviewed archive to a bucket of this account and publish it as a layer:
+
+            ```bash
+            aws lambda publish-layer-version \
+              --layer-name <layer-name> \
+              --content S3Bucket=<bucket-name>,S3Key=<archive-key> \
+              --compatible-runtimes <runtime>
+            ```
+
+            2. Set the layers of the function to the ARN that the command returns. The list replaces all layers of the function:
+
+            ```bash
+            aws lambda update-function-configuration \
+              --function-name <function-name> \
+              --layers <layer-version-arn>
+            ```
+        - id: terraform
+          desc: |
+            To use a layer published in this account in Terraform:
+
+            ```hcl
+            resource "aws_lambda_layer_version" "shared" {
+              layer_name          = "shared-libraries"
+              filename            = "shared.zip"
+              compatible_runtimes = ["python3.13"]
+            }
+
+            resource "aws_lambda_function" "worker" {
+              function_name = "worker"
+              role          = aws_iam_role.worker.arn
+              runtime       = "python3.13"
+              handler       = "app.handler"
+              filename      = "worker.zip"
+              layers        = [aws_lambda_layer_version.shared.arn]
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To use a layer published in this account in CloudFormation:
+
+            ```yaml
+            Resources:
+              Worker:
+                Type: AWS::Lambda::Function
+                Properties:
+                  FunctionName: worker
+                  Role: !GetAtt WorkerRole.Arn
+                  Runtime: python3.13
+                  Handler: app.handler
+                  Code:
+                    S3Bucket: example-artifacts
+                    S3Key: worker.zip
+                  Layers:
+                    - !Ref SharedLayer
+              SharedLayer:
+                Type: AWS::Lambda::LayerVersion
+                Properties:
+                  LayerName: shared-libraries
+                  CompatibleRuntimes:
+                    - python3.13
+                  Content:
+                    S3Bucket: example-artifacts
+                    S3Key: shared.zip
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/lambda/latest/dg/chapter-layers.html
+        title: AWS Documentation - Managing Lambda dependencies with layers
+      - url: https://docs.aws.amazon.com/lambda/latest/dg/permissions-layer-cross-account.html
+        title: AWS Documentation - Granting Lambda layer access to other accounts
+  - uid: mondoo-aws-security-lambda-function-layers-from-trusted-accounts-aws
+    filters: asset.platform == "aws-lambda-function"
+    mql: |
+      aws.lambda.function.layers.all(
+        arn.split(":")[4] == aws.account.id || arn.split(":")[4].in(props.mondooAWSSecurityTrustedAccountIds)
+      )
+  - uid: mondoo-aws-security-lambda-function-layers-from-trusted-accounts-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_lambda_function")
+    mql: |
+      # A layer given as a reference does not resolve at parse time and is a
+      # layer of the same configuration. The account that owns the function is
+      # not known here, so a literal layer ARN passes only when its account is
+      # on the trusted list.
+      terraform.resources("aws_lambda_function").where(arguments["layers"] != empty).all(
+        arguments["layers"].where(_ == /^arn:[^:]*:lambda:[^:]*:\d{12}:layer:/).all(_.split(":")[4].in(props.mondooAWSSecurityTrustedAccountIds))
+      )
+  - uid: mondoo-aws-security-lambda-function-layers-from-trusted-accounts-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_lambda_function")
+    mql: |
+      # The ARN of the function carries its account once the function exists,
+      # and a layer of that account passes. For a function that is yet to be
+      # created the account is not known and only the trusted list counts.
+      terraform.plan.resourceChanges.where(type == "aws_lambda_function" && change.after.layers != empty && change.after.arn == empty).all(
+        change.after.layers.where(_ == /^arn:[^:]*:lambda:[^:]*:\d{12}:layer:/).all(_.split(":")[4].in(props.mondooAWSSecurityTrustedAccountIds))
+      )
+      terraform.plan.resourceChanges.where(type == "aws_lambda_function" && change.after.layers != empty && change.after.arn != empty).all(
+        change.after.layers.where(_ == /^arn:[^:]*:lambda:[^:]*:\d{12}:layer:/).map(_.split(":")[4]).containsOnly(props.mondooAWSSecurityTrustedAccountIds + [change.after.arn.split(":")[4]])
+      )
+  - uid: mondoo-aws-security-lambda-function-layers-from-trusted-accounts-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_lambda_function")
+    mql: |
+      # The ARN of the function carries its account, so a layer of that account
+      # passes without being on the trusted list.
+      terraform.state.resources.where(type == "aws_lambda_function" && values.layers != empty).all(
+        values.layers.where(_ == /^arn:[^:]*:lambda:[^:]*:\d{12}:layer:/).map(_.split(":")[4]).containsOnly(props.mondooAWSSecurityTrustedAccountIds + [values.arn.split(":")[4]])
+      )
+  - uid: mondoo-aws-security-lambda-function-layers-from-trusted-accounts-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::Lambda::Function")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::Lambda::Function" && properties['Layers'] != empty).all(
+        properties['Layers'].where(_ == /^arn:[^:]*:lambda:[^:]*:\d{12}:layer:/).all(_.split(":")[4].in(props.mondooAWSSecurityTrustedAccountIds))
       )
   - uid: mondoo-aws-security-efs-enforce-transit-encryption
     title: Ensure EFS file systems enforce encryption in transit via policy
@@ -83385,6 +83594,260 @@ queries:
           _['Principal']['AWS'] != null && _['Principal']['AWS'].contains("*")
         )
       )
+  - uid: mondoo-aws-security-s3-bucket-policy-no-untrusted-account-access
+    title: Ensure S3 bucket policies grant access only to trusted accounts
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-16
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-5-15
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-3
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-2
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-1
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    props:
+      - uid: mondooAWSSecurityTrustedAccountIds
+        title: AWS account IDs that are trusted for cross-account access, each as a 12-digit string
+        desc: Empty means that no other account is trusted.
+        mql: |
+          # An empty list of strings. A bare `[]` has no element type, and a
+          # list of account IDs set in its place then fails to compile.
+          return [""].where(_ != "")
+    variants:
+      - uid: mondoo-aws-security-s3-bucket-policy-no-untrusted-account-access-aws
+        tags:
+          mondoo.com/filter-title: AWS S3 Bucket
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-s3-bucket-policy-no-untrusted-account-access-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-s3-bucket-policy-no-untrusted-account-access-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-s3-bucket-policy-no-untrusted-account-access-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-s3-bucket-policy-no-untrusted-account-access-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that no account outside a list of trusted accounts can reach the objects of an Amazon S3 bucket.
+
+        A bucket policy that names another AWS account hands the decision about who reads or writes the bucket to that account. Any identity there can be given the access, and nothing in this account shows which ones have it. The check reads each `Allow` statement of the bucket policy and takes the account ID from each AWS principal. A statement passes when every account is the account that owns the bucket or is on the list of trusted accounts. A statement with a condition on `aws:PrincipalOrgID` or `aws:PrincipalOrgPaths` passes, because the organization then sets the boundary. Wildcard principals are the subject of a separate check on anonymous access.
+
+        The list of trusted accounts is a property of this check and is empty by default, so every grant to another account fails until the account is added. In Terraform and CloudFormation the account that owns the resources is not known, so an account ID written into the code passes only when it is on the list.
+
+        **Why this matters**
+
+        A grant to another account outlives the reason it was made. The bucket stays open to a vendor, an acquired company or a decommissioned environment long after anyone remembers the statement.
+
+        An attacker who compromises the other account reads the bucket with credentials this account never issued and cannot revoke. With write access the attacker replaces objects that pipelines, websites or deployments load from the bucket. Block Public Access does not stop either, because a named account is not public. The requests appear in the logs as ordinary authorized calls from a known principal.
+
+        Review each account the policy names. Remove the statements that are no longer needed and add the accounts that remain to the list of trusted accounts. Service accounts that AWS operates, such as the regional accounts that deliver Elastic Load Balancing access logs, are named by ID in bucket policies and belong on the list as well.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **Amazon S3** console and choose **General purpose buckets**.
+        2. Open each bucket and choose the **Permissions** tab.
+        3. Under **Bucket policy**, read the `Principal` of each statement.
+
+        A bucket passes when each account ID in the policy is the owning account or a trusted account, or when the statement has a condition on `aws:PrincipalOrgID`. A bucket fails when a statement names another account.
+
+        ### Audit via CLI
+
+        Read the policy of each bucket:
+
+        ```bash
+        aws s3api get-bucket-policy \
+          --bucket <bucket-name> \
+          --query "Policy" \
+          --output text
+        ```
+
+        A bucket passes when the command reports that no policy exists or when every account ID under `Principal.AWS` is the owning account or a trusted account. A bucket fails when an `Allow` statement names another account and has no condition on `aws:PrincipalOrgID`.
+      remediation:
+        - id: console
+          desc: |
+            To remove the access of an untrusted account using the AWS Console:
+
+            1. Open the **Amazon S3** console and open the bucket.
+            2. On the **Permissions** tab, choose **Edit** under **Bucket policy**.
+            3. Delete the statement that names the account, or replace its principal with a condition on `aws:PrincipalOrgID`.
+            4. Choose **Save changes**.
+        - id: cli
+          desc: |
+            To remove the access of an untrusted account using the AWS CLI:
+
+            1. Write the policy without the statement for the account to a file named `policy.json`. To keep access for the organization, grant it by organization ID:
+
+            ```json
+            {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Sid": "ReadReports",
+                  "Effect": "Allow",
+                  "Principal": { "AWS": "*" },
+                  "Action": "s3:GetObject",
+                  "Resource": "arn:aws:s3:::<bucket-name>/*",
+                  "Condition": {
+                    "StringEquals": { "aws:PrincipalOrgID": "<organization-id>" }
+                  }
+                }
+              ]
+            }
+            ```
+
+            2. Apply it to the bucket:
+
+            ```bash
+            aws s3api put-bucket-policy \
+              --bucket <bucket-name> \
+              --policy file://policy.json
+            ```
+        - id: terraform
+          desc: |
+            To grant access to a bucket by organization and not by account in Terraform:
+
+            ```hcl
+            resource "aws_s3_bucket" "reports" {
+              bucket = "example-reports"
+            }
+
+            resource "aws_s3_bucket_policy" "reports" {
+              bucket = aws_s3_bucket.reports.id
+              policy = jsonencode({
+                Version = "2012-10-17"
+                Statement = [{
+                  Sid       = "ReadReports"
+                  Effect    = "Allow"
+                  Principal = { AWS = "*" }
+                  Action    = "s3:GetObject"
+                  Resource  = "arn:aws:s3:::example-reports/*"
+                  Condition = { StringEquals = { "aws:PrincipalOrgID" = "o-a1b2c3d4e5" } }
+                }]
+              })
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To grant access to a bucket by organization and not by account in CloudFormation:
+
+            ```yaml
+            Resources:
+              ReportsBucket:
+                Type: AWS::S3::Bucket
+              ReportsBucketPolicy:
+                Type: AWS::S3::BucketPolicy
+                Properties:
+                  Bucket: !Ref ReportsBucket
+                  PolicyDocument:
+                    Version: "2012-10-17"
+                    Statement:
+                      - Sid: ReadReports
+                        Effect: Allow
+                        Principal:
+                          AWS: "*"
+                        Action: s3:GetObject
+                        Resource: !Sub "${ReportsBucket.Arn}/*"
+                        Condition:
+                          StringEquals:
+                            aws:PrincipalOrgID: o-a1b2c3d4e5
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/AmazonS3/latest/userguide/example-bucket-policies.html
+        title: AWS Documentation - Examples of Amazon S3 bucket policies
+      - url: https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html
+        title: AWS Documentation - AWS global condition context keys
+  - uid: mondoo-aws-security-s3-bucket-policy-no-untrusted-account-access-aws
+    filters: asset.platform == "aws-s3-bucket"
+    mql: |
+      aws.s3.bucket.policyStatements.where(effect == "Allow").where(
+        conditions == empty || conditions.values.none(_.keys.any(_ == /^aws:PrincipalOrg(ID|Paths)$/i))
+      ).all(
+        [principals["AWS"]].flat.where(_ == /\d{12}/).map(_.find(/\d{12}/).first).all(_ == aws.account.id || _.in(props.mondooAWSSecurityTrustedAccountIds))
+      )
+  - uid: mondoo-aws-security-s3-bucket-policy-no-untrusted-account-access-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_s3_bucket_policy")
+    mql: |
+      # `policy` surfaces three ways: a `jsonencode` of literals is a one-element
+      # list holding the document, a heredoc is the JSON string, and a reference to
+      # a `data.aws_iam_policy_document` is read from that data source. A document
+      # with an interpolation does not resolve at parse time and is not read. The
+      # account that owns the resources is not known here, so an account ID
+      # written into the policy passes only when it is on the trusted list.
+      terraform.resources("aws_s3_bucket_policy").all(
+        arguments.policy.first["Statement"] == null ||
+        [arguments.policy.first["Statement"]].flat.where(_["Effect"] == "Allow" && _["Principal"] != "*").where(
+          _["Condition"] == empty || _["Condition"].values.none(_.keys.any(_ == /^aws:PrincipalOrg(ID|Paths)$/i))
+        ).all(
+          [_["Principal"]["AWS"]].flat.where(_ == /\d{12}/).map(_.find(/\d{12}/).first).all(_.in(props.mondooAWSSecurityTrustedAccountIds))
+        )
+      )
+      terraform.resources("aws_s3_bucket_policy").where(arguments.policy == /^\s*\{/).all(
+        [arguments.policy.json["Statement"]].flat.where(_["Effect"] == "Allow" && _["Principal"] != "*").where(
+          _["Condition"] == empty || _["Condition"].values.none(_.keys.any(_ == /^aws:PrincipalOrg(ID|Paths)$/i))
+        ).all(
+          [_["Principal"]["AWS"]].flat.where(_ == /\d{12}/).map(_.find(/\d{12}/).first).all(_.in(props.mondooAWSSecurityTrustedAccountIds))
+        )
+      )
+      s3BucketPolicyRefs = terraform.resources("aws_s3_bucket_policy").map(arguments["policy"]).join(",")
+      terraform.datasources
+        .where(
+          nameLabel == "aws_iam_policy_document" &&
+          s3BucketPolicyRefs.contains("data.aws_iam_policy_document." + labels[1] + ".json")
+        )
+        .all(
+          blocks.where(type == "statement" && arguments["effect"] != "Deny").where(
+            blocks.none(type == "condition" && arguments["variable"] == /^aws:PrincipalOrg(ID|Paths)$/i)
+          ).all(
+            blocks.where(type == "principals" && arguments["type"] == "AWS").all(
+              arguments["identifiers"].where(_ == /\d{12}/).map(_.find(/\d{12}/).first).all(_.in(props.mondooAWSSecurityTrustedAccountIds))
+            )
+          )
+        )
+  - uid: mondoo-aws-security-s3-bucket-policy-no-untrusted-account-access-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_s3_bucket_policy")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_s3_bucket_policy" && change.after["policy"] != empty).all(
+        [change.after["policy"].json["Statement"]].flat.where(_["Effect"] == "Allow" && _["Principal"] != "*").where(
+          _["Condition"] == empty || _["Condition"].values.none(_.keys.any(_ == /^aws:PrincipalOrg(ID|Paths)$/i))
+        ).all(
+          [_["Principal"]["AWS"]].flat.where(_ == /\d{12}/).map(_.find(/\d{12}/).first).all(_.in(props.mondooAWSSecurityTrustedAccountIds))
+        )
+      )
+  - uid: mondoo-aws-security-s3-bucket-policy-no-untrusted-account-access-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_s3_bucket_policy")
+    mql: |
+      terraform.state.resources.where(type == "aws_s3_bucket_policy" && values["policy"] != empty).all(
+        [values["policy"].json["Statement"]].flat.where(_["Effect"] == "Allow" && _["Principal"] != "*").where(
+          _["Condition"] == empty || _["Condition"].values.none(_.keys.any(_ == /^aws:PrincipalOrg(ID|Paths)$/i))
+        ).all(
+          [_["Principal"]["AWS"]].flat.where(_ == /\d{12}/).map(_.find(/\d{12}/).first).all(_.in(props.mondooAWSSecurityTrustedAccountIds))
+        )
+      )
+  - uid: mondoo-aws-security-s3-bucket-policy-no-untrusted-account-access-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::S3::BucketPolicy")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::S3::BucketPolicy" && properties['PolicyDocument']['Statement'] != null).all(
+        [properties['PolicyDocument']['Statement']].flat.where(_["Effect"] == "Allow" && _["Principal"] != "*").where(
+          _["Condition"] == empty || _["Condition"].values.none(_.keys.any(_ == /^aws:PrincipalOrg(ID|Paths)$/i))
+        ).all(
+          [_["Principal"]["AWS"]].flat.where(_ == /\d{12}/).map(_.find(/\d{12}/).first).all(_.in(props.mondooAWSSecurityTrustedAccountIds))
+        )
+      )
   - uid: mondoo-aws-security-s3-bucket-policy-secure-transport
     title: Ensure S3 bucket policies enforce secure transport
     impact: 80
@@ -90015,6 +90478,258 @@ queries:
         properties['Statement']['Principal'] != "*" &&
         properties['Statement']['Principal']['AWS'] != "*" ||
         properties['Statement']['Condition'] != null
+      )
+  - uid: mondoo-aws-security-eventbridge-bus-policy-no-untrusted-account-access
+    title: Ensure EventBridge event bus policies grant access only to trusted accounts
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-16
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-5-15
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-3
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-2
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-1
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    props:
+      - uid: mondooAWSSecurityTrustedAccountIds
+        title: AWS account IDs that are trusted for cross-account access, each as a 12-digit string
+        desc: Empty means that no other account is trusted.
+        mql: |
+          # An empty list of strings. A bare `[]` has no element type, and a
+          # list of account IDs set in its place then fails to compile.
+          return [""].where(_ != "")
+    variants:
+      - uid: mondoo-aws-security-eventbridge-bus-policy-no-untrusted-account-access-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-eventbridge-bus-policy-no-untrusted-account-access-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-eventbridge-bus-policy-no-untrusted-account-access-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-eventbridge-bus-policy-no-untrusted-account-access-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-eventbridge-bus-policy-no-untrusted-account-access-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that no account outside a list of trusted accounts can send events to an Amazon EventBridge event bus.
+
+        The resource policy of an event bus names the principals that may put events on the bus or manage its rules. A statement that names another AWS account lets every identity that account authorizes use the bus. The check reads each `Allow` statement of each bus policy and takes the account ID from each AWS principal. A statement passes when every account is the account that owns the bus or is on the list of trusted accounts. A statement with a condition on `aws:PrincipalOrgID` or `aws:PrincipalOrgPaths` passes, because the organization then sets the boundary. Wildcard principals are the subject of a separate check on public access.
+
+        The list of trusted accounts is a property of this check and is empty by default, so every grant to another account fails until the account is added. In Terraform and CloudFormation the account that owns the resources is not known, so an account ID written into the code passes only when it is on the list.
+
+        **Why this matters**
+
+        Rules on the bus act on whatever arrives. An account that may put events can trigger every target those rules have.
+
+        An attacker who controls the other account, or a former partner whose access was never withdrawn, sends events shaped like the ones a rule expects: an order, a deployment signal, a security finding. The targets run with the permissions of this account. They start Step Functions, invoke Lambda functions or write to queues, and nothing in the event marks it as foreign unless the rule filters on the `account` field. Grants of this kind are added for one integration and stay after the integration ends.
+
+        Review each account the policy names. Remove the statements that are no longer needed, and add the accounts that remain to the list of trusted accounts. Where the senders belong to the same organization, replace the account list with a condition on `aws:PrincipalOrgID`.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **Amazon EventBridge** console and choose **Event buses**.
+        2. Open each event bus.
+        3. On the **Permissions** tab, read the `Principal` of each statement.
+
+        A bus passes when each account ID in the policy is the owning account or a trusted account, or when the statement has a condition on `aws:PrincipalOrgID`. A bus fails when a statement names another account.
+
+        ### Audit via CLI
+
+        1. List the event buses:
+
+        ```bash
+        aws events list-event-buses \
+          --query "EventBuses[].Name"
+        ```
+
+        2. Read the policy of each bus:
+
+        ```bash
+        aws events describe-event-bus \
+          --name <event-bus-name> \
+          --query "Policy" \
+          --output text
+        ```
+
+        A bus passes when the output is `None` or when every account ID under `Principal.AWS` is the owning account or a trusted account. A bus fails when an `Allow` statement names another account and has no condition on `aws:PrincipalOrgID`.
+      remediation:
+        - id: console
+          desc: |
+            To remove the access of an untrusted account using the AWS Console:
+
+            1. Open the **Amazon EventBridge** console and choose **Event buses**.
+            2. Open the event bus and choose the **Permissions** tab.
+            3. Choose **Manage permissions**.
+            4. Delete the statement that names the account, or replace its principal with a condition on `aws:PrincipalOrgID`.
+            5. Choose **Update**.
+        - id: cli
+          desc: |
+            To remove the access of an untrusted account using the AWS CLI:
+
+            1. Remove the statement that names the account:
+
+            ```bash
+            aws events remove-permission \
+              --event-bus-name <event-bus-name> \
+              --statement-id <statement-id>
+            ```
+
+            2. Where the senders belong to the organization, grant access by organization ID:
+
+            ```bash
+            aws events put-permission \
+              --event-bus-name <event-bus-name> \
+              --statement-id OrganizationPutEvents \
+              --action events:PutEvents \
+              --principal "*" \
+              --condition '{"Type":"StringEquals","Key":"aws:PrincipalOrgID","Value":"<organization-id>"}'
+            ```
+        - id: terraform
+          desc: |
+            To grant access to an event bus by organization and not by account in Terraform:
+
+            ```hcl
+            resource "aws_cloudwatch_event_bus_policy" "orders" {
+              event_bus_name = "orders"
+              policy = jsonencode({
+                Version = "2012-10-17"
+                Statement = [{
+                  Sid       = "PutEvents"
+                  Effect    = "Allow"
+                  Principal = { AWS = "*" }
+                  Action    = "events:PutEvents"
+                  Resource  = "arn:aws:events:eu-central-1:*:event-bus/orders"
+                  Condition = { StringEquals = { "aws:PrincipalOrgID" = "o-a1b2c3d4e5" } }
+                }]
+              })
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To grant access to an event bus by organization and not by account in CloudFormation:
+
+            ```yaml
+            Resources:
+              OrdersBusPolicy:
+                Type: AWS::Events::EventBusPolicy
+                Properties:
+                  EventBusName: orders
+                  StatementId: PutEvents
+                  Statement:
+                    Effect: Allow
+                    Principal:
+                      AWS: "*"
+                    Action: events:PutEvents
+                    Resource: !Sub "arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:event-bus/orders"
+                    Condition:
+                      StringEquals:
+                        aws:PrincipalOrgID: o-a1b2c3d4e5
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-bus-perms.html
+        title: AWS Documentation - Permissions for event buses in Amazon EventBridge
+      - url: https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-cross-account.html
+        title: AWS Documentation - Sending and receiving events between AWS accounts
+  - uid: mondoo-aws-security-eventbridge-bus-policy-no-untrusted-account-access-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.eventbridge.eventBuses.where(policy != empty).all(
+        [policy.json["Statement"]].flat.where(_["Effect"] == "Allow" && _["Principal"] != "*").where(
+          _["Condition"] == empty || _["Condition"].values.none(_.keys.any(_ == /^aws:PrincipalOrg(ID|Paths)$/i))
+        ).all(
+          [_["Principal"]["AWS"]].flat.where(_ == /\d{12}/).map(_.find(/\d{12}/).first).all(_ == aws.account.id || _.in(props.mondooAWSSecurityTrustedAccountIds))
+        )
+      )
+  - uid: mondoo-aws-security-eventbridge-bus-policy-no-untrusted-account-access-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_cloudwatch_event_bus_policy")
+    mql: |
+      # `policy` surfaces three ways: a `jsonencode` of literals is a one-element
+      # list holding the document, a heredoc is the JSON string, and a reference to
+      # a `data.aws_iam_policy_document` is read from that data source. A document
+      # with an interpolation does not resolve at parse time and is not read. The
+      # account that owns the resources is not known here, so an account ID
+      # written into the policy passes only when it is on the trusted list.
+      terraform.resources("aws_cloudwatch_event_bus_policy").all(
+        arguments.policy.first["Statement"] == null ||
+        [arguments.policy.first["Statement"]].flat.where(_["Effect"] == "Allow" && _["Principal"] != "*").where(
+          _["Condition"] == empty || _["Condition"].values.none(_.keys.any(_ == /^aws:PrincipalOrg(ID|Paths)$/i))
+        ).all(
+          [_["Principal"]["AWS"]].flat.where(_ == /\d{12}/).map(_.find(/\d{12}/).first).all(_.in(props.mondooAWSSecurityTrustedAccountIds))
+        )
+      )
+      terraform.resources("aws_cloudwatch_event_bus_policy").where(arguments.policy == /^\s*\{/).all(
+        [arguments.policy.json["Statement"]].flat.where(_["Effect"] == "Allow" && _["Principal"] != "*").where(
+          _["Condition"] == empty || _["Condition"].values.none(_.keys.any(_ == /^aws:PrincipalOrg(ID|Paths)$/i))
+        ).all(
+          [_["Principal"]["AWS"]].flat.where(_ == /\d{12}/).map(_.find(/\d{12}/).first).all(_.in(props.mondooAWSSecurityTrustedAccountIds))
+        )
+      )
+      cloudwatchEventBusPolicyRefs = terraform.resources("aws_cloudwatch_event_bus_policy").map(arguments["policy"]).join(",")
+      terraform.datasources
+        .where(
+          nameLabel == "aws_iam_policy_document" &&
+          cloudwatchEventBusPolicyRefs.contains("data.aws_iam_policy_document." + labels[1] + ".json")
+        )
+        .all(
+          blocks.where(type == "statement" && arguments["effect"] != "Deny").where(
+            blocks.none(type == "condition" && arguments["variable"] == /^aws:PrincipalOrg(ID|Paths)$/i)
+          ).all(
+            blocks.where(type == "principals" && arguments["type"] == "AWS").all(
+              arguments["identifiers"].where(_ == /\d{12}/).map(_.find(/\d{12}/).first).all(_.in(props.mondooAWSSecurityTrustedAccountIds))
+            )
+          )
+        )
+  - uid: mondoo-aws-security-eventbridge-bus-policy-no-untrusted-account-access-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_cloudwatch_event_bus_policy")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_cloudwatch_event_bus_policy" && change.after["policy"] != empty).all(
+        [change.after["policy"].json["Statement"]].flat.where(_["Effect"] == "Allow" && _["Principal"] != "*").where(
+          _["Condition"] == empty || _["Condition"].values.none(_.keys.any(_ == /^aws:PrincipalOrg(ID|Paths)$/i))
+        ).all(
+          [_["Principal"]["AWS"]].flat.where(_ == /\d{12}/).map(_.find(/\d{12}/).first).all(_.in(props.mondooAWSSecurityTrustedAccountIds))
+        )
+      )
+  - uid: mondoo-aws-security-eventbridge-bus-policy-no-untrusted-account-access-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_cloudwatch_event_bus_policy")
+    mql: |
+      terraform.state.resources.where(type == "aws_cloudwatch_event_bus_policy" && values["policy"] != empty).all(
+        [values["policy"].json["Statement"]].flat.where(_["Effect"] == "Allow" && _["Principal"] != "*").where(
+          _["Condition"] == empty || _["Condition"].values.none(_.keys.any(_ == /^aws:PrincipalOrg(ID|Paths)$/i))
+        ).all(
+          [_["Principal"]["AWS"]].flat.where(_ == /\d{12}/).map(_.find(/\d{12}/).first).all(_.in(props.mondooAWSSecurityTrustedAccountIds))
+        )
+      )
+  - uid: mondoo-aws-security-eventbridge-bus-policy-no-untrusted-account-access-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::Events::EventBusPolicy")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::Events::EventBusPolicy" && properties['Statement'] != null).all(
+        [properties['Statement']].flat.where(_["Effect"] == "Allow" && _["Principal"] != "*").where(
+          _["Condition"] == empty || _["Condition"].values.none(_.keys.any(_ == /^aws:PrincipalOrg(ID|Paths)$/i))
+        ).all(
+          [_["Principal"]["AWS"]].flat.where(_ == /\d{12}/).map(_.find(/\d{12}/).first).all(_.in(props.mondooAWSSecurityTrustedAccountIds))
+        )
+      )
+      # The older form names one account in `Principal` and accepts only an
+      # organization condition.
+      cloudformation.template.resources.where(type == "AWS::Events::EventBusPolicy" && properties['Principal'] == /^\d{12}$/ && properties['Condition'] == null).all(
+        [properties['Principal']].flat.map(_.find(/\d{12}/).first).all(_.in(props.mondooAWSSecurityTrustedAccountIds))
       )
   - uid: mondoo-aws-security-glue-connection-no-plaintext-credentials
     title: Ensure Glue connections do not store plaintext credentials
