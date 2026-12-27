@@ -102,6 +102,7 @@ Our comprehensive collection of security policies covers major platforms and ser
 - **Google Workspace** - `mondoo-google-workspace-security.mql.yaml` - Google Workspace security validation
 - **Grafana** - `mondoo-grafana-security.mql.yaml` - Grafana observability platform security configuration
 - **Okta** - `mondoo-okta-security.mql.yaml` - Identity provider security assessment
+- **Salesforce** - `mondoo-salesforce-security.mql.yaml` - Secure Salesforce orgs with sign-in, session, sharing, administrator, guest user, and connected app controls
 - **Slack** - `mondoo-slack-security.mql.yaml` - Slack workspace security configuration
 - **Snowflake** - `mondoo-snowflake-security.mql.yaml` - Snowflake data platform security assessment
 - **Codesphere** - `mondoo-codesphere-security.mql.yaml` - Secure Codesphere workspaces, resource groups, and organizations by enforcing access restrictions, credential hygiene, membership, and domain controls

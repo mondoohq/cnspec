@@ -1,0 +1,1219 @@
+# Copyright Mondoo, Inc. 2024, 2026
+# SPDX-License-Identifier: BUSL-1.1
+policies:
+  - uid: mondoo-salesforce-security
+    name: Mondoo Salesforce Security
+    version: 1.0.0
+    license: BUSL-1.1
+    tags:
+      mondoo.com/category: security
+      mondoo.com/platform: salesforce,saas
+      mondoo.com/icon: salesforce
+    require:
+      - provider: salesforce
+    authors:
+      - name: Mondoo, Inc.
+        email: hello@mondoo.com
+    summary: Secure Salesforce orgs with sign-in, session, sharing, administrator, guest user, and connected app controls
+    docs:
+      desc: |
+        The Mondoo Salesforce Security policy identifies misconfigurations in Salesforce orgs that let attackers sign in with stolen credentials, read customer data through public sites, or keep access through forgotten accounts and applications. This policy helps organizations detect and remediate these weaknesses before they can be exploited.
+
+        This policy provides security checks across key Salesforce areas:
+
+        - Multi-factor authentication, password, and login restrictions
+        - Session timeout, session binding, and clickjack protection
+        - Guest user access and external sharing defaults
+        - Users who can modify all data, and dormant users
+        - Connected apps and OAuth tokens
+
+        **A note on permissions**
+
+        The user that the scan runs as needs the **API Enabled**, **View Setup and Configuration**, **View All Users**, and **Customize Application** permissions. Without the last two, Salesforce returns only some users and only the scan user's own OAuth tokens, without reporting an error.
+
+        **A note on the Salesforce CLI**
+
+        The command-line examples use the Salesforce CLI, `sf`, with an org authorized under the alias `my-org`. Commands that retrieve or deploy settings run inside a Salesforce DX project. Try each change in a sandbox before you deploy it to production.
+
+        Learn more about scanning Salesforce in the [cnspec documentation](https://mondoo.com/docs/cnspec).
+
+        Have suggestions for new checks in this policy? Visit our [cnspec repository](https://github.com/mondoohq/cnspec).
+    groups:
+      - title: Sign-In and Sessions
+        filters: asset.platform == "salesforce-org"
+        checks:
+          - uid: mondoo-salesforce-security-mfa-required-for-ui-logins
+          - uid: mondoo-salesforce-security-password-minimum-length
+          - uid: mondoo-salesforce-security-login-attempts-limited
+          - uid: mondoo-salesforce-security-session-timeout
+          - uid: mondoo-salesforce-security-sessions-locked-to-domain
+          - uid: mondoo-salesforce-security-clickjack-protection
+          - uid: mondoo-salesforce-security-admin-login-ip-ranges
+      - title: Data Access and Privileges
+        filters: asset.platform == "salesforce-org"
+        checks:
+          - uid: mondoo-salesforce-security-guest-users-no-api-access
+          - uid: mondoo-salesforce-security-external-sharing-defaults-private
+          - uid: mondoo-salesforce-security-limit-modify-all-data
+          - uid: mondoo-salesforce-security-security-usage-dormant-users
+      - title: Connected Apps and Integrations
+        filters: asset.platform == "salesforce-org"
+        checks:
+          - uid: mondoo-salesforce-security-connected-apps-admin-approved
+          - uid: mondoo-salesforce-security-security-usage-oauth-tokens
+    scoring_system: highest impact
+queries:
+  # ---------------------------------------------------------------------------
+  # Sign-In and Sessions
+  # ---------------------------------------------------------------------------
+  # No Terraform variants: Salesforce org settings, users and connected apps are managed in Setup or through the Metadata API. The hashicorp/salesforce Terraform provider is archived.
+  - uid: mondoo-salesforce-security-mfa-required-for-ui-logins
+    filters: asset.platform == "salesforce-org"
+    title: Ensure multi-factor authentication is required for direct UI logins
+    impact: 90
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-14
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-d-person-or-entity-authentication
+      compliance/iso-27001-2022: iso-27001-2022-a-8-5
+      compliance/nis-2: nis-2-21-2-j
+      compliance/nist-csf-1: nist-csf-1-pr-ac-7
+      compliance/nist-csf-2: nist-csf-2-pr-aa-03
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-2
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-3
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-8-4-2
+      compliance/soc2-2017: soc2-control-cc6-6-3
+      compliance/vda-isa-5: vda-isa-5-4-1-2
+    mql: |
+      salesforce.organization.mfaRequiredForUiLogins == true
+    docs:
+      desc: |
+        This check verifies that every user who signs in to Salesforce directly with a username and password must also complete multi-factor authentication.
+
+        Salesforce calls this **Require multi-factor authentication (MFA) for all direct UI logins to your Salesforce org**. It is an org-wide setting in Setup, on the **Identity Verification** page, and it must be selected. It covers people who type a Salesforce password. Users who arrive through single sign-on are challenged by the identity provider, so enforce multi-factor authentication there as well.
+
+        **Why this matters**
+
+        A Salesforce login page is reachable from anywhere, and the password alone opens the customer database behind it. Attackers replay passwords leaked from other sites, and call employees while posing as the help desk to get a password read out. With no second factor, either one ends in a working session.
+
+        From there an attacker needs no malware and no exploit. Reports, list views and Data Loader export every account, contact and case that the user can see, in a form that looks like ordinary work.
+
+        Leaving the choice to individual users does not close the gap, because an attacker only needs the one account that never enrolled. Exempt an account with the **Waive Multi-Factor Authentication for Exempt Users** permission only when it is used by an automated test tool, and review who holds that permission.
+      audit: |
+        ### Audit via Console
+
+        1. In Setup, enter `Identity Verification` in the Quick Find box and select **Identity Verification**.
+        2. Find **Require multi-factor authentication (MFA) for all direct UI logins to your Salesforce org**.
+
+        A passing result shows the setting selected; a failing result shows it cleared.
+
+        ### Audit via CLI
+
+        Retrieve the security settings into a Salesforce DX project with the Salesforce CLI, using the alias of your org:
+
+        ```bash
+        sf project retrieve start --metadata Settings:Security --target-org my-org
+        ```
+
+        Open `force-app/main/default/settings/Security.settings-meta.xml`. A passing result has `<enableMFADirectUILoginOptIn>true</enableMFADirectUILoginOptIn>`; a failing result has `false` or no such element.
+      remediation:
+        - id: console
+          desc: |
+            To require multi-factor authentication using Setup:
+
+            1. Tell users to register a verification method, such as Salesforce Authenticator or a security key, before the change. Users without one are asked to register at their next login.
+            2. In Setup, enter `Identity Verification` in the Quick Find box and select **Identity Verification**.
+            3. Select **Require multi-factor authentication (MFA) for all direct UI logins to your Salesforce org**.
+            4. Select **Save**.
+        - id: cli
+          desc: |
+            To require multi-factor authentication using the Salesforce CLI:
+
+            1. Retrieve the current settings into a Salesforce DX project, using the alias of your org:
+
+               ```bash
+               sf project retrieve start --metadata Settings:Security --target-org my-org
+               ```
+
+            2. In `force-app/main/default/settings/Security.settings-meta.xml`, set the values below and leave the other elements as they are:
+
+               ```xml
+               <sessionSettings>
+                   <enableMFADirectUILoginOptIn>true</enableMFADirectUILoginOptIn>
+               </sessionSettings>
+               ```
+
+            3. Deploy the change:
+
+               ```bash
+               sf project deploy start --metadata Settings:Security --target-org my-org
+               ```
+        # No Terraform remediation: the hashicorp/salesforce Terraform provider is archived.
+    refs:
+      - url: https://help.salesforce.com/s/articleView?id=004333226&type=1
+        title: Take Action to Prevent Account Compromise in Salesforce
+      - url: https://developer.salesforce.com/docs/atlas.en-us.api_meta.meta/api_meta/meta_securitysettings.htm
+        title: SecuritySettings, Metadata API Developer Guide
+  # No Terraform variants: Salesforce org settings, users and connected apps are managed in Setup or through the Metadata API. The hashicorp/salesforce Terraform provider is archived.
+  - uid: mondoo-salesforce-security-password-minimum-length
+    filters: asset.platform == "salesforce-org"
+    title: Ensure passwords must be at least 12 characters long
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-15
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-308-a-5-ii-d-security-awareness-training-and-tools-password-management
+      compliance/iso-27001-2022: iso-27001-2022-a-5-17
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-1
+      compliance/nist-csf-2: nist-csf-2-pr-aa-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-5
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-7
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-8-3-6
+      compliance/soc2-2017: soc2-control-cc6-1-8
+      compliance/vda-isa-5: vda-isa-5-4-1-3
+    mql: |
+      salesforce.organization.passwordPolicy.minimumLength >= 12
+    docs:
+      desc: |
+        This check verifies that Salesforce rejects user passwords shorter than 12 characters.
+
+        The minimum is the **Minimum password length** setting in Setup, on the **Password Policies** page. Salesforce uses 8 characters unless an administrator changes it, and this check requires 12 or more. A profile can carry its own password policies that replace the org-wide ones for its users, so review those profiles as well.
+
+        **Why this matters**
+
+        Password spraying tries a handful of common passwords against many accounts, slowly enough to stay below the lockout limit. Short passwords are where those guesses land, because people meet an eight character rule with a word, a capital letter and a year.
+
+        Any account that is guessed is useful. Even a standard user can usually read contacts, open cases and reports, and that is enough material for convincing fraud against the customers listed there.
+
+        Length does more against guessing than forcing extra symbols, since each added character multiplies the number of candidates. Salesforce applies the new minimum when a user next sets a password, so expire existing passwords if you need it to take effect at once.
+      audit: |
+        ### Audit via Console
+
+        1. In Setup, enter `Password Policies` in the Quick Find box and select **Password Policies**.
+        2. Read **Minimum password length**.
+
+        A passing result shows 12 or more characters; a failing result shows fewer than 12.
+
+        ### Audit via CLI
+
+        Retrieve the security settings into a Salesforce DX project with the Salesforce CLI, using the alias of your org:
+
+        ```bash
+        sf project retrieve start --metadata Settings:Security --target-org my-org
+        ```
+
+        Open `force-app/main/default/settings/Security.settings-meta.xml`. A passing result has a `minimumPasswordLength` of 12 or more; a failing result has a smaller number.
+      remediation:
+        - id: console
+          desc: |
+            To raise the minimum password length using Setup:
+
+            1. In Setup, enter `Password Policies` in the Quick Find box and select **Password Policies**.
+            2. Set **Minimum password length** to 12 characters or more.
+            3. Select **Save**.
+            4. Review each profile that has its own password policies and set the same minimum there.
+        - id: cli
+          desc: |
+            To raise the minimum password length using the Salesforce CLI:
+
+            1. Retrieve the current settings into a Salesforce DX project, using the alias of your org:
+
+               ```bash
+               sf project retrieve start --metadata Settings:Security --target-org my-org
+               ```
+
+            2. In `force-app/main/default/settings/Security.settings-meta.xml`, set the values below and leave the other elements as they are:
+
+               ```xml
+               <passwordPolicies>
+                   <minimumPasswordLength>12</minimumPasswordLength>
+               </passwordPolicies>
+               ```
+
+            3. Deploy the change:
+
+               ```bash
+               sf project deploy start --metadata Settings:Security --target-org my-org
+               ```
+        # No Terraform remediation: the hashicorp/salesforce Terraform provider is archived.
+    refs:
+      - url: https://developer.salesforce.com/docs/atlas.en-us.api_meta.meta/api_meta/meta_securitysettings.htm
+        title: SecuritySettings, Metadata API Developer Guide
+  # No Terraform variants: Salesforce org settings, users and connected apps are managed in Setup or through the Metadata API. The hashicorp/salesforce Terraform provider is archived.
+  - uid: mondoo-salesforce-security-login-attempts-limited
+    filters: asset.platform == "salesforce-org"
+    title: Ensure accounts lock after ten or fewer failed logins
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: false
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-8-5
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-7
+      compliance/nist-csf-2: nist-csf-2-pr-aa-03
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-7
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-8
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-8-3-4
+      compliance/soc2-2017: soc2-control-cc6-1-8
+      compliance/vda-isa-5: vda-isa-5-4-1-2
+    mql: |
+      salesforce.organization.passwordPolicy.maxLoginAttempts > 0 &&
+        salesforce.organization.passwordPolicy.maxLoginAttempts <= 10
+    docs:
+      desc: |
+        This check verifies that Salesforce locks a user out after a limited number of wrong passwords.
+
+        The limit is **Maximum invalid login attempts** in Setup, on the **Password Policies** page. It offers 3, 5, 10 and **No Limit**. Any of the three numbers meets this check, and **No Limit** does not. The **Lockout effective period** setting beside it decides how long the user stays locked.
+
+        **Why this matters**
+
+        Without a limit, an attacker who knows one username can try passwords against it for as long as they like. Salesforce usernames are written like email addresses and are often identical to them, so a list of employees is a list of targets.
+
+        A lockout after a few failures turns that into a handful of guesses per account per lockout period, and it leaves a visible trail in the login history that an administrator can act on.
+
+        A low limit has a cost, because anyone who knows a username can lock its owner out on purpose. If that happens often, use a limit of 10 with a lockout period of at least 30 minutes instead of removing the limit.
+      audit: |
+        ### Audit via Console
+
+        1. In Setup, enter `Password Policies` in the Quick Find box and select **Password Policies**.
+        2. Read **Maximum invalid login attempts**.
+
+        A passing result shows 3, 5 or 10; a failing result shows **No Limit**.
+
+        ### Audit via CLI
+
+        Retrieve the security settings into a Salesforce DX project with the Salesforce CLI, using the alias of your org:
+
+        ```bash
+        sf project retrieve start --metadata Settings:Security --target-org my-org
+        ```
+
+        Open `force-app/main/default/settings/Security.settings-meta.xml`. A passing result has `maxLoginAttempts` set to `ThreeAttempts`, `FiveAttempts` or `TenAttempts`; a failing result has `NoLimit`.
+      remediation:
+        - id: console
+          desc: |
+            To limit failed logins using Setup:
+
+            1. In Setup, enter `Password Policies` in the Quick Find box and select **Password Policies**.
+            2. Set **Maximum invalid login attempts** to 10 or fewer.
+            3. Set **Lockout effective period** to 30 minutes or longer.
+            4. Select **Save**.
+        - id: cli
+          desc: |
+            To limit failed logins using the Salesforce CLI:
+
+            1. Retrieve the current settings into a Salesforce DX project, using the alias of your org:
+
+               ```bash
+               sf project retrieve start --metadata Settings:Security --target-org my-org
+               ```
+
+            2. In `force-app/main/default/settings/Security.settings-meta.xml`, set the values below and leave the other elements as they are:
+
+               ```xml
+               <passwordPolicies>
+                   <lockoutInterval>ThirtyMinutes</lockoutInterval>
+                   <maxLoginAttempts>TenAttempts</maxLoginAttempts>
+               </passwordPolicies>
+               ```
+
+            3. Deploy the change:
+
+               ```bash
+               sf project deploy start --metadata Settings:Security --target-org my-org
+               ```
+        # No Terraform remediation: the hashicorp/salesforce Terraform provider is archived.
+    refs:
+      - url: https://developer.salesforce.com/docs/atlas.en-us.api_meta.meta/api_meta/meta_securitysettings.htm
+        title: SecuritySettings, Metadata API Developer Guide
+  # No Terraform variants: Salesforce org settings, users and connected apps are managed in Setup or through the Metadata API. The hashicorp/salesforce Terraform provider is archived.
+  - uid: mondoo-salesforce-security-session-timeout
+    filters: asset.platform == "salesforce-org"
+    title: Ensure idle sessions end within two hours
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: false
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-2-iii-access-control-automatic-logoff
+      compliance/iso-27001-2022: iso-27001-2022-a-8-5
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-7
+      compliance/nist-csf-2: nist-csf-2-pr-aa-03
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-12
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-11
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-1-2
+    props:
+      - uid: mondooSalesforceSecurityMaxSessionTimeoutMinutes
+        title: Maximum idle time of a session in minutes
+        mql: return 120
+    mql: |
+      salesforce.organization.sessionSettings.timeoutMinutes > 0 &&
+        salesforce.organization.sessionSettings.timeoutMinutes <= props.mondooSalesforceSecurityMaxSessionTimeoutMinutes
+    docs:
+      desc: |
+        This check verifies that Salesforce ends a session that has been idle for two hours or less.
+
+        The limit is **Timeout Value** in Setup, on the **Session Settings** page. It ranges from 15 minutes to 24 hours, and two hours is what a new org starts with. A profile can carry its own session settings that replace the org-wide value for its users, so review those profiles as well.
+
+        **Why this matters**
+
+        A session ID is a bearer credential. Malware that steals browser cookies hands the attacker a signed-in session, and neither the password nor the second factor is asked for again. The timeout decides how long an abandoned session stays usable.
+
+        With a 24 hour timeout, a session left open on a Friday evening laptop is still valid on Saturday. With a short one, a cookie collected in bulk and sold on is usually dead before the buyer tries it.
+
+        The timeout measures inactivity, so an attacker who keeps a stolen session busy can hold on to it. Shorten the value further for profiles that can change setup or export data. PCI DSS asks for 15 minutes of inactivity, so use the 15 minute value if the org is in scope for it.
+      audit: |
+        ### Audit via Console
+
+        1. In Setup, enter `Session Settings` in the Quick Find box and select **Session Settings**.
+        2. Read **Timeout Value**.
+
+        A passing result shows two hours or less; a failing result shows a longer time.
+
+        ### Audit via CLI
+
+        Retrieve the security settings into a Salesforce DX project with the Salesforce CLI, using the alias of your org:
+
+        ```bash
+        sf project retrieve start --metadata Settings:Security --target-org my-org
+        ```
+
+        Open `force-app/main/default/settings/Security.settings-meta.xml`. A passing result has `sessionTimeout` set to `TwoHours` or a shorter value such as `ThirtyMinutes`; a failing result has a longer value such as `EightHours`.
+      remediation:
+        - id: console
+          desc: |
+            To shorten the session timeout using Setup:
+
+            1. In Setup, enter `Session Settings` in the Quick Find box and select **Session Settings**.
+            2. Set **Timeout Value** to two hours or less.
+            3. Select **Save**.
+            4. Review each profile that has its own session settings and lower the value there too.
+        - id: cli
+          desc: |
+            To shorten the session timeout using the Salesforce CLI:
+
+            1. Retrieve the current settings into a Salesforce DX project, using the alias of your org:
+
+               ```bash
+               sf project retrieve start --metadata Settings:Security --target-org my-org
+               ```
+
+            2. In `force-app/main/default/settings/Security.settings-meta.xml`, set the values below and leave the other elements as they are:
+
+               ```xml
+               <sessionSettings>
+                   <sessionTimeout>TwoHours</sessionTimeout>
+               </sessionSettings>
+               ```
+
+            3. Deploy the change:
+
+               ```bash
+               sf project deploy start --metadata Settings:Security --target-org my-org
+               ```
+        # No Terraform remediation: the hashicorp/salesforce Terraform provider is archived.
+    refs:
+      - url: https://help.salesforce.com/s/articleView?id=sf.admin_sessions.htm&type=5
+        title: Modify Session Security Settings
+      - url: https://developer.salesforce.com/docs/atlas.en-us.api_meta.meta/api_meta/meta_securitysettings.htm
+        title: SecuritySettings, Metadata API Developer Guide
+  # No Terraform variants: Salesforce org settings, users and connected apps are managed in Setup or through the Metadata API. The hashicorp/salesforce Terraform provider is archived.
+  - uid: mondoo-salesforce-security-sessions-locked-to-domain
+    filters: asset.platform == "salesforce-org"
+    title: Ensure sessions are locked to the domain they started in
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: false
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-8-5
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-7
+      compliance/nist-csf-2: nist-csf-2-pr-aa-03
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-23
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-15
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-2-2-6
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-1-2
+    mql: |
+      salesforce.organization.sessionSettings.lockSessionsToDomain == true
+    docs:
+      desc: |
+        This check verifies that a Salesforce session ID works only on the domain where it was issued.
+
+        Salesforce calls this **Lock sessions to the domain in which they were first used**. It is in Setup, on the **Session Settings** page, and it must be selected. It ties the session of a community user, for example, to the community's domain.
+
+        **Why this matters**
+
+        One org answers on several domains: the main application, each Experience Cloud site, and the domains that serve Visualforce and custom content. They differ in how much customer-written code they run and in who can reach them.
+
+        When sessions are not locked, a session ID captured on one of those domains is accepted on the others. An attacker who finds a scripting flaw in a public site can take the session of a visiting employee and replay it against the main application, where that employee can do much more.
+
+        Locking the session keeps a flaw in one site from becoming access to the whole org. Test integrations that pass a session ID between domains before you turn the setting on, because they stop working.
+      audit: |
+        ### Audit via Console
+
+        1. In Setup, enter `Session Settings` in the Quick Find box and select **Session Settings**.
+        2. Find **Lock sessions to the domain in which they were first used**.
+
+        A passing result shows the setting selected; a failing result shows it cleared.
+
+        ### Audit via CLI
+
+        Retrieve the security settings into a Salesforce DX project with the Salesforce CLI, using the alias of your org:
+
+        ```bash
+        sf project retrieve start --metadata Settings:Security --target-org my-org
+        ```
+
+        Open `force-app/main/default/settings/Security.settings-meta.xml`. A passing result has `<lockSessionsToDomain>true</lockSessionsToDomain>`; a failing result has `false`.
+      remediation:
+        - id: console
+          desc: |
+            To lock sessions to their domain using Setup:
+
+            1. In Setup, enter `Session Settings` in the Quick Find box and select **Session Settings**.
+            2. Select **Lock sessions to the domain in which they were first used**.
+            3. Select **Save**.
+        - id: cli
+          desc: |
+            To lock sessions to their domain using the Salesforce CLI:
+
+            1. Retrieve the current settings into a Salesforce DX project, using the alias of your org:
+
+               ```bash
+               sf project retrieve start --metadata Settings:Security --target-org my-org
+               ```
+
+            2. In `force-app/main/default/settings/Security.settings-meta.xml`, set the values below and leave the other elements as they are:
+
+               ```xml
+               <sessionSettings>
+                   <lockSessionsToDomain>true</lockSessionsToDomain>
+               </sessionSettings>
+               ```
+
+            3. Deploy the change:
+
+               ```bash
+               sf project deploy start --metadata Settings:Security --target-org my-org
+               ```
+        # No Terraform remediation: the hashicorp/salesforce Terraform provider is archived.
+    refs:
+      - url: https://help.salesforce.com/s/articleView?id=sf.admin_sessions.htm&type=5
+        title: Modify Session Security Settings
+      - url: https://developer.salesforce.com/docs/atlas.en-us.api_meta.meta/api_meta/meta_securitysettings.htm
+        title: SecuritySettings, Metadata API Developer Guide
+  # No Terraform variants: Salesforce org settings, users and connected apps are managed in Setup or through the Metadata API. The hashicorp/salesforce Terraform provider is archived.
+  - uid: mondoo-salesforce-security-clickjack-protection
+    filters: asset.platform == "salesforce-org"
+    title: Ensure clickjack protection is enabled for Salesforce pages
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ais-02
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-26
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-pr-ip-1
+      compliance/nist-csf-2: nist-csf-2-pr-ps-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cm-6
+      compliance/nist-sp-800-171: nist-sp-800-171--3-4-2
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: pcidss-requirement-2-2-6
+      compliance/soc2-2017: false
+      compliance/vda-isa-5: false
+    mql: |
+      salesforce.organization.sessionSettings.clickjackProtectionSetup == true
+      salesforce.organization.sessionSettings.clickjackProtectionNonSetup == true
+    docs:
+      desc: |
+        This check verifies that other websites cannot load Salesforce pages inside a frame.
+
+        Two settings in Setup, on the **Session Settings** page, control this: **Enable clickjack protection for Setup pages** and **Enable clickjack protection for non-Setup Salesforce pages**. Both must be selected. Visualforce pages have separate clickjack settings on the same page, which this check does not read.
+
+        **Why this matters**
+
+        In a clickjacking attack the victim visits a page that the attacker controls. That page loads Salesforce in an invisible frame, positioned so that a button the victim wants to press sits exactly over a Salesforce button. The victim's own session carries out the click.
+
+        Against a Setup page, one misdirected click can assign a permission, approve an app or switch off a protection, and the audit trail records it as the administrator's own action. Against a record page, it can share or change data.
+
+        Turning framing off removes the technique. If an intranet portal embeds Salesforce pages, move it to a supported embedding method and list its domain as trusted for inline frames instead of clearing these settings.
+      audit: |
+        ### Audit via Console
+
+        1. In Setup, enter `Session Settings` in the Quick Find box and select **Session Settings**.
+        2. Under the clickjack protection heading, find **Enable clickjack protection for Setup pages** and **Enable clickjack protection for non-Setup Salesforce pages**.
+
+        A passing result shows both settings selected; a failing result shows either one cleared.
+
+        ### Audit via CLI
+
+        Retrieve the security settings into a Salesforce DX project with the Salesforce CLI, using the alias of your org:
+
+        ```bash
+        sf project retrieve start --metadata Settings:Security --target-org my-org
+        ```
+
+        Open `force-app/main/default/settings/Security.settings-meta.xml`. A passing result has `enableClickjackSetup` and `enableClickjackNonsetupSFDC` both set to `true`; a failing result has `false` for either one.
+      remediation:
+        - id: console
+          desc: |
+            To enable clickjack protection using Setup:
+
+            1. In Setup, enter `Session Settings` in the Quick Find box and select **Session Settings**.
+            2. Select **Enable clickjack protection for Setup pages**.
+            3. Select **Enable clickjack protection for non-Setup Salesforce pages**.
+            4. Select **Save**.
+        - id: cli
+          desc: |
+            To enable clickjack protection using the Salesforce CLI:
+
+            1. Retrieve the current settings into a Salesforce DX project, using the alias of your org:
+
+               ```bash
+               sf project retrieve start --metadata Settings:Security --target-org my-org
+               ```
+
+            2. In `force-app/main/default/settings/Security.settings-meta.xml`, set the values below and leave the other elements as they are:
+
+               ```xml
+               <sessionSettings>
+                   <enableClickjackNonsetupSFDC>true</enableClickjackNonsetupSFDC>
+                   <enableClickjackSetup>true</enableClickjackSetup>
+               </sessionSettings>
+               ```
+
+            3. Deploy the change:
+
+               ```bash
+               sf project deploy start --metadata Settings:Security --target-org my-org
+               ```
+        # No Terraform remediation: the hashicorp/salesforce Terraform provider is archived.
+    refs:
+      - url: https://help.salesforce.com/s/articleView?id=sf.admin_sessions.htm&type=5
+        title: Modify Session Security Settings
+      - url: https://developer.salesforce.com/docs/atlas.en-us.api_meta.meta/api_meta/meta_securitysettings.htm
+        title: SecuritySettings, Metadata API Developer Guide
+  # No Terraform variants: Salesforce org settings, users and connected apps are managed in Setup or through the Metadata API. The hashicorp/salesforce Terraform provider is archived.
+  - uid: mondoo-salesforce-security-admin-login-ip-ranges
+    filters: asset.platform == "salesforce-org"
+    title: Ensure administrator profiles restrict logins to known IP ranges
+    impact: 75
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-16
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-8-5
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-3
+      compliance/nist-csf-2: nist-csf-2-pr-ir-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-17
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-12
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-3-1
+      compliance/soc2-2017: soc2-control-cc6-1-7
+      compliance/vda-isa-5: vda-isa-5-4-1-2
+    mql: |
+      salesforce.profiles
+        .where(modifyAllData == true && users.any(isActive == true))
+        .all(loginIpRanges != empty)
+    docs:
+      desc: |
+        This check verifies that users whose profile can modify all data can only sign in from IP addresses the organization has approved.
+
+        Each Salesforce profile has a **Login IP Ranges** section in Setup, under **Profiles**. A user who signs in from outside the listed ranges is denied. A profile with no ranges accepts logins from any address. This check looks at every profile that grants **Modify All Data** and has at least one active user, and requires at least one range on it.
+
+        **Why this matters**
+
+        An administrator's password, session or integration credential is worth more than any other in the org. When the profile accepts logins from everywhere, whoever obtains one can use it from wherever they are.
+
+        With ranges in place, the same stolen credential fails unless the attacker is already on the corporate network or its VPN. That also stops an integration secret copied out of another vendor's system from being used on infrastructure the attacker rents.
+
+        A range as wide as the whole internet meets the letter of this control and protects nothing, so review the addresses as well as their presence. Keep one tested way back in, such as a second administrator on a different approved network, before you restrict every administrator profile.
+      audit: |
+        ### Audit via Console
+
+        1. In Setup, enter `Profiles` in the Quick Find box and select **Profiles**.
+        2. Open each profile that has **Modify All Data** under its administrative permissions and has active users, starting with **System Administrator**.
+        3. Read the **Login IP Ranges** section.
+
+        A passing result shows at least one range on every such profile; a failing result shows a profile with no ranges.
+
+        ### Audit via CLI
+
+        List the profiles that grant the permission, then retrieve each one. The profile named System Administrator in Setup is called Admin in metadata:
+
+        ```bash
+        sf data query --target-org my-org --query "SELECT Profile.Name FROM PermissionSet WHERE IsOwnedByProfile = true AND PermissionsModifyAllData = true"
+        sf project retrieve start --metadata Profile:Admin --target-org my-org
+        ```
+
+        A passing result has a `loginIpRanges` element in each retrieved profile; a failing result has none.
+      remediation:
+        - id: console
+          desc: |
+            To restrict administrator logins using Setup:
+
+            1. Confirm that the ranges you plan to enter include the address you are connected from, so that you do not lock yourself out.
+            2. In Setup, enter `Profiles` in the Quick Find box and select **Profiles**.
+            3. Open the profile and find **Login IP Ranges**.
+            4. Select **New**, or **Add IP Ranges** in the enhanced profile interface.
+            5. Enter the first and last address of an approved range and select **Save**.
+            6. Repeat for each range, and for each other profile that grants **Modify All Data**.
+        - id: cli
+          desc: |
+            To restrict administrator logins using the Salesforce CLI:
+
+            1. Retrieve the profile into a Salesforce DX project, using the alias of your org. The profile named System Administrator in Setup is called Admin in metadata:
+
+               ```bash
+               sf project retrieve start --metadata Profile:Admin --target-org my-org
+               ```
+
+            2. In `force-app/main/default/profiles/Admin.profile-meta.xml`, add one element for each approved range. Replace the addresses with your own, and include the address you are connected from:
+
+               ```xml
+               <loginIpRanges>
+                   <description>Corporate VPN</description>
+                   <endAddress>203.0.113.255</endAddress>
+                   <startAddress>203.0.113.0</startAddress>
+               </loginIpRanges>
+               ```
+
+            3. Deploy the change:
+
+               ```bash
+               sf project deploy start --metadata Profile:Admin --target-org my-org
+               ```
+        # No Terraform remediation: the hashicorp/salesforce Terraform provider is archived.
+    refs:
+      - url: https://help.salesforce.com/s/articleView?id=xcloud.login_ip_ranges.htm&type=5
+        title: Restrict Login IP Addresses in Profiles
+      - url: https://help.salesforce.com/s/articleView?id=004333226&type=1
+        title: Take Action to Prevent Account Compromise in Salesforce
+  # ---------------------------------------------------------------------------
+  # Data Access and Privileges
+  # ---------------------------------------------------------------------------
+  # No Terraform variants: Salesforce org settings, users and connected apps are managed in Setup or through the Metadata API. The hashicorp/salesforce Terraform provider is archived.
+  - uid: mondoo-salesforce-security-guest-users-no-api-access
+    filters: asset.platform == "salesforce-org"
+    title: Ensure guest users have no API access
+    impact: 90
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-16
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-8-3
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-3
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-2
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-3-1
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    mql: |
+      salesforce.users
+        .where(userType == "Guest" && isActive == true)
+        .all(isApiEnabled == false)
+    docs:
+      desc: |
+        This check verifies that visitors who have not signed in cannot use the Salesforce API.
+
+        Every public Experience Cloud site has a guest user, and everything an anonymous visitor does runs as that user. Its rights come from the guest user profile, which administrators open from the site's settings in Experience Builder. The **API Enabled** system permission on that profile, and on any permission set assigned to the guest user, must be cleared.
+
+        **Why this matters**
+
+        A public site shows a visitor the pages its designers built. API access lets the same visitor ask for records directly, with no login, and page through everything the guest profile can read. A forgotten read permission on Contact stops being a detail nobody notices and becomes a download of the customer list.
+
+        Attackers scan the internet for Experience Cloud sites with exactly this setup. Salesforce describes clearing **API Enabled** on the guest profile as the step that closes the path used in the 2026 campaign against misconfigured sites.
+
+        Object and field permissions still matter after the change, because pages on the site can read whatever the profile allows. Give the guest profile only the objects the public pages need. An org without an active guest user meets this check.
+      audit: |
+        ### Audit via Console
+
+        1. In Setup, enter `All Sites` in the Quick Find box and select **All Sites**.
+        2. Next to a site, select **Builder**, then open **Settings** and **General**.
+        3. Select the profile name under **Guest User Profile**.
+        4. Under **System Permissions**, find **API Enabled**. Repeat for each site.
+
+        A passing result shows the permission cleared for every site; a failing result shows it selected.
+
+        ### Audit via CLI
+
+        List the profiles and permission sets that give a guest user API access:
+
+        ```bash
+        sf data query --target-org my-org --query "SELECT Assignee.Username, PermissionSet.Label FROM PermissionSetAssignment WHERE Assignee.UserType = 'Guest' AND Assignee.IsActive = true AND PermissionSet.PermissionsApiEnabled = true"
+        ```
+
+        A passing result returns no records; a failing result lists the guest users and what grants them access.
+      remediation:
+        - id: console
+          desc: |
+            To remove API access from guest users using Setup:
+
+            1. In Setup, enter `All Sites` in the Quick Find box and select **All Sites**.
+            2. Next to the site, select **Builder**, then open **Settings** and **General**.
+            3. Clear **Allow guest users to access public APIs**.
+            4. Select the profile name under **Guest User Profile**.
+            5. Edit the **System Permissions**, clear **API Enabled**, and select **Save**.
+            6. Remove any permission set with **API Enabled** from the guest user.
+            7. Open the site in a private browser window and confirm that its public pages still work.
+        - id: cli
+          desc: |
+            To remove API access from a guest user profile using the Salesforce CLI:
+
+            1. Retrieve the profile into a Salesforce DX project. Replace the profile name with the guest profile of your site and `my-org` with the alias of your org:
+
+               ```bash
+               sf project retrieve start --metadata "Profile:Customer Portal Profile" --target-org my-org
+               ```
+
+            2. In the retrieved profile file, set the permission to `false`:
+
+               ```xml
+               <userPermissions>
+                   <enabled>false</enabled>
+                   <name>ApiEnabled</name>
+               </userPermissions>
+               ```
+
+            3. Deploy the change:
+
+               ```bash
+               sf project deploy start --metadata "Profile:Customer Portal Profile" --target-org my-org
+               ```
+        # No Terraform remediation: the hashicorp/salesforce Terraform provider is archived.
+    refs:
+      - url: https://www.salesforce.com/blog/protecting-your-data-essential-actions-to-secure-experience-cloud-guest-user-access/
+        title: Essential Actions to Secure Experience Cloud Guest User Access
+  # No Terraform variants: Salesforce org settings, users and connected apps are managed in Setup or through the Metadata API. The hashicorp/salesforce Terraform provider is archived.
+  - uid: mondoo-salesforce-security-external-sharing-defaults-private
+    filters: asset.platform == "salesforce-org"
+    title: Ensure core objects are private to external users by default
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-16
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-8-3
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-3
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-2
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-3-3
+      compliance/soc2-2017: soc2-control-cc6-1-7
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    mql: |
+      salesforce.organization.sharingDefaults != empty
+      salesforce.organization.sharingDefaults
+        .where(object.in(["Account", "Contact", "Opportunity", "Case", "Lead"]))
+        .all(
+          externalAccess.in(["Private", "ControlledByParent"]) ||
+            externalAccess == null && internalAccess.in(["Private", "ControlledByParent"])
+        )
+    docs:
+      desc: |
+        This check verifies that customers, partners and site visitors start with no access to other people's accounts, contacts, opportunities, cases and leads.
+
+        Salesforce calls the starting point the **organization-wide defaults**. They are in Setup, on the **Sharing Settings** page, with one column for internal and one for external access. **Default External Access** for these five objects must be **Private** or **Controlled by Parent**. When Salesforce reports no separate external value for an object, the internal value applies to everyone and is held to the same standard. Orgs created before Spring '20 may still carry their old, more open defaults.
+
+        **Why this matters**
+
+        The default decides what an external user sees when no sharing rule says otherwise. With **Public Read Only**, every customer who logs in to a support portal can read every other customer's cases, provided the profile allows the object at all.
+
+        Nothing about that looks like an attack. One curious or hostile portal account is enough, and self-registration often lets anyone create one. The records then leave through ordinary list views and searches.
+
+        Private defaults turn the question around: access exists only where a sharing rule, sharing set or role grants it, and each grant can be reviewed. Before you tighten a default, list the portal features that rely on it and add sharing rules for them, or partners lose access they need.
+      audit: |
+        ### Audit via Console
+
+        1. In Setup, enter `Sharing Settings` in the Quick Find box and select **Sharing Settings**.
+        2. Under **Organization-Wide Defaults**, read the **Default External Access** column for Account, Contact, Opportunity, Case and Lead.
+
+        A passing result shows **Private** or **Controlled by Parent** for each one; a failing result shows a public value.
+
+        ### Audit via CLI
+
+        ```bash
+        sf data query --use-tooling-api --target-org my-org --query "SELECT QualifiedApiName, InternalSharingModel, ExternalSharingModel FROM EntityDefinition WHERE QualifiedApiName IN ('Account', 'Contact', 'Opportunity', 'Case', 'Lead')"
+        ```
+
+        A passing result shows `Private` or `ControlledByParent` in the external column of every row; a failing result shows a value such as `Read` or `ReadWrite`.
+      remediation:
+        - id: console
+          desc: |
+            To make core objects private to external users using Setup:
+
+            1. In Setup, enter `Sharing Settings` in the Quick Find box and select **Sharing Settings**.
+            2. Create the sharing rules or sharing sets that portal and partner users need for their own records.
+            3. Under **Organization-Wide Defaults**, select **Edit**.
+            4. Set **Default External Access** to **Private** for Account, Opportunity, Case and Lead. Set Contact to **Private** or **Controlled by Parent**.
+            5. Select **Secure guest user record access**, then select **Save**. Salesforce recalculates sharing in the background and emails you when it is done.
+        - id: cli
+          desc: |
+            To make an object private to external users using the Salesforce CLI:
+
+            1. Retrieve the object into a Salesforce DX project, using the alias of your org:
+
+               ```bash
+               sf project retrieve start --metadata CustomObject:Case --target-org my-org
+               ```
+
+            2. In `force-app/main/default/objects/Case/Case.object-meta.xml`, set the external default:
+
+               ```xml
+               <externalSharingModel>Private</externalSharingModel>
+               ```
+
+            3. Deploy the change, then repeat for the other objects:
+
+               ```bash
+               sf project deploy start --metadata CustomObject:Case --target-org my-org
+               ```
+        # No Terraform remediation: the hashicorp/salesforce Terraform provider is archived.
+    refs:
+      - url: https://www.salesforce.com/blog/protecting-your-data-essential-actions-to-secure-experience-cloud-guest-user-access/
+        title: Essential Actions to Secure Experience Cloud Guest User Access
+      - url: https://developer.salesforce.com/docs/atlas.en-us.api_meta.meta/api_meta/customobject.htm
+        title: CustomObject, Metadata API Developer Guide
+  # No Terraform variants: Salesforce org settings, users and connected apps are managed in Setup or through the Metadata API. The hashicorp/salesforce Terraform provider is archived.
+  - uid: mondoo-salesforce-security-limit-modify-all-data
+    filters: asset.platform == "salesforce-org"
+    title: Ensure few users can modify all data
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-8-2
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-6
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-6
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-2
+      compliance/soc2-2017: soc2-control-cc6-3-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    props:
+      - uid: mondooSalesforceSecurityMaxModifyAllDataUsers
+        title: Maximum number of active users who may hold the Modify All Data permission
+        mql: return 5
+    mql: |
+      salesforce.systemPermission("ModifyAllData").users != empty
+      salesforce.systemPermission("ModifyAllData").users.length <= props.mondooSalesforceSecurityMaxModifyAllDataUsers
+    docs:
+      desc: |
+        This check verifies that the right to read, change and delete every record in the org is held by a small group of people.
+
+        Salesforce calls this right **Modify All Data**. It comes with the System Administrator profile and can also be granted by other profiles and by permission sets, under **System Permissions**. This check counts the active users who hold it from any of those sources and requires five or fewer. An org always has at least one, so a result of none means that the account used for the assessment could not read the assignments, and the check fails.
+
+        **Why this matters**
+
+        **Modify All Data** ignores sharing rules, role hierarchies and ownership. Whoever takes over one of these accounts can export the whole customer database, rewrite records to hide it, and delete what remains.
+
+        The number grows quietly. A consultant gets the administrator profile for a migration, an integration gets it because a narrower set of permissions took longer to work out, and nobody takes it back. Each one is another password to phish and another integration secret to leak.
+
+        Most work done with it needs less. Give delegated administrators and integrations a permission set that names the objects they handle. If a large org needs more than five holders, raise the limit deliberately and review the list on a schedule.
+      audit: |
+        ### Audit via Console
+
+        1. In Setup, enter `Profiles` in the Quick Find box and note each profile that has **Modify All Data** selected.
+        2. In Setup, enter `Permission Sets` in the Quick Find box and note each permission set that has it selected.
+        3. Count the active users assigned to any of them.
+
+        A passing result is between one and five active users; a failing result is more than five.
+
+        ### Audit via CLI
+
+        ```bash
+        sf data query --target-org my-org --query "SELECT Assignee.Username, PermissionSet.Label, PermissionSet.Profile.Name FROM PermissionSetAssignment WHERE PermissionSet.PermissionsModifyAllData = true AND Assignee.IsActive = true ORDER BY Assignee.Username"
+        ```
+
+        A passing result names five or fewer different users; a failing result names more. One user can appear more than once.
+      remediation:
+        - id: console
+          desc: |
+            To reduce the number of users who can modify all data using Setup:
+
+            1. List the current holders and record why each one needs the permission.
+            2. For a user or integration that needs less, create a permission set that grants only the objects and system permissions it uses, and assign it.
+            3. In Setup, enter `Users` in the Quick Find box and select **Users**.
+            4. Open the user, select **Edit**, choose a profile without **Modify All Data**, and select **Save**.
+            5. On the same user, remove any permission set that still grants the permission.
+        - id: cli
+          desc: |
+            To remove a permission set that grants the permission using the Salesforce CLI:
+
+            1. Find the assignments that come from permission sets instead of profiles:
+
+               ```bash
+               sf data query --target-org my-org --query "SELECT Id, Assignee.Username, PermissionSet.Label FROM PermissionSetAssignment WHERE PermissionSet.PermissionsModifyAllData = true AND PermissionSet.IsOwnedByProfile = false AND Assignee.IsActive = true"
+               ```
+
+            2. Delete each assignment that is not needed. Replace the record ID with an ID from the first step:
+
+               ```bash
+               sf data delete record --sobject PermissionSetAssignment --record-id 0Pa000000000001AAA --target-org my-org
+               ```
+
+            For a user who holds the permission through a profile, assign a different profile. Replace the username and the profile ID with your own:
+
+            ```bash
+            sf data update record --sobject User --where "Username='user@example.com'" --values "ProfileId=00e000000000001AAA" --target-org my-org
+            ```
+        # No Terraform remediation: the hashicorp/salesforce Terraform provider is archived.
+    refs:
+      - url: https://help.salesforce.com/s/articleView?id=004333226&type=1
+        title: Take Action to Prevent Account Compromise in Salesforce
+  # No Terraform variants: Salesforce org settings, users and connected apps are managed in Setup or through the Metadata API. The hashicorp/salesforce Terraform provider is archived.
+  - uid: mondoo-salesforce-security-security-usage-dormant-users
+    filters: asset.platform == "salesforce-org"
+    title: Ensure active users have signed in recently
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-08
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-308-a-4-ii-c-information-access-management-access-establishment-and-modification
+      compliance/iso-27001-2022: iso-27001-2022-a-5-18
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-1
+      compliance/nist-csf-2: nist-csf-2-pr-aa-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-2
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-1
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-8-2-6
+      compliance/soc2-2017: soc2-control-cc6-2-3
+      compliance/vda-isa-5: vda-isa-5-4-1-3
+    props:
+      - uid: mondooSalesforceSecurityUsageWindowDays
+        title: Number of days without use after which access counts as dormant
+        mql: return 90
+    mql: |
+      salesforce.users != empty
+      salesforce.users
+        .where(isActive == true && userType == "Standard" && createdDate < time.now - props.mondooSalesforceSecurityUsageWindowDays * time.day)
+        .all(lastLoginDate != empty && lastLoginDate > time.now - props.mondooSalesforceSecurityUsageWindowDays * time.day)
+    docs:
+      desc: |
+        This check verifies that every active internal user has signed in to Salesforce within the last 90 days.
+
+        Salesforce records a **Last Login** for each user and shows it in Setup, on the **Users** page. This check reads it for active users with a standard license who were created more than 90 days ago. A user who has never signed in fails. The date is available in every edition. An account that may not view all users sees only part of the list, so run the assessment with the **View All Users** permission. If no users can be read at all, the check fails.
+
+        **Why this matters**
+
+        An account nobody uses is one nobody watches. When a former employee's user stays active, a password reused from an old breach still works, and no one is there to notice a strange login message or an unexpected verification request.
+
+        Dormant accounts also keep whatever they had on the last day. A user who moved to another team months ago may still reach the pipeline, the pricing and the cases of the old one.
+
+        Deactivate these users instead of deleting them. Salesforce keeps the records they own and frees the license. Look at integration users first: some connect with long-lived tokens and may show an old login date while in daily use.
+      audit: |
+        ### Audit via Console
+
+        1. In Setup, enter `Users` in the Quick Find box and select **Users**.
+        2. Choose the **Active Users** view.
+        3. Sort by **Last Login** and look for dates older than 90 days, and for users with no date.
+
+        A passing result shows a login within 90 days for every internal user older than that; a failing result shows an older date or none.
+
+        ### Audit via CLI
+
+        ```bash
+        sf data query --target-org my-org --query "SELECT Id, Username, LastLoginDate, CreatedDate FROM User WHERE IsActive = true AND UserType = 'Standard' AND CreatedDate < LAST_N_DAYS:90 AND (LastLoginDate = null OR LastLoginDate < LAST_N_DAYS:90)"
+        ```
+
+        A passing result returns no records; a failing result lists the dormant users.
+      remediation:
+        - id: console
+          desc: |
+            To deactivate a dormant user using Setup:
+
+            1. Confirm with the user's manager that the access is no longer needed, and that no integration signs in as this user.
+            2. In Setup, enter `Users` in the Quick Find box and select **Users**.
+            3. Select **Edit** next to the user.
+            4. Clear **Active** and select **Save**.
+            5. Transfer the records, approvals and scheduled jobs that the user still owns.
+        - id: cli
+          desc: |
+            To deactivate a dormant user using the Salesforce CLI, replace the username with the one to deactivate:
+
+            ```bash
+            sf data update record --sobject User --where "Username='user@example.com'" --values "IsActive=false" --target-org my-org
+            ```
+        # No Terraform remediation: the hashicorp/salesforce Terraform provider is archived.
+    refs:
+      - url: https://developer.salesforce.com/docs/atlas.en-us.object_reference.meta/object_reference/sforce_api_objects_user.htm
+        title: User, Object Reference
+  # ---------------------------------------------------------------------------
+  # Connected Apps and Integrations
+  # ---------------------------------------------------------------------------
+  # No Terraform variants: Salesforce org settings, users and connected apps are managed in Setup or through the Metadata API. The hashicorp/salesforce Terraform provider is archived.
+  - uid: mondoo-salesforce-security-connected-apps-admin-approved
+    filters: asset.platform == "salesforce-org"
+    title: Ensure only approved users can authorize connected apps
+    impact: 85
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-16
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-5-15
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-20
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-20
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-5
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    mql: |
+      salesforce.connectedApps.all(installed == true && adminApprovedUsersOnly == true)
+    docs:
+      desc: |
+        This check verifies that every external application connected to the org is installed there and open only to users an administrator has approved.
+
+        A connected app is an OAuth client that reads and writes Salesforce data on a user's behalf. In Setup, **Connected Apps OAuth Usage** lists every app that holds a token and shows an **Install** button for those that are not installed. For an installed app, **Permitted Users** in its OAuth policies must be **Admin approved users are pre-authorized**. The other value, **All users may self-authorize**, lets any user connect it.
+
+        **Why this matters**
+
+        Attackers have called employees, posed as IT support, and talked them into entering a connection code for an app that looked like Data Loader. The user signs in with a valid password and second factor, and the attacker's app receives a token that can export every record that user can read. Changing the password does not necessarily end that access.
+
+        An app that is merely used, without being installed, is outside administrative control: no policy applies to it, so its tokens last as long as its author chose. Installing it gives you the policy, and approving users by profile or permission set decides who can connect it.
+
+        Work through the usage list and either block or install each app. Before you switch an installed app to approved users, assign its profiles or permission sets, because everyone without an assignment loses access at that moment.
+      audit: |
+        ### Audit via Console
+
+        1. In Setup, enter `Connected Apps OAuth Usage` in the Quick Find box and select it. Note every app that shows an **Install** button.
+        2. In Setup, enter `Manage Connected Apps` in the Quick Find box and select it.
+        3. For each app, read **Permitted Users**.
+
+        A passing result shows no app that still offers **Install**, and **Admin approved users are pre-authorized** for every installed app. A failing result shows an app that is not installed, or one with **All users may self-authorize**.
+
+        ### Audit via CLI
+
+        ```bash
+        sf data query --target-org my-org --query "SELECT Name, OptionsAllowAdminApprovedUsersOnly FROM ConnectedApplication"
+        sf data query --target-org my-org --query "SELECT AppName, User.Username FROM OauthToken ORDER BY AppName"
+        ```
+
+        A passing result shows `true` for every app in the first list, and no app in the second list that is missing from the first. A failing result shows `false`, or an app that appears only in the second list.
+      remediation:
+        - id: console
+          desc: |
+            To restrict connected apps using Setup:
+
+            1. In Setup, enter `Connected Apps OAuth Usage` in the Quick Find box and select it.
+            2. For an app you do not recognize or need, select **Block**. This ends its current sessions.
+            3. For an app you want to keep that shows an **Install** button, select **Install**.
+            4. In Setup, enter `Manage Connected Apps` in the Quick Find box, select it, and open the app.
+            5. Assign the profiles or permission sets of the users who need the app.
+            6. Select **Edit Policies**, set **Permitted Users** to **Admin approved users are pre-authorized**, and select **Save**.
+            7. Review who holds the **Approve Uninstalled Connected Apps** and **Use Any API Client** permissions, because they let a user go around this restriction.
+        # No CLI remediation: installing or blocking an app from the OAuth usage list and assigning its approved users is done in Setup.
+        # No Terraform remediation: the hashicorp/salesforce Terraform provider is archived.
+    refs:
+      - url: https://help.salesforce.com/s/articleView?id=004333226&type=1
+        title: Take Action to Prevent Account Compromise in Salesforce
+      - url: https://developer.salesforce.com/docs/atlas.en-us.224.0.packagingGuide.meta/packagingGuide/connected_app_manage_oauth.htm
+        title: Manage OAuth Access Policies for a Connected App
+  # No Terraform variants: Salesforce org settings, users and connected apps are managed in Setup or through the Metadata API. The hashicorp/salesforce Terraform provider is archived.
+  - uid: mondoo-salesforce-security-security-usage-oauth-tokens
+    filters: asset.platform == "salesforce-org"
+    title: Ensure OAuth tokens have been used recently
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-08
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-308-a-4-ii-c-information-access-management-access-establishment-and-modification
+      compliance/iso-27001-2022: iso-27001-2022-a-5-18
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-1
+      compliance/nist-csf-2: nist-csf-2-pr-aa-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-2
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-1
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-5
+      compliance/soc2-2017: soc2-control-cc6-2-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    props:
+      - uid: mondooSalesforceSecurityUsageWindowDays
+        title: Number of days without use after which access counts as dormant
+        mql: return 90
+    mql: |
+      salesforce.oauthTokens
+        .where(createdDate < time.now - props.mondooSalesforceSecurityUsageWindowDays * time.day)
+        .all(lastUsedDate != empty && lastUsedDate > time.now - props.mondooSalesforceSecurityUsageWindowDays * time.day)
+    docs:
+      desc: |
+        This check verifies that every OAuth token issued by the org has been used within the last 90 days.
+
+        Salesforce issues a token each time a user connects an application, and records when it was last used. Administrators see the applications and their users in Setup, on the **Connected Apps OAuth Usage** page. This check reads the last use of every token older than 90 days. A token that was never used fails. The data is available in every edition. An account without the **Customize Application** permission sees only its own tokens, so run the assessment with that permission or most tokens are not looked at.
+
+        **Why this matters**
+
+        A refresh token is a long-lived key to a user's data. It works without a password or second factor, and by default it keeps working until someone revokes it. The copy that matters is not in Salesforce but in the systems of whoever built the application.
+
+        A connection that was tried once and forgotten therefore remains open for years, stored by a vendor nobody still thinks about. When that vendor is breached, the attacker collects tokens for all of its customers at once, and the unused ones are the least likely to be noticed.
+
+        Revoking an unused token costs little, because an application that is still wanted asks the user to connect again. Set a refresh token policy on each installed app that ends tokens after a period without use, so that the list does not grow back.
+      audit: |
+        ### Audit via Console
+
+        1. In Setup, enter `Connected Apps OAuth Usage` in the Quick Find box and select it.
+        2. Select the user count of an app to see each user's connections.
+        3. Compare the last use and creation dates with today's date.
+
+        A passing result shows use within 90 days for every connection older than that; a failing result shows an older date or none.
+
+        ### Audit via CLI
+
+        ```bash
+        sf data query --target-org my-org --query "SELECT AppName, User.Username, CreatedDate, LastUsedDate, UseCount FROM OauthToken ORDER BY LastUsedDate"
+        ```
+
+        A passing result shows a `LastUsedDate` within 90 days in every row whose `CreatedDate` is older than that; a failing result shows an older date or an empty one.
+      remediation:
+        - id: console
+          desc: |
+            To revoke unused tokens using Setup:
+
+            1. In Setup, enter `Connected Apps OAuth Usage` in the Quick Find box and select it.
+            2. Select the user count of the app.
+            3. Select **Revoke** next to each connection that is no longer used, or **Revoke All** when nobody uses the app.
+            4. For an app you keep, open it under **Manage Connected Apps**, select **Edit Policies**, and set the refresh token policy to expire a token that has not been used for 90 days or less.
+        # No CLI remediation: tokens are revoked in Setup or by the application that holds them, and the Salesforce CLI has no command for it.
+        # No Terraform remediation: the hashicorp/salesforce Terraform provider is archived.
+    refs:
+      - url: https://developer.salesforce.com/docs/atlas.en-us.object_reference.meta/object_reference/sforce_api_objects_oauthtoken.htm
+        title: OauthToken, Object Reference
+      - url: https://developer.salesforce.com/docs/atlas.en-us.216.0.packagingGuide.meta/packagingGuide/connected_app_monitor.htm
+        title: Monitor Usage for an OAuth Connected App
