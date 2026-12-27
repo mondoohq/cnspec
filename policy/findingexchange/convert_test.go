@@ -6,12 +6,14 @@ package findingexchange
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.mondoo.com/cnspec/upload/report_conversion"
 	"go.mondoo.com/mql/providers-sdk/v1/upstream/fex"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 const eicarSha = "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f"
@@ -194,6 +196,103 @@ func TestConvert_InvalidUTF8(t *testing.T) {
 	assert.Equal(t, "/tmp/�.bin", got.Evidences[0].GetFile().GetPath())
 	_, err = proto.Marshal(Document(got))
 	require.NoError(t, err)
+}
+
+func TestNormalize_StreamedDocument(t *testing.T) {
+	// Synthetic: a document shaped like the one mql's streaming test provider
+	// sends (providers/findings_test.go streamedFinding), plus every field
+	// Normalize drops; no streaming provider has shipped yet.
+	ts := timestamppb.New(time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC))
+	doc := fex.FexToDocument(&fex.FindingExchange{
+		Id:          fex.DeriveFindingID("EICAR", "/scan/eicar.com", eicarSha),
+		Ref:         "EICAR",
+		Mrn:         "//assets.example/attacker-chosen",
+		GroupId:     "provider-group",
+		Summary:     "",
+		Status:      fex.Status_STATUS_FIXED,
+		FirstSeenAt: ts,
+		Source:      &fex.Source{Name: "yara", Url: "https://example.com"},
+		Details: &fex.FindingDetail{
+			Category:    fex.FindingDetail_CATEGORY_MALWARE,
+			Severity:    &fex.Severity{Rating: fex.SeverityRating_SEVERITY_RATING_NONE, Score: 9.9, Vector: "v"},
+			Description: "matched",
+			References:  []*fex.Reference{{Name: "name only"}, {Name: "n", Url: "https://u"}},
+			Properties:  map[string]string{"namespace": "test"},
+		},
+		Affects: []*fex.Affects{{Component: &fex.Component{Id: "c"}}},
+		Evidences: []*fex.Evidence{
+			{Details: &fex.Evidence_User{User: &fex.User{Name: "root"}}},
+			{Details: &fex.Evidence_File{File: &fex.File{Path: "/scan/eicar.com", Sha256: eicarSha, Contents: "X5O!P%@AP", Size: 68}}},
+			{Details: &fex.Evidence_File{File: &fex.File{Path: "/scan/second"}}},
+		},
+		SubFindings: []*fex.FindingExchange{{Id: "sub"}},
+	})
+
+	got, err := Normalize(doc)
+	require.NoError(t, err)
+	want := &fex.FindingExchange{
+		Id:      fex.DeriveFindingID("EICAR", "/scan/eicar.com", eicarSha),
+		Ref:     "EICAR",
+		GroupId: "EICAR",
+		Summary: "EICAR",
+		Status:  fex.Status_STATUS_AFFECTED,
+		Source:  &fex.Source{Name: "yara"},
+		Details: &fex.FindingDetail{
+			Category:    fex.FindingDetail_CATEGORY_MALWARE,
+			Severity:    &fex.Severity{Source: &fex.Source{Name: "yara"}, Rating: fex.SeverityRating_SEVERITY_RATING_NONE},
+			Description: "matched",
+			References: []*fex.Reference{
+				{Name: "name only", Url: "name only"},
+				{Name: "https://u", Url: "https://u"},
+			},
+			Properties: map[string]string{"namespace": "test"},
+		},
+		Evidences: []*fex.Evidence{{Details: &fex.Evidence_File{File: &fex.File{
+			Path: "/scan/eicar.com", Sha256: eicarSha,
+		}}}},
+	}
+	assert.True(t, proto.Equal(want, got), "got %v", got)
+	require.NoError(t, report_conversion.Validate(Document(got)))
+}
+
+func TestNormalize_SameAsConvert(t *testing.T) {
+	// Synthetic: a finding converted from resource values and then normalized
+	// is unchanged, for every category and severity name, so a finding
+	// streamed with the same values as a finding.exchange is stored the same.
+	for category := range categories {
+		for severity := range severities {
+			v := Values{ID: "i", Source: "yara", Ref: "r", Category: category, Severity: severity,
+				Summary: "s", Description: "d", References: []string{"https://e.com"},
+				FilePath: "/a", FileSha256: eicarSha, Properties: map[string]string{"k": "v"}}
+			converted, err := Convert(v)
+			require.NoError(t, err)
+			normalized, err := Normalize(Document(converted))
+			require.NoError(t, err)
+			assert.True(t, proto.Equal(converted, normalized), "%s/%s: got %v", category, severity, normalized)
+		}
+	}
+}
+
+func TestNormalize_Rejected(t *testing.T) {
+	// Synthetic: what Normalize refuses.
+	for name, doc := range map[string]*fex.FindingDocument{
+		"nil":              nil,
+		"empty":            {},
+		"vex":              fex.VexToDocument(&fex.VulnerabilityExchange{Id: "CVE-2026-1", Source: &fex.Source{Name: "yara"}}),
+		"no ref":           fex.FexToDocument(&fex.FindingExchange{Id: "i", Source: &fex.Source{Name: "yara"}}),
+		"long id":          fex.FexToDocument(&fex.FindingExchange{Id: strings.Repeat("i", MaxIDLength+1), Ref: "r", Source: &fex.Source{Name: "yara"}}),
+		"unknown category": fex.FexToDocument(&fex.FindingExchange{Id: "i", Ref: "r", Source: &fex.Source{Name: "yara"}, Details: &fex.FindingDetail{Category: 99}}),
+		"unknown severity": fex.FexToDocument(&fex.FindingExchange{Id: "i", Ref: "r", Source: &fex.Source{Name: "yara"}, Details: &fex.FindingDetail{Severity: &fex.Severity{Rating: 99}}}),
+	} {
+		_, err := Normalize(doc)
+		assert.ErrorIs(t, err, ErrInvalid, name)
+	}
+
+	// The bounds are Convert's.
+	got, err := Normalize(fex.FexToDocument(&fex.FindingExchange{Id: "i", Ref: "r", Source: &fex.Source{Name: "yara"},
+		Summary: strings.Repeat("s", MaxSummaryLength+1)}))
+	require.NoError(t, err)
+	assert.Len(t, got.Summary, MaxSummaryLength)
 }
 
 func TestTruncate(t *testing.T) {
