@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-14
-- **Deciders:** (to be filled in at review)
+- **Deciders:** @chris-rock
 - **Consulted / Informed:** owners of the scan file importer; owners of the mql core provider
 
 ## Context
