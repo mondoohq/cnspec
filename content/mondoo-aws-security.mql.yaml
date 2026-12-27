@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-aws-security
     name: Mondoo AWS Security
-    version: 14.8.0
+    version: 14.9.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -128,6 +128,7 @@ policies:
           - uid: mondoo-aws-security-iam-policy-passrole-to-agentcore-restricted
           - uid: mondoo-aws-security-iam-role-agentcore-payment-duties-separated
           - uid: mondoo-aws-security-iam-user-bedrock-api-key-no-admin-access
+          - uid: mondoo-aws-security-iam-policy-bedrock-invoke-requires-guardrail
           - uid: mondoo-aws-security-iam-policy-no-privilege-escalation
           - uid: mondoo-aws-security-iam-inline-policy-no-privilege-escalation
           - uid: mondoo-aws-security-iam-role-confused-deputy-prevention
@@ -17822,6 +17823,279 @@ queries:
           inlinePolicyDetails.all(statements.none(effect == "Allow" && actions.any(_ == /^(\*|bedrock:\*)$/) && resources.any(_ == "*")))
         )
       )
+  - uid: mondoo-aws-security-iam-policy-bedrock-invoke-requires-guardrail
+    title: Ensure IAM policies require a guardrail for Bedrock model invocation
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-dsp-17
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-12
+      compliance/nis-2: false
+      compliance/nist-csf-1: nist-csf-1-pr-ds-5
+      compliance/nist-csf-2: nist-csf-2-pr-ds-10
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-4
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-3
+      compliance/owasp-llm-top-10-2025: owasp-llm-top-10-2025-llm01
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-7-1
+      compliance/vda-isa-5: false
+    variants:
+      - uid: mondoo-aws-security-iam-policy-bedrock-invoke-requires-guardrail-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-iam-policy-bedrock-invoke-requires-guardrail-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-iam-policy-bedrock-invoke-requires-guardrail-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-iam-policy-bedrock-invoke-requires-guardrail-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-iam-policy-bedrock-invoke-requires-guardrail-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that an identity can only call an Amazon Bedrock model through a guardrail.
+
+        A Bedrock guardrail filters prompts and answers: it blocks prompt attacks, denied topics and harmful content, and it masks personal data. A guardrail attached to an application is a choice of the caller, who can leave the parameter out. The IAM condition key `bedrock:GuardrailIdentifier` makes it mandatory: a statement with this condition allows `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream` only when the request names the given guardrail. The check reads the customer managed policies and the inline policies of users, groups and roles. Each `Allow` statement that grants one of the two actions must carry the condition. A policy also passes when a `Deny` statement with the condition covers these actions.
+
+        **Why this matters**
+
+        A guardrail that the caller can skip protects only the requests of callers who mean well.
+
+        An attacker who takes over an application role, or a developer who wants an unfiltered answer, calls the model directly and omits the guardrail. The prompt attack filter, the topic rules and the masking of personal data do not run, and the answer comes back unfiltered. The same happens by accident when a new service is built on the shared role and nobody passes the guardrail parameter. In each case the call is permitted, so nothing fails and nothing is logged as a violation.
+
+        Add the condition to every statement that allows model invocation, with the ARN and version of the guardrail. The `Converse` and `ConverseStream` operations use the same two permissions and are covered with them.
+
+        AWS managed policies such as `AmazonBedrockFullAccess` carry no such condition and are not read here. A statement that grants every action with `*` is not reported either. Workloads that have no use for a guardrail, such as embedding models in a batch pipeline, are recorded as exceptions.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **IAM** console and choose **Policies**.
+        2. Set the filter **Type** to **Customer managed** and open each policy.
+        3. On the **Permissions** tab, read the JSON for statements that allow `bedrock:InvokeModel`, `bedrock:InvokeModelWithResponseStream` or a wildcard that covers them, such as `bedrock:*`.
+        4. Repeat for the inline policies on the **Permissions** tab of each user, group and role.
+
+        A policy passes when each such statement has a condition on `bedrock:GuardrailIdentifier`, or when a `Deny` statement with that condition covers the two actions. A policy fails when one of these statements has no such condition.
+
+        ### Audit via CLI
+
+        1. List the customer managed policies:
+
+        ```bash
+        aws iam list-policies \
+          --scope Local \
+          --query "Policies[].{Arn:Arn,Version:DefaultVersionId}"
+        ```
+
+        2. Read the statements of each policy:
+
+        ```bash
+        aws iam get-policy-version \
+          --policy-arn <policy-arn> \
+          --version-id <version-id> \
+          --query "PolicyVersion.Document.Statement"
+        ```
+
+        A policy passes when every `Allow` statement with one of the invoke actions has a `Condition` that names `bedrock:GuardrailIdentifier`. A policy fails when such a statement has no `Condition` or one on other keys only, and no `Deny` statement closes the gap.
+      remediation:
+        - id: console
+          desc: |
+            To require a guardrail for model invocation using the AWS Console:
+
+            1. Open the **Amazon Bedrock** console, choose **Guardrails** and copy the ARN and the version of the guardrail.
+            2. Open the **IAM** console, choose **Policies** and open the policy.
+            3. Choose **Edit**.
+            4. Add a condition `StringEquals` on `bedrock:GuardrailIdentifier` with the guardrail ARN and version to each statement that allows `bedrock:InvokeModel` or `bedrock:InvokeModelWithResponseStream`.
+            5. Choose **Next** and **Save changes**.
+        - id: cli
+          desc: |
+            To require a guardrail for model invocation using the AWS CLI:
+
+            1. Write the policy to a file named `policy.json`:
+
+            ```json
+            {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "bedrock:InvokeModel",
+                    "bedrock:InvokeModelWithResponseStream"
+                  ],
+                  "Resource": "arn:aws:bedrock:<region>::foundation-model/<model-id>",
+                  "Condition": {
+                    "StringEquals": {
+                      "bedrock:GuardrailIdentifier": "arn:aws:bedrock:<region>:<account-id>:guardrail/<guardrail-id>:<version>"
+                    }
+                  }
+                }
+              ]
+            }
+            ```
+
+            2. Save it as the new default version of the policy:
+
+            ```bash
+            aws iam create-policy-version \
+              --policy-arn <policy-arn> \
+              --policy-document file://policy.json \
+              --set-as-default
+            ```
+        - id: terraform
+          desc: |
+            To require a guardrail for model invocation in Terraform, add the `bedrock:GuardrailIdentifier` condition to the statement:
+
+            ```hcl
+            resource "aws_iam_policy" "invoke" {
+              name = "invoke"
+
+              policy = jsonencode({
+                Version = "2012-10-17"
+                Statement = [
+                  {
+                    Effect   = "Allow"
+                    Action   = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
+                    Resource = "arn:aws:bedrock:eu-central-1::foundation-model/anthropic.claude-sonnet-4-5-20250929-v1:0"
+                    Condition = { StringEquals = { "bedrock:GuardrailIdentifier" = "arn:aws:bedrock:eu-central-1:111122223333:guardrail/a1b2c3d4e5f6:1" } }
+                  },
+                ]
+              })
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To require a guardrail for model invocation in CloudFormation, add the `bedrock:GuardrailIdentifier` condition to the statement:
+
+            ```yaml
+            Resources:
+              AgentPolicy:
+                Type: AWS::IAM::ManagedPolicy
+                Properties:
+                  PolicyDocument:
+                    Version: "2012-10-17"
+                    Statement:
+                      - Effect: Allow
+                        Action:
+                          - bedrock:InvokeModel
+                          - bedrock:InvokeModelWithResponseStream
+                        Resource: !Sub "arn:${AWS::Partition}:bedrock:${AWS::Region}::foundation-model/anthropic.claude-sonnet-4-5-20250929-v1:0"
+                        Condition:
+                          StringEquals:
+                            bedrock:GuardrailIdentifier: !Sub "arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:guardrail/a1b2c3d4e5f6:1"
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails-permissions-id.html
+        title: AWS Documentation - Enforce the use of specific guardrails with IAM policy conditions
+      - url: https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonbedrock.html
+        title: AWS Service Authorization Reference - Amazon Bedrock
+  - uid: mondoo-aws-security-iam-policy-bedrock-invoke-requires-guardrail-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.iam.policies.where(scope == "local").all(
+        statements.any(
+          effect == "Deny" && actions.any(_ == /^bedrock:(\*|I\*|Invoke\*|InvokeModel\*?|InvokeModelWithResponseStream)$/i) && conditions != empty &&
+          conditions.values.any(_.keys.any(_ == /^bedrock:GuardrailIdentifier$/i))
+        ) ||
+        statements.where(effect == "Allow" && actions.any(_ == /^bedrock:(\*|I\*|Invoke\*|InvokeModel\*?|InvokeModelWithResponseStream)$/i)).all(
+          conditions != empty && conditions.values.any(_.keys.any(_ == /^bedrock:GuardrailIdentifier$/i))
+        )
+      )
+      aws.iam.roles.all(inlinePolicyDetails.all(
+        statements.any(
+          effect == "Deny" && actions.any(_ == /^bedrock:(\*|I\*|Invoke\*|InvokeModel\*?|InvokeModelWithResponseStream)$/i) && conditions != empty &&
+          conditions.values.any(_.keys.any(_ == /^bedrock:GuardrailIdentifier$/i))
+        ) ||
+        statements.where(effect == "Allow" && actions.any(_ == /^bedrock:(\*|I\*|Invoke\*|InvokeModel\*?|InvokeModelWithResponseStream)$/i)).all(
+          conditions != empty && conditions.values.any(_.keys.any(_ == /^bedrock:GuardrailIdentifier$/i))
+        )
+      ))
+      aws.iam.users.all(inlinePolicyDetails.all(
+        statements.any(
+          effect == "Deny" && actions.any(_ == /^bedrock:(\*|I\*|Invoke\*|InvokeModel\*?|InvokeModelWithResponseStream)$/i) && conditions != empty &&
+          conditions.values.any(_.keys.any(_ == /^bedrock:GuardrailIdentifier$/i))
+        ) ||
+        statements.where(effect == "Allow" && actions.any(_ == /^bedrock:(\*|I\*|Invoke\*|InvokeModel\*?|InvokeModelWithResponseStream)$/i)).all(
+          conditions != empty && conditions.values.any(_.keys.any(_ == /^bedrock:GuardrailIdentifier$/i))
+        )
+      ))
+      aws.iam.groups.all(inlinePolicyDetails.all(
+        statements.any(
+          effect == "Deny" && actions.any(_ == /^bedrock:(\*|I\*|Invoke\*|InvokeModel\*?|InvokeModelWithResponseStream)$/i) && conditions != empty &&
+          conditions.values.any(_.keys.any(_ == /^bedrock:GuardrailIdentifier$/i))
+        ) ||
+        statements.where(effect == "Allow" && actions.any(_ == /^bedrock:(\*|I\*|Invoke\*|InvokeModel\*?|InvokeModelWithResponseStream)$/i)).all(
+          conditions != empty && conditions.values.any(_.keys.any(_ == /^bedrock:GuardrailIdentifier$/i))
+        )
+      ))
+  - uid: mondoo-aws-security-iam-policy-bedrock-invoke-requires-guardrail-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == /^aws_iam_(policy|role_policy|user_policy|group_policy)$/)
+    mql: |
+      # A policy written with jsonencode reads as a one-element list that holds the document, a
+      # heredoc as the JSON string. A policy from an aws_iam_policy_document data source is not read.
+      terraform.resources.where(nameLabel == /^aws_iam_(policy|role_policy|user_policy|group_policy)$/ && arguments["policy"].first["Statement"] != null).all(
+        [arguments["policy"].first["Statement"]].flat.any(
+            _["Effect"] == "Deny" && [_["Action"]].flat.any(_ == /^bedrock:(\*|I\*|Invoke\*|InvokeModel\*?|InvokeModelWithResponseStream)$/i) && _["Condition"] != null && _["Condition"].values.any(_.keys.any(_ == /^bedrock:GuardrailIdentifier$/i))
+          ) ||
+          [arguments["policy"].first["Statement"]].flat.where(_["Effect"] == "Allow" && [_["Action"]].flat.any(_ == /^bedrock:(\*|I\*|Invoke\*|InvokeModel\*?|InvokeModelWithResponseStream)$/i)).all(
+            _["Condition"] != null && _["Condition"].values.any(_.keys.any(_ == /^bedrock:GuardrailIdentifier$/i))
+          )
+      )
+      terraform.resources.where(nameLabel == /^aws_iam_(policy|role_policy|user_policy|group_policy)$/ && arguments["policy"] == /^\s*\{/).all(
+        [arguments["policy"].json["Statement"]].flat.any(
+            _["Effect"] == "Deny" && [_["Action"]].flat.any(_ == /^bedrock:(\*|I\*|Invoke\*|InvokeModel\*?|InvokeModelWithResponseStream)$/i) && _["Condition"] != null && _["Condition"].values.any(_.keys.any(_ == /^bedrock:GuardrailIdentifier$/i))
+          ) ||
+          [arguments["policy"].json["Statement"]].flat.where(_["Effect"] == "Allow" && [_["Action"]].flat.any(_ == /^bedrock:(\*|I\*|Invoke\*|InvokeModel\*?|InvokeModelWithResponseStream)$/i)).all(
+            _["Condition"] != null && _["Condition"].values.any(_.keys.any(_ == /^bedrock:GuardrailIdentifier$/i))
+          )
+      )
+  - uid: mondoo-aws-security-iam-policy-bedrock-invoke-requires-guardrail-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == /^aws_iam_(policy|role_policy|user_policy|group_policy)$/)
+    mql: |
+      terraform.plan.resourceChanges.where(type == /^aws_iam_(policy|role_policy|user_policy|group_policy)$/ && change.after.policy != empty).all(
+        [change.after.policy.json["Statement"]].flat.any(
+            _["Effect"] == "Deny" && [_["Action"]].flat.any(_ == /^bedrock:(\*|I\*|Invoke\*|InvokeModel\*?|InvokeModelWithResponseStream)$/i) && _["Condition"] != null && _["Condition"].values.any(_.keys.any(_ == /^bedrock:GuardrailIdentifier$/i))
+          ) ||
+          [change.after.policy.json["Statement"]].flat.where(_["Effect"] == "Allow" && [_["Action"]].flat.any(_ == /^bedrock:(\*|I\*|Invoke\*|InvokeModel\*?|InvokeModelWithResponseStream)$/i)).all(
+            _["Condition"] != null && _["Condition"].values.any(_.keys.any(_ == /^bedrock:GuardrailIdentifier$/i))
+          )
+      )
+  - uid: mondoo-aws-security-iam-policy-bedrock-invoke-requires-guardrail-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == /^aws_iam_(policy|role_policy|user_policy|group_policy)$/)
+    mql: |
+      terraform.state.resources.where(type == /^aws_iam_(policy|role_policy|user_policy|group_policy)$/ && values.policy != empty).all(
+        [values.policy.json["Statement"]].flat.any(
+            _["Effect"] == "Deny" && [_["Action"]].flat.any(_ == /^bedrock:(\*|I\*|Invoke\*|InvokeModel\*?|InvokeModelWithResponseStream)$/i) && _["Condition"] != null && _["Condition"].values.any(_.keys.any(_ == /^bedrock:GuardrailIdentifier$/i))
+          ) ||
+          [values.policy.json["Statement"]].flat.where(_["Effect"] == "Allow" && [_["Action"]].flat.any(_ == /^bedrock:(\*|I\*|Invoke\*|InvokeModel\*?|InvokeModelWithResponseStream)$/i)).all(
+            _["Condition"] != null && _["Condition"].values.any(_.keys.any(_ == /^bedrock:GuardrailIdentifier$/i))
+          )
+      )
+  - uid: mondoo-aws-security-iam-policy-bedrock-invoke-requires-guardrail-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == /^AWS::IAM::(ManagedPolicy|Policy|RolePolicy|UserPolicy|GroupPolicy)$/)
+    mql: |
+      cloudformation.template.resources
+        .where(type == /^AWS::IAM::(ManagedPolicy|Policy|RolePolicy|UserPolicy|GroupPolicy)$/)
+        .where(properties['PolicyDocument']['Statement'] != null)
+        .all(
+          [properties['PolicyDocument']['Statement']].flat.any(
+            _["Effect"] == "Deny" && [_["Action"]].flat.any(_ == /^bedrock:(\*|I\*|Invoke\*|InvokeModel\*?|InvokeModelWithResponseStream)$/i) && _["Condition"] != null && _["Condition"].values.any(_.keys.any(_ == /^bedrock:GuardrailIdentifier$/i))
+          ) ||
+          [properties['PolicyDocument']['Statement']].flat.where(_["Effect"] == "Allow" && [_["Action"]].flat.any(_ == /^bedrock:(\*|I\*|Invoke\*|InvokeModel\*?|InvokeModelWithResponseStream)$/i)).all(
+            _["Condition"] != null && _["Condition"].values.any(_.keys.any(_ == /^bedrock:GuardrailIdentifier$/i))
+          )
+        )
   - uid: mondoo-aws-security-s3-bucket-versioning-enabled
     title: Ensure S3 bucket versioning is enabled
     impact: 60
@@ -111652,6 +111926,21 @@ queries:
   - uid: mondoo-aws-security-iam-role-confused-deputy-prevention
     title: Ensure service roles prevent cross-service confused deputy attacks
     impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-16
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-5-15
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-3
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-2
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
     variants:
       - uid: mondoo-aws-security-iam-role-confused-deputy-prevention-aws
         tags:
@@ -111661,66 +111950,180 @@ queries:
         tags:
           mondoo.com/filter-title: Terraform HCL
           mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-iam-role-confused-deputy-prevention-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-iam-role-confused-deputy-prevention-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-iam-role-confused-deputy-prevention-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
     docs:
       desc: |
-        This check verifies that roles trusted by an AWS service scope that trust to the account or resource the service may act for. A service principal such as `cloudtrail.amazonaws.com` is shared by every customer, so a trust policy that names only the service lets any caller who can make that service act on their own resource have it assume this role. Adding an `aws:SourceAccount` or `aws:SourceArn` condition ties the trust to the intended caller and closes the confused deputy path.
+        This check verifies that a role an AWS service assumes can only be used on behalf of this account.
 
-        The check targets the services for which AWS documents the source-condition pattern, among them CloudTrail, Config, VPC flow logs, EventBridge, SNS, SES, S3, CloudWatch Logs, Firehose, Backup, and API Gateway. Compute execution roles such as those trusted by `lambda.amazonaws.com`, `ec2.amazonaws.com`, or `ecs-tasks.amazonaws.com` are deliberately out of scope: those services assume the role for a resource in the same account, no cross-account caller exists, and AWS documents no source condition for them. Flagging them would bury the real findings.
+        A service principal such as `scheduler.amazonaws.com` is the same for every AWS customer. A trust policy that names only the service says which service may assume the role, not for whom. The condition keys `aws:SourceAccount`, `aws:SourceArn` and `aws:SourceOrgID` close that gap: the service passes the account and the resource it acts for, and the trust policy lets the call through only when they match. The check reads the trust policy of every role except service-linked roles. Each `Allow` statement with a `Service` principal must carry a condition on one of these keys.
 
-        Service-linked roles are excluded because their trust relationship is owned by AWS and cannot be edited.
+        **Why this matters**
 
-        The Terraform HCL variant only reaches roles whose trust policy literal resolves at parse time. A `jsonencode` block containing a variable or a data-source reference resolves to nothing in HCL, and those roles are skipped rather than misreported. Scan the rendered plan or state to cover them.
+        Without the condition the service is a deputy that anyone can instruct. This is the cross-service confused deputy problem.
+
+        An attacker who knows or guesses the ARN of the role configures the same service in an account of their own and points it at the role: a schedule, a delivery stream, a flow log, a knowledge base. The service assumes the role because the trust policy allows the service, and it then writes to, reads from or invokes whatever the role is permitted, with the attacker choosing the input. Role ARNs follow predictable names and appear in templates, logs and error messages.
+
+        Add `aws:SourceAccount` with the account ID, and `aws:SourceArn` with the ARN of the resource where the service supports it. AWS documents the keys each service sends.
+
+        Some services send no source context when they assume a role. Amazon EC2 with an instance profile is the best known. A condition in such a trust policy stops the role from working, so these roles keep failing and are recorded as exceptions.
       audit: |
-        Run `aws iam list-roles` and inspect each `AssumeRolePolicyDocument` that names a `Service` principal. A passing trust statement carries a condition on `aws:SourceAccount`, `aws:SourceArn`, `aws:SourceOrgID`, or `aws:PrincipalOrgID`.
-      remediation: |
-        Add a condition to the trust policy that pins the caller, for example `"Condition": {"StringEquals": {"aws:SourceAccount": "<account-id>"}}`, or `aws:SourceArn` with the specific resource ARN where the service supports it. AWS documents the supported condition key per service.
+        ### Audit via Console
+
+        1. Open the **IAM** console and choose **Roles**.
+        2. Open each role whose **Trusted entities** column shows an AWS service.
+        3. On the **Trust relationships** tab, read the `Condition` of each statement with a `Service` principal.
+
+        A role passes when each of these statements has a condition on `aws:SourceAccount`, `aws:SourceArn`, `aws:SourceOrgID`, `aws:SourceOrgPaths`, `aws:SourceOwner` or `aws:PrincipalOrgID`. A role fails when a statement has no condition or only conditions on other keys.
+
+        ### Audit via CLI
+
+        List the roles that an AWS service can assume, with the conditions of their trust policy:
+
+        ```bash
+        aws iam list-roles \
+          --query "Roles[?contains(to_string(AssumeRolePolicyDocument), 'amazonaws.com') && !starts_with(Path, '/aws-service-role/')].{Role:RoleName,Statements:AssumeRolePolicyDocument.Statement[].{Service:Principal.Service,Condition:Condition}}"
+        ```
+
+        A role passes when every entry with a `Service` has a `Condition` that names one of the source keys. A role fails when the `Condition` of such an entry is `null` or names other keys only.
+      remediation:
+        - id: console
+          desc: |
+            To scope a service role to this account using the AWS Console:
+
+            1. Open the **IAM** console, choose **Roles** and open the role.
+            2. On the **Trust relationships** tab, choose **Edit trust policy**.
+            3. Add a `Condition` to the statement for the service, with `StringEquals` on `aws:SourceAccount` and the account ID.
+            4. Where the service supports it, add `ArnLike` on `aws:SourceArn` with the ARN of the resource that uses the role.
+            5. Choose **Update policy**.
+        - id: cli
+          desc: |
+            To scope a service role to this account using the AWS CLI:
+
+            1. Write the trust policy to a file named `trust-policy.json`:
+
+            ```json
+            {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Principal": { "Service": "scheduler.amazonaws.com" },
+                  "Action": "sts:AssumeRole",
+                  "Condition": {
+                    "StringEquals": { "aws:SourceAccount": "<account-id>" },
+                    "ArnLike": { "aws:SourceArn": "arn:aws:scheduler:<region>:<account-id>:schedule/*" }
+                  }
+                }
+              ]
+            }
+            ```
+
+            2. Apply it to the role:
+
+            ```bash
+            aws iam update-assume-role-policy \
+              --role-name <role-name> \
+              --policy-document file://trust-policy.json
+            ```
+        - id: terraform
+          desc: |
+            To scope a service role to this account in Terraform, add a condition on the source account and the source ARN to the trust policy:
+
+            ```hcl
+            resource "aws_iam_role" "service" {
+              name = "service-role"
+
+              assume_role_policy = jsonencode({
+                Version = "2012-10-17"
+                Statement = [{
+                  Effect    = "Allow"
+                  Principal = { Service = "scheduler.amazonaws.com" }
+                  Action    = "sts:AssumeRole"
+                  Condition = {
+                    StringEquals = { "aws:SourceAccount" = "111122223333" }
+                    ArnLike      = { "aws:SourceArn" = "arn:aws:scheduler:eu-central-1:111122223333:schedule/*" }
+                  }
+                }]
+              })
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To scope a service role to this account in CloudFormation, add a condition on the source account and the source ARN to the trust policy:
+
+            ```yaml
+            Resources:
+              ServiceRole:
+                Type: AWS::IAM::Role
+                Properties:
+                  AssumeRolePolicyDocument:
+                    Version: "2012-10-17"
+                    Statement:
+                      - Effect: Allow
+                        Principal:
+                          Service: scheduler.amazonaws.com
+                        Action: sts:AssumeRole
+                        Condition:
+                          StringEquals:
+                            aws:SourceAccount: !Ref AWS::AccountId
+                          ArnLike:
+                            aws:SourceArn: !Sub "arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/*"
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/IAM/latest/UserGuide/confused-deputy.html
+        title: AWS Documentation - The confused deputy problem
   - uid: mondoo-aws-security-iam-role-confused-deputy-prevention-aws
     filters: asset.platform == "aws"
     mql: |
       aws.iam.roles.where(isServiceLinked == false).all(
-        assumeRolePolicyStatements.where(effect == "Allow")
-          .where(
-            principals["Service"].any(
-              _ == /^(cloudtrail|config|vpc-flow-logs|events|sns|ses|s3|logs|firehose|backup|apigateway|delivery\.logs)\.amazonaws\.com$/i
-            )
-          )
-          .none(conditions == empty)
-      )
-      aws.iam.roles.where(isServiceLinked == false).all(
-        assumeRolePolicyStatements.where(effect == "Allow")
-          .where(
-            principals["Service"].any(
-              _ == /^(cloudtrail|config|vpc-flow-logs|events|sns|ses|s3|logs|firehose|backup|apigateway|delivery\.logs)\.amazonaws\.com$/i
-            )
-          )
-          .where(conditions != empty)
-          .all(
-            conditions.values.any(
-              _.keys.any(_ == /^aws:(SourceAccount|SourceArn|SourceOrgID|PrincipalOrgID)$/i)
-            )
-          )
+        assumeRolePolicyStatements.where(effect == "Allow" && principals["Service"] != empty).all(
+          conditions != empty && conditions.values.any(_.keys.any(_ == /^aws:(SourceAccount|SourceArn|SourceOrgID|SourceOrgPaths|SourceOwner|PrincipalOrgID)$/i))
+        )
       )
   - uid: mondoo-aws-security-iam-role-confused-deputy-prevention-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_iam_role")
     mql: |
-      terraform.resources("aws_iam_role").where(arguments["assume_role_policy"] != empty).all(
-        arguments["assume_role_policy"][0]["Statement"]
-          .where(
-            _["Principal"]["Service"] == /^(cloudtrail|config|vpc-flow-logs|events|sns|ses|s3|logs|firehose|backup|apigateway|delivery\.logs)\.amazonaws\.com$/i
-          )
-          .none(_["Condition"] == empty)
+      # A trust policy that does not resolve at parse time, such as one from an
+      # aws_iam_policy_document data source, is not read here.
+      terraform.resources("aws_iam_role").where(arguments["assume_role_policy"].first["Statement"] != null).all(
+        [arguments["assume_role_policy"].first["Statement"]].flat.where(_["Effect"] == "Allow" && _["Principal"]["Service"] != empty).all(
+          _["Condition"] != null && _["Condition"].values.any(_.keys.any(_ == /^aws:(SourceAccount|SourceArn|SourceOrgID|SourceOrgPaths|SourceOwner|PrincipalOrgID)$/i))
+        )
       )
-      terraform.resources("aws_iam_role").where(arguments["assume_role_policy"] != empty).all(
-        arguments["assume_role_policy"][0]["Statement"]
-          .where(
-            _["Principal"]["Service"] == /^(cloudtrail|config|vpc-flow-logs|events|sns|ses|s3|logs|firehose|backup|apigateway|delivery\.logs)\.amazonaws\.com$/i
-          )
-          .where(_["Condition"] != empty)
-          .all(
-            _["Condition"].values.any(
-              _.keys.any(_ == /^aws:(SourceAccount|SourceArn|SourceOrgID|PrincipalOrgID)$/i)
-            )
-          )
+  - uid: mondoo-aws-security-iam-role-confused-deputy-prevention-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_iam_role")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_iam_role" && change.after.assume_role_policy != empty).all(
+        [change.after.assume_role_policy.json["Statement"]].flat.where(_["Effect"] == "Allow" && _["Principal"]["Service"] != empty).all(
+          _["Condition"] != null && _["Condition"].values.any(_.keys.any(_ == /^aws:(SourceAccount|SourceArn|SourceOrgID|SourceOrgPaths|SourceOwner|PrincipalOrgID)$/i))
+        )
+      )
+  - uid: mondoo-aws-security-iam-role-confused-deputy-prevention-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_iam_role")
+    mql: |
+      terraform.state.resources.where(type == "aws_iam_role" && values.assume_role_policy != empty).all(
+        [values.assume_role_policy.json["Statement"]].flat.where(_["Effect"] == "Allow" && _["Principal"]["Service"] != empty).all(
+          _["Condition"] != null && _["Condition"].values.any(_.keys.any(_ == /^aws:(SourceAccount|SourceArn|SourceOrgID|SourceOrgPaths|SourceOwner|PrincipalOrgID)$/i))
+        )
+      )
+  - uid: mondoo-aws-security-iam-role-confused-deputy-prevention-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::IAM::Role")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::IAM::Role" && properties['AssumeRolePolicyDocument']['Statement'] != null).all(
+        [properties['AssumeRolePolicyDocument']['Statement']].flat.where(_["Effect"] == "Allow" && _["Principal"]["Service"] != empty).all(
+          _["Condition"] != null && _["Condition"].values.any(_.keys.any(_ == /^aws:(SourceAccount|SourceArn|SourceOrgID|SourceOrgPaths|SourceOwner|PrincipalOrgID)$/i))
+        )
       )
   # No Terraform or CloudFormation variants: an output value is an intrinsic function or a resource attribute in the
   # template and only becomes a string when the stack is deployed, so there is nothing to match before deployment.
