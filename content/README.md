@@ -42,6 +42,7 @@ Our comprehensive collection of security policies covers major platforms and ser
 - **Hetzner Cloud** - `mondoo-hetzner-security.mql.yaml` - Hetzner Cloud servers, firewalls, load balancers, certificates, and IP address security
 - **OCI** - `mondoo-oci-security.mql.yaml` - Oracle Cloud Infrastructure security assessment
 - **OpenStack** - `mondoo-openstack-security.mql.yaml` - OpenStack security across Keystone, Nova, Neutron, Cinder, Glance, Swift, and Octavia
+- **SAP BTP** - `mondoo-sapbtp-security.mql.yaml` - Secure SAP BTP global accounts and subaccounts with identity, administrator, token, and destination controls
 - **STACKIT** - `mondoo-stackit-security.mql.yaml` - Secure STACKIT compute, storage, databases, networking, and IAM
 
 ### Operating Systems

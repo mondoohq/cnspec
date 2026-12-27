@@ -67,6 +67,7 @@ TARGETS = {
     "opensearch": [CONTENT_DIR / "mondoo-opensearch-security.mql.yaml"],
     "openstack": [CONTENT_DIR / "mondoo-openstack-security.mql.yaml"],
     "portainer": [CONTENT_DIR / "mondoo-portainer-security.mql.yaml"],
+    "sapbtp": [CONTENT_DIR / "mondoo-sapbtp-security.mql.yaml"],
     "snowflake": [CONTENT_DIR / "mondoo-snowflake-security.mql.yaml"],
     "stackit": [CONTENT_DIR / "mondoo-stackit-security.mql.yaml"],
     "supabase": [CONTENT_DIR / "mondoo-supabase-security.mql.yaml"],
@@ -108,6 +109,7 @@ PROVIDER_MAP = {
     # resolves the newest release rather than whether it is spelled the way
     # that file would spell it, and proposes 2.x only once 2.x has one.
     "alicloud": ("aliyun/alicloud", "~> 2.0"),
+    "btp": ("SAP/btp", "~> 1.0"),
     "clickhouse": ("ClickHouse/clickhouse", "~> 3.0"),
     "cloudflare": ("cloudflare/cloudflare", "~> 5.0"),
     "databricks": ("databricks/databricks", "~> 1.0"),

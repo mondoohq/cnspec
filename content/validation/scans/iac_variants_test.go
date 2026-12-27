@@ -58,7 +58,7 @@ func init() {
 		"github", "digitalocean", "unifi", "portainer", "snowflake",
 		"hetzner", "tailscale", "ms365", "databricks", "vercel",
 		"clickhousecloud", "hcp", "neon", "netlify", "stackit",
-		"datadog", "exoscale", "azuredevops", "vault",
+		"datadog", "exoscale", "azuredevops", "vault", "sapbtp",
 	)
 }
 
@@ -111,6 +111,7 @@ var tfVariantPolicies = []tfVariantPolicy{
 	{"mondoo-datadog-security-", "mondoo-datadog-security.mql.yaml", ""},
 	{"mondoo-azure-devops-security-", "mondoo-azure-devops-security.mql.yaml", ""},
 	{"mondoo-vault-security-", "mondoo-vault-security.mql.yaml", ""},
+	{"mondoo-sapbtp-security-", "mondoo-sapbtp-security.mql.yaml", ""},
 }
 
 // checkOutcome distinguishes a check that ran and passed, ran and failed, or was
