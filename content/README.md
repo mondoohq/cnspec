@@ -129,6 +129,7 @@ Our comprehensive collection of security policies covers major platforms and ser
 - **HashiCorp Vault** - `mondoo-vault-security.mql.yaml` - Secure HashiCorp Vault listeners, seal, audit logging, secrets engines, auth roles, and PKI certificate authorities
 - **NextDNS** - `mondoo-nextdns-security.mql.yaml` - Secure NextDNS profiles by enforcing threat protection, filtering integrity, and query logging
 - **Traefik** - `mondoo-traefik-security.mql.yaml` - Secure the Traefik API and dashboard, TLS, backend verification, client address trust, plugins, middlewares, and logging
+- **WordPress** - `mondoo-wordpress-security.mql.yaml` - Harden WordPress wp-config.php, transport security, users and registration, updates, installed software, and PHP
 
 ### Specialized Systems
 

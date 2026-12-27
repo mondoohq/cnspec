@@ -1,0 +1,1890 @@
+# Copyright Mondoo, Inc. 2024, 2026
+# SPDX-License-Identifier: BUSL-1.1
+policies:
+  - uid: mondoo-wordpress-security
+    name: Mondoo WordPress Security
+    version: 1.0.0
+    license: BUSL-1.1
+    tags:
+      mondoo.com/category: security
+      mondoo.com/platform: wordpress
+      mondoo.com/icon: policy
+    require:
+      - provider: wordpress
+    authors:
+      - name: Mondoo, Inc.
+        email: hello@mondoo.com
+    summary: Harden WordPress wp-config.php, transport security, users and registration, updates, installed software, and PHP
+    docs:
+      desc: |
+        The Mondoo WordPress Security policy checks the security configuration of a WordPress site that the wordpress provider describes against security best practices.
+
+        This policy provides security checks across five areas:
+
+        - The `wp-config.php` configuration: the plugin and theme file editor, debug output, and the database table prefix
+        - Authentication and transport: the authentication keys and salts, HTTPS for the dashboard and the site, XML-RPC, and application passwords
+        - Users and registration: who can register and with which role, the `admin` login, and the number of administrators
+        - Updates and installed software: automatic updates for core and plugins, and inactive plugins and themes
+        - The PHP runtime: `allow_url_include`, `display_errors`, `expose_php`, and a PHP version that still receives security fixes
+
+        WordPress runs much of the web, so automated attacks probe every site for the same weaknesses: an exposed file editor, guessable administrator logins, outdated plugins, and verbose error output. Each check names the setting in `wp-config.php`, in the WordPress dashboard, or in `php.ini` where an administrator changes it.
+
+        Have suggestions for new checks in this policy? Visit our [cnspec repository](https://github.com/mondoohq/cnspec).
+    groups:
+      - title: Configuration
+        filters: asset.platform == "wordpress"
+        checks:
+          - uid: mondoo-wordpress-security-config-file-editor-disabled
+          - uid: mondoo-wordpress-security-config-debug-display-disabled
+          - uid: mondoo-wordpress-security-config-debug-disabled-production
+          - uid: mondoo-wordpress-security-config-table-prefix-changed
+      - title: Authentication and Transport
+        filters: asset.platform == "wordpress"
+        checks:
+          - uid: mondoo-wordpress-security-config-auth-keys-set
+          - uid: mondoo-wordpress-security-config-admin-ssl-forced
+          - uid: mondoo-wordpress-security-site-https
+          - uid: mondoo-wordpress-security-xmlrpc-auth-disabled
+          - uid: mondoo-wordpress-security-application-passwords-disabled
+      - title: Users and Registration
+        filters: asset.platform == "wordpress"
+        checks:
+          - uid: mondoo-wordpress-security-registration-restricted
+          - uid: mondoo-wordpress-security-users-admin-login-removed
+          - uid: mondoo-wordpress-security-users-administrators-limited
+      - title: Updates and Installed Software
+        filters: asset.platform == "wordpress"
+        checks:
+          - uid: mondoo-wordpress-security-core-auto-updates-enabled
+          - uid: mondoo-wordpress-security-plugins-auto-updates-enabled
+          - uid: mondoo-wordpress-security-plugins-inactive-removed
+          - uid: mondoo-wordpress-security-themes-inactive-removed
+      - title: PHP Runtime
+        filters: asset.platform == "wordpress"
+        checks:
+          - uid: mondoo-wordpress-security-php-allow-url-include-disabled
+          - uid: mondoo-wordpress-security-php-display-errors-disabled
+          - uid: mondoo-wordpress-security-php-expose-php-disabled
+          - uid: mondoo-wordpress-security-php-version-supported
+    scoring_system: highest impact
+queries:
+  # No gui remediation: wp-admin has no screen for wp-config.php constants.
+  - uid: mondoo-wordpress-security-config-file-editor-disabled
+    filters: asset.platform == "wordpress"
+    title: Ensure the WordPress plugin and theme file editor is disabled
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ccc-04
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-4
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-pr-pt-3
+      compliance/nist-csf-2: nist-csf-2-pr-ps-01
+      compliance/nist-sp-800-171: nist-sp-800-171--3-4-6
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cm-7
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: pcidss-requirement-2-2-4
+      compliance/soc2-2017: soc2-control-cc6-8-1
+      compliance/vda-isa-5: vda-isa-5-5-2-1
+    mql: |
+      wordpress.config.disallowFileEdit == true || wordpress.config.disallowFileMods == true
+    docs:
+      desc: |
+        This check verifies that the WordPress dashboard cannot edit the PHP code of plugins and themes.
+
+        WordPress ships a code editor under Appearance, Theme File Editor and Tools, Plugin File Editor. An administrator can change any PHP file of an installed plugin or theme there and save it straight to the server. The constant `DISALLOW_FILE_EDIT` in `wp-config.php` removes both editors. `DISALLOW_FILE_MODS` also removes them, together with plugin and theme installs and updates from the dashboard. The check passes when either constant is `true`.
+
+        **Why this matters**
+
+        The file editor turns any administrator session into code execution on the web server. An attacker who phishes an administrator password, steals a session cookie, or exploits a plugin flaw that grants the administrator role pastes a web shell into a theme file and runs arbitrary PHP as the web server user. From there the database credentials in `wp-config.php` and every other site the server hosts are within reach.
+
+        Changes made in the editor also bypass version control and deployment review, so the next deploy overwrites them or, worse, nobody notices a backdoor in a theme file.
+
+        Edit plugin and theme code in a development copy and deploy it. Prefer `DISALLOW_FILE_EDIT` unless plugin and theme updates also come only from a deployment pipeline, because `DISALLOW_FILE_MODS` turns off automatic updates too.
+      audit: |
+        ### Audit via CLI
+
+        1. Read both constants from `wp-config.php` with WP-CLI in the WordPress directory:
+
+        ```bash
+        wp config get DISALLOW_FILE_EDIT
+        wp config get DISALLOW_FILE_MODS
+        ```
+
+        2. A passing result prints `1` for at least one of them. WP-CLI reports an error for a constant that is not defined, which counts as `false`.
+
+        ### Audit via wp-admin
+
+        1. Sign in as an administrator.
+        2. Open the Appearance menu and the Tools menu.
+
+        A passing site shows no Theme File Editor and no Plugin File Editor entry. A failing site shows them.
+      remediation:
+        - id: cli
+          desc: |
+            **Using WP-CLI**
+
+            To disable the plugin and theme file editor using WP-CLI:
+
+            1. Set the constant in `wp-config.php` from the WordPress directory:
+
+            ```bash
+            wp config set DISALLOW_FILE_EDIT true --raw
+            ```
+
+            2. Confirm the value:
+
+            ```bash
+            wp config get DISALLOW_FILE_EDIT
+            ```
+        - id: config
+          desc: |
+            **Using wp-config.php**
+
+            To disable the plugin and theme file editor by editing `wp-config.php`:
+
+            1. Open `wp-config.php` in the WordPress directory.
+            2. Add the constant above the line `/* That's all, stop editing! Happy publishing. */`:
+
+            ```php
+            define( 'DISALLOW_FILE_EDIT', true );
+            ```
+
+            3. Save the file. The editors disappear on the next page load.
+    refs:
+      - url: https://developer.wordpress.org/advanced-administration/wordpress/wp-config/#disable-the-plugin-and-theme-file-editor
+        title: Editing wp-config.php, Disable the Plugin and Theme File Editor
+      - url: https://developer.wordpress.org/advanced-administration/security/hardening/#disable-file-editing
+        title: Hardening WordPress, Disable File Editing
+  # No gui remediation: wp-admin has no screen for wp-config.php constants.
+  - uid: mondoo-wordpress-security-config-debug-display-disabled
+    filters: asset.platform == "wordpress"
+    title: Ensure WordPress does not display debug messages in pages
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ais-02
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-9
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-pr-ip-1
+      compliance/nist-csf-2: nist-csf-2-pr-ps-01
+      compliance/nist-sp-800-171: nist-sp-800-171--3-4-2
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-si-11
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: pcidss-requirement-2-2-6
+      compliance/soc2-2017: soc2-control-cc8-1-6
+      compliance/vda-isa-5: false
+    mql: |
+      wordpress.config.debugDisplay == false
+    docs:
+      desc: |
+        This check verifies that WordPress does not print PHP errors, warnings, and notices into the pages it serves.
+
+        When `WP_DEBUG` is `true` in `wp-config.php`, WordPress shows every PHP message in the page unless `WP_DEBUG_DISPLAY` is set to `false`. The check passes when `WP_DEBUG` is off, or when it is on and `WP_DEBUG_DISPLAY` is `false`.
+
+        **Why this matters**
+
+        Debug messages carry absolute file paths, plugin names and versions, SQL statements with table names, and fragments of the data being processed. An attacker requests pages with malformed parameters to trigger them, learns which plugin versions are installed and how the database is laid out, and picks the matching exploit. A failed database query can also print the values it was given.
+
+        On a development site, keep `WP_DEBUG` on and write the messages to a log file outside the web root instead of the page.
+      audit: |
+        ### Audit via CLI
+
+        1. Read the debug constants from `wp-config.php` with WP-CLI:
+
+        ```bash
+        wp config get WP_DEBUG
+        wp config get WP_DEBUG_DISPLAY
+        ```
+
+        2. A passing result shows `WP_DEBUG` undefined or empty, or `WP_DEBUG_DISPLAY` defined as `false`. A failing result shows `WP_DEBUG` as `1` and `WP_DEBUG_DISPLAY` undefined or `1`.
+      remediation:
+        - id: cli
+          desc: |
+            **Using WP-CLI**
+
+            To stop WordPress from displaying debug messages using WP-CLI:
+
+            1. Turn debugging off on a production site:
+
+            ```bash
+            wp config set WP_DEBUG false --raw
+            ```
+
+            2. Where debugging must stay on, hide the messages and log them to a file outside the web root instead:
+
+            ```bash
+            wp config set WP_DEBUG_DISPLAY false --raw
+            wp config set WP_DEBUG_LOG /var/log/wordpress/debug.log
+            ```
+        - id: config
+          desc: |
+            **Using wp-config.php**
+
+            To stop WordPress from displaying debug messages by editing `wp-config.php`:
+
+            1. Open `wp-config.php` and find the `WP_DEBUG` line.
+            2. Turn debugging off, or keep it on with the display off:
+
+            ```php
+            define( 'WP_DEBUG', false );
+            ```
+
+            ```php
+            define( 'WP_DEBUG', true );
+            define( 'WP_DEBUG_DISPLAY', false );
+            define( 'WP_DEBUG_LOG', '/var/log/wordpress/debug.log' );
+            ```
+
+            3. Save the file.
+    refs:
+      - url: https://developer.wordpress.org/advanced-administration/debug/debug-wordpress/
+        title: Debugging in WordPress
+  # No gui remediation: wp-admin has no screen for wp-config.php constants.
+  - uid: mondoo-wordpress-security-config-debug-disabled-production
+    filters: asset.platform == "wordpress"
+    title: Ensure WP_DEBUG is off on production WordPress sites
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ais-02
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-31
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-pr-ip-1
+      compliance/nist-csf-2: nist-csf-2-pr-ps-01
+      compliance/nist-sp-800-171: nist-sp-800-171--3-4-2
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cm-6
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: pcidss-requirement-2-2-6
+      compliance/soc2-2017: soc2-control-cc8-1-6
+      compliance/vda-isa-5: vda-isa-5-5-2-2
+    mql: |
+      wordpress.config.debug == false || wordpress.config.environmentType.in(["local", "development", "staging"])
+    docs:
+      desc: |
+        This check verifies that WordPress debug mode is off on a site whose environment type is production.
+
+        `WP_DEBUG` in `wp-config.php` switches WordPress into debug mode, which reports every PHP notice and lets `WP_DEBUG_DISPLAY` and `WP_DEBUG_LOG` take effect. `WP_ENVIRONMENT_TYPE` declares whether a site is `local`, `development`, `staging`, or `production`, and WordPress treats an unset or unknown value as `production`. The check passes when `WP_DEBUG` is off, or when the environment type is `local`, `development`, or `staging`.
+
+        **Why this matters**
+
+        WordPress documents debug mode as a development tool that is not meant for live sites. With `WP_DEBUG_LOG` set to `true`, WordPress writes every message to `wp-content/debug.log`, a file inside the web root that most servers hand to anyone who requests it. Attackers scan for that path, because the log holds file paths, plugin versions, SQL errors, and sometimes user input. Plugins and themes also branch on `WP_DEBUG` to print extra diagnostics.
+
+        Set `WP_ENVIRONMENT_TYPE` on development and staging copies, so they can keep debug mode on while production cannot.
+      audit: |
+        ### Audit via CLI
+
+        1. Read the debug and environment settings with WP-CLI:
+
+        ```bash
+        wp config get WP_DEBUG
+        wp eval 'echo wp_get_environment_type(), PHP_EOL;'
+        ```
+
+        2. A passing result shows `WP_DEBUG` undefined or empty, or an environment type of `local`, `development`, or `staging`. A failing result shows `WP_DEBUG` as `1` and the environment type `production`.
+      remediation:
+        - id: cli
+          desc: |
+            **Using WP-CLI**
+
+            To turn off debug mode on a production site using WP-CLI:
+
+            1. Turn debugging off:
+
+            ```bash
+            wp config set WP_DEBUG false --raw
+            ```
+
+            2. On a development or staging copy that needs debug mode, declare its environment type instead:
+
+            ```bash
+            wp config set WP_ENVIRONMENT_TYPE staging
+            ```
+
+            3. Delete any debug log left in the web root:
+
+            ```bash
+            rm -f wp-content/debug.log
+            ```
+        - id: config
+          desc: |
+            **Using wp-config.php**
+
+            To turn off debug mode on a production site by editing `wp-config.php`:
+
+            1. Open `wp-config.php` and set:
+
+            ```php
+            define( 'WP_DEBUG', false );
+            ```
+
+            2. On a development or staging copy, declare the environment type instead:
+
+            ```php
+            define( 'WP_ENVIRONMENT_TYPE', 'staging' );
+            ```
+
+            3. Save the file and delete `wp-content/debug.log` if it exists.
+    refs:
+      - url: https://developer.wordpress.org/advanced-administration/debug/debug-wordpress/
+        title: Debugging in WordPress
+      - url: https://developer.wordpress.org/reference/functions/wp_get_environment_type/
+        title: WordPress function reference, wp_get_environment_type
+  # No gui remediation: wp-admin has no screen for wp-config.php variables.
+  - uid: mondoo-wordpress-security-config-table-prefix-changed
+    filters: asset.platform == "wordpress"
+    title: Ensure the WordPress database table prefix is not the default wp_
+    impact: 40
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ais-02
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-9
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-pr-ip-1
+      compliance/nist-csf-2: nist-csf-2-pr-ps-01
+      compliance/nist-sp-800-171: nist-sp-800-171--3-4-2
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cm-6
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: pcidss-requirement-2-2-6
+      compliance/soc2-2017: soc2-control-cc8-1-6
+      compliance/vda-isa-5: false
+    mql: |
+      wordpress.config.tablePrefix != empty && wordpress.config.tablePrefix != "wp_"
+    docs:
+      desc: |
+        This check verifies that the WordPress database tables do not use the default name prefix.
+
+        `$table_prefix` in `wp-config.php` is put in front of every WordPress table name, so the users table is `wp_users` on a default install. The check requires a prefix other than `wp_`.
+
+        **Why this matters**
+
+        This is defense in depth with a narrow effect. Automated SQL injection payloads aimed at vulnerable plugins often name `wp_users` and `wp_options` directly, to read password hashes or to insert an administrator. With a different prefix those canned payloads fail, and the attacker has to discover the table names first. It does not stop a targeted attacker, who can read the names from `information_schema`, and it does not replace fixing the injection.
+
+        Changing the prefix of an existing site means renaming every table and updating the keys stored in two tables, so do it during a maintenance window with a database backup, or set it when you install a new site.
+      audit: |
+        ### Audit via CLI
+
+        1. Read the prefix with WP-CLI:
+
+        ```bash
+        wp config get table_prefix
+        ```
+
+        2. List the tables to confirm what the database uses:
+
+        ```bash
+        wp db tables
+        ```
+
+        A passing result prints a prefix other than `wp_`. A failing result prints `wp_`.
+      remediation:
+        - id: cli
+          desc: |
+            **Using WP-CLI**
+
+            To change the database table prefix of an existing site using WP-CLI:
+
+            1. Back up the database:
+
+            ```bash
+            wp db export before-prefix-change.sql
+            ```
+
+            2. Rename every table that starts with `wp_`. Replace `x7k_` with your new prefix:
+
+            ```bash
+            for t in $(wp db tables --all-tables-with-prefix --format=csv | tr ',' ' '); do
+              wp db query "RENAME TABLE \`$t\` TO \`x7k_${t#wp_}\`"
+            done
+            ```
+
+            3. Update the keys WordPress stores with the prefix in their names:
+
+            ```bash
+            wp db query "UPDATE x7k_options SET option_name = 'x7k_user_roles' WHERE option_name = 'wp_user_roles'"
+            wp db query "UPDATE x7k_usermeta SET meta_key = CONCAT('x7k_', SUBSTRING(meta_key, 4)) WHERE meta_key LIKE 'wp\\_%'"
+            ```
+
+            4. Set the new prefix in `wp-config.php` and confirm that you can still sign in:
+
+            ```bash
+            wp config set table_prefix x7k_ --type=variable
+            wp user list --role=administrator
+            ```
+        - id: config
+          desc: |
+            **Using wp-config.php**
+
+            To change the database table prefix by editing `wp-config.php`:
+
+            1. Back up the database.
+            2. Rename the tables and update the `wp_user_roles` option and the `wp_` user meta keys, as the WP-CLI method shows, with your database tool.
+            3. Open `wp-config.php` and change the prefix. Use only letters, numbers, and underscores:
+
+            ```php
+            $table_prefix = 'x7k_';
+            ```
+
+            4. Save the file and sign in to confirm the site still works.
+    refs:
+      - url: https://developer.wordpress.org/advanced-administration/wordpress/wp-config/#database-table-prefix
+        title: Editing wp-config.php, Database Table Prefix
+  # No gui remediation: wp-admin has no screen for wp-config.php constants.
+  - uid: mondoo-wordpress-security-config-auth-keys-set
+    filters: asset.platform == "wordpress"
+    title: Ensure WordPress authentication keys and salts are set to unique values
+    impact: 75
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-10
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-d-person-or-entity-authentication
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ac-7
+      compliance/nist-csf-2: nist-csf-2-pr-aa-03
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-15
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-23
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-2-2-6
+      compliance/soc2-2017: soc2-control-cc6-1-11
+      compliance/vda-isa-5: vda-isa-5-5-1-1
+    mql: |
+      wordpress.config.authKeysSet == true
+    docs:
+      desc: |
+        This check verifies that WordPress signs its login cookies with secret keys kept in `wp-config.php`.
+
+        WordPress has eight secrets in `wp-config.php`: `AUTH_KEY`, `SECURE_AUTH_KEY`, `LOGGED_IN_KEY`, `NONCE_KEY`, and the four matching `_SALT` values. They sign the login cookies and the nonces that protect forms. The check requires all eight to be set, non-empty, different from each other, and not the placeholder `put your unique phrase here` from the sample file.
+
+        **Why this matters**
+
+        When a key is missing, empty, a placeholder, or a duplicate, WordPress ignores it and uses a random value that it generates once and stores in the database options table. Anyone who can read that table, for example through a SQL injection flaw in a plugin or from a leaked database backup, then holds the secrets and can forge a valid login cookie for any user, administrators included, without a password.
+
+        Keeping the secrets in `wp-config.php` separates them from the data an injection flaw usually exposes. Generating new values signs every user out, which is also the quickest way to end stolen sessions after an incident.
+      audit: |
+        ### Audit via CLI
+
+        1. List the constants with WP-CLI and show their values:
+
+        ```bash
+        wp config list --fields=name,value | grep -E '_(KEY|SALT)\b'
+        ```
+
+        2. A passing result lists all eight constants with long, random, distinct values. A failing result is missing one, shows an empty value, repeats a value, or shows `put your unique phrase here`.
+      remediation:
+        - id: cli
+          desc: |
+            **Using WP-CLI**
+
+            To set new authentication keys and salts using WP-CLI:
+
+            1. Generate new random values for all eight constants. Every signed-in user has to sign in again:
+
+            ```bash
+            wp config shuffle-salts
+            ```
+
+            2. If WP-CLI warns that a constant does not exist, add it:
+
+            ```bash
+            wp config shuffle-salts AUTH_KEY SECURE_AUTH_KEY LOGGED_IN_KEY NONCE_KEY AUTH_SALT SECURE_AUTH_SALT LOGGED_IN_SALT NONCE_SALT --force
+            ```
+        - id: config
+          desc: |
+            **Using wp-config.php**
+
+            To set new authentication keys and salts by editing `wp-config.php`:
+
+            1. Open https://api.wordpress.org/secret-key/1.1/salt/ to get eight freshly generated lines.
+            2. In `wp-config.php`, replace the existing `AUTH_KEY` through `NONCE_SALT` lines with them, or add them above `/* That's all, stop editing! Happy publishing. */`:
+
+            ```php
+            define( 'AUTH_KEY',         'paste the generated value here' );
+            define( 'SECURE_AUTH_KEY',  'paste the generated value here' );
+            define( 'LOGGED_IN_KEY',    'paste the generated value here' );
+            define( 'NONCE_KEY',        'paste the generated value here' );
+            define( 'AUTH_SALT',        'paste the generated value here' );
+            define( 'SECURE_AUTH_SALT', 'paste the generated value here' );
+            define( 'LOGGED_IN_SALT',   'paste the generated value here' );
+            define( 'NONCE_SALT',       'paste the generated value here' );
+            ```
+
+            3. Save the file. Every signed-in user has to sign in again.
+    refs:
+      - url: https://developer.wordpress.org/apis/wp-config-php/#security-keys
+        title: wp-config.php, Security Keys
+      - url: https://developer.wordpress.org/reference/functions/wp_salt/
+        title: WordPress function reference, wp_salt
+      - url: https://developer.wordpress.org/cli/commands/config/shuffle-salts/
+        title: wp config shuffle-salts
+  - uid: mondoo-wordpress-security-config-admin-ssl-forced
+    filters: asset.platform == "wordpress"
+    title: Ensure the WordPress login and dashboard are served only over HTTPS
+    impact: 85
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-2
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-8
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-8
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-2-2-7
+      compliance/soc2-2017: soc2-control-cc6-7-2
+      compliance/vda-isa-5: vda-isa-5-5-1-2
+    mql: |
+      wordpress.config.forceSslAdmin == true || wordpress.settings.siteUrl == /^https:\/\//
+    docs:
+      desc: |
+        This check verifies that WordPress sends passwords and login cookies only over HTTPS.
+
+        `FORCE_SSL_ADMIN` in `wp-config.php` makes WordPress redirect every request for `wp-login.php` and `wp-admin` to HTTPS and mark its login cookies as secure. When the constant is not defined, WordPress turns it on by itself if the WordPress Address under Settings, General starts with `https://`. The check passes when `FORCE_SSL_ADMIN` is `true` or the WordPress Address uses HTTPS.
+
+        **Why this matters**
+
+        Over plain HTTP, the login form posts the user name and password in clear text, and the browser sends the login cookie with every dashboard request. Anyone on the same network, a public Wi-Fi network, a compromised router, or a hosting provider in the path, reads them and signs in as that administrator. With the dashboard, they can install a plugin that runs any code they like.
+
+        HTTPS needs a valid certificate on the server first. Turning the setting on without one locks every user out of the dashboard.
+      audit: |
+        ### Audit via CLI
+
+        1. Read the constant and the WordPress Address with WP-CLI:
+
+        ```bash
+        wp config get FORCE_SSL_ADMIN
+        wp option get siteurl
+        ```
+
+        2. Request the login page over HTTP and look at the redirect. Replace `www.example.com` with your site:
+
+        ```bash
+        curl -sI http://www.example.com/wp-login.php | grep -i '^location'
+        ```
+
+        A passing result shows `FORCE_SSL_ADMIN` as `1` or a `siteurl` starting with `https://`, and the login page redirects to `https://`. A failing result shows neither.
+
+        ### Audit via wp-admin
+
+        1. Open Settings, General.
+        2. Read the WordPress Address.
+
+        A passing site shows an address starting with `https://` unless `FORCE_SSL_ADMIN` is set in `wp-config.php`.
+      remediation:
+        - id: gui
+          desc: |
+            **Using wp-admin**
+
+            To serve the login and dashboard over HTTPS using wp-admin:
+
+            1. Install a valid TLS certificate on the web server and confirm that `https://` loads the site.
+            2. Open Settings, General.
+            3. Change WordPress Address and Site Address to start with `https://`.
+            4. Select Save Changes and sign in again over HTTPS.
+        - id: cli
+          desc: |
+            **Using WP-CLI**
+
+            To serve the login and dashboard over HTTPS using WP-CLI:
+
+            1. Install a valid TLS certificate on the web server and confirm that `https://` loads the site.
+            2. Set the constant in `wp-config.php`:
+
+            ```bash
+            wp config set FORCE_SSL_ADMIN true --raw
+            ```
+
+            3. Confirm the redirect. Replace `www.example.com` with your site:
+
+            ```bash
+            curl -sI http://www.example.com/wp-login.php | grep -i '^location'
+            ```
+        - id: config
+          desc: |
+            **Using wp-config.php**
+
+            To serve the login and dashboard over HTTPS by editing `wp-config.php`:
+
+            1. Install a valid TLS certificate on the web server.
+            2. Add the constant above `/* That's all, stop editing! Happy publishing. */`:
+
+            ```php
+            define( 'FORCE_SSL_ADMIN', true );
+            ```
+
+            3. If a load balancer or proxy terminates TLS in front of WordPress, also tell WordPress about it, or the redirect loops:
+
+            ```php
+            if ( isset( $_SERVER['HTTP_X_FORWARDED_PROTO'] ) && 'https' === $_SERVER['HTTP_X_FORWARDED_PROTO'] ) {
+                $_SERVER['HTTPS'] = 'on';
+            }
+            ```
+    refs:
+      - url: https://developer.wordpress.org/advanced-administration/security/https/
+        title: HTTPS for WordPress
+      - url: https://developer.wordpress.org/reference/functions/wp_ssl_constants/
+        title: WordPress function reference, wp_ssl_constants
+  - uid: mondoo-wordpress-security-site-https
+    filters: asset.platform == "wordpress"
+    title: Ensure the WordPress site and home addresses use HTTPS
+    impact: 75
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-2
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-8
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-8
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1
+      compliance/soc2-2017: soc2-control-cc6-7-2
+      compliance/vda-isa-5: vda-isa-5-5-1-2
+    mql: |
+      wordpress.settings.homeUrl == /^https:\/\//
+      wordpress.settings.siteUrl == /^https:\/\//
+    docs:
+      desc: |
+        This check verifies that WordPress builds every link to the site with HTTPS.
+
+        WordPress keeps two addresses under Settings, General: the Site Address, where visitors reach the site, and the WordPress Address, where the WordPress files live. It builds every link, form action, and redirect from them. `WP_HOME` and `WP_SITEURL` in `wp-config.php` override both. The check requires both addresses to start with `https://`.
+
+        **Why this matters**
+
+        With an `http://` address, every page, comment form, checkout, and account page links to plain HTTP. Visitors' sessions, form contents, and the cookies of signed-in users, customers included, cross the network unencrypted. An attacker on the network path reads them or injects script into the pages, for example a card skimmer on a shop's checkout page.
+
+        A site that is already reachable over HTTPS but still has `http://` addresses also generates mixed content and redirects that strip the protection again.
+      audit: |
+        ### Audit via CLI
+
+        1. Read both addresses with WP-CLI:
+
+        ```bash
+        wp option get home
+        wp option get siteurl
+        ```
+
+        2. A passing result shows both starting with `https://`. A failing result shows `http://` for either.
+
+        ### Audit via wp-admin
+
+        1. Open Settings, General.
+        2. Read WordPress Address and Site Address.
+
+        A passing site shows `https://` for both.
+      remediation:
+        - id: gui
+          desc: |
+            **Using wp-admin**
+
+            To serve the site over HTTPS using wp-admin:
+
+            1. Install a valid TLS certificate on the web server and confirm that `https://` loads the site.
+            2. Open Settings, General.
+            3. Change WordPress Address and Site Address to start with `https://`.
+            4. Select Save Changes.
+            5. Redirect plain HTTP requests to HTTPS in the web server configuration.
+        - id: cli
+          desc: |
+            **Using WP-CLI**
+
+            To serve the site over HTTPS using WP-CLI:
+
+            1. Install a valid TLS certificate on the web server.
+            2. Update both addresses. Replace `www.example.com` with your site:
+
+            ```bash
+            wp option update home 'https://www.example.com'
+            wp option update siteurl 'https://www.example.com'
+            ```
+
+            3. Rewrite the old links stored in posts and options, after a database backup:
+
+            ```bash
+            wp db export before-https.sql
+            wp search-replace 'http://www.example.com' 'https://www.example.com' --skip-columns=guid
+            ```
+        - id: config
+          desc: |
+            **Using wp-config.php**
+
+            To serve the site over HTTPS by editing `wp-config.php`:
+
+            1. Install a valid TLS certificate on the web server.
+            2. Set both addresses above `/* That's all, stop editing! Happy publishing. */`. Replace `www.example.com` with your site:
+
+            ```php
+            define( 'WP_HOME', 'https://www.example.com' );
+            define( 'WP_SITEURL', 'https://www.example.com' );
+            ```
+
+            3. Save the file and redirect plain HTTP requests to HTTPS in the web server configuration.
+    refs:
+      - url: https://developer.wordpress.org/advanced-administration/security/https/
+        title: HTTPS for WordPress
+      - url: https://developer.wordpress.org/advanced-administration/upgrade/migrating/#changing-the-site-url
+        title: Changing the Site URL
+  # No gui remediation: WordPress core has no setting for the xmlrpc_enabled filter.
+  - uid: mondoo-wordpress-security-xmlrpc-auth-disabled
+    filters: asset.platform == "wordpress"
+    title: Ensure authenticated XML-RPC methods are disabled in WordPress
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ais-02
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-9
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-pr-pt-3
+      compliance/nist-csf-2: nist-csf-2-pr-ps-01
+      compliance/nist-sp-800-171: nist-sp-800-171--3-4-6
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cm-7
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: pcidss-requirement-2-2-4
+      compliance/soc2-2017: soc2-control-cc8-1-6
+      compliance/vda-isa-5: false
+    mql: |
+      wordpress.settings.xmlrpcEnabled == false
+    docs:
+      desc: |
+        This check verifies that the XML-RPC interface of WordPress does not accept logins.
+
+        `xmlrpc.php` is an older remote publishing interface, used by some desktop editors and by the Jetpack plugin. WordPress enables it by default. The `xmlrpc_enabled` filter turns off every XML-RPC method that takes a user name and password. The check requires the filter to return `false`.
+
+        **Why this matters**
+
+        Every authenticated XML-RPC method is a password check that bypasses the login form. The `system.multicall` method packs hundreds of login attempts into a single HTTP request, so a brute force attack against `xmlrpc.php` runs far faster than against `wp-login.php` and slips past login limiters and rate limits that count requests. Botnets run these attacks continuously against WordPress sites.
+
+        The filter leaves pingbacks and other methods that need no login in place. Where nothing on the site uses XML-RPC, also block `xmlrpc.php` in the web server. If a plugin such as Jetpack or a desktop editor needs XML-RPC, keep it on and protect logins with two-factor authentication.
+      audit: |
+        ### Audit via CLI
+
+        1. Evaluate the filter in the site's context with WP-CLI:
+
+        ```bash
+        wp eval 'var_dump( apply_filters( "xmlrpc_enabled", true ) );'
+        ```
+
+        2. Send an authenticated call with a wrong password. Replace `www.example.com` with your site:
+
+        ```bash
+        curl -s https://www.example.com/xmlrpc.php -H 'Content-Type: text/xml' -d '<?xml version="1.0"?><methodCall><methodName>wp.getUsersBlogs</methodName><params><param><value>nobody</value></param><param><value>wrong</value></param></params></methodCall>'
+        ```
+
+        A passing result prints `bool(false)`, and the call answers with fault code `405`, XML-RPC services are disabled. A failing result prints `bool(true)`, and the call answers with fault code `403`, incorrect username or password.
+      remediation:
+        - id: cli
+          desc: |
+            **Using WP-CLI**
+
+            To disable authenticated XML-RPC methods using WP-CLI and a must-use plugin:
+
+            1. Create the must-use plugin from the WordPress directory:
+
+            ```bash
+            MU_DIR=$(wp eval 'echo WPMU_PLUGIN_DIR;')
+            mkdir -p "$MU_DIR"
+            printf '%s\n' '<?php' "add_filter( 'xmlrpc_enabled', '__return_false' );" > "$MU_DIR/disable-xmlrpc-auth.php"
+            ```
+
+            2. Confirm that the filter now returns `false`:
+
+            ```bash
+            wp eval 'var_dump( apply_filters( "xmlrpc_enabled", true ) );'
+            ```
+        - id: config
+          desc: |
+            **Using a must-use plugin file**
+
+            To disable authenticated XML-RPC methods by adding a must-use plugin file:
+
+            1. Create the file `wp-content/mu-plugins/disable-xmlrpc-auth.php` with this content:
+
+            ```php
+            <?php
+            add_filter( 'xmlrpc_enabled', '__return_false' );
+            ```
+
+            2. WordPress loads must-use plugins on every request, so the change takes effect immediately and cannot be deactivated from the dashboard.
+            3. Optionally block the endpoint in the web server as well, for example in nginx:
+
+            ```nginx
+            location = /xmlrpc.php {
+                deny all;
+            }
+            ```
+    refs:
+      - url: https://developer.wordpress.org/reference/hooks/xmlrpc_enabled/
+        title: xmlrpc_enabled filter
+      - url: https://developer.wordpress.org/advanced-administration/plugins/mu-plugins/
+        title: Must Use Plugins
+  # No gui remediation: WordPress core has no setting that turns application passwords off.
+  - uid: mondoo-wordpress-security-application-passwords-disabled
+    filters: asset.platform == "wordpress"
+    title: Ensure WordPress application passwords are disabled
+    impact: 55
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-14
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-d-person-or-entity-authentication
+      compliance/iso-27001-2022: iso-27001-2022-a-8-5
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-7
+      compliance/nist-csf-2: nist-csf-2-pr-aa-03
+      compliance/nist-sp-800-171: nist-sp-800-171--3-4-6
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cm-7
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-2-2-4
+      compliance/soc2-2017: soc2-control-cc6-1-8
+      compliance/vda-isa-5: vda-isa-5-4-1-2
+    mql: |
+      wordpress.settings.applicationPasswordsEnabled == false
+    docs:
+      desc: |
+        This check verifies that users cannot create application passwords for the WordPress REST API and XML-RPC.
+
+        Application passwords are long random passwords that each user can create under Users, Profile, Application Passwords, so that a script or another service signs in to the REST API and XML-RPC as that user. WordPress offers them on every site served over HTTPS. The `wp_is_application_passwords_available` filter turns them off for the whole site. The check requires them to be unavailable.
+
+        **Why this matters**
+
+        An application password carries every permission of the user who created it, does not expire, and works without the second factor that a two-factor authentication plugin adds to the login form. One leaked from a script, a CI variable, or a compromised integration gives an attacker full API access as that user, for an administrator including creating new administrators, and nothing at the login form records it.
+
+        Sites that connect a mobile app, a publishing tool, or another service through the REST API need application passwords. Keep them available there, and review the passwords each administrator holds instead.
+      audit: |
+        ### Audit via CLI
+
+        1. Evaluate the availability in the site's context with WP-CLI:
+
+        ```bash
+        wp eval 'var_dump( wp_is_application_passwords_available() );'
+        ```
+
+        2. List the application passwords an administrator holds. Replace `alice` with a login:
+
+        ```bash
+        wp user application-password list alice
+        ```
+
+        A passing result prints `bool(false)`. A failing result prints `bool(true)`.
+
+        ### Audit via wp-admin
+
+        1. Open Users, Profile.
+
+        A passing site shows no Application Passwords section.
+      remediation:
+        - id: cli
+          desc: |
+            **Using WP-CLI**
+
+            To disable application passwords using WP-CLI and a must-use plugin:
+
+            1. Create the must-use plugin from the WordPress directory:
+
+            ```bash
+            MU_DIR=$(wp eval 'echo WPMU_PLUGIN_DIR;')
+            mkdir -p "$MU_DIR"
+            printf '%s\n' '<?php' "add_filter( 'wp_is_application_passwords_available', '__return_false' );" > "$MU_DIR/disable-application-passwords.php"
+            ```
+
+            2. Confirm that they are no longer available:
+
+            ```bash
+            wp eval 'var_dump( wp_is_application_passwords_available() );'
+            ```
+        - id: config
+          desc: |
+            **Using a must-use plugin file**
+
+            To disable application passwords by adding a must-use plugin file:
+
+            1. Create the file `wp-content/mu-plugins/disable-application-passwords.php` with this content:
+
+            ```php
+            <?php
+            add_filter( 'wp_is_application_passwords_available', '__return_false' );
+            ```
+
+            2. WordPress loads must-use plugins on every request, so existing application passwords stop working immediately.
+    refs:
+      - url: https://developer.wordpress.org/rest-api/using-the-rest-api/authentication/#basic-authentication-with-application-passwords
+        title: REST API Authentication, Application Passwords
+      - url: https://developer.wordpress.org/reference/hooks/wp_is_application_passwords_available/
+        title: wp_is_application_passwords_available filter
+  # No config remediation: registration and the default role are options in the database, not constants.
+  - uid: mondoo-wordpress-security-registration-restricted
+    filters: asset.platform == "wordpress"
+    title: Ensure WordPress registration is closed or defaults to subscriber
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-06
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-5-18
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-1
+      compliance/nist-csf-2: nist-csf-2-pr-aa-01
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-1
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-2
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-8-2-4
+      compliance/soc2-2017: soc2-control-cc6-2-1
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    mql: |
+      wordpress.settings.usersCanRegister == false || wordpress.settings.defaultRole == "subscriber"
+    docs:
+      desc: |
+        This check verifies that strangers cannot sign up for a WordPress account with more than the lowest role.
+
+        Settings, General has two related options: Membership, Anyone can register, which lets any visitor create an account, and New User Default Role, the role that account receives. The check passes when registration is closed, or when it is open and the default role is Subscriber, which can only read and edit its own profile.
+
+        **Why this matters**
+
+        With open registration and a default role of Author, Editor, or Administrator, anyone on the internet creates an account that can publish content, upload files, or take over the site. Attackers look for exactly this combination, and several plugin vulnerabilities have been exploited by switching these two options: first opening registration with the Administrator default, then registering an account.
+
+        Even with Contributor or Author as the default, new accounts can post content that runs script in other users' browsers through any plugin that trusts it. Shops and membership sites that need registration should keep Subscriber, or the shop's own customer role, which a shop plugin assigns separately.
+      audit: |
+        ### Audit via CLI
+
+        1. Read both options with WP-CLI:
+
+        ```bash
+        wp option get users_can_register
+        wp option get default_role
+        ```
+
+        2. A passing result shows `users_can_register` as `0`, or `default_role` as `subscriber`. A failing result shows `1` together with any other role.
+
+        ### Audit via wp-admin
+
+        1. Open Settings, General.
+        2. Read Membership and New User Default Role.
+
+        A passing site has Anyone can register cleared, or New User Default Role set to Subscriber.
+      remediation:
+        - id: gui
+          desc: |
+            **Using wp-admin**
+
+            To restrict registration using wp-admin:
+
+            1. Open Settings, General.
+            2. Clear Membership, Anyone can register, unless the site needs open registration.
+            3. Set New User Default Role to Subscriber.
+            4. Select Save Changes.
+            5. Open Users, filter by role, and review accounts that registered with a higher role.
+        - id: cli
+          desc: |
+            **Using WP-CLI**
+
+            To restrict registration using WP-CLI:
+
+            1. Close registration and set the default role:
+
+            ```bash
+            wp option update users_can_register 0
+            wp option update default_role subscriber
+            ```
+
+            2. Review accounts that may have registered with a higher role:
+
+            ```bash
+            wp user list --role=editor --fields=ID,user_login,user_registered
+            wp user list --role=author --fields=ID,user_login,user_registered
+            ```
+    refs:
+      - url: https://wordpress.org/documentation/article/settings-general-screen/
+        title: Settings General Screen
+      - url: https://wordpress.org/documentation/article/roles-and-capabilities/
+        title: Roles and Capabilities
+  # No config remediation: user accounts live in the database, not in a configuration file.
+  - uid: mondoo-wordpress-security-users-admin-login-removed
+    filters: asset.platform == "wordpress"
+    title: Ensure no WordPress user has the login admin
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: false
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-d-person-or-entity-authentication
+      compliance/iso-27001-2022: iso-27001-2022-a-8-5
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-1
+      compliance/nist-csf-2: nist-csf-2-pr-aa-01
+      compliance/nist-sp-800-171: false
+      compliance/nist-sp-800-53-rev5: false
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-2-2-2
+      compliance/soc2-2017: soc2-control-cc6-1-8
+      compliance/vda-isa-5: vda-isa-5-4-1-3
+    mql: |
+      wordpress.users.adminLoginExists == false
+    docs:
+      desc: |
+        This check verifies that no WordPress account uses the login `admin`.
+
+        Older WordPress installers created the first administrator with the login `admin`, and many hosting installers and tutorials still suggest it. WordPress cannot rename a login. The check requires that no user with the login `admin` exists.
+
+        **Why this matters**
+
+        Password guessing needs a login and a password. `admin` is the first login every brute force tool and botnet tries against `wp-login.php` and `xmlrpc.php`, because on many sites it exists and belongs to an administrator. With it gone, the attacker has to find a valid login first, and every attempt against `admin` fails no matter which password it carries.
+
+        A unique login is not a secret, since author pages can reveal logins, so pair this with strong passwords and two-factor authentication for administrators.
+      audit: |
+        ### Audit via CLI
+
+        1. Look up the login with WP-CLI:
+
+        ```bash
+        wp user get admin --field=ID
+        ```
+
+        2. A passing result is an error that the user does not exist. A failing result prints a user ID.
+
+        ### Audit via wp-admin
+
+        1. Open Users, All Users and search for `admin`.
+
+        A passing site has no user whose Username is exactly `admin`.
+      remediation:
+        - id: gui
+          desc: |
+            **Using wp-admin**
+
+            To replace the `admin` account using wp-admin:
+
+            1. Open Users, Add New User, and create an account with a unique username, a strong password, and the role the `admin` account had.
+            2. Sign out and sign in with the new account.
+            3. Open Users, All Users, hover over `admin`, and select Delete.
+            4. Choose Attribute all content to, select the new account, and select Confirm Deletion.
+        - id: cli
+          desc: |
+            **Using WP-CLI**
+
+            To replace the `admin` account using WP-CLI:
+
+            1. Create a new administrator with a unique login. Replace the login and email with your own:
+
+            ```bash
+            wp user create site-owner owner@example.com --role=administrator --prompt=user_pass
+            ```
+
+            2. Delete `admin` and give its content to the new account:
+
+            ```bash
+            wp user delete admin --reassign="$(wp user get site-owner --field=ID)"
+            ```
+
+            On a multisite network, first make the new account a super admin and remove `admin` from the super admins with `wp super-admin add site-owner` and `wp super-admin remove admin`.
+    refs:
+      - url: https://developer.wordpress.org/advanced-administration/security/brute-force/
+        title: Brute Force Attacks
+      - url: https://developer.wordpress.org/cli/commands/user/delete/
+        title: wp user delete
+  # No config remediation: user roles live in the database, not in a configuration file.
+  - uid: mondoo-wordpress-security-users-administrators-limited
+    filters: asset.platform == "wordpress"
+    title: Ensure the number of WordPress administrators is limited
+    impact: 70
+    props:
+      - uid: mondooWordpressSecurityMaxAdministrators
+        title: Maximum number of administrators, or super admins on a multisite network, permitted on a WordPress site
+        mql: |
+          return 3
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-8-2
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-6
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-6
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-2
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    mql: |
+      wordpress.users.administrators <= props.mondooWordpressSecurityMaxAdministrators
+    docs:
+      desc: |
+        This check verifies that only a few WordPress accounts hold the Administrator role.
+
+        Administrators can install and edit plugins and themes, create users of any role, and change every setting. On a multisite network the equivalent is the super admin. The check counts administrators, or super admins on a multisite network, and requires no more than the configured maximum, three by default.
+
+        **Why this matters**
+
+        Every administrator account is a full takeover of the site if its password is guessed, phished, or reused from another breach. Administrator accounts tend to accumulate: agencies, former staff, plugin vendors given access for support, and test accounts. Each one widens the target, and nobody notices when one is misused.
+
+        Give editors, authors, and shop managers the role they need for their work, and keep administrator access to the people who run the site. Raise the maximum if your site genuinely needs more.
+      audit: |
+        ### Audit via CLI
+
+        1. List the administrators with WP-CLI:
+
+        ```bash
+        wp user list --role=administrator --fields=ID,user_login,user_registered
+        ```
+
+        On a multisite network, list the super admins:
+
+        ```bash
+        wp super-admin list
+        ```
+
+        2. A passing result lists no more accounts than the maximum, three by default.
+
+        ### Audit via wp-admin
+
+        1. Open Users, All Users.
+        2. Select the Administrator filter above the list.
+
+        A passing site shows no more administrators than the maximum.
+      remediation:
+        - id: gui
+          desc: |
+            **Using wp-admin**
+
+            To reduce the number of administrators using wp-admin:
+
+            1. Open Users, All Users and select the Administrator filter.
+            2. For each account that does not need full control, select it, choose a lower role in Change role to, and select Change.
+            3. Delete accounts of people who no longer work on the site, and attribute their content to another user.
+        - id: cli
+          desc: |
+            **Using WP-CLI**
+
+            To reduce the number of administrators using WP-CLI:
+
+            1. List the administrators:
+
+            ```bash
+            wp user list --role=administrator --fields=ID,user_login
+            ```
+
+            2. Give an account a lower role. Replace `alice` with the login:
+
+            ```bash
+            wp user set-role alice editor
+            ```
+
+            3. Remove accounts that are no longer needed, and give their content to another user:
+
+            ```bash
+            wp user delete bob --reassign="$(wp user get alice --field=ID)"
+            ```
+
+            On a multisite network, remove super admin rights with `wp super-admin remove bob`.
+    refs:
+      - url: https://wordpress.org/documentation/article/roles-and-capabilities/
+        title: Roles and Capabilities
+  # No gui remediation: wp-admin cannot change WP_AUTO_UPDATE_CORE or DISALLOW_FILE_MODS, and hides its own core update switch while either is set.
+  - uid: mondoo-wordpress-security-core-auto-updates-enabled
+    filters: asset.platform == "wordpress"
+    title: Ensure WordPress core installs security releases automatically
+    impact: 75
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-tvm-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-308-a-5-ii-b-security-awareness-training-and-tools-protection-from-malicious-software
+      compliance/iso-27001-2022: iso-27001-2022-a-8-8
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-pr-ip-12
+      compliance/nist-csf-2: nist-csf-2-pr-ps-02
+      compliance/nist-sp-800-171: nist-sp-800-171--3-14-1
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-si-2
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a03
+      compliance/pci-dss-4: pcidss-requirement-6-3-3
+      compliance/soc2-2017: false
+      compliance/vda-isa-5: vda-isa-5-5-2-5
+    mql: |
+      wordpress.config.autoUpdateCore.in(["true", "minor"])
+      wordpress.config.disallowFileMods == false
+    docs:
+      desc: |
+        This check verifies that WordPress installs new core releases, security releases included, without waiting for an administrator.
+
+        WordPress updates itself in the background. `WP_AUTO_UPDATE_CORE` in `wp-config.php` chooses what it installs: `minor`, the default, installs maintenance and security releases; `true` installs major releases too; `false` turns core updates off. The development values `beta`, `rc`, `development`, and `branch-development` move the site onto pre-release builds. `DISALLOW_FILE_MODS` turns off every automatic update, whatever `WP_AUTO_UPDATE_CORE` says. The check requires `WP_AUTO_UPDATE_CORE` to be `minor` or `true`, or not defined, and `DISALLOW_FILE_MODS` to be off.
+
+        **Why this matters**
+
+        WordPress security releases fix flaws that attackers start scanning for within days, sometimes hours, of the announcement, because the fix itself shows them where to look. Automatic minor updates close that window across millions of sites at once. A site with them turned off stays open until someone logs in and clicks update.
+
+        Sites that deploy core from version control with updates turned off on purpose need a process that ships each security release just as fast. Pre-release channels belong on test sites only.
+      audit: |
+        ### Audit via CLI
+
+        1. Read both constants with WP-CLI:
+
+        ```bash
+        wp config get WP_AUTO_UPDATE_CORE
+        wp config get DISALLOW_FILE_MODS
+        ```
+
+        2. Check whether a core update is waiting:
+
+        ```bash
+        wp core check-update
+        ```
+
+        A passing result shows `WP_AUTO_UPDATE_CORE` undefined, `minor`, or `1`, and `DISALLOW_FILE_MODS` undefined or empty. A failing result shows `WP_AUTO_UPDATE_CORE` empty or a development value, or `DISALLOW_FILE_MODS` as `1`.
+
+        ### Audit via wp-admin
+
+        1. Open Dashboard, Updates.
+
+        A passing site says that it is set to update automatically. A failing site says that automatic updates are turned off.
+      remediation:
+        - id: cli
+          desc: |
+            **Using WP-CLI**
+
+            To turn on automatic core security releases using WP-CLI:
+
+            1. Remove the constants that turn updates off, or set the core channel explicitly:
+
+            ```bash
+            wp config delete DISALLOW_FILE_MODS
+            wp config set WP_AUTO_UPDATE_CORE minor
+            ```
+
+            2. Install any pending release now:
+
+            ```bash
+            wp core update --minor
+            ```
+        - id: config
+          desc: |
+            **Using wp-config.php**
+
+            To turn on automatic core security releases by editing `wp-config.php`:
+
+            1. Remove `define( 'DISALLOW_FILE_MODS', true );` if it is present. To keep the plugin and theme file editor off, use `DISALLOW_FILE_EDIT` instead.
+            2. Set the core update channel:
+
+            ```php
+            define( 'WP_AUTO_UPDATE_CORE', 'minor' );
+            ```
+
+            3. Save the file. Use `true` instead of `'minor'` to install major releases automatically as well.
+    refs:
+      - url: https://developer.wordpress.org/advanced-administration/upgrade/upgrading/#configuring-automatic-background-updates
+        title: Configuring Automatic Background Updates
+      - url: https://developer.wordpress.org/advanced-administration/wordpress/wp-config/#disable-wordpress-auto-updates
+        title: Editing wp-config.php, WordPress Core Updates
+  # No config remediation: plugin auto-update choices are an option in the database, not a constant.
+  - uid: mondoo-wordpress-security-plugins-auto-updates-enabled
+    filters: asset.platform == "wordpress"
+    title: Ensure every active WordPress plugin updates automatically
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-tvm-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-308-a-5-ii-b-security-awareness-training-and-tools-protection-from-malicious-software
+      compliance/iso-27001-2022: iso-27001-2022-a-8-8
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-pr-ip-12
+      compliance/nist-csf-2: nist-csf-2-pr-ps-02
+      compliance/nist-sp-800-171: nist-sp-800-171--3-14-1
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-si-2
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a03
+      compliance/pci-dss-4: pcidss-requirement-6-3-3
+      compliance/soc2-2017: false
+      compliance/vda-isa-5: vda-isa-5-5-2-5
+    mql: |
+      wordpress.settings.pluginsWithoutAutoUpdate == 0
+    docs:
+      desc: |
+        This check verifies that every active plugin installs new versions automatically.
+
+        Since WordPress 5.5, each plugin on the Plugins screen has an Enable auto-updates link. WordPress then installs new versions from the plugin directory in the background, twice a day. The check counts active plugins whose automatic updates are off and requires that count to be zero.
+
+        **Why this matters**
+
+        Plugins, not WordPress core, carry nearly all the vulnerabilities exploited on WordPress sites. When a plugin vulnerability is disclosed, attackers scan for the affected versions at scale within days. A plugin that waits for someone to update it by hand stays exploitable for as long as nobody does.
+
+        A plugin from outside the WordPress plugin directory updates automatically only if its vendor supports it. Where an update could break a critical site, test updates on a staging copy promptly instead, and keep the window short.
+      audit: |
+        ### Audit via CLI
+
+        1. List active plugins whose automatic updates are off with WP-CLI:
+
+        ```bash
+        wp plugin list --status=active --auto_update=off --fields=name,version,update
+        ```
+
+        2. A passing result lists no plugins. A failing result lists one or more.
+
+        ### Audit via wp-admin
+
+        1. Open Plugins, Installed Plugins and select the Active filter.
+        2. Read the Automatic Updates column.
+
+        A passing site shows Disable auto-updates for every active plugin.
+      remediation:
+        - id: gui
+          desc: |
+            **Using wp-admin**
+
+            To turn on automatic updates for plugins using wp-admin:
+
+            1. Open Plugins, Installed Plugins.
+            2. Select the checkbox at the top of the list to select every plugin.
+            3. Choose Enable Auto-updates in Bulk actions and select Apply.
+        - id: cli
+          desc: |
+            **Using WP-CLI**
+
+            To turn on automatic updates for plugins using WP-CLI:
+
+            1. Enable automatic updates for every plugin:
+
+            ```bash
+            wp plugin auto-updates enable --all
+            ```
+
+            2. Install pending updates now:
+
+            ```bash
+            wp plugin update --all
+            ```
+    refs:
+      - url: https://wordpress.org/documentation/article/plugins-themes-auto-updates/
+        title: Plugins and Themes Auto-Updates
+      - url: https://developer.wordpress.org/cli/commands/plugin/auto-updates/enable/
+        title: wp plugin auto-updates enable
+  # No config remediation: removing a plugin is a change to the installed files, not to a setting.
+  - uid: mondoo-wordpress-security-plugins-inactive-removed
+    filters: asset.platform == "wordpress"
+    title: Ensure inactive WordPress plugins are removed
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ais-02
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-19
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-pr-pt-3
+      compliance/nist-csf-2: nist-csf-2-pr-ps-02
+      compliance/nist-sp-800-171: nist-sp-800-171--3-4-6
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cm-7
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: pcidss-requirement-2-2-4
+      compliance/soc2-2017: false
+      compliance/vda-isa-5: false
+    mql: |
+      wordpress.settings.inactivePlugins == 0
+    docs:
+      desc: |
+        This check verifies that the site has no installed plugins that are deactivated.
+
+        Deactivating a plugin on the Plugins screen stops WordPress from loading it, but leaves its files in `wp-content/plugins`. The check counts installed plugins that are not active and requires that count to be zero.
+
+        **Why this matters**
+
+        The PHP files of a deactivated plugin are still on the web server, and many plugins ship files that run when requested directly by URL, without WordPress loading the plugin. Vulnerabilities in such files have been exploited on sites where the plugin was switched off. Inactive plugins are also the ones nobody updates, so they keep the vulnerable version for good.
+
+        Delete a plugin you do not use. Reinstalling it later from the plugin directory takes a minute.
+      audit: |
+        ### Audit via CLI
+
+        1. List inactive plugins with WP-CLI:
+
+        ```bash
+        wp plugin list --status=inactive --fields=name,version
+        ```
+
+        2. A passing result lists no plugins. A failing result lists one or more.
+
+        ### Audit via wp-admin
+
+        1. Open Plugins, Installed Plugins and select the Inactive filter.
+
+        A passing site shows no Inactive filter or an empty list.
+      remediation:
+        - id: gui
+          desc: |
+            **Using wp-admin**
+
+            To remove inactive plugins using wp-admin:
+
+            1. Open Plugins, Installed Plugins and select the Inactive filter.
+            2. Select the checkbox at the top of the list.
+            3. Choose Delete in Bulk actions, select Apply, and confirm.
+        - id: cli
+          desc: |
+            **Using WP-CLI**
+
+            To remove inactive plugins using WP-CLI:
+
+            1. Review the list:
+
+            ```bash
+            wp plugin list --status=inactive --field=name
+            ```
+
+            2. Delete them:
+
+            ```bash
+            wp plugin delete $(wp plugin list --status=inactive --field=name)
+            ```
+    refs:
+      - url: https://developer.wordpress.org/advanced-administration/security/hardening/#plugins
+        title: Hardening WordPress, Plugins
+      - url: https://developer.wordpress.org/cli/commands/plugin/delete/
+        title: wp plugin delete
+  # No config remediation: removing a theme is a change to the installed files, not to a setting.
+  - uid: mondoo-wordpress-security-themes-inactive-removed
+    filters: asset.platform == "wordpress"
+    title: Ensure unused WordPress themes are removed
+    impact: 50
+    props:
+      - uid: mondooWordpressSecurityMaxInactiveThemes
+        title: Maximum number of installed themes besides the active theme and its parent, kept as a fallback
+        mql: |
+          return 1
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ais-02
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-19
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-pr-pt-3
+      compliance/nist-csf-2: nist-csf-2-pr-ps-02
+      compliance/nist-sp-800-171: nist-sp-800-171--3-4-6
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cm-7
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: pcidss-requirement-2-2-4
+      compliance/soc2-2017: false
+      compliance/vda-isa-5: false
+    mql: |
+      wordpress.settings.inactiveThemes <= props.mondooWordpressSecurityMaxInactiveThemes
+    docs:
+      desc: |
+        This check verifies that the site keeps no more installed themes than it uses.
+
+        Only one theme is active at a time, plus its parent theme when the active theme is a child theme. Every other theme stays in `wp-content/themes`. WordPress Site Health recommends deleting unused themes but keeping one default theme as a fallback, so the check counts installed themes other than the active theme and its parent and allows one by default.
+
+        **Why this matters**
+
+        Inactive themes are PHP code on the web server that nobody looks at. Theme files can be requested directly by URL, and theme vulnerabilities, such as file upload and inclusion flaws in bundled libraries, are exploitable whether the theme is active or not. Inactive themes rarely get updated, so they keep their flaws.
+
+        Keep one recent default theme, such as the latest Twenty Twenty-something theme, so WordPress can fall back to it if the active theme breaks. Raise the maximum only for a reason, such as a theme switch in progress.
+      audit: |
+        ### Audit via CLI
+
+        1. List inactive themes with WP-CLI:
+
+        ```bash
+        wp theme list --status=inactive --fields=name,version
+        ```
+
+        2. A passing result lists no more themes than the maximum, one by default. The parent of the active theme shows the status `parent` and is not counted.
+
+        ### Audit via wp-admin
+
+        1. Open Appearance, Themes.
+
+        A passing site shows the active theme, its parent if it has one, and at most one other theme.
+      remediation:
+        - id: gui
+          desc: |
+            **Using wp-admin**
+
+            To remove unused themes using wp-admin:
+
+            1. Open Appearance, Themes.
+            2. Select an unused theme to open Theme Details.
+            3. Select Delete in the lower right corner and confirm.
+            4. Repeat until only the active theme, its parent, and one default theme remain.
+        - id: cli
+          desc: |
+            **Using WP-CLI**
+
+            To remove unused themes using WP-CLI:
+
+            1. List the inactive themes:
+
+            ```bash
+            wp theme list --status=inactive --field=name
+            ```
+
+            2. Delete those you do not keep as the fallback. Replace the names with your own:
+
+            ```bash
+            wp theme delete twentytwentytwo twentytwentythree
+            ```
+    refs:
+      - url: https://developer.wordpress.org/advanced-administration/security/hardening/#themes
+        title: Hardening WordPress, Themes
+      - url: https://developer.wordpress.org/cli/commands/theme/delete/
+        title: wp theme delete
+  # No gui remediation: wp-admin cannot change PHP settings.
+  - uid: mondoo-wordpress-security-php-allow-url-include-disabled
+    filters: asset.platform == "wordpress"
+    title: Ensure PHP allow_url_include is off for WordPress
+    impact: 85
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ais-02
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-9
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-pr-pt-3
+      compliance/nist-csf-2: nist-csf-2-pr-ps-01
+      compliance/nist-sp-800-171: nist-sp-800-171--3-4-6
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cm-7
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: pcidss-requirement-2-2-4
+      compliance/soc2-2017: soc2-control-cc8-1-6
+      compliance/vda-isa-5: false
+    mql: |
+      wordpress.php.allowUrlInclude == false
+    docs:
+      desc: |
+        This check verifies that PHP cannot load and run code from a URL in the WordPress site.
+
+        The PHP setting `allow_url_include` lets `include` and `require` load a file from an `http://`, `https://`, or `ftp://` URL and run it as PHP. It is off by default and deprecated since PHP 7.4. The check requires it to be off for the PHP that runs WordPress.
+
+        **Why this matters**
+
+        With `allow_url_include` on, a file inclusion flaw becomes remote code execution. Plugins and themes have shipped many flaws where a request parameter ends up in an `include` statement. With the setting on, the attacker passes the URL of a script on their own server, and PHP downloads and runs it with the permissions of the web server. With it off, the same flaw can at most read local files.
+
+        WordPress and its plugins do not need it.
+      audit: |
+        ### Audit via CLI
+
+        1. Find the configuration files the web server's PHP loads. PHP-FPM and the Apache PHP module read their own `php.ini`, which can differ from the command line. For example, on Debian and Ubuntu:
+
+        ```bash
+        grep -rE '^\s*allow_url_include' /etc/php/*/fpm/php.ini /etc/php/*/fpm/conf.d/ /etc/php/*/apache2/
+        grep -rE 'allow_url_include' /etc/php/*/fpm/pool.d/
+        ```
+
+        2. Check the command-line PHP that WP-CLI uses as well:
+
+        ```bash
+        php -i | grep -E '^allow_url_include'
+        ```
+
+        A passing result shows `Off` or `0`, or no directive, since the default is off. A failing result shows `On` or `1`, in a `php.ini` or as `php_admin_flag[allow_url_include] = on` in a pool file.
+      remediation:
+        - id: cli
+          desc: |
+            **Using the CLI**
+
+            To turn off `allow_url_include` using the CLI:
+
+            1. Set the directive in the `php.ini` of the web server's PHP. Replace `8.3` with your PHP version:
+
+            ```bash
+            sudo sed -i -E 's/^\s*allow_url_include\s*=.*/allow_url_include = Off/' /etc/php/8.3/fpm/php.ini
+            ```
+
+            2. Remove any `allow_url_include` override from the PHP-FPM pool files in `/etc/php/8.3/fpm/pool.d/`.
+            3. Restart PHP-FPM:
+
+            ```bash
+            sudo systemctl restart php8.3-fpm
+            ```
+        - id: config
+          desc: |
+            **Using php.ini**
+
+            To turn off `allow_url_include` by editing `php.ini`:
+
+            1. Open the `php.ini` the web server's PHP loads, for example `/etc/php/8.3/fpm/php.ini`.
+            2. Set:
+
+            ```ini
+            allow_url_include = Off
+            ```
+
+            3. Remove any `php_admin_flag[allow_url_include]` line from the PHP-FPM pool file.
+            4. Restart PHP-FPM or the web server.
+    refs:
+      - url: https://www.php.net/manual/en/filesystem.configuration.php#ini.allow-url-include
+        title: PHP Manual, allow_url_include
+  # No gui remediation: wp-admin cannot change PHP settings.
+  - uid: mondoo-wordpress-security-php-display-errors-disabled
+    filters: asset.platform == "wordpress"
+    title: Ensure PHP display_errors is off for WordPress
+    impact: 65
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ais-02
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-9
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-pr-ip-1
+      compliance/nist-csf-2: nist-csf-2-pr-ps-01
+      compliance/nist-sp-800-171: nist-sp-800-171--3-4-2
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-si-11
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: pcidss-requirement-2-2-6
+      compliance/soc2-2017: soc2-control-cc8-1-6
+      compliance/vda-isa-5: false
+    mql: |
+      wordpress.php.displayErrors == false
+    docs:
+      desc: |
+        This check verifies that PHP does not print errors into the pages of the WordPress site.
+
+        The PHP setting `display_errors` writes PHP errors and warnings into the response. WordPress changes it only while `WP_DEBUG` is on, so on a production site the value from `php.ini` applies. The check requires `display_errors` to be off for the PHP that runs WordPress.
+
+        **Why this matters**
+
+        A PHP error message names the full path of the file that failed, the function, and often the values it received. Attackers trigger errors with malformed requests, for example by requesting plugin files directly, to learn the directory layout, which plugins and versions are installed, and database details from failed queries. That turns a guess into a targeted exploit.
+
+        Send errors to a log instead with `log_errors = On`, where administrators can read them and visitors cannot.
+      audit: |
+        ### Audit via CLI
+
+        1. Find the configuration files the web server's PHP loads. PHP-FPM and the Apache PHP module read their own `php.ini`, which can differ from the command line. For example, on Debian and Ubuntu:
+
+        ```bash
+        grep -rE '^\s*display_errors' /etc/php/*/fpm/php.ini /etc/php/*/fpm/conf.d/ /etc/php/*/apache2/
+        grep -rE 'display_errors' /etc/php/*/fpm/pool.d/
+        ```
+
+        2. Check the command-line PHP that WP-CLI uses as well:
+
+        ```bash
+        php -i | grep -E '^display_errors'
+        ```
+
+        A passing result shows `Off` or `0`. A failing result shows `On`, `1`, or `stderr`, in a `php.ini`, a pool file, or a `.htaccess` or `.user.ini` file in the WordPress directory. PHP's built-in default is on, so a missing directive fails.
+      remediation:
+        - id: cli
+          desc: |
+            **Using the CLI**
+
+            To turn off `display_errors` using the CLI:
+
+            1. Set the directives in the `php.ini` of the web server's PHP. Replace `8.3` with your PHP version:
+
+            ```bash
+            sudo sed -i -E 's/^\s*display_errors\s*=.*/display_errors = Off/; s/^\s*log_errors\s*=.*/log_errors = On/' /etc/php/8.3/fpm/php.ini
+            ```
+
+            2. Remove any `display_errors` override from the PHP-FPM pool files in `/etc/php/8.3/fpm/pool.d/`.
+            3. Restart PHP-FPM:
+
+            ```bash
+            sudo systemctl restart php8.3-fpm
+            ```
+        - id: config
+          desc: |
+            **Using php.ini**
+
+            To turn off `display_errors` by editing `php.ini`:
+
+            1. Open the `php.ini` the web server's PHP loads, for example `/etc/php/8.3/fpm/php.ini`.
+            2. Set:
+
+            ```ini
+            display_errors = Off
+            log_errors = On
+            ```
+
+            3. Remove any `display_errors` line from the PHP-FPM pool file, `.htaccess`, and `.user.ini`.
+            4. Restart PHP-FPM or the web server.
+    refs:
+      - url: https://www.php.net/manual/en/errorfunc.configuration.php#ini.display-errors
+        title: PHP Manual, display_errors
+  # No gui remediation: wp-admin cannot change PHP settings.
+  - uid: mondoo-wordpress-security-php-expose-php-disabled
+    filters: asset.platform == "wordpress"
+    title: Ensure PHP expose_php is off for WordPress
+    impact: 40
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ais-02
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-9
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-pr-ip-1
+      compliance/nist-csf-2: nist-csf-2-pr-ps-01
+      compliance/nist-sp-800-171: nist-sp-800-171--3-4-2
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cm-6
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: pcidss-requirement-2-2-6
+      compliance/soc2-2017: soc2-control-cc8-1-6
+      compliance/vda-isa-5: false
+    mql: |
+      wordpress.php.exposePhp == false
+    docs:
+      desc: |
+        This check verifies that PHP does not announce its exact version in the responses of the WordPress site.
+
+        With the PHP setting `expose_php` on, which is its default, PHP adds a header such as `X-Powered-By: PHP/8.3.14` to every response it generates. The check requires `expose_php` to be off for the PHP that runs WordPress.
+
+        **Why this matters**
+
+        This is low-impact information hygiene. The header tells every visitor the exact PHP release, so automated scanners pick known PHP vulnerabilities for that release without probing. Removing it does not fix an outdated PHP, which the PHP version check covers, but it stops the site from handing out the version for free.
+      audit: |
+        ### Audit via CLI
+
+        1. Request a page and look for the header. Replace `www.example.com` with your site:
+
+        ```bash
+        curl -sI https://www.example.com/ | grep -i '^x-powered-by'
+        ```
+
+        2. Find the directive in the configuration of the web server's PHP. For example, on Debian and Ubuntu:
+
+        ```bash
+        grep -rE '^\s*expose_php' /etc/php/*/fpm/php.ini /etc/php/*/fpm/conf.d/ /etc/php/*/apache2/
+        ```
+
+        A passing result shows no `X-Powered-By: PHP` header and `expose_php = Off`. A failing result shows the header or `expose_php = On`.
+      remediation:
+        - id: cli
+          desc: |
+            **Using the CLI**
+
+            To turn off `expose_php` using the CLI:
+
+            1. Set the directive in the `php.ini` of the web server's PHP. Replace `8.3` with your PHP version:
+
+            ```bash
+            sudo sed -i -E 's/^\s*expose_php\s*=.*/expose_php = Off/' /etc/php/8.3/fpm/php.ini
+            ```
+
+            2. Restart PHP-FPM:
+
+            ```bash
+            sudo systemctl restart php8.3-fpm
+            ```
+        - id: config
+          desc: |
+            **Using php.ini**
+
+            To turn off `expose_php` by editing `php.ini`:
+
+            1. Open the `php.ini` the web server's PHP loads, for example `/etc/php/8.3/fpm/php.ini`.
+            2. Set:
+
+            ```ini
+            expose_php = Off
+            ```
+
+            3. Restart PHP-FPM or the web server. `expose_php` can only be set in `php.ini`, not in `.htaccess` or `.user.ini`.
+    refs:
+      - url: https://www.php.net/manual/en/ini.core.php#ini.expose-php
+        title: PHP Manual, expose_php
+  # No gui remediation: wp-admin cannot change the PHP version, and hosting control panels differ from host to host.
+  # No config remediation: the PHP version is chosen by installing packages, not by a setting in WordPress or php.ini.
+  # PHP branches and security support end dates from https://www.php.net/supported-versions.php, last checked 2026-12-27.
+  - uid: mondoo-wordpress-security-php-version-supported
+    filters: asset.platform == "wordpress"
+    title: Ensure WordPress runs on a PHP version that receives security fixes
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: false
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-308-a-5-ii-b-security-awareness-training-and-tools-protection-from-malicious-software
+      compliance/iso-27001-2022: iso-27001-2022-a-8-8
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-pr-ip-12
+      compliance/nist-csf-2: nist-csf-2-pr-ps-02
+      compliance/nist-sp-800-171: nist-sp-800-171--3-16-2
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sa-22
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a03
+      compliance/pci-dss-4: pcidss-requirement-12-3-4
+      compliance/soc2-2017: false
+      compliance/vda-isa-5: vda-isa-5-5-2-5
+    mql: |
+      wordpress.php.version == /^8\.2\./ && time.now < parse.date("2026-12-31") ||
+        wordpress.php.version == /^8\.3\./ && time.now < parse.date("2027-12-31") ||
+        wordpress.php.version == /^8\.4\./ && time.now < parse.date("2028-12-31") ||
+        wordpress.php.version == /^8\.5\./ && time.now < parse.date("2029-12-31") ||
+        wordpress.php.version == /^8\.6\./ && time.now < parse.date("2030-12-31")
+    docs:
+      desc: |
+        This check verifies that the PHP release running WordPress still receives security fixes from the PHP project.
+
+        The PHP project supports each release branch, such as 8.3, with security fixes for a fixed period and then ends support. The check compares the PHP version of the site with the security support end dates that the PHP project publishes at https://www.php.net/supported-versions.php, and fails for a branch past its date or not on that list.
+
+        **Why this matters**
+
+        After its end date, a PHP branch gets no fixes for newly found vulnerabilities in the interpreter and its bundled extensions, which parse every request the site receives. Flaws in areas such as `unserialize`, file uploads, and the PHP-FPM process manager have allowed remote code execution or denial of service. On an unsupported branch they stay open for good.
+
+        Some Linux distributions backport fixes into their own PHP packages past the upstream date. If you rely on that, confirm your distribution's support period, and plan the move to a supported branch anyway, since plugins drop support for old PHP versions too.
+      audit: |
+        ### Audit via CLI
+
+        1. Read the PHP version WordPress runs on with WP-CLI. WP-CLI uses the command-line PHP, so compare it with the web server's PHP:
+
+        ```bash
+        wp eval 'echo PHP_VERSION, PHP_EOL;'
+        php-fpm8.3 -v
+        ```
+
+        2. Compare the branch with the security support dates at https://www.php.net/supported-versions.php.
+
+        ### Audit via wp-admin
+
+        1. Open Tools, Site Health, Info and expand Server.
+        2. Read PHP version.
+
+        A passing site runs a branch whose security support has not ended. A failing site runs an older branch.
+      remediation:
+        - id: cli
+          desc: |
+            **Using the CLI**
+
+            To move WordPress to a supported PHP version using the CLI:
+
+            1. Check that the active plugins and theme support the target version, for example with the Requires PHP field of each plugin:
+
+            ```bash
+            wp plugin list --fields=name,version,requires_php
+            ```
+
+            2. Install a supported PHP branch with the extensions WordPress needs. For example, on Debian or Ubuntu with PHP 8.4 packages available:
+
+            ```bash
+            sudo apt-get install php8.4-fpm php8.4-mysql php8.4-curl php8.4-gd php8.4-intl php8.4-mbstring php8.4-xml php8.4-zip
+            ```
+
+            3. Point the web server at the new PHP-FPM socket, for example `/run/php/php8.4-fpm.sock` in the nginx `fastcgi_pass` line, and reload it:
+
+            ```bash
+            sudo systemctl reload nginx
+            ```
+
+            4. Confirm the version in Tools, Site Health, Info, then stop the old PHP-FPM service.
+    refs:
+      - url: https://www.php.net/supported-versions.php
+        title: PHP Supported Versions
+      - url: https://wordpress.org/about/requirements/
+        title: WordPress Requirements

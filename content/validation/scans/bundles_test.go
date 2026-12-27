@@ -220,6 +220,10 @@ func TestBundles(t *testing.T) {
 			// Highest impact scoring: the impact 95 API check fails and scores 5.
 			score: 5,
 		},
+		// The mondoo-wordpress-security-pass and -fail fixtures are recordings
+		// for the wordpress provider, which reads only recorded data. This test
+		// has no recording asset type yet, so they run by hand until it does:
+		// cnspec scan wordpress --use-recording fixtures/bundles/mondoo-wordpress-security-pass/recording.json --policy-bundle ../../mondoo-wordpress-security.mql.yaml
 	}
 
 	for i := range tests {
