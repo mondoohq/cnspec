@@ -9,6 +9,7 @@ import (
 
 	"go.mondoo.com/mql/llx"
 	"go.mondoo.com/mql/providers-sdk/v1/recording"
+	"go.mondoo.com/mql/providers-sdk/v1/upstream/fex"
 	"go.mondoo.com/mql/types"
 )
 
@@ -114,4 +115,32 @@ type DataLake interface {
 	// scan database is being captured, so offline replay can call
 	// ResolveAndUpdateJobs without re-deriving the filter set.
 	SetAssetFilters(ctx context.Context, assetMrn string, filters *Mqueries) error
+}
+
+// FindingSource is one finding source a scan observed (see FindingsStore).
+// Complete reports that every query stating findings for the source ran
+// without error and every one of its findings could be read, so the scan
+// speaks for all of the source's findings on the asset and an importer may
+// close the earlier ones it no longer lists.
+type FindingSource struct {
+	Source   string
+	Complete bool
+}
+
+// FindingsStore is implemented by a DataLake that keeps the findings a
+// scan's queries state with the finding.exchange resource (the cnspec
+// client-side datalake, when it writes a scan database). It is a separate,
+// optional interface so that other DataLake implementations need no change;
+// a scanner checks for it and for KeepsFindings before converting anything.
+type FindingsStore interface {
+	// KeepsFindings reports whether findings written for assetMrn are kept.
+	KeepsFindings(assetMrn string) bool
+	// WriteFindings stores a batch of findings. Each document carries a
+	// FindingExchange. It may be called many times per scan; a finding whose
+	// source and id were already written in this scan is ignored.
+	WriteFindings(ctx context.Context, assetMrn string, findings []*fex.FindingDocument) error
+	// WriteFindingSources records the finding sources the scan observed. It
+	// may be called many times per scan; a source stays complete only if
+	// every write for it said complete.
+	WriteFindingSources(ctx context.Context, assetMrn string, sources []FindingSource) error
 }

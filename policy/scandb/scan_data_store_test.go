@@ -5,6 +5,8 @@ package scandb
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -15,7 +17,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.mondoo.com/cnspec/policy"
+	"go.mondoo.com/cnspec/policy/checksum"
 	"go.mondoo.com/mql/llx"
+	"go.mondoo.com/mql/providers-sdk/v1/upstream/fex"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestSqliteScanDataStore(t *testing.T) {
@@ -919,4 +924,154 @@ func TestSqliteScanDataStore_StreamResources(t *testing.T) {
 	got, err := store.GetResource(ctx, "beta-resource", "id-1")
 	require.NoError(t, err)
 	assert.Equal(t, llx.StringPrimitive("beta"), got.Fields["name"].Data)
+}
+
+// TestSqliteScanDataStore_Findings: findings written in several batches
+// stream back as the documents written, in (source, id) order, with the
+// first of two same-key findings kept; finding sources read back with their
+// complete flag.
+func TestSqliteScanDataStore_Findings(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "findings.db")
+	store, err := NewSqliteScanDataStore(dbPath, "//assets/a1")
+	require.NoError(t, err)
+
+	first := testFinding("yara", "b", "first")
+	require.NoError(t, store.WriteFindings(ctx, []*fex.FindingDocument{first, testFinding("trivy", "z", "t")}))
+	require.NoError(t, store.WriteFindings(ctx, []*fex.FindingDocument{testFinding("yara", "a", "a"), testFinding("yara", "b", "second")}))
+	require.NoError(t, store.WriteFindings(ctx, nil))
+
+	require.NoError(t, store.WriteFindingSources(ctx, []policy.FindingSource{{Source: "yara", Complete: true}, {Source: "trivy", Complete: true}}))
+	require.NoError(t, store.WriteFindingSources(ctx, []policy.FindingSource{{Source: "trivy", Complete: false}}))
+
+	_, err = store.Finalize()
+	require.NoError(t, err)
+	require.NoError(t, store.Close())
+
+	reader, err := NewSqliteScanDataStoreReader(dbPath)
+	require.NoError(t, err)
+	defer reader.Close() //nolint:errcheck
+
+	var keys []string
+	var summaries []string
+	require.NoError(t, reader.StreamFindings(ctx, func(doc *fex.FindingDocument) error {
+		f := doc.GetFex()
+		keys = append(keys, f.GetSource().GetName()+"/"+f.GetId())
+		summaries = append(summaries, f.GetSummary())
+		return nil
+	}))
+	assert.Equal(t, []string{"trivy/z", "yara/a", "yara/b"}, keys)
+	assert.Equal(t, []string{"t", "a", "first"}, summaries, "the first finding of a key wins")
+
+	var streamed *fex.FindingDocument
+	require.NoError(t, reader.StreamFindings(ctx, func(doc *fex.FindingDocument) error {
+		if doc.GetFex().GetId() == "b" {
+			streamed = doc
+		}
+		return nil
+	}))
+	assert.True(t, proto.Equal(first, streamed), "the stored document is the one written")
+
+	sources, err := reader.GetFindingSources(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, []policy.FindingSource{{Source: "trivy", Complete: false}, {Source: "yara", Complete: true}}, sources)
+
+	// The reader is read-only.
+	assert.Error(t, reader.WriteFindings(ctx, []*fex.FindingDocument{testFinding("yara", "c", "c")}))
+	assert.Error(t, reader.WriteFindingSources(ctx, []policy.FindingSource{{Source: "x"}}))
+}
+
+// TestSqliteScanDataStore_FindingsRejected: a document without a finding
+// exchange, source or id has no row key; the batch fails and writes nothing.
+func TestSqliteScanDataStore_FindingsRejected(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewSqliteScanDataStore(filepath.Join(t.TempDir(), "f.db"), "//assets/a1")
+	require.NoError(t, err)
+	defer store.Close() //nolint:errcheck
+
+	for name, doc := range map[string]*fex.FindingDocument{
+		"vex":       {Finding: &fex.FindingDocument_Vex{Vex: &fex.VulnerabilityExchange{Id: "CVE-1"}}},
+		"no source": testFinding("", "a", "s"),
+		"no id":     testFinding("yara", "", "s"),
+	} {
+		err := store.WriteFindings(ctx, []*fex.FindingDocument{testFinding("yara", "ok", "s"), doc})
+		assert.Error(t, err, name)
+	}
+	assert.Error(t, store.WriteFindingSources(ctx, []policy.FindingSource{{Source: ""}}))
+
+	n := 0
+	require.NoError(t, store.StreamFindings(ctx, func(*fex.FindingDocument) error { n++; return nil }))
+	assert.Zero(t, n, "a failed batch is rolled back")
+}
+
+// TestSqliteScanDataStore_FindingsOlderFile: a file written before the
+// findings tables existed reads as no findings and no observed source.
+func TestSqliteScanDataStore_FindingsOlderFile(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "old.db")
+	store, err := NewSqliteScanDataStore(dbPath, "//assets/a1")
+	require.NoError(t, err)
+	require.NoError(t, store.WriteFindings(ctx, []*fex.FindingDocument{testFinding("yara", "a", "a")}))
+	require.NoError(t, store.WriteFindingSources(ctx, []policy.FindingSource{{Source: "yara", Complete: true}}))
+	require.NoError(t, store.Close())
+
+	db, err := sql.Open("sqlite", dbPath)
+	require.NoError(t, err)
+	_, err = db.Exec(`DROP TABLE findings; DROP TABLE finding_sources`)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	reader, err := NewSqliteScanDataStoreReader(dbPath)
+	require.NoError(t, err)
+	defer reader.Close() //nolint:errcheck
+
+	n := 0
+	require.NoError(t, reader.StreamFindings(ctx, func(*fex.FindingDocument) error { n++; return nil }))
+	assert.Zero(t, n)
+	sources, err := reader.GetFindingSources(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, sources)
+	require.NoError(t, reader.ValidateFile(), "the findings tables are optional")
+}
+
+func TestIsMissingTable(t *testing.T) {
+	assert.True(t, isMissingTable(errors.New("SQL logic error: no such table: findings (1)"), "findings"))
+	assert.True(t, isMissingTable(errors.New("no such table: findings"), "findings"))
+	assert.False(t, isMissingTable(errors.New("no such table: finding_sources"), "findings"))
+	assert.True(t, isMissingTable(errors.New("no such table: finding_sources"), "finding_sources"))
+	assert.False(t, isMissingTable(errors.New("database is locked"), "findings"))
+	assert.False(t, isMissingTable(nil, "findings"))
+}
+
+// TestSqliteScanDataStore_FindingSourcesMerge: a source written several
+// times in one scan is complete only if every write said complete, in
+// either order, and its checksum is the merged row's.
+func TestSqliteScanDataStore_FindingSourcesMerge(t *testing.T) {
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		writes []bool
+		want   bool
+	}{
+		"incomplete then complete": {writes: []bool{false, true}, want: false},
+		"complete then incomplete": {writes: []bool{true, false}, want: false},
+		"complete twice":           {writes: []bool{true, true}, want: true},
+		"incomplete twice":         {writes: []bool{false, false}, want: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "s.db")
+			store, err := NewSqliteScanDataStore(path, "//assets/a1", WithWriteTimeChecksums())
+			require.NoError(t, err)
+			for _, c := range tc.writes {
+				require.NoError(t, store.WriteFindingSources(ctx, []policy.FindingSource{{Source: "yara", Complete: c}}))
+			}
+			sources, err := store.GetFindingSources(ctx)
+			require.NoError(t, err)
+			assert.Equal(t, []policy.FindingSource{{Source: "yara", Complete: tc.want}}, sources)
+			require.NoError(t, store.Close())
+
+			want, err := checksum.HashFindingSourceRow("yara", tc.want)
+			require.NoError(t, err)
+			assert.Equal(t, want, readChecksum(t, path, `SELECT checksum FROM finding_sources WHERE source = ?`, "yara"))
+		})
+	}
 }

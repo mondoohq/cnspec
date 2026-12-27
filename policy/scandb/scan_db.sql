@@ -3,8 +3,8 @@
 
 -- SQLite schema for cnspec policy upload files
 -- Optimized for fast writes on client side
--- Version: 1.0 - the checksum columns and the asset/asset_filters tables
--- are additive (invisible to readers that don't query them), so the
+-- Version: 1.0 - the checksum columns and the asset, asset_filters,
+-- findings and finding_sources tables are additive (invisible to readers that don't query them), so the
 -- stamped schema_version stays 1.0; see SchemaVersion in
 -- scan_data_store.go. Checksum presence is announced by the
 -- checksum_algo_version metadata key instead.
@@ -78,6 +78,35 @@ CREATE TABLE asset (
 -- supplied). Captured on every scan that uses the SQLite datalake.
 CREATE TABLE asset_filters (
     code_id TEXT NOT NULL PRIMARY KEY
+);
+
+-- Findings stated by the scan's queries (the finding.exchange resource),
+-- one FEX document per row: data is a protobuf-encoded
+-- fex.FindingDocument whose fex field is set. Optional table, announced by
+-- its presence like asset (the stamped schema_version stays 1.0; see
+-- SchemaVersion). Keyed by the finding's source and id; a second finding
+-- with the same key in one scan is ignored (first one wins).
+CREATE TABLE findings (
+    source TEXT NOT NULL,            -- FindingExchange.source.name (lowercase)
+    id TEXT NOT NULL,                -- FindingExchange.id
+    data BLOB NOT NULL,              -- protobuf encoded fex.FindingDocument
+    checksum INTEGER NOT NULL DEFAULT 0, -- 8-byte row content checksum
+    PRIMARY KEY (source, id)
+);
+
+-- Finding sources this scan observed: a source is listed when at least one
+-- query that states findings for it (a literal source argument of
+-- finding.exchange) ran without error. complete is true when none of those
+-- queries errored and every finding of the source could be read; only then
+-- may an importer close the source's earlier findings by their absence. A
+-- source written more than once in one scan stays complete only if every
+-- write said complete. A source that is not listed was not observed: its
+-- earlier findings stay as they are. Optional table, announced by its
+-- presence.
+CREATE TABLE finding_sources (
+    source TEXT NOT NULL PRIMARY KEY,
+    complete BOOLEAN NOT NULL,
+    checksum INTEGER NOT NULL DEFAULT 0 -- 8-byte row content checksum
 );
 
 -- Primary key indexes are automatically created for scores(qr_id) and data(code_id)

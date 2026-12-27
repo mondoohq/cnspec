@@ -29,7 +29,11 @@ import (
 // The (key, resource_id) pair is derived, never stored: key is the row's
 // own primary key, resource_id is resources' id column ('' for every other
 // kind). The asset and asset_filters tables are exempt (replay-only; ingest
-// never consumes them).
+// never consumes them). The findings and finding_sources tables are NOT
+// exempt: ingest imports them, and an importer that skips a scan whose rows
+// all match its baseline must see a change there as a change. Unlike the
+// four original tables they are optional — files written before them carry
+// neither — so the post-pass checksums them only where they exist.
 //
 // The CLIENT hashes at write time (see WithWriteTimeChecksums in
 // scan_data_store.go) — no second pass over the database during a scan.
@@ -75,11 +79,14 @@ type ChecksumCounts struct {
 	Scores    int
 	Risks     int
 	Resources int
+
+	Findings       int
+	FindingSources int
 }
 
 func (d ChecksumCounts) String() string {
-	return fmt.Sprintf("data=%d scores=%d risks=%d resources=%d",
-		d.Data, d.Scores, d.Risks, d.Resources)
+	return fmt.Sprintf("data=%d scores=%d risks=%d resources=%d findings=%d finding_sources=%d",
+		d.Data, d.Scores, d.Risks, d.Resources, d.Findings, d.FindingSources)
 }
 
 // OpenForChecksums opens an existing scan database read-write without
@@ -100,14 +107,12 @@ func OpenForChecksums(filePath string) (*SqliteScanDataStore, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to open sqlite file: %w", err)
 	}
-	queries, err := sqlc.Prepare(context.Background(), sqlDB)
-	if err != nil {
-		sqlDB.Close()
-		return nil, fmt.Errorf("failed to prepare queries: %w", err)
-	}
+	// Unprepared queries: preparing every statement would fail on a file
+	// that predates an optional table (findings, finding_sources), and the
+	// post-pass reads and writes with its own statements anyway.
 	return &SqliteScanDataStore{
 		sqlDB:    sqlDB,
-		queries:  queries,
+		queries:  sqlc.New(sqlDB),
 		filePath: filePath,
 		readOnly: false,
 	}, nil
@@ -126,6 +131,27 @@ var checksumTargets = []struct {
 	{"scores", `UPDATE scores SET checksum = s.checksum FROM _checksum_stage AS s WHERE scores.rowid = s.rid`},
 	{"scored_risk_factors", `UPDATE scored_risk_factors SET checksum = s.checksum FROM _checksum_stage AS s WHERE scored_risk_factors.rowid = s.rid`},
 	{"resources", `UPDATE resources SET checksum = s.checksum FROM _checksum_stage AS s WHERE resources.rowid = s.rid`},
+}
+
+// optionalChecksumTargets are checksummed tables a file may lack: those
+// added after the checksum columns, born with their checksum column. A file
+// without one has no rows of that kind, which the manifest reads as empty.
+var optionalChecksumTargets = []struct {
+	table     string
+	updateSQL string
+}{
+	{"findings", `UPDATE findings SET checksum = s.checksum FROM _checksum_stage AS s WHERE findings.rowid = s.rid`},
+	{"finding_sources", `UPDATE finding_sources SET checksum = s.checksum FROM _checksum_stage AS s WHERE finding_sources.rowid = s.rid`},
+}
+
+// hasTable reports whether the file has the named table.
+func (s *SqliteScanDataStore) hasTable(ctx context.Context, table string) (bool, error) {
+	var n int
+	if err := s.sqlDB.QueryRowContext(ctx,
+		`SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&n); err != nil {
+		return false, fmt.Errorf("failed to inspect schema for %s: %w", table, err)
+	}
+	return n > 0, nil
 }
 
 // ensureChecksumColumns fails fast — before any row is read or hashed —
@@ -183,6 +209,27 @@ func (s *SqliteScanDataStore) ComputeChecksums(ctx context.Context) (ChecksumCou
 	if err != nil {
 		return ChecksumCounts{}, err
 	}
+	optionalRows := map[string][]rowEntry{}
+	for _, target := range optionalChecksumTargets {
+		ok, err := s.hasTable(ctx, target.table)
+		if err != nil {
+			return ChecksumCounts{}, err
+		}
+		if !ok {
+			continue
+		}
+		var entries []rowEntry
+		switch target.table {
+		case "findings":
+			entries, err = s.hashFindingRows(ctx)
+		case "finding_sources":
+			entries, err = s.hashFindingSourceRows(ctx)
+		}
+		if err != nil {
+			return ChecksumCounts{}, err
+		}
+		optionalRows[target.table] = entries
+	}
 
 	tx, err := s.sqlDB.BeginTx(ctx, nil)
 	if err != nil {
@@ -198,6 +245,11 @@ func (s *SqliteScanDataStore) ComputeChecksums(ctx context.Context) (ChecksumCou
 	}
 	for _, target := range checksumTargets {
 		if err := applyChecksums(ctx, tx, target.updateSQL, entriesFor[target.table]); err != nil {
+			return ChecksumCounts{}, fmt.Errorf("failed to write %s checksums: %w", target.table, err)
+		}
+	}
+	for _, target := range optionalChecksumTargets {
+		if err := applyChecksums(ctx, tx, target.updateSQL, optionalRows[target.table]); err != nil {
 			return ChecksumCounts{}, fmt.Errorf("failed to write %s checksums: %w", target.table, err)
 		}
 	}
@@ -217,7 +269,61 @@ func (s *SqliteScanDataStore) ComputeChecksums(ctx context.Context) (ChecksumCou
 		Scores:    len(scoreRows),
 		Risks:     len(riskRows),
 		Resources: len(resourceRows),
+
+		Findings:       len(optionalRows["findings"]),
+		FindingSources: len(optionalRows["finding_sources"]),
 	}, nil
+}
+
+// hashFindingRows cursors over the findings table. The stored document
+// bytes are the hashed content, exactly as WriteFindings hashed them.
+func (s *SqliteScanDataStore) hashFindingRows(ctx context.Context) ([]rowEntry, error) {
+	rows, err := s.sqlDB.QueryContext(ctx, `SELECT rowid, source, id, data FROM findings`)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query findings: %w", err)
+	}
+	defer rows.Close() //nolint:errcheck
+
+	var entries []rowEntry
+	for rows.Next() {
+		var rid int64
+		var source, id string
+		var blob []byte
+		if err := rows.Scan(&rid, &source, &id, &blob); err != nil {
+			return nil, fmt.Errorf("failed to scan finding row: %w", err)
+		}
+		d, err := checksum.HashFindingRow(source, id, blob)
+		if err != nil {
+			return nil, fmt.Errorf("finding row %s/%s: %w", source, id, err)
+		}
+		entries = append(entries, rowEntry{rid: rid, checksum: d})
+	}
+	return entries, rows.Err()
+}
+
+// hashFindingSourceRows cursors over the finding_sources table.
+func (s *SqliteScanDataStore) hashFindingSourceRows(ctx context.Context) ([]rowEntry, error) {
+	rows, err := s.sqlDB.QueryContext(ctx, `SELECT rowid, source, complete FROM finding_sources`)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query finding sources: %w", err)
+	}
+	defer rows.Close() //nolint:errcheck
+
+	var entries []rowEntry
+	for rows.Next() {
+		var rid int64
+		var source string
+		var complete bool
+		if err := rows.Scan(&rid, &source, &complete); err != nil {
+			return nil, fmt.Errorf("failed to scan finding source row: %w", err)
+		}
+		d, err := checksum.HashFindingSourceRow(source, complete)
+		if err != nil {
+			return nil, fmt.Errorf("finding source row %s: %w", source, err)
+		}
+		entries = append(entries, rowEntry{rid: rid, checksum: d})
+	}
+	return entries, rows.Err()
 }
 
 // hashDataRows cursors over the data table, holding one row at a time.

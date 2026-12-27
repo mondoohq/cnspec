@@ -11,6 +11,7 @@ import (
 type Querier interface {
 	GetAsset(ctx context.Context) ([]byte, error)
 	GetData(ctx context.Context, codeID string) ([]byte, error)
+	GetFindingSourceComplete(ctx context.Context, source string) (bool, error)
 	GetMetadata(ctx context.Context) ([]Metadata, error)
 	GetMetadataByKey(ctx context.Context, key string) (string, error)
 	GetResource(ctx context.Context, arg GetResourceParams) ([]byte, error)
@@ -24,6 +25,9 @@ type Querier interface {
 	InsertAssetFilter(ctx context.Context, codeID string) error
 	// Data operations
 	InsertData(ctx context.Context, arg InsertDataParams) error
+	// Finding operations (optional tables, announced by their presence;
+	// schema_version stays 1.0 - see SchemaVersion)
+	InsertFinding(ctx context.Context, arg InsertFindingParams) error
 	// Copyright Mondoo, Inc. 2024, 2026
 	// SPDX-License-Identifier: BUSL-1.1
 	// Metadata operations
@@ -36,9 +40,18 @@ type Querier interface {
 	InsertScore(ctx context.Context, arg InsertScoreParams) error
 	StreamAssetFilters(ctx context.Context) ([]string, error)
 	StreamData(ctx context.Context) ([]StreamDataRow, error)
+	StreamFindingSources(ctx context.Context) ([]StreamFindingSourcesRow, error)
 	StreamResources(ctx context.Context) ([]StreamResourcesRow, error)
 	StreamRiskFactors(ctx context.Context) ([]StreamRiskFactorsRow, error)
 	StreamScores(ctx context.Context) ([]StreamScoresRow, error)
+	// Findings are read with a row cursor (StreamFindings in
+	// scan_data_store.go), not a generated :many query, which would load every
+	// document of the scan into one slice.
+	// A source written twice in one scan stays complete only if every write
+	// said complete: an earlier "incomplete" is never overwritten. The caller
+	// passes the checksum of the merged value (it reads the row first with
+	// GetFindingSourceComplete in the same transaction).
+	UpsertFindingSource(ctx context.Context, arg UpsertFindingSourceParams) error
 }
 
 var _ Querier = (*Queries)(nil)

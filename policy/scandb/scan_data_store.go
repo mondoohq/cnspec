@@ -24,6 +24,7 @@ import (
 	"go.mondoo.com/mql/llx"
 	llxchecksum "go.mondoo.com/mql/llx/checksum"
 	"go.mondoo.com/mql/providers-sdk/v1/inventory"
+	"go.mondoo.com/mql/providers-sdk/v1/upstream/fex"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -51,6 +52,14 @@ type ScanDataStoreReader interface {
 	StreamData(ctx context.Context, callback func(string, *llx.Result) error) error
 	StreamRisks(ctx context.Context, callback func(*policy.ScoredRiskFactor) error) error
 	StreamResources(ctx context.Context, callback func(*llx.ResourceRecording) error) error
+	// StreamFindings reads the findings the scan's queries stated, one
+	// document at a time, ordered by source and id. A file without the
+	// findings table has none.
+	StreamFindings(ctx context.Context, callback func(*fex.FindingDocument) error) error
+	// GetFindingSources returns the finding sources the scan observed,
+	// ordered by source. A file without the finding_sources table observed
+	// none: an importer must then close nothing by absence.
+	GetFindingSources(ctx context.Context) ([]policy.FindingSource, error)
 
 	// Reader methods for specific items
 	GetScore(ctx context.Context, qrId string) (*policy.Score, error)
@@ -65,6 +74,8 @@ type ScanDataStoreWriter interface {
 	WriteData(ctx context.Context, data []*llx.Result) error
 	WriteRisk(ctx context.Context, risk *policy.ScoredRiskFactor) error
 	WriteResource(ctx context.Context, resource *llx.ResourceRecording) error
+	WriteFindings(ctx context.Context, findings []*fex.FindingDocument) error
+	WriteFindingSources(ctx context.Context, sources []policy.FindingSource) error
 	Finalize() (string, error)
 	Close() error
 }
@@ -140,6 +151,7 @@ type SqliteScanDataStore struct {
 // writes may arrive from concurrent executor callbacks.
 type writeChecksumCounters struct {
 	data, scores, risks, resources atomic.Int64
+	findings, findingSources       atomic.Int64
 	errors                         atomic.Int64
 	nanos                          atomic.Int64
 }
@@ -161,6 +173,9 @@ func (s *SqliteScanDataStore) WriteChecksumStats() WriteChecksumStats {
 			Scores:    int(s.checksumStats.scores.Load()),
 			Risks:     int(s.checksumStats.risks.Load()),
 			Resources: int(s.checksumStats.resources.Load()),
+
+			Findings:       int(s.checksumStats.findings.Load()),
+			FindingSources: int(s.checksumStats.findingSources.Load()),
 		},
 		Errors:   s.checksumStats.errors.Load(),
 		Duration: time.Duration(s.checksumStats.nanos.Load()),
@@ -393,6 +408,181 @@ func (s *SqliteScanDataStore) WriteResource(ctx context.Context, resource *llx.R
 		return fmt.Errorf("failed to write resource %s/%s: %w", resource.Resource, resource.Id, err)
 	}
 	return nil
+}
+
+// WriteFindings stores a batch of findings, one row per document, in one
+// transaction. Every document must carry a FindingExchange with a source
+// name and an id: those are the row key. A key that is already in the file
+// is left as it is (INSERT OR IGNORE), so a finding the scan stated twice is
+// stored once, and the first one wins. The document is marshaled
+// deterministically, so the same finding gives the same bytes and the same
+// row checksum on every scan by this build.
+//
+// The caller passes findings in batches it bounds itself; nothing here
+// holds more than the batch, so a scan's findings never have to be in
+// memory at once.
+func (s *SqliteScanDataStore) WriteFindings(ctx context.Context, findings []*fex.FindingDocument) error {
+	if s.readOnly {
+		return fmt.Errorf("cannot write findings in read-only mode")
+	}
+	if len(findings) == 0 {
+		return nil
+	}
+
+	tx, err := s.sqlDB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("failed to begin findings write: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	q := s.queries.WithTx(tx)
+
+	for _, doc := range findings {
+		f := doc.GetFex()
+		if f == nil {
+			return fmt.Errorf("cannot write a finding document without a finding exchange")
+		}
+		source, id := f.GetSource().GetName(), f.GetId()
+		if source == "" || id == "" {
+			return fmt.Errorf("cannot write finding %q of source %q: source and id are required", id, source)
+		}
+		data, err := proto.MarshalOptions{Deterministic: true}.Marshal(doc)
+		if err != nil {
+			return fmt.Errorf("failed to marshal finding %s/%s: %w", source, id, err)
+		}
+		if err := q.InsertFinding(ctx, sqlc.InsertFindingParams{
+			Source: source,
+			ID:     id,
+			Data:   data,
+			Checksum: s.rowChecksum("finding", source+"/"+id, &s.checksumStats.findings, func() (uint64, error) {
+				return checksum.HashFindingRow(source, id, data)
+			}),
+		}); err != nil {
+			return fmt.Errorf("failed to write finding %s/%s: %w", source, id, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("failed to commit findings: %w", err)
+	}
+	return nil
+}
+
+// WriteFindingSources records the finding sources the scan observed, in one
+// transaction. It may be called many times per scan, by several writers: a
+// source stays complete only if every write for it said complete, so a
+// later "complete" never overwrites an earlier "incomplete".
+func (s *SqliteScanDataStore) WriteFindingSources(ctx context.Context, sources []policy.FindingSource) error {
+	if s.readOnly {
+		return fmt.Errorf("cannot write finding sources in read-only mode")
+	}
+	if len(sources) == 0 {
+		return nil
+	}
+
+	tx, err := s.sqlDB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("failed to begin finding sources write: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	q := s.queries.WithTx(tx)
+
+	for _, src := range sources {
+		if src.Source == "" {
+			return fmt.Errorf("cannot write a finding source without a name")
+		}
+		// The merged value is what the row will hold; its checksum is the
+		// one stored, so the column always matches the row.
+		complete := src.Complete
+		prev, err := q.GetFindingSourceComplete(ctx, src.Source)
+		switch {
+		case err == nil:
+			complete = complete && prev
+		case !errors.Is(err, sql.ErrNoRows):
+			return fmt.Errorf("failed to read finding source %s: %w", src.Source, err)
+		}
+		if err := q.UpsertFindingSource(ctx, sqlc.UpsertFindingSourceParams{
+			Source:   src.Source,
+			Complete: complete,
+			Checksum: s.rowChecksum("finding_source", src.Source, &s.checksumStats.findingSources, func() (uint64, error) {
+				return checksum.HashFindingSourceRow(src.Source, complete)
+			}),
+		}); err != nil {
+			return fmt.Errorf("failed to write finding source %s: %w", src.Source, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("failed to commit finding sources: %w", err)
+	}
+	return nil
+}
+
+// StreamFindings reads the findings with a row cursor, holding one document
+// at a time, in (source, id) order. A file written before the findings
+// table existed reads as having no findings.
+func (s *SqliteScanDataStore) StreamFindings(ctx context.Context, callback func(*fex.FindingDocument) error) error {
+	rows, err := s.sqlDB.QueryContext(ctx, `SELECT source, id, data FROM findings ORDER BY source, id`)
+	if err != nil {
+		if isMissingTable(err, "findings") {
+			return nil
+		}
+		return fmt.Errorf("failed to query findings: %w", err)
+	}
+	defer rows.Close() //nolint:errcheck
+
+	for rows.Next() {
+		var source, id string
+		var data []byte
+		if err := rows.Scan(&source, &id, &data); err != nil {
+			return fmt.Errorf("failed to scan finding row: %w", err)
+		}
+		doc := &fex.FindingDocument{}
+		if err := proto.Unmarshal(data, doc); err != nil {
+			return fmt.Errorf("failed to unmarshal finding %s/%s: %w", source, id, err)
+		}
+		if err := callback(doc); err != nil {
+			return fmt.Errorf("callback error for finding %s/%s: %w", source, id, err)
+		}
+	}
+	return rows.Err()
+}
+
+// GetFindingSources returns the finding sources the scan observed, ordered
+// by source. A file written before the finding_sources table existed
+// observed none.
+func (s *SqliteScanDataStore) GetFindingSources(ctx context.Context) ([]policy.FindingSource, error) {
+	rows, err := s.queries.StreamFindingSources(ctx)
+	if err != nil {
+		if isMissingTable(err, "finding_sources") {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("failed to get finding sources: %w", err)
+	}
+	res := make([]policy.FindingSource, len(rows))
+	for i := range rows {
+		res[i] = policy.FindingSource{Source: rows[i].Source, Complete: rows[i].Complete}
+	}
+	return res, nil
+}
+
+// isMissingTable reports the SQLite error for a table the file does not
+// have, matched exactly by name (SQLite reports "no such table: <name>",
+// and "findings" must not match "finding_sources" or the other way round).
+func isMissingTable(err error, table string) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	marker := "no such table: " + table
+	i := strings.Index(msg, marker)
+	if i < 0 {
+		return false
+	}
+	rest := msg[i+len(marker):]
+	if rest == "" {
+		return true
+	}
+	// A longer table name continues with a name character.
+	c := rest[0]
+	return c != '_' && (c < 'a' || c > 'z')
 }
 
 // WriteAssetFilters persists the code_ids of the filters the scanner passed

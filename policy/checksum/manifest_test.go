@@ -18,7 +18,7 @@ import (
 )
 
 // TestManifestSchema pins that the declared schema is executable and shaped
-// as every reader assumes: four checksum tables plus metadata, all
+// as every reader assumes: six checksum tables plus metadata, all
 // key-addressable, checksums surviving the int64 bit-pattern round trip.
 func TestManifestSchema(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "m.manifest.db")
@@ -42,6 +42,19 @@ func TestManifestSchema(t *testing.T) {
 	require.NoError(t, err)
 	_, err = db.Exec(`INSERT INTO resources (name, id, checksum) VALUES (?, ?, ?)`, "user", "root", int64(2))
 	assert.Error(t, err, "the composite key is the identity")
+
+	// Findings are keyed by the (source, id) pair, finding sources by the
+	// source alone.
+	_, err = db.Exec(`INSERT INTO findings (source, id, checksum) VALUES (?, ?, ?)`, "yara", "f1", int64(1))
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO findings (source, id, checksum) VALUES (?, ?, ?)`, "trivy", "f1", int64(1))
+	require.NoError(t, err, "the same id from another source is another finding")
+	_, err = db.Exec(`INSERT INTO findings (source, id, checksum) VALUES (?, ?, ?)`, "yara", "f1", int64(2))
+	assert.Error(t, err, "the composite key is the identity")
+	_, err = db.Exec(`INSERT INTO finding_sources (source, checksum) VALUES (?, ?)`, "yara", int64(1))
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO finding_sources (source, checksum) VALUES (?, ?)`, "yara", int64(2))
+	assert.Error(t, err, "a source is listed once")
 
 	for _, kv := range [][2]string{
 		{ManifestMetaAlgoVersion, "1"},

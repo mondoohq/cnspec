@@ -4,7 +4,7 @@
 package checksum
 
 // The manifest is the comparison artifact of the unchanged-scan
-// short-circuit: a trimmed-down scandb — the same four tables, keyed
+// short-circuit: a trimmed-down scandb — the same checksummed tables, keyed
 // identically, every payload column dropped — holding nothing but each row's
 // key and its 8-byte checksum, plus a metadata table naming the producing
 // algorithm and asset. The server stages one next to every processed scan;
@@ -17,12 +17,22 @@ package checksum
 // primary key IS the clustering key — one B-tree per table, no hidden rowid,
 // no shadow index. Smaller files, and single-descent lookups for the
 // key-addressed diff queries (EXCEPT / JOIN USING(key)).
+//
+// findings and finding_sources are part of the comparison although their
+// scandb tables are optional: an importer that skips a scan whose rows all
+// match its baseline must see a change in the findings, or in which sources
+// were observed completely, as a change. A scan file without those tables
+// projects to empty tables here, which compares as "no findings, nothing
+// observed".
 const ManifestSchema = `
 CREATE TABLE data                (code_id TEXT PRIMARY KEY, checksum INTEGER NOT NULL) WITHOUT ROWID;
 CREATE TABLE scores              (qr_id   TEXT PRIMARY KEY, checksum INTEGER NOT NULL) WITHOUT ROWID;
 CREATE TABLE scored_risk_factors (mrn     TEXT PRIMARY KEY, checksum INTEGER NOT NULL) WITHOUT ROWID;
 CREATE TABLE resources           (name TEXT NOT NULL, id TEXT NOT NULL, checksum INTEGER NOT NULL,
                                   PRIMARY KEY (name, id)) WITHOUT ROWID;
+CREATE TABLE findings            (source TEXT NOT NULL, id TEXT NOT NULL, checksum INTEGER NOT NULL,
+                                  PRIMARY KEY (source, id)) WITHOUT ROWID;
+CREATE TABLE finding_sources     (source TEXT PRIMARY KEY, checksum INTEGER NOT NULL) WITHOUT ROWID;
 CREATE TABLE metadata            (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 `
 
