@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-aws-security
     name: Mondoo AWS Security
-    version: 14.8.0
+    version: 14.11.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -128,6 +128,7 @@ policies:
           - uid: mondoo-aws-security-iam-policy-passrole-to-agentcore-restricted
           - uid: mondoo-aws-security-iam-role-agentcore-payment-duties-separated
           - uid: mondoo-aws-security-iam-user-bedrock-api-key-no-admin-access
+          - uid: mondoo-aws-security-iam-policy-bedrock-invoke-requires-guardrail
           - uid: mondoo-aws-security-iam-policy-no-privilege-escalation
           - uid: mondoo-aws-security-iam-inline-policy-no-privilege-escalation
           - uid: mondoo-aws-security-iam-role-confused-deputy-prevention
@@ -165,6 +166,7 @@ policies:
           - uid: mondoo-aws-security-lambda-in-vpc
           - uid: mondoo-aws-security-lambda-no-deprecated-runtime
           - uid: mondoo-aws-security-lambda-function-env-no-secrets
+          - uid: mondoo-aws-security-lambda-function-layers-from-trusted-accounts
       - title: Amazon S3 Bucket
         filters: asset.platform == "aws" || asset.platform == "aws-s3-bucket" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
@@ -180,6 +182,7 @@ policies:
           - uid: mondoo-aws-security-s3-mfa-delete
           - uid: mondoo-aws-security-s3-ownership-controls-enforced
           - uid: mondoo-aws-security-s3-bucket-policy-no-public-principal
+          - uid: mondoo-aws-security-s3-bucket-policy-no-untrusted-account-access
           - uid: mondoo-aws-security-s3-bucket-policy-secure-transport
           - uid: mondoo-aws-security-s3-bucket-ownership-bucket-owner-enforced
       - title: AWS Security Group
@@ -559,6 +562,7 @@ policies:
         filters: asset.platform == "aws" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
           - uid: mondoo-aws-security-eventbridge-bus-policy-no-public-access
+          - uid: mondoo-aws-security-eventbridge-bus-policy-no-untrusted-account-access
       - title: Amazon ElastiCache
         filters: asset.platform == "aws" || asset.platform == "aws-elasticache-cluster" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
@@ -1007,6 +1011,9 @@ policies:
         checks:
           - uid: mondoo-aws-security-networkfirewall-logging-enabled
           - uid: mondoo-aws-security-networkfirewall-change-protection-enabled
+          - uid: mondoo-aws-security-networkfirewall-policy-full-packets-not-passed-by-default
+          - uid: mondoo-aws-security-networkfirewall-policy-fragmented-packets-not-passed-by-default
+          - uid: mondoo-aws-security-networkfirewall-policy-rule-group-associated
           - uid: mondoo-aws-security-networkfirewall-cmk-encryption
       - title: Amazon SES
         filters: asset.platform == "aws" || asset.platform == "cloudformation" || asset.family.contains("terraform")
@@ -1773,6 +1780,527 @@ queries:
       cloudformation.template.resources
         .where(type == "AWS::NetworkFirewall::Firewall")
         .all(properties['SubnetChangeProtection'] == true)
+  - uid: mondoo-aws-security-networkfirewall-policy-full-packets-not-passed-by-default
+    title: Ensure Network Firewall policies do not pass full packets by default
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-20
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-pr-pt-4
+      compliance/nist-csf-2: nist-csf-2-pr-ir-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-7
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-6
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: pcidss-requirement-1-3-1
+      compliance/soc2-2017: soc2-control-cc6-6-1
+      compliance/vda-isa-5: vda-isa-5-5-2-7
+    variants:
+      - uid: mondoo-aws-security-networkfirewall-policy-full-packets-not-passed-by-default-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-networkfirewall-policy-full-packets-not-passed-by-default-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-networkfirewall-policy-full-packets-not-passed-by-default-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-networkfirewall-policy-full-packets-not-passed-by-default-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-networkfirewall-policy-full-packets-not-passed-by-default-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that AWS Network Firewall policies do not let full packets through without inspection when no stateless rule matches.
+
+        A firewall policy evaluates each packet against its stateless rule groups first. A packet that matches none of them gets the stateless default action: pass it without further inspection, drop it, or forward it to the stateful rule groups. In the VPC console this is **Rule action for full packets** under **Stateless default actions** of the firewall policy. The check requires `aws:drop` or `aws:forward_to_sfe`, which the console shows as **Drop** and **Forward to stateful rule groups**.
+
+        **Why this matters**
+
+        With the default action `aws:pass`, every packet that no stateless rule names leaves the firewall uninspected. The stateful rule groups of the policy, including managed threat signatures and domain filtering, never see that traffic. An attacker who reaches a workload behind the firewall then exfiltrates data or reaches a command and control server over any port and protocol that the stateless rules do not list.
+
+        A stateless rule that passes selected traffic on purpose, such as a health check from a known range, stays possible with either required default action.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in to the AWS Management Console and open the VPC console at https://console.aws.amazon.com/vpc/.
+        2. In the left navigation pane, under **Network Firewall**, choose **Firewall policies**.
+        3. Select a firewall policy.
+        4. Under **Stateless default actions**, read **Rule action for full packets**.
+
+        A passing policy shows **Drop** or **Forward to stateful rule groups**. A failing policy shows **Pass**.
+
+        ### Audit via CLI
+
+        1. For each firewall policy, read the default action:
+
+        ```bash
+        aws network-firewall describe-firewall-policy --firewall-policy-name <policy-name> \
+          --query "FirewallPolicy.StatelessDefaultActions"
+        ```
+
+        A passing policy returns a list that contains `aws:drop` or `aws:forward_to_sfe`. A failing policy returns `aws:pass` without either of them.
+      remediation:
+        - id: console
+          desc: |
+            To set the default action for full packets on a Network Firewall policy using the AWS Console:
+
+            1. Open the VPC console and choose **Firewall policies** under **Network Firewall**.
+            2. Select the firewall policy.
+            3. In the **Stateless default actions** section, choose **Edit**.
+            4. For **Rule action for full packets**, choose **Forward to stateful rule groups** or **Drop**.
+            5. Save the changes.
+        - id: cli
+          desc: |
+            To set the default action for full packets on a Network Firewall policy using the AWS CLI:
+
+            1. Save the current policy and note its update token:
+
+            ```bash
+            aws network-firewall describe-firewall-policy --firewall-policy-name <policy-name> \
+              --query "FirewallPolicy" > firewall-policy.json
+            aws network-firewall describe-firewall-policy --firewall-policy-name <policy-name> \
+              --query "UpdateToken" --output text
+            ```
+
+            2. In `firewall-policy.json`, set `StatelessDefaultActions` to `["aws:forward_to_sfe"]` or `["aws:drop"]`.
+            3. Write the policy back:
+
+            ```bash
+            aws network-firewall update-firewall-policy --firewall-policy-name <policy-name> \
+              --update-token <update-token> --firewall-policy file://firewall-policy.json
+            ```
+        - id: terraform
+          desc: |
+            To set the default action for full packets on a Network Firewall policy using Terraform, set `stateless_default_actions` in the `firewall_policy` block:
+
+            ```hcl
+            resource "aws_networkfirewall_firewall_policy" "example" {
+              name = "example"
+
+              firewall_policy {
+                stateless_default_actions          = ["aws:forward_to_sfe"]
+                stateless_fragment_default_actions = ["aws:forward_to_sfe"]
+
+                stateful_rule_group_reference {
+                  resource_arn = aws_networkfirewall_rule_group.example.arn
+                }
+              }
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To set the default action for full packets on a Network Firewall policy using CloudFormation, set `StatelessDefaultActions`:
+
+            ```yaml
+            Resources:
+              MyFirewallPolicy:
+                Type: AWS::NetworkFirewall::FirewallPolicy
+                Properties:
+                  FirewallPolicyName: example
+                  FirewallPolicy:
+                    StatelessDefaultActions:
+                      - aws:forward_to_sfe
+                    StatelessFragmentDefaultActions:
+                      - aws:forward_to_sfe
+                    StatefulRuleGroupReferences:
+                      - ResourceArn: !Ref MyRuleGroup
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/network-firewall/latest/developerguide/stateless-default-actions.html
+        title: Stateless default actions in your firewall policy
+      - url: https://docs.aws.amazon.com/network-firewall/latest/developerguide/firewall-policy-updating.html
+        title: Updating a firewall policy in AWS Network Firewall
+  - uid: mondoo-aws-security-networkfirewall-policy-full-packets-not-passed-by-default-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.networkfirewall.policies.all(statelessDefaultActions.any(_ == /^aws:(drop|forward_to_sfe)$/))
+  - uid: mondoo-aws-security-networkfirewall-policy-full-packets-not-passed-by-default-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_networkfirewall_firewall_policy")
+    mql: |
+      terraform.resources("aws_networkfirewall_firewall_policy").all(
+        blocks.where(type == "firewall_policy").all(arguments["stateless_default_actions"].any(_ == /^aws:(drop|forward_to_sfe)$/))
+      )
+  - uid: mondoo-aws-security-networkfirewall-policy-full-packets-not-passed-by-default-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_networkfirewall_firewall_policy")
+    mql: |
+      terraform.plan.resourceChanges
+        .where(type == "aws_networkfirewall_firewall_policy" && change.after != empty)
+        .all(change.after.firewall_policy.all(_["stateless_default_actions"].any(_ == /^aws:(drop|forward_to_sfe)$/)))
+  - uid: mondoo-aws-security-networkfirewall-policy-full-packets-not-passed-by-default-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_networkfirewall_firewall_policy")
+    mql: |
+      terraform.state.resources
+        .where(type == "aws_networkfirewall_firewall_policy")
+        .all(values.firewall_policy.all(_["stateless_default_actions"].any(_ == /^aws:(drop|forward_to_sfe)$/)))
+  - uid: mondoo-aws-security-networkfirewall-policy-full-packets-not-passed-by-default-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::NetworkFirewall::FirewallPolicy")
+    mql: |
+      cloudformation.template.resources
+        .where(type == "AWS::NetworkFirewall::FirewallPolicy")
+        .all(properties['FirewallPolicy']['StatelessDefaultActions'].any(_ == /^aws:(drop|forward_to_sfe)$/))
+  - uid: mondoo-aws-security-networkfirewall-policy-fragmented-packets-not-passed-by-default
+    title: Ensure Network Firewall policies do not pass fragmented packets by default
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-20
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-pr-pt-4
+      compliance/nist-csf-2: nist-csf-2-pr-ir-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-7
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-6
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: pcidss-requirement-1-3-1
+      compliance/soc2-2017: soc2-control-cc6-6-1
+      compliance/vda-isa-5: vda-isa-5-5-2-7
+    variants:
+      - uid: mondoo-aws-security-networkfirewall-policy-fragmented-packets-not-passed-by-default-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-networkfirewall-policy-fragmented-packets-not-passed-by-default-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-networkfirewall-policy-fragmented-packets-not-passed-by-default-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-networkfirewall-policy-fragmented-packets-not-passed-by-default-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-networkfirewall-policy-fragmented-packets-not-passed-by-default-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that AWS Network Firewall policies do not let fragmented packets through without inspection when no stateless rule matches.
+
+        A firewall policy evaluates each packet against its stateless rule groups first. A packet that matches none of them gets the stateless default action: pass it without further inspection, drop it, or forward it to the stateful rule groups. Fragmented UDP packets have a default action of their own, because the stateless engine cannot match a fragment against rules that need the transport header. In the VPC console this is **Rule action for fragmented packets** under **Stateless default actions** of the firewall policy. The check requires `aws:drop` or `aws:forward_to_sfe`, which the console shows as **Drop** and **Forward to stateful rule groups**.
+
+        **Why this matters**
+
+        With the default action `aws:pass`, every packet that no stateless rule names leaves the firewall uninspected. The stateful rule groups of the policy, including managed threat signatures and domain filtering, never see that traffic. An attacker who knows this splits a payload into IP fragments so that it bypasses the stateful engine, a long-known technique for evading network inspection.
+
+        A stateless rule that passes selected traffic on purpose, such as a health check from a known range, stays possible with either required default action.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in to the AWS Management Console and open the VPC console at https://console.aws.amazon.com/vpc/.
+        2. In the left navigation pane, under **Network Firewall**, choose **Firewall policies**.
+        3. Select a firewall policy.
+        4. Under **Stateless default actions**, read **Rule action for fragmented packets**.
+
+        A passing policy shows **Drop** or **Forward to stateful rule groups**. A failing policy shows **Pass**.
+
+        ### Audit via CLI
+
+        1. For each firewall policy, read the default action:
+
+        ```bash
+        aws network-firewall describe-firewall-policy --firewall-policy-name <policy-name> \
+          --query "FirewallPolicy.StatelessFragmentDefaultActions"
+        ```
+
+        A passing policy returns a list that contains `aws:drop` or `aws:forward_to_sfe`. A failing policy returns `aws:pass` without either of them.
+      remediation:
+        - id: console
+          desc: |
+            To set the default action for fragmented packets on a Network Firewall policy using the AWS Console:
+
+            1. Open the VPC console and choose **Firewall policies** under **Network Firewall**.
+            2. Select the firewall policy.
+            3. In the **Stateless default actions** section, choose **Edit**.
+            4. For **Rule action for fragmented packets**, choose **Forward to stateful rule groups** or **Drop**.
+            5. Save the changes.
+        - id: cli
+          desc: |
+            To set the default action for fragmented packets on a Network Firewall policy using the AWS CLI:
+
+            1. Save the current policy and note its update token:
+
+            ```bash
+            aws network-firewall describe-firewall-policy --firewall-policy-name <policy-name> \
+              --query "FirewallPolicy" > firewall-policy.json
+            aws network-firewall describe-firewall-policy --firewall-policy-name <policy-name> \
+              --query "UpdateToken" --output text
+            ```
+
+            2. In `firewall-policy.json`, set `StatelessFragmentDefaultActions` to `["aws:forward_to_sfe"]` or `["aws:drop"]`.
+            3. Write the policy back:
+
+            ```bash
+            aws network-firewall update-firewall-policy --firewall-policy-name <policy-name> \
+              --update-token <update-token> --firewall-policy file://firewall-policy.json
+            ```
+        - id: terraform
+          desc: |
+            To set the default action for fragmented packets on a Network Firewall policy using Terraform, set `stateless_fragment_default_actions` in the `firewall_policy` block:
+
+            ```hcl
+            resource "aws_networkfirewall_firewall_policy" "example" {
+              name = "example"
+
+              firewall_policy {
+                stateless_default_actions          = ["aws:forward_to_sfe"]
+                stateless_fragment_default_actions = ["aws:forward_to_sfe"]
+
+                stateful_rule_group_reference {
+                  resource_arn = aws_networkfirewall_rule_group.example.arn
+                }
+              }
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To set the default action for fragmented packets on a Network Firewall policy using CloudFormation, set `StatelessFragmentDefaultActions`:
+
+            ```yaml
+            Resources:
+              MyFirewallPolicy:
+                Type: AWS::NetworkFirewall::FirewallPolicy
+                Properties:
+                  FirewallPolicyName: example
+                  FirewallPolicy:
+                    StatelessDefaultActions:
+                      - aws:forward_to_sfe
+                    StatelessFragmentDefaultActions:
+                      - aws:forward_to_sfe
+                    StatefulRuleGroupReferences:
+                      - ResourceArn: !Ref MyRuleGroup
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/network-firewall/latest/developerguide/stateless-default-actions.html
+        title: Stateless default actions in your firewall policy
+      - url: https://docs.aws.amazon.com/network-firewall/latest/developerguide/firewall-policy-updating.html
+        title: Updating a firewall policy in AWS Network Firewall
+  - uid: mondoo-aws-security-networkfirewall-policy-fragmented-packets-not-passed-by-default-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.networkfirewall.policies.all(statelessFragmentDefaultActions.any(_ == /^aws:(drop|forward_to_sfe)$/))
+  - uid: mondoo-aws-security-networkfirewall-policy-fragmented-packets-not-passed-by-default-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_networkfirewall_firewall_policy")
+    mql: |
+      terraform.resources("aws_networkfirewall_firewall_policy").all(
+        blocks.where(type == "firewall_policy").all(arguments["stateless_fragment_default_actions"].any(_ == /^aws:(drop|forward_to_sfe)$/))
+      )
+  - uid: mondoo-aws-security-networkfirewall-policy-fragmented-packets-not-passed-by-default-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_networkfirewall_firewall_policy")
+    mql: |
+      terraform.plan.resourceChanges
+        .where(type == "aws_networkfirewall_firewall_policy" && change.after != empty)
+        .all(change.after.firewall_policy.all(_["stateless_fragment_default_actions"].any(_ == /^aws:(drop|forward_to_sfe)$/)))
+  - uid: mondoo-aws-security-networkfirewall-policy-fragmented-packets-not-passed-by-default-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_networkfirewall_firewall_policy")
+    mql: |
+      terraform.state.resources
+        .where(type == "aws_networkfirewall_firewall_policy")
+        .all(values.firewall_policy.all(_["stateless_fragment_default_actions"].any(_ == /^aws:(drop|forward_to_sfe)$/)))
+  - uid: mondoo-aws-security-networkfirewall-policy-fragmented-packets-not-passed-by-default-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::NetworkFirewall::FirewallPolicy")
+    mql: |
+      cloudformation.template.resources
+        .where(type == "AWS::NetworkFirewall::FirewallPolicy")
+        .all(properties['FirewallPolicy']['StatelessFragmentDefaultActions'].any(_ == /^aws:(drop|forward_to_sfe)$/))
+  - uid: mondoo-aws-security-networkfirewall-policy-rule-group-associated
+    title: Ensure Network Firewall policies have at least one rule group associated
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-09
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-20
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-pr-pt-4
+      compliance/nist-csf-2: nist-csf-2-pr-ir-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-7
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-1
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: pcidss-requirement-1-2-1
+      compliance/soc2-2017: soc2-control-cc6-6-4
+      compliance/vda-isa-5: vda-isa-5-5-2-7
+    variants:
+      - uid: mondoo-aws-security-networkfirewall-policy-rule-group-associated-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-networkfirewall-policy-rule-group-associated-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-networkfirewall-policy-rule-group-associated-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-networkfirewall-policy-rule-group-associated-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-networkfirewall-policy-rule-group-associated-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that AWS Network Firewall policies contain rules, by requiring at least one stateless or stateful rule group on each firewall policy.
+
+        A firewall policy holds no rules of its own. It references rule groups, and those carry the stateless rules, the Suricata compatible stateful rules, the domain lists, and the AWS managed threat signatures. In the VPC console the references appear under **Stateless rule groups** and **Stateful rule groups** of the firewall policy.
+
+        **Why this matters**
+
+        A policy without a rule group filters nothing by rule. Every packet gets the default action, so the firewall either passes all traffic or drops all of it. In the passing case the firewall appears in the route tables, its endpoints show as healthy, and it produces a bill, while an attacker who controls a workload behind it reaches any destination on any port. A review that only confirms that a firewall is deployed does not notice this.
+
+        A policy that drops everything by default and has no rule group is a deliberate block of all traffic. It still fails this check, because the firewall then does nothing that a route table without a route would not do.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in to the AWS Management Console and open the VPC console at https://console.aws.amazon.com/vpc/.
+        2. In the left navigation pane, under **Network Firewall**, choose **Firewall policies**.
+        3. Select a firewall policy.
+        4. Review the **Stateless rule groups** and **Stateful rule groups** sections.
+
+        A passing policy lists at least one rule group in either section. A failing policy lists none.
+
+        ### Audit via CLI
+
+        1. For each firewall policy, count the rule group references:
+
+        ```bash
+        aws network-firewall describe-firewall-policy --firewall-policy-name <policy-name> \
+          --query "FirewallPolicy.{Stateless:length(StatelessRuleGroupReferences || `[]`),Stateful:length(StatefulRuleGroupReferences || `[]`)}"
+        ```
+
+        A passing policy returns a number above `0` for `Stateless` or `Stateful`. A failing policy returns `0` for both.
+      remediation:
+        - id: console
+          desc: |
+            To add a rule group to a Network Firewall policy using the AWS Console:
+
+            1. Open the VPC console and choose **Firewall policies** under **Network Firewall**.
+            2. Select the firewall policy.
+            3. In the **Stateful rule groups** section, choose **Actions**, then **Add unmanaged stateful rule groups** or **Add managed stateful rule groups**.
+            4. Select the rule groups and choose **Add stateful rule group**.
+        - id: cli
+          desc: |
+            To add a rule group to a Network Firewall policy using the AWS CLI:
+
+            1. Save the current policy and note its update token:
+
+            ```bash
+            aws network-firewall describe-firewall-policy --firewall-policy-name <policy-name> \
+              --query "FirewallPolicy" > firewall-policy.json
+            aws network-firewall describe-firewall-policy --firewall-policy-name <policy-name> \
+              --query "UpdateToken" --output text
+            ```
+
+            2. In `firewall-policy.json`, add the ARN of a rule group to `StatefulRuleGroupReferences` as `{"ResourceArn": "<rule-group-arn>"}`.
+            3. Write the policy back:
+
+            ```bash
+            aws network-firewall update-firewall-policy --firewall-policy-name <policy-name> \
+              --update-token <update-token> --firewall-policy file://firewall-policy.json
+            ```
+        - id: terraform
+          desc: |
+            To add a rule group to a Network Firewall policy using Terraform, add a `stateful_rule_group_reference` or `stateless_rule_group_reference` block:
+
+            ```hcl
+            resource "aws_networkfirewall_firewall_policy" "example" {
+              name = "example"
+
+              firewall_policy {
+                stateless_default_actions          = ["aws:forward_to_sfe"]
+                stateless_fragment_default_actions = ["aws:forward_to_sfe"]
+
+                stateful_rule_group_reference {
+                  resource_arn = aws_networkfirewall_rule_group.example.arn
+                }
+              }
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To add a rule group to a Network Firewall policy using CloudFormation, set `StatefulRuleGroupReferences` or `StatelessRuleGroupReferences`:
+
+            ```yaml
+            Resources:
+              MyFirewallPolicy:
+                Type: AWS::NetworkFirewall::FirewallPolicy
+                Properties:
+                  FirewallPolicyName: example
+                  FirewallPolicy:
+                    StatelessDefaultActions:
+                      - aws:forward_to_sfe
+                    StatelessFragmentDefaultActions:
+                      - aws:forward_to_sfe
+                    StatefulRuleGroupReferences:
+                      - ResourceArn: !Ref MyRuleGroup
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/network-firewall/latest/developerguide/stateless-default-actions.html
+        title: Stateless default actions in your firewall policy
+      - url: https://docs.aws.amazon.com/network-firewall/latest/developerguide/firewall-policy-updating.html
+        title: Updating a firewall policy in AWS Network Firewall
+  - uid: mondoo-aws-security-networkfirewall-policy-rule-group-associated-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.networkfirewall.policies.all(
+        statelessRuleGroupReferences != empty || statefulRuleGroupReferences != empty
+      )
+  - uid: mondoo-aws-security-networkfirewall-policy-rule-group-associated-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_networkfirewall_firewall_policy")
+    mql: |
+      terraform.resources("aws_networkfirewall_firewall_policy").all(
+        blocks.where(type == "firewall_policy").all(
+          blocks.any(type == /^(stateless|stateful)_rule_group_reference$/)
+        )
+      )
+  - uid: mondoo-aws-security-networkfirewall-policy-rule-group-associated-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_networkfirewall_firewall_policy")
+    mql: |
+      terraform.plan.resourceChanges
+        .where(type == "aws_networkfirewall_firewall_policy" && change.after != empty)
+        .all(
+          change.after.firewall_policy.all(
+            _["stateless_rule_group_reference"] != empty || _["stateful_rule_group_reference"] != empty
+          )
+        )
+  - uid: mondoo-aws-security-networkfirewall-policy-rule-group-associated-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_networkfirewall_firewall_policy")
+    mql: |
+      terraform.state.resources
+        .where(type == "aws_networkfirewall_firewall_policy")
+        .all(
+          values.firewall_policy.all(
+            _["stateless_rule_group_reference"] != empty || _["stateful_rule_group_reference"] != empty
+          )
+        )
+  - uid: mondoo-aws-security-networkfirewall-policy-rule-group-associated-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::NetworkFirewall::FirewallPolicy")
+    mql: |
+      cloudformation.template.resources
+        .where(type == "AWS::NetworkFirewall::FirewallPolicy")
+        .all(
+          properties['FirewallPolicy']['StatelessRuleGroupReferences'] != empty ||
+            properties['FirewallPolicy']['StatefulRuleGroupReferences'] != empty
+        )
   # No CloudFormation variant: AWS::NetworkFirewall::Firewall does not expose an encryption configuration property, so the customer-managed KMS setting cannot be expressed or verified in a CloudFormation template.
   - uid: mondoo-aws-security-networkfirewall-cmk-encryption
     title: Ensure Network Firewall firewalls use customer-managed KMS encryption
@@ -2909,6 +3437,212 @@ queries:
           value != empty &&
           value != /^(arn:aws|\/)|\.(arn|name|id)$/
         ) == empty
+      )
+  - uid: mondoo-aws-security-lambda-function-layers-from-trusted-accounts
+    title: Ensure Lambda functions use layers only from trusted accounts
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: false
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-19
+      compliance/nis-2: nis-2-21-2-d
+      compliance/nist-csf-1: false
+      compliance/nist-csf-2: nist-csf-2-pr-ps-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cm-7
+      compliance/nist-sp-800-171: nist-sp-800-171--3-4-8
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a08
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: false
+      compliance/vda-isa-5: false
+    props:
+      - uid: mondooAWSSecurityTrustedAccountIds
+        title: AWS account IDs that are trusted for cross-account access, each as a 12-digit string
+        desc: Empty means that no other account is trusted.
+        mql: |
+          # An empty list of strings. A bare `[]` has no element type, and a
+          # list of account IDs set in its place then fails to compile.
+          return [""].where(_ != "")
+    variants:
+      - uid: mondoo-aws-security-lambda-function-layers-from-trusted-accounts-aws
+        tags:
+          mondoo.com/filter-title: AWS Lambda Function
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-lambda-function-layers-from-trusted-accounts-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-lambda-function-layers-from-trusted-accounts-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-lambda-function-layers-from-trusted-accounts-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-lambda-function-layers-from-trusted-accounts-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that the code a Lambda function loads through layers comes from this account or from an account on a list of trusted accounts.
+
+        A layer is a code archive that Lambda unpacks into the function at start. It runs with the same execution role, environment variables and network access as the function code. A layer from another account is code that this account does not build, review or store. The check takes the account ID from the ARN of each layer of each function. A function passes when every layer belongs to the account of the function or to a trusted account, and when it has no layers.
+
+        The list of trusted accounts is a property of this check and is empty by default, so every grant to another account fails until the account is added. In Terraform and CloudFormation the account that owns the resources is not known, so an account ID written into the code passes only when it is on the list. A Terraform state and a plan for an existing function carry the account in the function ARN, and layers of that account pass there. Layers that AWS and tool vendors publish, such as Lambda Insights or observability agents, come from accounts of those publishers, and these accounts belong on the list once the layer is approved.
+
+        **Why this matters**
+
+        Whoever publishes a layer decides what runs inside the function. That is a software supply chain through an account nobody here controls.
+
+        An attacker who takes over the publishing account, or a publisher who turns hostile, ships a new layer version with code that reads the credentials of the execution role from the environment and sends them out. A function pinned to a version keeps the old code, but the next deployment that moves to the latest version brings the change in, and no build or review in this account sees it. The owner can also delete a layer version or withdraw the permission to use it, and the next update of the function then fails.
+
+        Copy the layers the functions need into this account and publish them from a reviewed build. Where a layer of a publisher is used as it is, approve the publisher and add the account to the list of trusted accounts.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **AWS Lambda** console and choose **Functions**.
+        2. Open each function and scroll to **Layers**.
+        3. Read the account ID in the **Version ARN** of each layer.
+
+        A function passes when it has no layers or when each layer ARN carries the account ID of the function or of a trusted account. A function fails when a layer belongs to another account.
+
+        ### Audit via CLI
+
+        List the layers of each function:
+
+        ```bash
+        aws lambda list-functions \
+          --query "Functions[?Layers].{Function:FunctionName,Layers:Layers[].Arn}"
+        ```
+
+        The fifth field of each layer ARN is the account that owns the layer. A function passes when that field is the account of the function or a trusted account for every layer. A function fails when one layer belongs to another account.
+      remediation:
+        - id: console
+          desc: |
+            To replace a layer from another account using the AWS Console:
+
+            1. Open the **AWS Lambda** console and choose **Layers**.
+            2. Choose **Create layer** and upload the reviewed archive of the libraries the function needs.
+            3. Open the function and choose **Edit** under **Layers**.
+            4. Remove the layer from the other account and add the new layer from **Custom layers**.
+            5. Choose **Save**.
+        - id: cli
+          desc: |
+            To replace a layer from another account using the AWS CLI:
+
+            1. Upload the reviewed archive to a bucket of this account and publish it as a layer:
+
+            ```bash
+            aws lambda publish-layer-version \
+              --layer-name <layer-name> \
+              --content S3Bucket=<bucket-name>,S3Key=<archive-key> \
+              --compatible-runtimes <runtime>
+            ```
+
+            2. Set the layers of the function to the ARN that the command returns. The list replaces all layers of the function:
+
+            ```bash
+            aws lambda update-function-configuration \
+              --function-name <function-name> \
+              --layers <layer-version-arn>
+            ```
+        - id: terraform
+          desc: |
+            To use a layer published in this account in Terraform:
+
+            ```hcl
+            resource "aws_lambda_layer_version" "shared" {
+              layer_name          = "shared-libraries"
+              filename            = "shared.zip"
+              compatible_runtimes = ["python3.13"]
+            }
+
+            resource "aws_lambda_function" "worker" {
+              function_name = "worker"
+              role          = aws_iam_role.worker.arn
+              runtime       = "python3.13"
+              handler       = "app.handler"
+              filename      = "worker.zip"
+              layers        = [aws_lambda_layer_version.shared.arn]
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To use a layer published in this account in CloudFormation:
+
+            ```yaml
+            Resources:
+              Worker:
+                Type: AWS::Lambda::Function
+                Properties:
+                  FunctionName: worker
+                  Role: !GetAtt WorkerRole.Arn
+                  Runtime: python3.13
+                  Handler: app.handler
+                  Code:
+                    S3Bucket: example-artifacts
+                    S3Key: worker.zip
+                  Layers:
+                    - !Ref SharedLayer
+              SharedLayer:
+                Type: AWS::Lambda::LayerVersion
+                Properties:
+                  LayerName: shared-libraries
+                  CompatibleRuntimes:
+                    - python3.13
+                  Content:
+                    S3Bucket: example-artifacts
+                    S3Key: shared.zip
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/lambda/latest/dg/chapter-layers.html
+        title: AWS Documentation - Managing Lambda dependencies with layers
+      - url: https://docs.aws.amazon.com/lambda/latest/dg/permissions-layer-cross-account.html
+        title: AWS Documentation - Granting Lambda layer access to other accounts
+  - uid: mondoo-aws-security-lambda-function-layers-from-trusted-accounts-aws
+    filters: asset.platform == "aws-lambda-function"
+    mql: |
+      aws.lambda.function.layers.all(
+        arn.split(":")[4] == aws.account.id || arn.split(":")[4].in(props.mondooAWSSecurityTrustedAccountIds)
+      )
+  - uid: mondoo-aws-security-lambda-function-layers-from-trusted-accounts-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_lambda_function")
+    mql: |
+      # A layer given as a reference does not resolve at parse time and is a
+      # layer of the same configuration. The account that owns the function is
+      # not known here, so a literal layer ARN passes only when its account is
+      # on the trusted list.
+      terraform.resources("aws_lambda_function").where(arguments["layers"] != empty).all(
+        arguments["layers"].where(_ == /^arn:[^:]*:lambda:[^:]*:\d{12}:layer:/).all(_.split(":")[4].in(props.mondooAWSSecurityTrustedAccountIds))
+      )
+  - uid: mondoo-aws-security-lambda-function-layers-from-trusted-accounts-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_lambda_function")
+    mql: |
+      # The ARN of the function carries its account once the function exists,
+      # and a layer of that account passes. For a function that is yet to be
+      # created the account is not known and only the trusted list counts.
+      terraform.plan.resourceChanges.where(type == "aws_lambda_function" && change.after.layers != empty && change.after.arn == empty).all(
+        change.after.layers.where(_ == /^arn:[^:]*:lambda:[^:]*:\d{12}:layer:/).all(_.split(":")[4].in(props.mondooAWSSecurityTrustedAccountIds))
+      )
+      terraform.plan.resourceChanges.where(type == "aws_lambda_function" && change.after.layers != empty && change.after.arn != empty).all(
+        change.after.layers.where(_ == /^arn:[^:]*:lambda:[^:]*:\d{12}:layer:/).map(_.split(":")[4]).containsOnly(props.mondooAWSSecurityTrustedAccountIds + [change.after.arn.split(":")[4]])
+      )
+  - uid: mondoo-aws-security-lambda-function-layers-from-trusted-accounts-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_lambda_function")
+    mql: |
+      # The ARN of the function carries its account, so a layer of that account
+      # passes without being on the trusted list.
+      terraform.state.resources.where(type == "aws_lambda_function" && values.layers != empty).all(
+        values.layers.where(_ == /^arn:[^:]*:lambda:[^:]*:\d{12}:layer:/).map(_.split(":")[4]).containsOnly(props.mondooAWSSecurityTrustedAccountIds + [values.arn.split(":")[4]])
+      )
+  - uid: mondoo-aws-security-lambda-function-layers-from-trusted-accounts-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::Lambda::Function")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::Lambda::Function" && properties['Layers'] != empty).all(
+        properties['Layers'].where(_ == /^arn:[^:]*:lambda:[^:]*:\d{12}:layer:/).all(_.split(":")[4].in(props.mondooAWSSecurityTrustedAccountIds))
       )
   - uid: mondoo-aws-security-efs-enforce-transit-encryption
     title: Ensure EFS file systems enforce encryption in transit via policy
@@ -17822,6 +18556,279 @@ queries:
           inlinePolicyDetails.all(statements.none(effect == "Allow" && actions.any(_ == /^(\*|bedrock:\*)$/) && resources.any(_ == "*")))
         )
       )
+  - uid: mondoo-aws-security-iam-policy-bedrock-invoke-requires-guardrail
+    title: Ensure IAM policies require a guardrail for Bedrock model invocation
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-dsp-17
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-12
+      compliance/nis-2: false
+      compliance/nist-csf-1: nist-csf-1-pr-ds-5
+      compliance/nist-csf-2: nist-csf-2-pr-ds-10
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-4
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-3
+      compliance/owasp-llm-top-10-2025: owasp-llm-top-10-2025-llm01
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-7-1
+      compliance/vda-isa-5: false
+    variants:
+      - uid: mondoo-aws-security-iam-policy-bedrock-invoke-requires-guardrail-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-iam-policy-bedrock-invoke-requires-guardrail-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-iam-policy-bedrock-invoke-requires-guardrail-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-iam-policy-bedrock-invoke-requires-guardrail-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-iam-policy-bedrock-invoke-requires-guardrail-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that an identity can only call an Amazon Bedrock model through a guardrail.
+
+        A Bedrock guardrail filters prompts and answers: it blocks prompt attacks, denied topics and harmful content, and it masks personal data. A guardrail attached to an application is a choice of the caller, who can leave the parameter out. The IAM condition key `bedrock:GuardrailIdentifier` makes it mandatory: a statement with this condition allows `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream` only when the request names the given guardrail. The check reads the customer managed policies and the inline policies of users, groups and roles. Each `Allow` statement that grants one of the two actions must carry the condition. A policy also passes when a `Deny` statement with the condition covers these actions.
+
+        **Why this matters**
+
+        A guardrail that the caller can skip protects only the requests of callers who mean well.
+
+        An attacker who takes over an application role, or a developer who wants an unfiltered answer, calls the model directly and omits the guardrail. The prompt attack filter, the topic rules and the masking of personal data do not run, and the answer comes back unfiltered. The same happens by accident when a new service is built on the shared role and nobody passes the guardrail parameter. In each case the call is permitted, so nothing fails and nothing is logged as a violation.
+
+        Add the condition to every statement that allows model invocation, with the ARN and version of the guardrail. The `Converse` and `ConverseStream` operations use the same two permissions and are covered with them.
+
+        AWS managed policies such as `AmazonBedrockFullAccess` carry no such condition and are not read here. A statement that grants every action with `*` is not reported either. Workloads that have no use for a guardrail, such as embedding models in a batch pipeline, are recorded as exceptions.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **IAM** console and choose **Policies**.
+        2. Set the filter **Type** to **Customer managed** and open each policy.
+        3. On the **Permissions** tab, read the JSON for statements that allow `bedrock:InvokeModel`, `bedrock:InvokeModelWithResponseStream` or a wildcard that covers them, such as `bedrock:*`.
+        4. Repeat for the inline policies on the **Permissions** tab of each user, group and role.
+
+        A policy passes when each such statement has a condition on `bedrock:GuardrailIdentifier`, or when a `Deny` statement with that condition covers the two actions. A policy fails when one of these statements has no such condition.
+
+        ### Audit via CLI
+
+        1. List the customer managed policies:
+
+        ```bash
+        aws iam list-policies \
+          --scope Local \
+          --query "Policies[].{Arn:Arn,Version:DefaultVersionId}"
+        ```
+
+        2. Read the statements of each policy:
+
+        ```bash
+        aws iam get-policy-version \
+          --policy-arn <policy-arn> \
+          --version-id <version-id> \
+          --query "PolicyVersion.Document.Statement"
+        ```
+
+        A policy passes when every `Allow` statement with one of the invoke actions has a `Condition` that names `bedrock:GuardrailIdentifier`. A policy fails when such a statement has no `Condition` or one on other keys only, and no `Deny` statement closes the gap.
+      remediation:
+        - id: console
+          desc: |
+            To require a guardrail for model invocation using the AWS Console:
+
+            1. Open the **Amazon Bedrock** console, choose **Guardrails** and copy the ARN and the version of the guardrail.
+            2. Open the **IAM** console, choose **Policies** and open the policy.
+            3. Choose **Edit**.
+            4. Add a condition `StringEquals` on `bedrock:GuardrailIdentifier` with the guardrail ARN and version to each statement that allows `bedrock:InvokeModel` or `bedrock:InvokeModelWithResponseStream`.
+            5. Choose **Next** and **Save changes**.
+        - id: cli
+          desc: |
+            To require a guardrail for model invocation using the AWS CLI:
+
+            1. Write the policy to a file named `policy.json`:
+
+            ```json
+            {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "bedrock:InvokeModel",
+                    "bedrock:InvokeModelWithResponseStream"
+                  ],
+                  "Resource": "arn:aws:bedrock:<region>::foundation-model/<model-id>",
+                  "Condition": {
+                    "StringEquals": {
+                      "bedrock:GuardrailIdentifier": "arn:aws:bedrock:<region>:<account-id>:guardrail/<guardrail-id>:<version>"
+                    }
+                  }
+                }
+              ]
+            }
+            ```
+
+            2. Save it as the new default version of the policy:
+
+            ```bash
+            aws iam create-policy-version \
+              --policy-arn <policy-arn> \
+              --policy-document file://policy.json \
+              --set-as-default
+            ```
+        - id: terraform
+          desc: |
+            To require a guardrail for model invocation in Terraform, add the `bedrock:GuardrailIdentifier` condition to the statement:
+
+            ```hcl
+            resource "aws_iam_policy" "invoke" {
+              name = "invoke"
+
+              policy = jsonencode({
+                Version = "2012-10-17"
+                Statement = [
+                  {
+                    Effect   = "Allow"
+                    Action   = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
+                    Resource = "arn:aws:bedrock:eu-central-1::foundation-model/anthropic.claude-sonnet-4-5-20250929-v1:0"
+                    Condition = { StringEquals = { "bedrock:GuardrailIdentifier" = "arn:aws:bedrock:eu-central-1:111122223333:guardrail/a1b2c3d4e5f6:1" } }
+                  },
+                ]
+              })
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To require a guardrail for model invocation in CloudFormation, add the `bedrock:GuardrailIdentifier` condition to the statement:
+
+            ```yaml
+            Resources:
+              AgentPolicy:
+                Type: AWS::IAM::ManagedPolicy
+                Properties:
+                  PolicyDocument:
+                    Version: "2012-10-17"
+                    Statement:
+                      - Effect: Allow
+                        Action:
+                          - bedrock:InvokeModel
+                          - bedrock:InvokeModelWithResponseStream
+                        Resource: !Sub "arn:${AWS::Partition}:bedrock:${AWS::Region}::foundation-model/anthropic.claude-sonnet-4-5-20250929-v1:0"
+                        Condition:
+                          StringEquals:
+                            bedrock:GuardrailIdentifier: !Sub "arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:guardrail/a1b2c3d4e5f6:1"
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails-permissions-id.html
+        title: AWS Documentation - Enforce the use of specific guardrails with IAM policy conditions
+      - url: https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonbedrock.html
+        title: AWS Service Authorization Reference - Amazon Bedrock
+  - uid: mondoo-aws-security-iam-policy-bedrock-invoke-requires-guardrail-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.iam.policies.where(scope == "local").all(
+        statements.any(
+          effect == "Deny" && actions.any(_ == /^bedrock:(\*|I\*|Invoke\*|InvokeModel\*?|InvokeModelWithResponseStream)$/i) && conditions != empty &&
+          conditions.values.any(_.keys.any(_ == /^bedrock:GuardrailIdentifier$/i))
+        ) ||
+        statements.where(effect == "Allow" && actions.any(_ == /^bedrock:(\*|I\*|Invoke\*|InvokeModel\*?|InvokeModelWithResponseStream)$/i)).all(
+          conditions != empty && conditions.values.any(_.keys.any(_ == /^bedrock:GuardrailIdentifier$/i))
+        )
+      )
+      aws.iam.roles.all(inlinePolicyDetails.all(
+        statements.any(
+          effect == "Deny" && actions.any(_ == /^bedrock:(\*|I\*|Invoke\*|InvokeModel\*?|InvokeModelWithResponseStream)$/i) && conditions != empty &&
+          conditions.values.any(_.keys.any(_ == /^bedrock:GuardrailIdentifier$/i))
+        ) ||
+        statements.where(effect == "Allow" && actions.any(_ == /^bedrock:(\*|I\*|Invoke\*|InvokeModel\*?|InvokeModelWithResponseStream)$/i)).all(
+          conditions != empty && conditions.values.any(_.keys.any(_ == /^bedrock:GuardrailIdentifier$/i))
+        )
+      ))
+      aws.iam.users.all(inlinePolicyDetails.all(
+        statements.any(
+          effect == "Deny" && actions.any(_ == /^bedrock:(\*|I\*|Invoke\*|InvokeModel\*?|InvokeModelWithResponseStream)$/i) && conditions != empty &&
+          conditions.values.any(_.keys.any(_ == /^bedrock:GuardrailIdentifier$/i))
+        ) ||
+        statements.where(effect == "Allow" && actions.any(_ == /^bedrock:(\*|I\*|Invoke\*|InvokeModel\*?|InvokeModelWithResponseStream)$/i)).all(
+          conditions != empty && conditions.values.any(_.keys.any(_ == /^bedrock:GuardrailIdentifier$/i))
+        )
+      ))
+      aws.iam.groups.all(inlinePolicyDetails.all(
+        statements.any(
+          effect == "Deny" && actions.any(_ == /^bedrock:(\*|I\*|Invoke\*|InvokeModel\*?|InvokeModelWithResponseStream)$/i) && conditions != empty &&
+          conditions.values.any(_.keys.any(_ == /^bedrock:GuardrailIdentifier$/i))
+        ) ||
+        statements.where(effect == "Allow" && actions.any(_ == /^bedrock:(\*|I\*|Invoke\*|InvokeModel\*?|InvokeModelWithResponseStream)$/i)).all(
+          conditions != empty && conditions.values.any(_.keys.any(_ == /^bedrock:GuardrailIdentifier$/i))
+        )
+      ))
+  - uid: mondoo-aws-security-iam-policy-bedrock-invoke-requires-guardrail-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == /^aws_iam_(policy|role_policy|user_policy|group_policy)$/)
+    mql: |
+      # A policy written with jsonencode reads as a one-element list that holds the document, a
+      # heredoc as the JSON string. A policy from an aws_iam_policy_document data source is not read.
+      terraform.resources.where(nameLabel == /^aws_iam_(policy|role_policy|user_policy|group_policy)$/ && arguments["policy"].first["Statement"] != null).all(
+        [arguments["policy"].first["Statement"]].flat.any(
+            _["Effect"] == "Deny" && [_["Action"]].flat.any(_ == /^bedrock:(\*|I\*|Invoke\*|InvokeModel\*?|InvokeModelWithResponseStream)$/i) && _["Condition"] != null && _["Condition"].values.any(_.keys.any(_ == /^bedrock:GuardrailIdentifier$/i))
+          ) ||
+          [arguments["policy"].first["Statement"]].flat.where(_["Effect"] == "Allow" && [_["Action"]].flat.any(_ == /^bedrock:(\*|I\*|Invoke\*|InvokeModel\*?|InvokeModelWithResponseStream)$/i)).all(
+            _["Condition"] != null && _["Condition"].values.any(_.keys.any(_ == /^bedrock:GuardrailIdentifier$/i))
+          )
+      )
+      terraform.resources.where(nameLabel == /^aws_iam_(policy|role_policy|user_policy|group_policy)$/ && arguments["policy"] == /^\s*\{/).all(
+        [arguments["policy"].json["Statement"]].flat.any(
+            _["Effect"] == "Deny" && [_["Action"]].flat.any(_ == /^bedrock:(\*|I\*|Invoke\*|InvokeModel\*?|InvokeModelWithResponseStream)$/i) && _["Condition"] != null && _["Condition"].values.any(_.keys.any(_ == /^bedrock:GuardrailIdentifier$/i))
+          ) ||
+          [arguments["policy"].json["Statement"]].flat.where(_["Effect"] == "Allow" && [_["Action"]].flat.any(_ == /^bedrock:(\*|I\*|Invoke\*|InvokeModel\*?|InvokeModelWithResponseStream)$/i)).all(
+            _["Condition"] != null && _["Condition"].values.any(_.keys.any(_ == /^bedrock:GuardrailIdentifier$/i))
+          )
+      )
+  - uid: mondoo-aws-security-iam-policy-bedrock-invoke-requires-guardrail-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == /^aws_iam_(policy|role_policy|user_policy|group_policy)$/)
+    mql: |
+      terraform.plan.resourceChanges.where(type == /^aws_iam_(policy|role_policy|user_policy|group_policy)$/ && change.after.policy != empty).all(
+        [change.after.policy.json["Statement"]].flat.any(
+            _["Effect"] == "Deny" && [_["Action"]].flat.any(_ == /^bedrock:(\*|I\*|Invoke\*|InvokeModel\*?|InvokeModelWithResponseStream)$/i) && _["Condition"] != null && _["Condition"].values.any(_.keys.any(_ == /^bedrock:GuardrailIdentifier$/i))
+          ) ||
+          [change.after.policy.json["Statement"]].flat.where(_["Effect"] == "Allow" && [_["Action"]].flat.any(_ == /^bedrock:(\*|I\*|Invoke\*|InvokeModel\*?|InvokeModelWithResponseStream)$/i)).all(
+            _["Condition"] != null && _["Condition"].values.any(_.keys.any(_ == /^bedrock:GuardrailIdentifier$/i))
+          )
+      )
+  - uid: mondoo-aws-security-iam-policy-bedrock-invoke-requires-guardrail-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == /^aws_iam_(policy|role_policy|user_policy|group_policy)$/)
+    mql: |
+      terraform.state.resources.where(type == /^aws_iam_(policy|role_policy|user_policy|group_policy)$/ && values.policy != empty).all(
+        [values.policy.json["Statement"]].flat.any(
+            _["Effect"] == "Deny" && [_["Action"]].flat.any(_ == /^bedrock:(\*|I\*|Invoke\*|InvokeModel\*?|InvokeModelWithResponseStream)$/i) && _["Condition"] != null && _["Condition"].values.any(_.keys.any(_ == /^bedrock:GuardrailIdentifier$/i))
+          ) ||
+          [values.policy.json["Statement"]].flat.where(_["Effect"] == "Allow" && [_["Action"]].flat.any(_ == /^bedrock:(\*|I\*|Invoke\*|InvokeModel\*?|InvokeModelWithResponseStream)$/i)).all(
+            _["Condition"] != null && _["Condition"].values.any(_.keys.any(_ == /^bedrock:GuardrailIdentifier$/i))
+          )
+      )
+  - uid: mondoo-aws-security-iam-policy-bedrock-invoke-requires-guardrail-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == /^AWS::IAM::(ManagedPolicy|Policy|RolePolicy|UserPolicy|GroupPolicy)$/)
+    mql: |
+      cloudformation.template.resources
+        .where(type == /^AWS::IAM::(ManagedPolicy|Policy|RolePolicy|UserPolicy|GroupPolicy)$/)
+        .where(properties['PolicyDocument']['Statement'] != null)
+        .all(
+          [properties['PolicyDocument']['Statement']].flat.any(
+            _["Effect"] == "Deny" && [_["Action"]].flat.any(_ == /^bedrock:(\*|I\*|Invoke\*|InvokeModel\*?|InvokeModelWithResponseStream)$/i) && _["Condition"] != null && _["Condition"].values.any(_.keys.any(_ == /^bedrock:GuardrailIdentifier$/i))
+          ) ||
+          [properties['PolicyDocument']['Statement']].flat.where(_["Effect"] == "Allow" && [_["Action"]].flat.any(_ == /^bedrock:(\*|I\*|Invoke\*|InvokeModel\*?|InvokeModelWithResponseStream)$/i)).all(
+            _["Condition"] != null && _["Condition"].values.any(_.keys.any(_ == /^bedrock:GuardrailIdentifier$/i))
+          )
+        )
   - uid: mondoo-aws-security-s3-bucket-versioning-enabled
     title: Ensure S3 bucket versioning is enabled
     impact: 60
@@ -83111,6 +84118,260 @@ queries:
           _['Principal']['AWS'] != null && _['Principal']['AWS'].contains("*")
         )
       )
+  - uid: mondoo-aws-security-s3-bucket-policy-no-untrusted-account-access
+    title: Ensure S3 bucket policies grant access only to trusted accounts
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-16
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-5-15
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-3
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-2
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-1
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    props:
+      - uid: mondooAWSSecurityTrustedAccountIds
+        title: AWS account IDs that are trusted for cross-account access, each as a 12-digit string
+        desc: Empty means that no other account is trusted.
+        mql: |
+          # An empty list of strings. A bare `[]` has no element type, and a
+          # list of account IDs set in its place then fails to compile.
+          return [""].where(_ != "")
+    variants:
+      - uid: mondoo-aws-security-s3-bucket-policy-no-untrusted-account-access-aws
+        tags:
+          mondoo.com/filter-title: AWS S3 Bucket
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-s3-bucket-policy-no-untrusted-account-access-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-s3-bucket-policy-no-untrusted-account-access-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-s3-bucket-policy-no-untrusted-account-access-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-s3-bucket-policy-no-untrusted-account-access-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that no account outside a list of trusted accounts can reach the objects of an Amazon S3 bucket.
+
+        A bucket policy that names another AWS account hands the decision about who reads or writes the bucket to that account. Any identity there can be given the access, and nothing in this account shows which ones have it. The check reads each `Allow` statement of the bucket policy and takes the account ID from each AWS principal. A statement passes when every account is the account that owns the bucket or is on the list of trusted accounts. A statement with a condition on `aws:PrincipalOrgID` or `aws:PrincipalOrgPaths` passes, because the organization then sets the boundary. Wildcard principals are the subject of a separate check on anonymous access.
+
+        The list of trusted accounts is a property of this check and is empty by default, so every grant to another account fails until the account is added. In Terraform and CloudFormation the account that owns the resources is not known, so an account ID written into the code passes only when it is on the list.
+
+        **Why this matters**
+
+        A grant to another account outlives the reason it was made. The bucket stays open to a vendor, an acquired company or a decommissioned environment long after anyone remembers the statement.
+
+        An attacker who compromises the other account reads the bucket with credentials this account never issued and cannot revoke. With write access the attacker replaces objects that pipelines, websites or deployments load from the bucket. Block Public Access does not stop either, because a named account is not public. The requests appear in the logs as ordinary authorized calls from a known principal.
+
+        Review each account the policy names. Remove the statements that are no longer needed and add the accounts that remain to the list of trusted accounts. Service accounts that AWS operates, such as the regional accounts that deliver Elastic Load Balancing access logs, are named by ID in bucket policies and belong on the list as well.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **Amazon S3** console and choose **General purpose buckets**.
+        2. Open each bucket and choose the **Permissions** tab.
+        3. Under **Bucket policy**, read the `Principal` of each statement.
+
+        A bucket passes when each account ID in the policy is the owning account or a trusted account, or when the statement has a condition on `aws:PrincipalOrgID`. A bucket fails when a statement names another account.
+
+        ### Audit via CLI
+
+        Read the policy of each bucket:
+
+        ```bash
+        aws s3api get-bucket-policy \
+          --bucket <bucket-name> \
+          --query "Policy" \
+          --output text
+        ```
+
+        A bucket passes when the command reports that no policy exists or when every account ID under `Principal.AWS` is the owning account or a trusted account. A bucket fails when an `Allow` statement names another account and has no condition on `aws:PrincipalOrgID`.
+      remediation:
+        - id: console
+          desc: |
+            To remove the access of an untrusted account using the AWS Console:
+
+            1. Open the **Amazon S3** console and open the bucket.
+            2. On the **Permissions** tab, choose **Edit** under **Bucket policy**.
+            3. Delete the statement that names the account, or replace its principal with a condition on `aws:PrincipalOrgID`.
+            4. Choose **Save changes**.
+        - id: cli
+          desc: |
+            To remove the access of an untrusted account using the AWS CLI:
+
+            1. Write the policy without the statement for the account to a file named `policy.json`. To keep access for the organization, grant it by organization ID:
+
+            ```json
+            {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Sid": "ReadReports",
+                  "Effect": "Allow",
+                  "Principal": { "AWS": "*" },
+                  "Action": "s3:GetObject",
+                  "Resource": "arn:aws:s3:::<bucket-name>/*",
+                  "Condition": {
+                    "StringEquals": { "aws:PrincipalOrgID": "<organization-id>" }
+                  }
+                }
+              ]
+            }
+            ```
+
+            2. Apply it to the bucket:
+
+            ```bash
+            aws s3api put-bucket-policy \
+              --bucket <bucket-name> \
+              --policy file://policy.json
+            ```
+        - id: terraform
+          desc: |
+            To grant access to a bucket by organization and not by account in Terraform:
+
+            ```hcl
+            resource "aws_s3_bucket" "reports" {
+              bucket = "example-reports"
+            }
+
+            resource "aws_s3_bucket_policy" "reports" {
+              bucket = aws_s3_bucket.reports.id
+              policy = jsonencode({
+                Version = "2012-10-17"
+                Statement = [{
+                  Sid       = "ReadReports"
+                  Effect    = "Allow"
+                  Principal = { AWS = "*" }
+                  Action    = "s3:GetObject"
+                  Resource  = "arn:aws:s3:::example-reports/*"
+                  Condition = { StringEquals = { "aws:PrincipalOrgID" = "o-a1b2c3d4e5" } }
+                }]
+              })
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To grant access to a bucket by organization and not by account in CloudFormation:
+
+            ```yaml
+            Resources:
+              ReportsBucket:
+                Type: AWS::S3::Bucket
+              ReportsBucketPolicy:
+                Type: AWS::S3::BucketPolicy
+                Properties:
+                  Bucket: !Ref ReportsBucket
+                  PolicyDocument:
+                    Version: "2012-10-17"
+                    Statement:
+                      - Sid: ReadReports
+                        Effect: Allow
+                        Principal:
+                          AWS: "*"
+                        Action: s3:GetObject
+                        Resource: !Sub "${ReportsBucket.Arn}/*"
+                        Condition:
+                          StringEquals:
+                            aws:PrincipalOrgID: o-a1b2c3d4e5
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/AmazonS3/latest/userguide/example-bucket-policies.html
+        title: AWS Documentation - Examples of Amazon S3 bucket policies
+      - url: https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html
+        title: AWS Documentation - AWS global condition context keys
+  - uid: mondoo-aws-security-s3-bucket-policy-no-untrusted-account-access-aws
+    filters: asset.platform == "aws-s3-bucket"
+    mql: |
+      aws.s3.bucket.policyStatements.where(effect == "Allow").where(
+        conditions == empty || conditions.values.none(_.keys.any(_ == /^aws:PrincipalOrg(ID|Paths)$/i))
+      ).all(
+        [principals["AWS"]].flat.where(_ == /\d{12}/).map(_.find(/\d{12}/).first).all(_ == aws.account.id || _.in(props.mondooAWSSecurityTrustedAccountIds))
+      )
+  - uid: mondoo-aws-security-s3-bucket-policy-no-untrusted-account-access-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_s3_bucket_policy")
+    mql: |
+      # `policy` surfaces three ways: a `jsonencode` of literals is a one-element
+      # list holding the document, a heredoc is the JSON string, and a reference to
+      # a `data.aws_iam_policy_document` is read from that data source. A document
+      # with an interpolation does not resolve at parse time and is not read. The
+      # account that owns the resources is not known here, so an account ID
+      # written into the policy passes only when it is on the trusted list.
+      terraform.resources("aws_s3_bucket_policy").all(
+        arguments.policy.first["Statement"] == null ||
+        [arguments.policy.first["Statement"]].flat.where(_["Effect"] == "Allow" && _["Principal"] != "*").where(
+          _["Condition"] == empty || _["Condition"].values.none(_.keys.any(_ == /^aws:PrincipalOrg(ID|Paths)$/i))
+        ).all(
+          [_["Principal"]["AWS"]].flat.where(_ == /\d{12}/).map(_.find(/\d{12}/).first).all(_.in(props.mondooAWSSecurityTrustedAccountIds))
+        )
+      )
+      terraform.resources("aws_s3_bucket_policy").where(arguments.policy == /^\s*\{/).all(
+        [arguments.policy.json["Statement"]].flat.where(_["Effect"] == "Allow" && _["Principal"] != "*").where(
+          _["Condition"] == empty || _["Condition"].values.none(_.keys.any(_ == /^aws:PrincipalOrg(ID|Paths)$/i))
+        ).all(
+          [_["Principal"]["AWS"]].flat.where(_ == /\d{12}/).map(_.find(/\d{12}/).first).all(_.in(props.mondooAWSSecurityTrustedAccountIds))
+        )
+      )
+      s3BucketPolicyRefs = terraform.resources("aws_s3_bucket_policy").map(arguments["policy"]).join(",")
+      terraform.datasources
+        .where(
+          nameLabel == "aws_iam_policy_document" &&
+          s3BucketPolicyRefs.contains("data.aws_iam_policy_document." + labels[1] + ".json")
+        )
+        .all(
+          blocks.where(type == "statement" && arguments["effect"] != "Deny").where(
+            blocks.none(type == "condition" && arguments["variable"] == /^aws:PrincipalOrg(ID|Paths)$/i)
+          ).all(
+            blocks.where(type == "principals" && arguments["type"] == "AWS").all(
+              arguments["identifiers"].where(_ == /\d{12}/).map(_.find(/\d{12}/).first).all(_.in(props.mondooAWSSecurityTrustedAccountIds))
+            )
+          )
+        )
+  - uid: mondoo-aws-security-s3-bucket-policy-no-untrusted-account-access-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_s3_bucket_policy")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_s3_bucket_policy" && change.after["policy"] != empty).all(
+        [change.after["policy"].json["Statement"]].flat.where(_["Effect"] == "Allow" && _["Principal"] != "*").where(
+          _["Condition"] == empty || _["Condition"].values.none(_.keys.any(_ == /^aws:PrincipalOrg(ID|Paths)$/i))
+        ).all(
+          [_["Principal"]["AWS"]].flat.where(_ == /\d{12}/).map(_.find(/\d{12}/).first).all(_.in(props.mondooAWSSecurityTrustedAccountIds))
+        )
+      )
+  - uid: mondoo-aws-security-s3-bucket-policy-no-untrusted-account-access-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_s3_bucket_policy")
+    mql: |
+      terraform.state.resources.where(type == "aws_s3_bucket_policy" && values["policy"] != empty).all(
+        [values["policy"].json["Statement"]].flat.where(_["Effect"] == "Allow" && _["Principal"] != "*").where(
+          _["Condition"] == empty || _["Condition"].values.none(_.keys.any(_ == /^aws:PrincipalOrg(ID|Paths)$/i))
+        ).all(
+          [_["Principal"]["AWS"]].flat.where(_ == /\d{12}/).map(_.find(/\d{12}/).first).all(_.in(props.mondooAWSSecurityTrustedAccountIds))
+        )
+      )
+  - uid: mondoo-aws-security-s3-bucket-policy-no-untrusted-account-access-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::S3::BucketPolicy")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::S3::BucketPolicy" && properties['PolicyDocument']['Statement'] != null).all(
+        [properties['PolicyDocument']['Statement']].flat.where(_["Effect"] == "Allow" && _["Principal"] != "*").where(
+          _["Condition"] == empty || _["Condition"].values.none(_.keys.any(_ == /^aws:PrincipalOrg(ID|Paths)$/i))
+        ).all(
+          [_["Principal"]["AWS"]].flat.where(_ == /\d{12}/).map(_.find(/\d{12}/).first).all(_.in(props.mondooAWSSecurityTrustedAccountIds))
+        )
+      )
   - uid: mondoo-aws-security-s3-bucket-policy-secure-transport
     title: Ensure S3 bucket policies enforce secure transport
     impact: 80
@@ -89741,6 +91002,258 @@ queries:
         properties['Statement']['Principal'] != "*" &&
         properties['Statement']['Principal']['AWS'] != "*" ||
         properties['Statement']['Condition'] != null
+      )
+  - uid: mondoo-aws-security-eventbridge-bus-policy-no-untrusted-account-access
+    title: Ensure EventBridge event bus policies grant access only to trusted accounts
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-16
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-5-15
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-3
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-2
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-1
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    props:
+      - uid: mondooAWSSecurityTrustedAccountIds
+        title: AWS account IDs that are trusted for cross-account access, each as a 12-digit string
+        desc: Empty means that no other account is trusted.
+        mql: |
+          # An empty list of strings. A bare `[]` has no element type, and a
+          # list of account IDs set in its place then fails to compile.
+          return [""].where(_ != "")
+    variants:
+      - uid: mondoo-aws-security-eventbridge-bus-policy-no-untrusted-account-access-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-eventbridge-bus-policy-no-untrusted-account-access-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-eventbridge-bus-policy-no-untrusted-account-access-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-eventbridge-bus-policy-no-untrusted-account-access-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-eventbridge-bus-policy-no-untrusted-account-access-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that no account outside a list of trusted accounts can send events to an Amazon EventBridge event bus.
+
+        The resource policy of an event bus names the principals that may put events on the bus or manage its rules. A statement that names another AWS account lets every identity that account authorizes use the bus. The check reads each `Allow` statement of each bus policy and takes the account ID from each AWS principal. A statement passes when every account is the account that owns the bus or is on the list of trusted accounts. A statement with a condition on `aws:PrincipalOrgID` or `aws:PrincipalOrgPaths` passes, because the organization then sets the boundary. Wildcard principals are the subject of a separate check on public access.
+
+        The list of trusted accounts is a property of this check and is empty by default, so every grant to another account fails until the account is added. In Terraform and CloudFormation the account that owns the resources is not known, so an account ID written into the code passes only when it is on the list.
+
+        **Why this matters**
+
+        Rules on the bus act on whatever arrives. An account that may put events can trigger every target those rules have.
+
+        An attacker who controls the other account, or a former partner whose access was never withdrawn, sends events shaped like the ones a rule expects: an order, a deployment signal, a security finding. The targets run with the permissions of this account. They start Step Functions, invoke Lambda functions or write to queues, and nothing in the event marks it as foreign unless the rule filters on the `account` field. Grants of this kind are added for one integration and stay after the integration ends.
+
+        Review each account the policy names. Remove the statements that are no longer needed, and add the accounts that remain to the list of trusted accounts. Where the senders belong to the same organization, replace the account list with a condition on `aws:PrincipalOrgID`.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **Amazon EventBridge** console and choose **Event buses**.
+        2. Open each event bus.
+        3. On the **Permissions** tab, read the `Principal` of each statement.
+
+        A bus passes when each account ID in the policy is the owning account or a trusted account, or when the statement has a condition on `aws:PrincipalOrgID`. A bus fails when a statement names another account.
+
+        ### Audit via CLI
+
+        1. List the event buses:
+
+        ```bash
+        aws events list-event-buses \
+          --query "EventBuses[].Name"
+        ```
+
+        2. Read the policy of each bus:
+
+        ```bash
+        aws events describe-event-bus \
+          --name <event-bus-name> \
+          --query "Policy" \
+          --output text
+        ```
+
+        A bus passes when the output is `None` or when every account ID under `Principal.AWS` is the owning account or a trusted account. A bus fails when an `Allow` statement names another account and has no condition on `aws:PrincipalOrgID`.
+      remediation:
+        - id: console
+          desc: |
+            To remove the access of an untrusted account using the AWS Console:
+
+            1. Open the **Amazon EventBridge** console and choose **Event buses**.
+            2. Open the event bus and choose the **Permissions** tab.
+            3. Choose **Manage permissions**.
+            4. Delete the statement that names the account, or replace its principal with a condition on `aws:PrincipalOrgID`.
+            5. Choose **Update**.
+        - id: cli
+          desc: |
+            To remove the access of an untrusted account using the AWS CLI:
+
+            1. Remove the statement that names the account:
+
+            ```bash
+            aws events remove-permission \
+              --event-bus-name <event-bus-name> \
+              --statement-id <statement-id>
+            ```
+
+            2. Where the senders belong to the organization, grant access by organization ID:
+
+            ```bash
+            aws events put-permission \
+              --event-bus-name <event-bus-name> \
+              --statement-id OrganizationPutEvents \
+              --action events:PutEvents \
+              --principal "*" \
+              --condition '{"Type":"StringEquals","Key":"aws:PrincipalOrgID","Value":"<organization-id>"}'
+            ```
+        - id: terraform
+          desc: |
+            To grant access to an event bus by organization and not by account in Terraform:
+
+            ```hcl
+            resource "aws_cloudwatch_event_bus_policy" "orders" {
+              event_bus_name = "orders"
+              policy = jsonencode({
+                Version = "2012-10-17"
+                Statement = [{
+                  Sid       = "PutEvents"
+                  Effect    = "Allow"
+                  Principal = { AWS = "*" }
+                  Action    = "events:PutEvents"
+                  Resource  = "arn:aws:events:eu-central-1:*:event-bus/orders"
+                  Condition = { StringEquals = { "aws:PrincipalOrgID" = "o-a1b2c3d4e5" } }
+                }]
+              })
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To grant access to an event bus by organization and not by account in CloudFormation:
+
+            ```yaml
+            Resources:
+              OrdersBusPolicy:
+                Type: AWS::Events::EventBusPolicy
+                Properties:
+                  EventBusName: orders
+                  StatementId: PutEvents
+                  Statement:
+                    Effect: Allow
+                    Principal:
+                      AWS: "*"
+                    Action: events:PutEvents
+                    Resource: !Sub "arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:event-bus/orders"
+                    Condition:
+                      StringEquals:
+                        aws:PrincipalOrgID: o-a1b2c3d4e5
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-bus-perms.html
+        title: AWS Documentation - Permissions for event buses in Amazon EventBridge
+      - url: https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-cross-account.html
+        title: AWS Documentation - Sending and receiving events between AWS accounts
+  - uid: mondoo-aws-security-eventbridge-bus-policy-no-untrusted-account-access-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.eventbridge.eventBuses.where(policy != empty).all(
+        [policy.json["Statement"]].flat.where(_["Effect"] == "Allow" && _["Principal"] != "*").where(
+          _["Condition"] == empty || _["Condition"].values.none(_.keys.any(_ == /^aws:PrincipalOrg(ID|Paths)$/i))
+        ).all(
+          [_["Principal"]["AWS"]].flat.where(_ == /\d{12}/).map(_.find(/\d{12}/).first).all(_ == aws.account.id || _.in(props.mondooAWSSecurityTrustedAccountIds))
+        )
+      )
+  - uid: mondoo-aws-security-eventbridge-bus-policy-no-untrusted-account-access-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_cloudwatch_event_bus_policy")
+    mql: |
+      # `policy` surfaces three ways: a `jsonencode` of literals is a one-element
+      # list holding the document, a heredoc is the JSON string, and a reference to
+      # a `data.aws_iam_policy_document` is read from that data source. A document
+      # with an interpolation does not resolve at parse time and is not read. The
+      # account that owns the resources is not known here, so an account ID
+      # written into the policy passes only when it is on the trusted list.
+      terraform.resources("aws_cloudwatch_event_bus_policy").all(
+        arguments.policy.first["Statement"] == null ||
+        [arguments.policy.first["Statement"]].flat.where(_["Effect"] == "Allow" && _["Principal"] != "*").where(
+          _["Condition"] == empty || _["Condition"].values.none(_.keys.any(_ == /^aws:PrincipalOrg(ID|Paths)$/i))
+        ).all(
+          [_["Principal"]["AWS"]].flat.where(_ == /\d{12}/).map(_.find(/\d{12}/).first).all(_.in(props.mondooAWSSecurityTrustedAccountIds))
+        )
+      )
+      terraform.resources("aws_cloudwatch_event_bus_policy").where(arguments.policy == /^\s*\{/).all(
+        [arguments.policy.json["Statement"]].flat.where(_["Effect"] == "Allow" && _["Principal"] != "*").where(
+          _["Condition"] == empty || _["Condition"].values.none(_.keys.any(_ == /^aws:PrincipalOrg(ID|Paths)$/i))
+        ).all(
+          [_["Principal"]["AWS"]].flat.where(_ == /\d{12}/).map(_.find(/\d{12}/).first).all(_.in(props.mondooAWSSecurityTrustedAccountIds))
+        )
+      )
+      cloudwatchEventBusPolicyRefs = terraform.resources("aws_cloudwatch_event_bus_policy").map(arguments["policy"]).join(",")
+      terraform.datasources
+        .where(
+          nameLabel == "aws_iam_policy_document" &&
+          cloudwatchEventBusPolicyRefs.contains("data.aws_iam_policy_document." + labels[1] + ".json")
+        )
+        .all(
+          blocks.where(type == "statement" && arguments["effect"] != "Deny").where(
+            blocks.none(type == "condition" && arguments["variable"] == /^aws:PrincipalOrg(ID|Paths)$/i)
+          ).all(
+            blocks.where(type == "principals" && arguments["type"] == "AWS").all(
+              arguments["identifiers"].where(_ == /\d{12}/).map(_.find(/\d{12}/).first).all(_.in(props.mondooAWSSecurityTrustedAccountIds))
+            )
+          )
+        )
+  - uid: mondoo-aws-security-eventbridge-bus-policy-no-untrusted-account-access-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_cloudwatch_event_bus_policy")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_cloudwatch_event_bus_policy" && change.after["policy"] != empty).all(
+        [change.after["policy"].json["Statement"]].flat.where(_["Effect"] == "Allow" && _["Principal"] != "*").where(
+          _["Condition"] == empty || _["Condition"].values.none(_.keys.any(_ == /^aws:PrincipalOrg(ID|Paths)$/i))
+        ).all(
+          [_["Principal"]["AWS"]].flat.where(_ == /\d{12}/).map(_.find(/\d{12}/).first).all(_.in(props.mondooAWSSecurityTrustedAccountIds))
+        )
+      )
+  - uid: mondoo-aws-security-eventbridge-bus-policy-no-untrusted-account-access-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_cloudwatch_event_bus_policy")
+    mql: |
+      terraform.state.resources.where(type == "aws_cloudwatch_event_bus_policy" && values["policy"] != empty).all(
+        [values["policy"].json["Statement"]].flat.where(_["Effect"] == "Allow" && _["Principal"] != "*").where(
+          _["Condition"] == empty || _["Condition"].values.none(_.keys.any(_ == /^aws:PrincipalOrg(ID|Paths)$/i))
+        ).all(
+          [_["Principal"]["AWS"]].flat.where(_ == /\d{12}/).map(_.find(/\d{12}/).first).all(_.in(props.mondooAWSSecurityTrustedAccountIds))
+        )
+      )
+  - uid: mondoo-aws-security-eventbridge-bus-policy-no-untrusted-account-access-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::Events::EventBusPolicy")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::Events::EventBusPolicy" && properties['Statement'] != null).all(
+        [properties['Statement']].flat.where(_["Effect"] == "Allow" && _["Principal"] != "*").where(
+          _["Condition"] == empty || _["Condition"].values.none(_.keys.any(_ == /^aws:PrincipalOrg(ID|Paths)$/i))
+        ).all(
+          [_["Principal"]["AWS"]].flat.where(_ == /\d{12}/).map(_.find(/\d{12}/).first).all(_.in(props.mondooAWSSecurityTrustedAccountIds))
+        )
+      )
+      # The older form names one account in `Principal` and accepts only an
+      # organization condition.
+      cloudformation.template.resources.where(type == "AWS::Events::EventBusPolicy" && properties['Principal'] == /^\d{12}$/ && properties['Condition'] == null).all(
+        [properties['Principal']].flat.map(_.find(/\d{12}/).first).all(_.in(props.mondooAWSSecurityTrustedAccountIds))
       )
   - uid: mondoo-aws-security-glue-connection-no-plaintext-credentials
     title: Ensure Glue connections do not store plaintext credentials
@@ -111652,6 +113165,21 @@ queries:
   - uid: mondoo-aws-security-iam-role-confused-deputy-prevention
     title: Ensure service roles prevent cross-service confused deputy attacks
     impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-16
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-5-15
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-3
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-2
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
     variants:
       - uid: mondoo-aws-security-iam-role-confused-deputy-prevention-aws
         tags:
@@ -111661,66 +113189,180 @@ queries:
         tags:
           mondoo.com/filter-title: Terraform HCL
           mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-iam-role-confused-deputy-prevention-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-iam-role-confused-deputy-prevention-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-iam-role-confused-deputy-prevention-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
     docs:
       desc: |
-        This check verifies that roles trusted by an AWS service scope that trust to the account or resource the service may act for. A service principal such as `cloudtrail.amazonaws.com` is shared by every customer, so a trust policy that names only the service lets any caller who can make that service act on their own resource have it assume this role. Adding an `aws:SourceAccount` or `aws:SourceArn` condition ties the trust to the intended caller and closes the confused deputy path.
+        This check verifies that a role an AWS service assumes can only be used on behalf of this account.
 
-        The check targets the services for which AWS documents the source-condition pattern, among them CloudTrail, Config, VPC flow logs, EventBridge, SNS, SES, S3, CloudWatch Logs, Firehose, Backup, and API Gateway. Compute execution roles such as those trusted by `lambda.amazonaws.com`, `ec2.amazonaws.com`, or `ecs-tasks.amazonaws.com` are deliberately out of scope: those services assume the role for a resource in the same account, no cross-account caller exists, and AWS documents no source condition for them. Flagging them would bury the real findings.
+        A service principal such as `scheduler.amazonaws.com` is the same for every AWS customer. A trust policy that names only the service says which service may assume the role, not for whom. The condition keys `aws:SourceAccount`, `aws:SourceArn` and `aws:SourceOrgID` close that gap: the service passes the account and the resource it acts for, and the trust policy lets the call through only when they match. The check reads the trust policy of every role except service-linked roles. Each `Allow` statement with a `Service` principal must carry a condition on one of these keys.
 
-        Service-linked roles are excluded because their trust relationship is owned by AWS and cannot be edited.
+        **Why this matters**
 
-        The Terraform HCL variant only reaches roles whose trust policy literal resolves at parse time. A `jsonencode` block containing a variable or a data-source reference resolves to nothing in HCL, and those roles are skipped rather than misreported. Scan the rendered plan or state to cover them.
+        Without the condition the service is a deputy that anyone can instruct. This is the cross-service confused deputy problem.
+
+        An attacker who knows or guesses the ARN of the role configures the same service in an account of their own and points it at the role: a schedule, a delivery stream, a flow log, a knowledge base. The service assumes the role because the trust policy allows the service, and it then writes to, reads from or invokes whatever the role is permitted, with the attacker choosing the input. Role ARNs follow predictable names and appear in templates, logs and error messages.
+
+        Add `aws:SourceAccount` with the account ID, and `aws:SourceArn` with the ARN of the resource where the service supports it. AWS documents the keys each service sends.
+
+        Some services send no source context when they assume a role. Amazon EC2 with an instance profile is the best known. A condition in such a trust policy stops the role from working, so these roles keep failing and are recorded as exceptions.
       audit: |
-        Run `aws iam list-roles` and inspect each `AssumeRolePolicyDocument` that names a `Service` principal. A passing trust statement carries a condition on `aws:SourceAccount`, `aws:SourceArn`, `aws:SourceOrgID`, or `aws:PrincipalOrgID`.
-      remediation: |
-        Add a condition to the trust policy that pins the caller, for example `"Condition": {"StringEquals": {"aws:SourceAccount": "<account-id>"}}`, or `aws:SourceArn` with the specific resource ARN where the service supports it. AWS documents the supported condition key per service.
+        ### Audit via Console
+
+        1. Open the **IAM** console and choose **Roles**.
+        2. Open each role whose **Trusted entities** column shows an AWS service.
+        3. On the **Trust relationships** tab, read the `Condition` of each statement with a `Service` principal.
+
+        A role passes when each of these statements has a condition on `aws:SourceAccount`, `aws:SourceArn`, `aws:SourceOrgID`, `aws:SourceOrgPaths`, `aws:SourceOwner` or `aws:PrincipalOrgID`. A role fails when a statement has no condition or only conditions on other keys.
+
+        ### Audit via CLI
+
+        List the roles that an AWS service can assume, with the conditions of their trust policy:
+
+        ```bash
+        aws iam list-roles \
+          --query "Roles[?contains(to_string(AssumeRolePolicyDocument), 'amazonaws.com') && !starts_with(Path, '/aws-service-role/')].{Role:RoleName,Statements:AssumeRolePolicyDocument.Statement[].{Service:Principal.Service,Condition:Condition}}"
+        ```
+
+        A role passes when every entry with a `Service` has a `Condition` that names one of the source keys. A role fails when the `Condition` of such an entry is `null` or names other keys only.
+      remediation:
+        - id: console
+          desc: |
+            To scope a service role to this account using the AWS Console:
+
+            1. Open the **IAM** console, choose **Roles** and open the role.
+            2. On the **Trust relationships** tab, choose **Edit trust policy**.
+            3. Add a `Condition` to the statement for the service, with `StringEquals` on `aws:SourceAccount` and the account ID.
+            4. Where the service supports it, add `ArnLike` on `aws:SourceArn` with the ARN of the resource that uses the role.
+            5. Choose **Update policy**.
+        - id: cli
+          desc: |
+            To scope a service role to this account using the AWS CLI:
+
+            1. Write the trust policy to a file named `trust-policy.json`:
+
+            ```json
+            {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Principal": { "Service": "scheduler.amazonaws.com" },
+                  "Action": "sts:AssumeRole",
+                  "Condition": {
+                    "StringEquals": { "aws:SourceAccount": "<account-id>" },
+                    "ArnLike": { "aws:SourceArn": "arn:aws:scheduler:<region>:<account-id>:schedule/*" }
+                  }
+                }
+              ]
+            }
+            ```
+
+            2. Apply it to the role:
+
+            ```bash
+            aws iam update-assume-role-policy \
+              --role-name <role-name> \
+              --policy-document file://trust-policy.json
+            ```
+        - id: terraform
+          desc: |
+            To scope a service role to this account in Terraform, add a condition on the source account and the source ARN to the trust policy:
+
+            ```hcl
+            resource "aws_iam_role" "service" {
+              name = "service-role"
+
+              assume_role_policy = jsonencode({
+                Version = "2012-10-17"
+                Statement = [{
+                  Effect    = "Allow"
+                  Principal = { Service = "scheduler.amazonaws.com" }
+                  Action    = "sts:AssumeRole"
+                  Condition = {
+                    StringEquals = { "aws:SourceAccount" = "111122223333" }
+                    ArnLike      = { "aws:SourceArn" = "arn:aws:scheduler:eu-central-1:111122223333:schedule/*" }
+                  }
+                }]
+              })
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To scope a service role to this account in CloudFormation, add a condition on the source account and the source ARN to the trust policy:
+
+            ```yaml
+            Resources:
+              ServiceRole:
+                Type: AWS::IAM::Role
+                Properties:
+                  AssumeRolePolicyDocument:
+                    Version: "2012-10-17"
+                    Statement:
+                      - Effect: Allow
+                        Principal:
+                          Service: scheduler.amazonaws.com
+                        Action: sts:AssumeRole
+                        Condition:
+                          StringEquals:
+                            aws:SourceAccount: !Ref AWS::AccountId
+                          ArnLike:
+                            aws:SourceArn: !Sub "arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/*"
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/IAM/latest/UserGuide/confused-deputy.html
+        title: AWS Documentation - The confused deputy problem
   - uid: mondoo-aws-security-iam-role-confused-deputy-prevention-aws
     filters: asset.platform == "aws"
     mql: |
       aws.iam.roles.where(isServiceLinked == false).all(
-        assumeRolePolicyStatements.where(effect == "Allow")
-          .where(
-            principals["Service"].any(
-              _ == /^(cloudtrail|config|vpc-flow-logs|events|sns|ses|s3|logs|firehose|backup|apigateway|delivery\.logs)\.amazonaws\.com$/i
-            )
-          )
-          .none(conditions == empty)
-      )
-      aws.iam.roles.where(isServiceLinked == false).all(
-        assumeRolePolicyStatements.where(effect == "Allow")
-          .where(
-            principals["Service"].any(
-              _ == /^(cloudtrail|config|vpc-flow-logs|events|sns|ses|s3|logs|firehose|backup|apigateway|delivery\.logs)\.amazonaws\.com$/i
-            )
-          )
-          .where(conditions != empty)
-          .all(
-            conditions.values.any(
-              _.keys.any(_ == /^aws:(SourceAccount|SourceArn|SourceOrgID|PrincipalOrgID)$/i)
-            )
-          )
+        assumeRolePolicyStatements.where(effect == "Allow" && principals["Service"] != empty).all(
+          conditions != empty && conditions.values.any(_.keys.any(_ == /^aws:(SourceAccount|SourceArn|SourceOrgID|SourceOrgPaths|SourceOwner|PrincipalOrgID)$/i))
+        )
       )
   - uid: mondoo-aws-security-iam-role-confused-deputy-prevention-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_iam_role")
     mql: |
-      terraform.resources("aws_iam_role").where(arguments["assume_role_policy"] != empty).all(
-        arguments["assume_role_policy"][0]["Statement"]
-          .where(
-            _["Principal"]["Service"] == /^(cloudtrail|config|vpc-flow-logs|events|sns|ses|s3|logs|firehose|backup|apigateway|delivery\.logs)\.amazonaws\.com$/i
-          )
-          .none(_["Condition"] == empty)
+      # A trust policy that does not resolve at parse time, such as one from an
+      # aws_iam_policy_document data source, is not read here.
+      terraform.resources("aws_iam_role").where(arguments["assume_role_policy"].first["Statement"] != null).all(
+        [arguments["assume_role_policy"].first["Statement"]].flat.where(_["Effect"] == "Allow" && _["Principal"]["Service"] != empty).all(
+          _["Condition"] != null && _["Condition"].values.any(_.keys.any(_ == /^aws:(SourceAccount|SourceArn|SourceOrgID|SourceOrgPaths|SourceOwner|PrincipalOrgID)$/i))
+        )
       )
-      terraform.resources("aws_iam_role").where(arguments["assume_role_policy"] != empty).all(
-        arguments["assume_role_policy"][0]["Statement"]
-          .where(
-            _["Principal"]["Service"] == /^(cloudtrail|config|vpc-flow-logs|events|sns|ses|s3|logs|firehose|backup|apigateway|delivery\.logs)\.amazonaws\.com$/i
-          )
-          .where(_["Condition"] != empty)
-          .all(
-            _["Condition"].values.any(
-              _.keys.any(_ == /^aws:(SourceAccount|SourceArn|SourceOrgID|PrincipalOrgID)$/i)
-            )
-          )
+  - uid: mondoo-aws-security-iam-role-confused-deputy-prevention-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_iam_role")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_iam_role" && change.after.assume_role_policy != empty).all(
+        [change.after.assume_role_policy.json["Statement"]].flat.where(_["Effect"] == "Allow" && _["Principal"]["Service"] != empty).all(
+          _["Condition"] != null && _["Condition"].values.any(_.keys.any(_ == /^aws:(SourceAccount|SourceArn|SourceOrgID|SourceOrgPaths|SourceOwner|PrincipalOrgID)$/i))
+        )
+      )
+  - uid: mondoo-aws-security-iam-role-confused-deputy-prevention-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_iam_role")
+    mql: |
+      terraform.state.resources.where(type == "aws_iam_role" && values.assume_role_policy != empty).all(
+        [values.assume_role_policy.json["Statement"]].flat.where(_["Effect"] == "Allow" && _["Principal"]["Service"] != empty).all(
+          _["Condition"] != null && _["Condition"].values.any(_.keys.any(_ == /^aws:(SourceAccount|SourceArn|SourceOrgID|SourceOrgPaths|SourceOwner|PrincipalOrgID)$/i))
+        )
+      )
+  - uid: mondoo-aws-security-iam-role-confused-deputy-prevention-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::IAM::Role")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::IAM::Role" && properties['AssumeRolePolicyDocument']['Statement'] != null).all(
+        [properties['AssumeRolePolicyDocument']['Statement']].flat.where(_["Effect"] == "Allow" && _["Principal"]["Service"] != empty).all(
+          _["Condition"] != null && _["Condition"].values.any(_.keys.any(_ == /^aws:(SourceAccount|SourceArn|SourceOrgID|SourceOrgPaths|SourceOwner|PrincipalOrgID)$/i))
+        )
       )
   # No Terraform or CloudFormation variants: an output value is an intrinsic function or a resource attribute in the
   # template and only becomes a string when the stack is deployed, so there is nothing to match before deployment.
