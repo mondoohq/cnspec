@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-docker-best-practices
     name: Mondoo Dockerfile Best Practices
-    version: 1.2.4
+    version: 2.0.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: best-practices
@@ -52,7 +52,6 @@ policies:
         filters: |
           asset.platform == "dockerfile"
         checks:
-          - uid: mondoo-docker-best-practice-healthcheck-defined
           - uid: mondoo-docker-best-practice-no-healthcheck-none
           - uid: mondoo-docker-best-practice-workdir-absolute-path
           - uid: mondoo-docker-best-practice-use-workdir-not-cd
@@ -910,61 +909,6 @@ queries:
     refs:
       - url: https://docs.docker.com/build/building/best-practices/#run
         title: Dockerfile Best Practices - RUN
-  - uid: mondoo-docker-best-practice-healthcheck-defined
-    title: Ensure a HEALTHCHECK instruction is defined
-    impact: 60
-    mql: |
-      docker.file.finalStage.hasHealthcheck
-    docs:
-      desc: |
-        This check verifies that the final build stage of the Dockerfile defines a `HEALTHCHECK` instruction.
-
-        `HEALTHCHECK` records a command the container runtime runs on a schedule, together with an interval, a timeout, and a retry count. Its exit status sets the container's health state, which Docker, Docker Compose, and Docker Swarm all read. The check requires the final stage to declare one, since only the final stage's configuration is carried into the published image.
-
-        **Why this matters**
-
-        Without it, the only signal the runtime has is whether the main process is still alive, and that is a weak proxy for whether the application works. A process that has deadlocked on a lock, exhausted its connection pool, lost its database and is retrying forever, or wedged its event loop stays alive and reports as running. Compose keeps it in service, Swarm keeps routing to it, and dependent containers configured to wait for it start against a service that cannot answer.
-
-        The absence also breaks orchestration ordering. A Compose dependency that waits for a service to become healthy has nothing to wait on when no health check is defined, so the dependent container starts immediately and fails on its first request, producing a startup race that reproduces on some machines and not others.
-
-        Health history is useful after the fact as well. When a container is investigated, the record of when it last passed narrows the window to look at; without a check, the timeline starts wherever a human first noticed.
-
-        Define a check that exercises the application rather than the process, and make sure the command it runs exists in the final image, because minimal and distroless bases often ship without an HTTP client and a probe that cannot execute reports unhealthy forever. Kubernetes ignores this instruction entirely and uses its own liveness, readiness, and startup probes, so define those separately on that platform.
-      audit: |
-        Inspect the Dockerfile to confirm a HEALTHCHECK is defined:
-
-        1. Open the Dockerfile in a text editor or print it with `cat Dockerfile`.
-        2. Search for a HEALTHCHECK instruction in the final build stage: `grep -nE '^HEALTHCHECK' Dockerfile`.
-        3. Confirm the final stage declares a HEALTHCHECK with a `CMD` that verifies the application responds.
-
-        If the final stage defines a HEALTHCHECK, the check passes. If no HEALTHCHECK is present, the check fails.
-      remediation:
-        - id: dockerfile
-          desc: |
-            Add a HEALTHCHECK instruction to the final stage of your Dockerfile that verifies the application is responding, not just that the process exists:
-
-            ```dockerfile
-            # For a web application:
-            HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
-              CMD curl -f http://localhost:8080/health || exit 1
-
-            # For a non-HTTP service:
-            HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
-              CMD pg_isready -U postgres || exit 1
-            ```
-
-            The health check command must exist inside the final image. Minimal bases such as slim, Alpine, and distroless images often ship without `curl`. If the test command is missing, every probe fails and the container reports unhealthy even when the application works correctly. Either install the tool in the image, use one the base already provides, or build a small health command into the application itself:
-
-            ```dockerfile
-            # Alpine and other BusyBox-based images provide wget:
-            HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
-              CMD wget -q --spider http://localhost:8080/health || exit 1
-            ```
-    refs:
-      - url: https://docs.docker.com/reference/dockerfile/#healthcheck
-        title: Dockerfile Reference - HEALTHCHECK
-      - url: https://docs.docker.com/build/building/best-practices/
-        title: Dockerfile Best Practices
   - uid: mondoo-docker-best-practice-no-healthcheck-none
     title: Don't explicitly disable HEALTHCHECK
     impact: 60

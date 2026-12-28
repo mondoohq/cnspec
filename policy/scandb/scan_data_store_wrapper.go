@@ -9,6 +9,7 @@ import (
 
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/mql/llx"
+	"go.mondoo.com/mql/providers-sdk/v1/upstream/fex"
 )
 
 // ScanDataStoreWrapper wraps a ScanDataStore to implement the DataStore interface
@@ -175,4 +176,46 @@ func (w *ScanDataStoreWrapper) SetResolvedPolicy(ctx context.Context, assetMrn s
 		return nil
 	}
 	return store.WriteResolvedPolicyChecksums(ctx, rp)
+}
+
+// KeepsFindings reports whether findings for assetMrn are kept: they are
+// for the wrapper's own asset, which is the only one it writes.
+func (w *ScanDataStoreWrapper) KeepsFindings(assetMrn string) bool {
+	return w.validate(assetMrn) == nil
+}
+
+// WriteFindings stores a batch of findings in the scan database, verifying
+// the asset MRN matches.
+func (w *ScanDataStoreWrapper) WriteFindings(ctx context.Context, assetMrn string, findings []*fex.FindingDocument) error {
+	if err := w.validate(assetMrn); err != nil {
+		return err
+	}
+	return w.store.WriteFindings(ctx, findings)
+}
+
+// WriteFindingSources records the finding sources the scan observed,
+// verifying the asset MRN matches.
+func (w *ScanDataStoreWrapper) WriteFindingSources(ctx context.Context, assetMrn string, sources []policy.FindingSource) error {
+	if err := w.validate(assetMrn); err != nil {
+		return err
+	}
+	return w.store.WriteFindingSources(ctx, sources)
+}
+
+// StreamFindings reads the findings in the scan database, verifying the
+// asset MRN matches.
+func (w *ScanDataStoreWrapper) StreamFindings(ctx context.Context, assetMrn string, f func(*fex.FindingDocument) error) error {
+	if err := w.validate(assetMrn); err != nil {
+		return err
+	}
+	return w.store.StreamFindings(ctx, f)
+}
+
+// GetFindingSources returns the finding sources the scan observed,
+// verifying the asset MRN matches.
+func (w *ScanDataStoreWrapper) GetFindingSources(ctx context.Context, assetMrn string) ([]policy.FindingSource, error) {
+	if err := w.validate(assetMrn); err != nil {
+		return nil, err
+	}
+	return w.store.GetFindingSources(ctx)
 }
