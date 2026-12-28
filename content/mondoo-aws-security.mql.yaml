@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-aws-security
     name: Mondoo AWS Security
-    version: 14.12.0
+    version: 14.13.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -598,6 +598,8 @@ policies:
           - uid: mondoo-aws-security-codebuild-project-logging-enabled
           - uid: mondoo-aws-security-codebuild-not-public
           - uid: mondoo-aws-security-codebuild-source-url-no-credentials
+          - uid: mondoo-aws-security-codebuild-webhook-filters-anchored
+          - uid: mondoo-aws-security-codebuild-github-organization-allowed
       - title: AWS App Runner
         filters: asset.platform == "aws" || asset.platform == "cloudformation" || asset.platform == "terraform-hcl"
         checks:
@@ -1050,6 +1052,7 @@ policies:
         filters: asset.platform == "aws"
         checks:
           - uid: mondoo-aws-security-cloudformation-stack-outputs-no-secrets
+          - uid: mondoo-aws-security-cloudformation-cdk-bootstrap-version
     scoring_system: highest impact
 queries:
   - uid: mondoo-aws-security-eks-cluster-cmks-in-kms
@@ -96956,6 +96959,482 @@ queries:
         properties['SecondarySources'] == empty ||
         properties['SecondarySources'].none(_['Location'] == /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/\s:@]+:[^\/\s:@]+@/)
       )
+  - uid: mondoo-aws-security-codebuild-webhook-filters-anchored
+    title: Ensure CodeBuild webhook filters use anchored patterns
+    impact: 90
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-16
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-5-15
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-3
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-2
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a08
+      compliance/pci-dss-4: pcidss-requirement-7-2-1
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    variants:
+      - uid: mondoo-aws-security-codebuild-webhook-filters-anchored-aws
+        tags:
+          mondoo.com/filter-title: AWS CodeBuild Project
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-codebuild-webhook-filters-anchored-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-codebuild-webhook-filters-anchored-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-codebuild-webhook-filters-anchored-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-codebuild-webhook-filters-anchored-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that the filters deciding who and which branch can start an AWS CodeBuild build match the whole value, by requiring anchors on every `ACTOR_ACCOUNT_ID`, `HEAD_REF`, and `BASE_REF` pattern of a project's webhook.
+
+        CodeBuild treats a filter pattern as a regular expression and starts the build when it matches any part of the value. An anchored pattern begins with `^` and ends with `$`. With several alternatives, each one needs both anchors, or the alternatives sit in a group, as in `^(1234567|7654321)$`. For the two branch filters a trailing `.*` is accepted in place of `$`, because it states the open end on purpose. Filters that exclude matches are not evaluated, since a broad exclusion starts fewer builds. The patterns are shown under **Primary source webhook events** in the project.
+
+        **Why this matters**
+
+        The account ID filter is the usual way to let only known maintainers start builds from pull requests in a public repository. The pattern `1234567` without anchors also matches the account ID `212345678`. An attacker registers accounts until one of them contains a trusted ID, opens a pull request, and the build runs the attacker's code.
+
+        That build has the project's service role, its environment variables, and its source credentials. A token with write access to the repository turns one accepted pull request into control over the code that everybody downstream installs.
+      audit: |
+        ### Audit via Console
+
+        1. Open the CodeBuild console at https://console.aws.amazon.com/codesuite/codebuild/ and choose **Build projects**.
+        2. Select a project, choose **Edit**, and open the source section.
+        3. Under **Primary source webhook events**, read the patterns for the actor account ID, head reference, and base reference.
+
+        A passing project shows only patterns such as `^1234567$` or `^refs/heads/main$`. A failing project shows a pattern without the anchors, such as `1234567|7654321`.
+
+        ### Audit via CLI
+
+        1. Print the webhook filters of each project:
+
+        ```bash
+        aws codebuild batch-get-projects --names <project-name> --query "projects[].webhook.filterGroups"
+        ```
+
+        A passing project returns anchored patterns for `ACTOR_ACCOUNT_ID`, `HEAD_REF`, and `BASE_REF`, or has none of these filters. A failing project returns such a filter with an unanchored pattern.
+      remediation:
+        - id: console
+          desc: |
+            To anchor the webhook filters of a CodeBuild project using the AWS Console:
+
+            1. Open the CodeBuild console, select the project, and choose **Edit**.
+            2. In the source section, open **Primary source webhook events**.
+            3. Put `^` before and `$` after each actor account ID, head reference, and base reference pattern. For several values, use a group such as `^(1234567|7654321)$`.
+            4. Save the project.
+        - id: cli
+          desc: |
+            To anchor the webhook filters of a CodeBuild project using the AWS CLI:
+
+            ```bash
+            aws codebuild update-webhook --project-name <project-name> \
+              --filter-groups '[[{"type":"EVENT","pattern":"PULL_REQUEST_CREATED,PULL_REQUEST_UPDATED"},{"type":"ACTOR_ACCOUNT_ID","pattern":"^(1234567|7654321)$"},{"type":"BASE_REF","pattern":"^refs/heads/main$"}]]'
+            ```
+
+            The command replaces all filter groups. Pass the groups that the webhook already has along with the changed patterns. Replace `main` with the name of your default branch.
+        - id: terraform
+          desc: |
+            To anchor the webhook filters of a CodeBuild project using Terraform, set anchored values for `pattern`. Replace `main` with the name of your default branch.
+
+            ```hcl
+            resource "aws_codebuild_webhook" "example" {
+              project_name = "example"
+              build_type   = "BUILD"
+
+              filter_group {
+                filter {
+                  type    = "EVENT"
+                  pattern = "PULL_REQUEST_CREATED,PULL_REQUEST_UPDATED"
+                }
+                filter {
+                  type    = "ACTOR_ACCOUNT_ID"
+                  pattern = "^(1234567|7654321)$"
+                }
+                filter {
+                  type    = "BASE_REF"
+                  pattern = "^refs/heads/main$"
+                }
+              }
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To anchor the webhook filters of a CodeBuild project using CloudFormation, set anchored values for `Pattern`. Replace `main` with the name of your default branch.
+
+            ```yaml
+            Resources:
+              ExampleProject:
+                Type: AWS::CodeBuild::Project
+                Properties:
+                  Name: example
+                  ServiceRole: arn:aws:iam::111122223333:role/example-codebuild
+                  Artifacts:
+                    Type: NO_ARTIFACTS
+                  Environment:
+                    ComputeType: BUILD_GENERAL1_SMALL
+                    Image: aws/codebuild/amazonlinux-x86_64-standard:5.0
+                    Type: LINUX_CONTAINER
+                  Source:
+                    Type: GITHUB
+                    Location: https://github.com/example/example.git
+                  Triggers:
+                    Webhook: true
+                    FilterGroups:
+                      - - Type: EVENT
+                          Pattern: PULL_REQUEST_CREATED,PULL_REQUEST_UPDATED
+                        - Type: ACTOR_ACCOUNT_ID
+                          Pattern: "^(1234567|7654321)$"
+                        - Type: BASE_REF
+                          Pattern: "^refs/heads/main$"
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/codebuild/latest/userguide/github-webhook.html
+        title: GitHub webhook events
+      - url: https://docs.aws.amazon.com/codebuild/latest/APIReference/API_WebhookFilter.html
+        title: WebhookFilter
+  - uid: mondoo-aws-security-codebuild-webhook-filters-anchored-aws
+    filters: asset.platform == "aws-codebuild-project"
+    mql: |
+      aws.codebuild.project.webhook == empty ||
+        aws.codebuild.project.webhook["FilterGroups"] == empty ||
+        aws.codebuild.project.webhook["FilterGroups"].all(
+          _.where(_["Type"] == "ACTOR_ACCOUNT_ID" && _["ExcludeMatchedPattern"] != true).all(
+            _["Pattern"] == /^\^([^|()]|\([^()]*\))*\$(\|\^([^|()]|\([^()]*\))*\$)*$/
+          )
+        )
+      aws.codebuild.project.webhook == empty ||
+        aws.codebuild.project.webhook["FilterGroups"] == empty ||
+        aws.codebuild.project.webhook["FilterGroups"].all(
+          _.where(_["Type"] == /^(HEAD_REF|BASE_REF)$/ && _["ExcludeMatchedPattern"] != true).all(
+            _["Pattern"] == /^\^([^|()]|\([^()]*\))*(\$|\.\*)(\|\^([^|()]|\([^()]*\))*(\$|\.\*))*$/
+          )
+        )
+  - uid: mondoo-aws-security-codebuild-webhook-filters-anchored-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_codebuild_webhook")
+    mql: |
+      terraform.resources("aws_codebuild_webhook").all(
+        blocks.where(type == "filter_group").all(
+          blocks.where(type == "filter" && arguments["type"] == "ACTOR_ACCOUNT_ID" && arguments["exclude_matched_pattern"] != true).all(
+            arguments["pattern"] == /^\^([^|()]|\([^()]*\))*\$(\|\^([^|()]|\([^()]*\))*\$)*$/
+          )
+        )
+      )
+      terraform.resources("aws_codebuild_webhook").all(
+        blocks.where(type == "filter_group").all(
+          blocks.where(type == "filter" && arguments["type"] == /^(HEAD_REF|BASE_REF)$/ && arguments["exclude_matched_pattern"] != true).all(
+            arguments["pattern"] == /^\^([^|()]|\([^()]*\))*(\$|\.\*)(\|\^([^|()]|\([^()]*\))*(\$|\.\*))*$/
+          )
+        )
+      )
+  - uid: mondoo-aws-security-codebuild-webhook-filters-anchored-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_codebuild_webhook")
+    mql: |
+      terraform.plan.resourceChanges
+        .where(type == "aws_codebuild_webhook" && change.after != empty)
+        .all(
+          change.after["filter_group"] == empty ||
+            change.after["filter_group"].all(
+              _["filter"].where(_["type"] == "ACTOR_ACCOUNT_ID" && _["exclude_matched_pattern"] != true).all(
+                _["pattern"] == /^\^([^|()]|\([^()]*\))*\$(\|\^([^|()]|\([^()]*\))*\$)*$/
+              )
+            )
+        )
+      terraform.plan.resourceChanges
+        .where(type == "aws_codebuild_webhook" && change.after != empty)
+        .all(
+          change.after["filter_group"] == empty ||
+            change.after["filter_group"].all(
+              _["filter"].where(_["type"] == /^(HEAD_REF|BASE_REF)$/ && _["exclude_matched_pattern"] != true).all(
+                _["pattern"] == /^\^([^|()]|\([^()]*\))*(\$|\.\*)(\|\^([^|()]|\([^()]*\))*(\$|\.\*))*$/
+              )
+            )
+        )
+  - uid: mondoo-aws-security-codebuild-webhook-filters-anchored-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_codebuild_webhook")
+    mql: |
+      terraform.state.resources
+        .where(type == "aws_codebuild_webhook")
+        .all(
+          values["filter_group"] == empty ||
+            values["filter_group"].all(
+              _["filter"].where(_["type"] == "ACTOR_ACCOUNT_ID" && _["exclude_matched_pattern"] != true).all(
+                _["pattern"] == /^\^([^|()]|\([^()]*\))*\$(\|\^([^|()]|\([^()]*\))*\$)*$/
+              )
+            )
+        )
+      terraform.state.resources
+        .where(type == "aws_codebuild_webhook")
+        .all(
+          values["filter_group"] == empty ||
+            values["filter_group"].all(
+              _["filter"].where(_["type"] == /^(HEAD_REF|BASE_REF)$/ && _["exclude_matched_pattern"] != true).all(
+                _["pattern"] == /^\^([^|()]|\([^()]*\))*(\$|\.\*)(\|\^([^|()]|\([^()]*\))*(\$|\.\*))*$/
+              )
+            )
+        )
+  - uid: mondoo-aws-security-codebuild-webhook-filters-anchored-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::CodeBuild::Project")
+    mql: |
+      cloudformation.template.resources
+        .where(type == "AWS::CodeBuild::Project")
+        .all(
+          properties['Triggers']['FilterGroups'] == empty ||
+            properties['Triggers']['FilterGroups'].all(
+              _.where(_['Type'] == "ACTOR_ACCOUNT_ID" && _['ExcludeMatchedPattern'] != true).all(
+                _['Pattern'] == /^\^([^|()]|\([^()]*\))*\$(\|\^([^|()]|\([^()]*\))*\$)*$/
+              )
+            )
+        )
+      cloudformation.template.resources
+        .where(type == "AWS::CodeBuild::Project")
+        .all(
+          properties['Triggers']['FilterGroups'] == empty ||
+            properties['Triggers']['FilterGroups'].all(
+              _.where(_['Type'] == /^(HEAD_REF|BASE_REF)$/ && _['ExcludeMatchedPattern'] != true).all(
+                _['Pattern'] == /^\^([^|()]|\([^()]*\))*(\$|\.\*)(\|\^([^|()]|\([^()]*\))*(\$|\.\*))*$/
+              )
+            )
+        )
+  - uid: mondoo-aws-security-codebuild-github-organization-allowed
+    title: Ensure CodeBuild projects build only from allowed GitHub organizations
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: false
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-5-21
+      compliance/nis-2: nis-2-21-2-d
+      compliance/nist-csf-1: false
+      compliance/nist-csf-2: nist-csf-2-pr-ps-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cm-7
+      compliance/nist-sp-800-171: nist-sp-800-171--3-4-8
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a08
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: false
+      compliance/vda-isa-5: false
+    props:
+      - uid: mondooAWSSecurityAllowedGitHubOrganizations
+        title: GitHub organizations or users that CodeBuild projects are allowed to build from
+        desc: Empty means that no GitHub organization is allowed. Upper and lower case are treated the same.
+        mql: |
+          # An empty list of strings. A bare `[]` has no element type, and a
+          # list of names set in its place then fails to compile.
+          return [""].where(_ != "")
+    variants:
+      - uid: mondoo-aws-security-codebuild-github-organization-allowed-aws
+        tags:
+          mondoo.com/filter-title: AWS CodeBuild Project
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-codebuild-github-organization-allowed-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-codebuild-github-organization-allowed-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-codebuild-github-organization-allowed-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-codebuild-github-organization-allowed-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that AWS CodeBuild projects build only from GitHub organizations on an approved list, by comparing the organization in each source URL with the allowed names.
+
+        The list of allowed organizations is a property of the check. It is empty by default, so every project with a GitHub source fails until the organizations are entered. The primary source and all secondary sources of type `GITHUB` and `GITHUB_ENTERPRISE` are compared. Other source types are not evaluated, and neither is a project whose webhook covers a whole organization, because its source holds a placeholder in place of a URL. A URL that Terraform or CloudFormation builds from a variable or parameter is only known in a Terraform plan or in the deployed project.
+
+        **Why this matters**
+
+        A build runs the commands in the repository with the project's service role. Whoever can push to that repository can act in the AWS account. When the repository belongs to a personal account, a former contractor, or an outside project, that power sits with people who are not covered by the organization's access reviews, its single sign-on, or its branch protection.
+
+        An organization name that was given up is a second risk. Anyone can register the free name, create a repository with the same path, and deliver code to the next build.
+      audit: |
+        ### Audit via Console
+
+        1. Open the CodeBuild console at https://console.aws.amazon.com/codesuite/codebuild/ and choose **Build projects**.
+        2. Select a project and open **Project details**.
+        3. Under **Source**, read the repository URL of the primary source and of each secondary source.
+
+        A passing project names only approved organizations in its GitHub URLs. A failing project names another organization or a personal account.
+
+        ### Audit via CLI
+
+        1. Print the source type and location of each project:
+
+        ```bash
+        aws codebuild batch-get-projects --names <project-name> \
+          --query "projects[].{type:source.type,location:source.location,secondary:secondarySources[].location}"
+        ```
+
+        A passing project returns GitHub URLs whose first path segment is an approved organization. A failing project returns another name there.
+      remediation:
+        - id: console
+          desc: |
+            To make a CodeBuild project build from an approved GitHub organization using the AWS Console:
+
+            1. If the organization is trusted, add its name to the list of allowed organizations and stop here.
+            2. Otherwise, transfer or fork the repository into an approved organization and review its content.
+            3. Open the CodeBuild console, select the project, and choose **Edit**.
+            4. In the source section, select the repository in the approved organization.
+            5. Save the project.
+        - id: cli
+          desc: |
+            To make a CodeBuild project build from an approved GitHub organization using the AWS CLI, point the source to the repository in that organization:
+
+            ```bash
+            aws codebuild update-project --name <project-name> \
+              --source "type=GITHUB,location=https://github.com/<approved-organization>/<repository>.git"
+            ```
+
+            The command replaces the source settings. Pass the buildspec and authorization that the source already has.
+        - id: terraform
+          desc: |
+            To make CodeBuild projects build from an approved GitHub organization using Terraform, keep the organization in one variable and use it in every source `location`:
+
+            ```hcl
+            variable "github_organization" {
+              type        = string
+              description = "GitHub organization that owns the repository"
+            }
+
+            resource "aws_codebuild_project" "example" {
+              name         = "example"
+              service_role = "arn:aws:iam::111122223333:role/example-codebuild"
+
+              artifacts {
+                type = "NO_ARTIFACTS"
+              }
+
+              environment {
+                compute_type = "BUILD_GENERAL1_SMALL"
+                image        = "aws/codebuild/amazonlinux-x86_64-standard:5.0"
+                type         = "LINUX_CONTAINER"
+              }
+
+              source {
+                type     = "GITHUB"
+                location = "https://github.com/${var.github_organization}/example.git"
+              }
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To make CodeBuild projects build from an approved GitHub organization using CloudFormation, keep the organization in one parameter and use it in every source `Location`:
+
+            ```yaml
+            Parameters:
+              GitHubOrganization:
+                Type: String
+                Description: GitHub organization that owns the repository
+            Resources:
+              ExampleProject:
+                Type: AWS::CodeBuild::Project
+                Properties:
+                  Name: example
+                  ServiceRole: arn:aws:iam::111122223333:role/example-codebuild
+                  Artifacts:
+                    Type: NO_ARTIFACTS
+                  Environment:
+                    ComputeType: BUILD_GENERAL1_SMALL
+                    Image: aws/codebuild/amazonlinux-x86_64-standard:5.0
+                    Type: LINUX_CONTAINER
+                  Source:
+                    Type: GITHUB
+                    Location: !Sub "https://github.com/${GitHubOrganization}/example.git"
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/codebuild/latest/userguide/access-tokens.html
+        title: Source provider access in CodeBuild
+  - uid: mondoo-aws-security-codebuild-github-organization-allowed-aws
+    filters: asset.platform == "aws-codebuild-project"
+    mql: |
+      aws.codebuild.project.sourceType != /^GITHUB(_ENTERPRISE)?$/ ||
+        aws.codebuild.project.sourceLocation != /^https?:\/\/[^\/]+\/[^\/]+/ ||
+        aws.codebuild.project.sourceLocation.split("/")[3].downcase.in(props.mondooAWSSecurityAllowedGitHubOrganizations.map(_.downcase))
+      aws.codebuild.project.secondarySources
+        .where(_["Type"] == /^GITHUB(_ENTERPRISE)?$/ && _["Location"] == /^https?:\/\/[^\/]+\/[^\/]+/)
+        .all(_["Location"].split("/")[3].downcase.in(props.mondooAWSSecurityAllowedGitHubOrganizations.map(_.downcase)))
+  - uid: mondoo-aws-security-codebuild-github-organization-allowed-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_codebuild_project")
+    mql: |
+      terraform.resources("aws_codebuild_project").all(
+        blocks
+          .where(type == /^(source|secondary_sources)$/)
+          .where(arguments["type"] == /^GITHUB(_ENTERPRISE)?$/ && arguments["location"] == /^https?:\/\/[^\/]+\/[^\/]+/)
+          .all(arguments["location"].split("/")[3].downcase.in(props.mondooAWSSecurityAllowedGitHubOrganizations.map(_.downcase)))
+      )
+  - uid: mondoo-aws-security-codebuild-github-organization-allowed-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_codebuild_project")
+    mql: |
+      terraform.plan.resourceChanges
+        .where(type == "aws_codebuild_project" && change.after != empty)
+        .all(
+          change.after["source"] == empty ||
+            change.after["source"]
+              .where(_["type"] == /^GITHUB(_ENTERPRISE)?$/ && _["location"] == /^https?:\/\/[^\/]+\/[^\/]+/)
+              .all(_["location"].split("/")[3].downcase.in(props.mondooAWSSecurityAllowedGitHubOrganizations.map(_.downcase)))
+        )
+      terraform.plan.resourceChanges
+        .where(type == "aws_codebuild_project" && change.after != empty)
+        .all(
+          change.after["secondary_sources"] == empty ||
+            change.after["secondary_sources"]
+              .where(_["type"] == /^GITHUB(_ENTERPRISE)?$/ && _["location"] == /^https?:\/\/[^\/]+\/[^\/]+/)
+              .all(_["location"].split("/")[3].downcase.in(props.mondooAWSSecurityAllowedGitHubOrganizations.map(_.downcase)))
+        )
+  - uid: mondoo-aws-security-codebuild-github-organization-allowed-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_codebuild_project")
+    mql: |
+      terraform.state.resources
+        .where(type == "aws_codebuild_project")
+        .all(
+          values["source"] == empty ||
+            values["source"]
+              .where(_["type"] == /^GITHUB(_ENTERPRISE)?$/ && _["location"] == /^https?:\/\/[^\/]+\/[^\/]+/)
+              .all(_["location"].split("/")[3].downcase.in(props.mondooAWSSecurityAllowedGitHubOrganizations.map(_.downcase)))
+        )
+      terraform.state.resources
+        .where(type == "aws_codebuild_project")
+        .all(
+          values["secondary_sources"] == empty ||
+            values["secondary_sources"]
+              .where(_["type"] == /^GITHUB(_ENTERPRISE)?$/ && _["location"] == /^https?:\/\/[^\/]+\/[^\/]+/)
+              .all(_["location"].split("/")[3].downcase.in(props.mondooAWSSecurityAllowedGitHubOrganizations.map(_.downcase)))
+        )
+  - uid: mondoo-aws-security-codebuild-github-organization-allowed-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::CodeBuild::Project")
+    mql: |
+      cloudformation.template.resources
+        .where(type == "AWS::CodeBuild::Project")
+        .where(properties['Source']['Type'] == /^GITHUB(_ENTERPRISE)?$/ && properties['Source']['Location'] == /^https?:\/\/[^\/]+\/[^\/]+/)
+        .all(properties['Source']['Location'].split("/")[3].downcase.in(props.mondooAWSSecurityAllowedGitHubOrganizations.map(_.downcase)))
+      cloudformation.template.resources
+        .where(type == "AWS::CodeBuild::Project")
+        .all(
+          properties['SecondarySources'] == empty ||
+            properties['SecondarySources']
+              .where(_['Type'] == /^GITHUB(_ENTERPRISE)?$/ && _['Location'] == /^https?:\/\/[^\/]+\/[^\/]+/)
+              .all(_['Location'].split("/")[3].downcase.in(props.mondooAWSSecurityAllowedGitHubOrganizations.map(_.downcase)))
+        )
   - uid: mondoo-aws-security-apprunner-service-not-public
     title: Ensure App Runner services are not publicly accessible
     impact: 80
@@ -114748,4 +115227,87 @@ queries:
           _["value"] != empty &&
           _["value"] != /^(arn:aws|\/)|\.(arn|name|id)$/
         )
+      )
+  # No Terraform variants: the bootstrap stack is created and updated by the CDK command line, not by Terraform.
+  # No CloudFormation variant: the bootstrap template is maintained by AWS and is not part of the scanned templates.
+  - uid: mondoo-aws-security-cloudformation-cdk-bootstrap-version
+    title: Ensure CDK bootstrap stacks have version 21 or later
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-tvm-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-8
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-pr-ip-12
+      compliance/nist-csf-2: nist-csf-2-pr-ps-02
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-si-2
+      compliance/nist-sp-800-171: nist-sp-800-171--3-14-1
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a08
+      compliance/pci-dss-4: pcidss-requirement-6-3-3
+      compliance/soc2-2017: false
+      compliance/vda-isa-5: vda-isa-5-5-2-5
+    variants:
+      - uid: mondoo-aws-security-cloudformation-cdk-bootstrap-version-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+    docs:
+      desc: |
+        This check verifies that the AWS CDK bootstrap stack in each region has version 21 or later, by reading the `BootstrapVersion` output of the CloudFormation stacks.
+
+        Bootstrapping prepares a region for CDK deployments. It creates a stack, named `CDKToolkit` by default, with an S3 bucket for assets and the roles that the CDK command line assumes. The stack keeps its version until someone bootstraps the region again, however new the CDK version of the applications is. Stacks without this output are not evaluated.
+
+        **Why this matters**
+
+        The asset bucket has a predictable name made of a fixed qualifier, the account ID, and the region. When the bucket was deleted, an attacker who knows the account ID creates a bucket with that name in another account. Up to version 20, the role that publishes assets writes to it without checking who owns it. The attacker swaps the uploaded template, and the next deployment creates the attacker's resources with the CDK deployment role, which often has administrator rights.
+
+        From version 21 on, the publishing role can only use a bucket in its own account.
+      audit: |
+        ### Audit via Console
+
+        1. Open the CloudFormation console at https://console.aws.amazon.com/cloudformation/ and select the region.
+        2. Select the stack **CDKToolkit** and open the **Outputs** tab.
+        3. Read the value of `BootstrapVersion`.
+
+        A passing region shows `21` or a higher number. A failing region shows a lower number.
+
+        ### Audit via CLI
+
+        1. In each region, read the bootstrap version:
+
+        ```bash
+        aws cloudformation describe-stacks --stack-name CDKToolkit \
+          --query "Stacks[0].Outputs[?OutputKey=='BootstrapVersion'].OutputValue" --output text
+        ```
+
+        A passing region returns `21` or a higher number. A failing region returns a lower number.
+      remediation:
+        - id: console
+          desc: |
+            To update the CDK bootstrap stack using the AWS Console:
+
+            1. Sign in to the account and region of the outdated stack and open **CloudShell**.
+            2. Run `npx aws-cdk@latest bootstrap aws://<account-id>/<region>`.
+            3. Open the CloudFormation console and confirm that the stack **CDKToolkit** shows the new `BootstrapVersion`.
+        - id: cli
+          desc: |
+            To update the CDK bootstrap stack using the CDK command line, run the bootstrap command again for each account and region:
+
+            ```bash
+            npx aws-cdk@latest bootstrap aws://<account-id>/<region>
+            ```
+
+            If the stack was created with a custom qualifier, execution policy, or trusted accounts, pass the same `--qualifier`, `--cloudformation-execution-policies`, and `--trust` values again.
+        # No Terraform remediation: the bootstrap stack is created and updated by the CDK command line.
+        # No CloudFormation remediation: the bootstrap template is maintained by AWS and deployed by the CDK command line.
+    refs:
+      - url: https://docs.aws.amazon.com/cdk/v2/guide/bootstrapping-env.html
+        title: Bootstrap your environment for use with the AWS CDK
+  - uid: mondoo-aws-security-cloudformation-cdk-bootstrap-version-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.cloudformation.stacks.where(status != "DELETE_COMPLETE").all(
+        outputs.where(_["key"] == "BootstrapVersion").all(int(_["value"]) >= 21)
       )
