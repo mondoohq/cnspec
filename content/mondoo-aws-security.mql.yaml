@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-aws-security
     name: Mondoo AWS Security
-    version: 14.13.0
+    version: 14.13.1
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -114757,13 +114757,19 @@ queries:
           mondoo.com/filter-icon: terraform
     docs:
       desc: |
-        This check verifies that customer-managed IAM policies do not grant action combinations that let a principal raise its own privileges. Two families are covered. The first is self-service escalation, where a single action is enough: rewriting a managed policy with `iam:CreatePolicyVersion`, attaching a stronger policy with `iam:AttachUserPolicy`, minting credentials with `iam:CreateAccessKey`, or rewriting a role's trust with `iam:UpdateAssumeRolePolicy`. The second is delegation escalation, where `iam:PassRole` combines with a compute action such as `ec2:RunInstances` or `lambda:CreateFunction` to hand a more privileged role to a resource the principal controls.
+        This check verifies that customer managed IAM policies do not grant a set of actions that lets a principal raise its own privileges.
 
-        Actions are matched case-insensitively and wildcards are honored, so `iam:*` and `iam:Put*` are caught alongside the exact action names. The two families are evaluated across the whole policy rather than per statement, because the passing action and the compute action are usually written in separate statements.
+        A privilege escalation path is a small set of IAM actions that is enough to gain permissions the policy does not grant directly. Some paths need one action: `iam:CreatePolicyVersion` rewrites a managed policy, `iam:AttachUserPolicy` attaches a stronger one, `iam:CreateAccessKey` creates credentials for another user, and `iam:UpdateAssumeRolePolicy` rewrites the trust of a role. Other paths pair `iam:PassRole` with actions that start a workload under the passed role, such as `ec2:RunInstances`, or `lambda:CreateFunction` together with `lambda:InvokeFunction`.
 
-        Only customer-managed policies are examined, matched case-insensitively on the policy scope. AWS-managed policies cannot be changed by the account and would make the check unactionable.
+        In a live AWS account the check evaluates the default version of each customer managed policy as a whole. An action counts as granted when an `Allow` statement covers it through `Action` or `NotAction`, with wildcards such as `iam:*` and `iam:Put*` honored. A `Deny` statement removes an action only when it has no condition and applies to every resource. The check fails when the policy grants every action of a known path that needs no other resource to exist in the account. Paths that depend on an existing resource with a privileged role, such as `lambda:UpdateFunctionCode` on an existing function, do not fail the check. The resources and conditions of `Allow` statements are not evaluated, so `iam:PassRole` limited to named roles still counts. AWS managed policies are not examined, because the account cannot change them.
 
-        The Terraform HCL variant only reaches policies whose document literal resolves at parse time. A `jsonencode` block containing a variable or a data-source reference resolves to nothing in HCL, and those policies are skipped rather than misreported. Scan the rendered plan or state to cover them.
+        The Terraform version of this check matches the literal action names in each `Allow` statement against a shorter list: the single IAM actions above, and `iam:PassRole` together with one action that creates or updates a workload. It does not read `NotAction` or `Deny`. It reaches only policies whose document literal resolves at parse time. A `jsonencode` block that contains a variable or a data source reference resolves to nothing in HCL, and those policies are skipped.
+
+        **Why this matters**
+
+        A principal that holds one of these paths is an administrator in waiting. With `iam:CreatePolicyVersion` an attacker who steals the credentials of a low-privileged user publishes a new default version of a policy attached to that user and grants it every action. With `iam:PassRole` and `ec2:RunInstances` the attacker starts an instance with an administrative instance profile and reads that role's credentials from the instance metadata service. Rhino Security Labs documented these techniques, and tools such as Pacu automate them.
+
+        Roles that administer IAM need some of these actions. Keep such permissions in a dedicated role that requires MFA to assume, and limit `iam:PassRole` to the role ARNs that the workload needs.
       audit: |
         Run `aws iam list-policies --scope Local` and inspect each policy's default version with `aws iam get-policy-version`. Look for the escalation actions listed above, and for `iam:PassRole` appearing alongside a resource-creating action.
       remediation: |
@@ -114771,20 +114777,8 @@ queries:
   - uid: mondoo-aws-security-iam-policy-no-privilege-escalation-aws
     filters: asset.platform == "aws"
     mql: |
-      aws.iam.policies.where(scope == /^local$/i).none(
-        statements.where(effect == "Allow").any(
-          actions.any(
-            _ == /^(\*|iam:\*|iam:put\*|iam:createpolicyversion|iam:setdefaultpolicyversion|iam:attach(user|group|role)policy|iam:put(user|group|role)policy|iam:create(accesskey|loginprofile)|iam:updateloginprofile|iam:addusertogroup|iam:updateassumerolepolicy)$/i
-          )
-        )
-      )
-      aws.iam.policies.where(scope == /^local$/i).none(
-        statements.where(effect == "Allow").any(actions.any(_ == /^(\*|iam:\*|iam:passrole)$/i)) &&
-        statements.where(effect == "Allow").any(
-          actions.any(
-            _ == /^(\*|ec2:\*|ec2:runinstances|ec2:requestspotinstances|lambda:\*|lambda:createfunction|lambda:updatefunctioncode|glue:createdevendpoint|glue:updatedevendpoint|cloudformation:createstack|cloudformation:updatestack|sagemaker:createnotebookinstance|datapipeline:createpipeline)$/i
-          )
-        )
+      aws.iam.policies.where(scope == /^local$/i).all(
+        privilegeEscalationPaths.none(_["prerequisite"] == "")
       )
   - uid: mondoo-aws-security-iam-policy-no-privilege-escalation-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_iam_policy")
@@ -114816,67 +114810,27 @@ queries:
     filters: asset.platform == "aws"
     mql: |
       aws.iam.users.all(
-        inlinePolicyDetails.none(
-          statements.where(effect == "Allow").any(
-            actions.any(
-              _ == /^(\*|iam:\*|iam:put\*|iam:createpolicyversion|iam:setdefaultpolicyversion|iam:attach(user|group|role)policy|iam:put(user|group|role)policy|iam:create(accesskey|loginprofile)|iam:updateloginprofile|iam:addusertogroup|iam:updateassumerolepolicy)$/i
-            )
-          )
-        )
-      )
-      aws.iam.users.all(
-        inlinePolicyDetails.none(
-          statements.where(effect == "Allow").any(actions.any(_ == /^(\*|iam:\*|iam:passrole)$/i)) &&
-          statements.where(effect == "Allow").any(
-            actions.any(
-              _ == /^(\*|ec2:\*|ec2:runinstances|ec2:requestspotinstances|lambda:\*|lambda:createfunction|lambda:updatefunctioncode|glue:createdevendpoint|glue:updatedevendpoint|cloudformation:createstack|cloudformation:updatestack|sagemaker:createnotebookinstance|datapipeline:createpipeline)$/i
-            )
-          )
-        )
+        inlinePolicyDetails.all(privilegeEscalationPaths.none(_["prerequisite"] == ""))
       )
       aws.iam.roles.all(
-        inlinePolicyDetails.none(
-          statements.where(effect == "Allow").any(
-            actions.any(
-              _ == /^(\*|iam:\*|iam:put\*|iam:createpolicyversion|iam:setdefaultpolicyversion|iam:attach(user|group|role)policy|iam:put(user|group|role)policy|iam:create(accesskey|loginprofile)|iam:updateloginprofile|iam:addusertogroup|iam:updateassumerolepolicy)$/i
-            )
-          )
-        )
-      )
-      aws.iam.roles.all(
-        inlinePolicyDetails.none(
-          statements.where(effect == "Allow").any(actions.any(_ == /^(\*|iam:\*|iam:passrole)$/i)) &&
-          statements.where(effect == "Allow").any(
-            actions.any(
-              _ == /^(\*|ec2:\*|ec2:runinstances|ec2:requestspotinstances|lambda:\*|lambda:createfunction|lambda:updatefunctioncode|glue:createdevendpoint|glue:updatedevendpoint|cloudformation:createstack|cloudformation:updatestack|sagemaker:createnotebookinstance|datapipeline:createpipeline)$/i
-            )
-          )
-        )
+        inlinePolicyDetails.all(privilegeEscalationPaths.none(_["prerequisite"] == ""))
       )
       aws.iam.groups.all(
-        inlinePolicyDetails.none(
-          statements.where(effect == "Allow").any(
-            actions.any(
-              _ == /^(\*|iam:\*|iam:put\*|iam:createpolicyversion|iam:setdefaultpolicyversion|iam:attach(user|group|role)policy|iam:put(user|group|role)policy|iam:create(accesskey|loginprofile)|iam:updateloginprofile|iam:addusertogroup|iam:updateassumerolepolicy)$/i
-            )
-          )
-        )
-      )
-      aws.iam.groups.all(
-        inlinePolicyDetails.none(
-          statements.where(effect == "Allow").any(actions.any(_ == /^(\*|iam:\*|iam:passrole)$/i)) &&
-          statements.where(effect == "Allow").any(
-            actions.any(
-              _ == /^(\*|ec2:\*|ec2:runinstances|ec2:requestspotinstances|lambda:\*|lambda:createfunction|lambda:updatefunctioncode|glue:createdevendpoint|glue:updatedevendpoint|cloudformation:createstack|cloudformation:updatestack|sagemaker:createnotebookinstance|datapipeline:createpipeline)$/i
-            )
-          )
-        )
+        inlinePolicyDetails.all(privilegeEscalationPaths.none(_["prerequisite"] == ""))
       )
     docs:
       desc: |
-        This check applies the same privilege-escalation catalog as `iam-policy-no-privilege-escalation` to inline policies embedded in IAM users, roles, and groups: both the single actions that let a principal rewrite its own permissions, and `iam:PassRole` granted together with an action that launches compute under the passed role. Inline policies are easy to overlook because they do not appear in the managed-policy listing and have no attachment count, yet they grant exactly the same permissions. An escalation path hidden in an inline policy is therefore both as dangerous as one in a managed policy and less likely to be reviewed.
+        This check verifies that inline policies of IAM users, roles, and groups do not grant a set of actions that lets a principal raise its own privileges.
 
-        No Terraform variant ships because inline policies reach Terraform through several different resources and through nested blocks, so an IaC variant would cover only part of the surface. The companion check `iam-policy-no-privilege-escalation` carries the Terraform HCL variant for managed policies.
+        An inline policy is a policy document embedded in one user, role, or group. A privilege escalation path is a small set of IAM actions that is enough to gain permissions the policy does not grant directly: a single action such as `iam:CreatePolicyVersion`, `iam:AttachUserPolicy`, or `iam:CreateAccessKey`, or `iam:PassRole` paired with actions that start a workload under the passed role, such as `ec2:RunInstances`.
+
+        The check evaluates each inline policy as a whole. An action counts as granted when an `Allow` statement covers it through `Action` or `NotAction`, with wildcards such as `iam:*` and `iam:Put*` honored. A `Deny` statement removes an action only when it has no condition and applies to every resource. The check fails when the policy grants every action of a known path that needs no other resource to exist in the account. Paths that depend on an existing resource with a privileged role, such as `lambda:UpdateFunctionCode` on an existing function, do not fail the check. The resources and conditions of `Allow` statements are not evaluated.
+
+        **Why this matters**
+
+        Inline policies do not appear in the list of managed policies and have no attachment count, so reviews of managed policies miss them, yet they grant the same permissions. An attacker who steals the credentials of a user with `iam:PutUserPolicy` in an inline policy writes a second inline policy that allows every action and becomes an administrator of the account. Rhino Security Labs documented these techniques, and tools such as Pacu automate them.
+
+        Inline policies reach Terraform through several resources and nested blocks, so this check runs against the live AWS account only. Where the permission is required, move it into a managed policy attached to a dedicated role that requires MFA to assume.
       audit: |
         For each principal, run `aws iam list-user-policies`, `aws iam list-role-policies`, or `aws iam list-group-policies`, then read each document with the matching `get-*-policy` call and look for the escalation actions.
       remediation: |
