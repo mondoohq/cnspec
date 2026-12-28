@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: BUSL-1.1
 # AWS CLI validation.
 
-import json
 import re
 import shlex
+import sqlite3
 import subprocess
 import sys
 
@@ -26,18 +26,15 @@ from common import (
 # ---------------------------------------------------------------------------
 #
 # The AWS commands database is built in-memory at validation time by
-# introspecting the botocore service models bundled with AWS CLI v2. This
+# reading the command index that AWS CLI v2 ships for its autocompletion. The
+# index lists the commands and flags as the CLI exposes them. The botocore
+# service models do not: the CLI renames arguments (`version` of
+# `eks update-cluster-version` is `--kubernetes-version`) and replaces whole
+# operations (`emr terminate-job-flows` is `emr terminate-clusters`). Reading it
 # avoids shipping a large, frequently-churning aws_commands.json in the repo.
 # Requires the AWS CLI v2 to be installed in the environment running validation.
 
 AWS_POLICY_FILE = CONTENT_DIR / "mondoo-aws-security.mql.yaml"
-
-# CLI-name → botocore-model-name aliases. Most CLI services match their
-# botocore names; these differ and need an explicit mapping.
-AWS_CLI_TO_BOTOCORE = {
-    "configservice": "config",
-    "s3api": "s3",
-}
 
 # Global flags available on every AWS CLI command.
 AWS_GLOBAL_FLAGS = [
@@ -65,82 +62,46 @@ AWS_GLOBAL_FLAGS = [
     "--version",
 ]
 
-_XFORM_FIRST_CAP = re.compile(r"(.)([A-Z][a-z]+)")
-_XFORM_END_CAP = re.compile(r"([a-z0-9])([A-Z])")
-# A trailing all-caps plural is one word, not an acronym followed by a stray
-# "s": ListWebACLs is `list-web-acls`, never `list-web-ac-ls`. botocore special
-# cases this before the general splits, and the CLI's command names follow.
-#
-# The three regexes and the order they are applied in mirror
-# `xform_name` in awscli/botocore/__init__.py (`_first_cap_regex`,
-# `_end_cap_regex`, `_special_case_transform`). Matching botocore exactly is
-# the point, including where the rule is broader than the ACLs example: any
-# name ending in two-or-more capitals plus "s" takes it, so a hypothetical
-# `ListAPs` becomes `list-aps`. Verify a change here against the bundled
-# botocore rather than against intuition — `aws <service> help` lists the
-# command names the CLI actually accepts.
-_XFORM_SPECIAL_CASE = re.compile(r"[A-Z]{2,}s$")
-
-
-def _xform_name(name: str, sep: str = "_") -> str:
-    """CamelCase → snake_case (mirrors botocore.xform_name)."""
-    if sep in name:
-        return name
-    special = _XFORM_SPECIAL_CASE.search(name)
-    if special is not None:
-        matched = special.group()
-        name = name[: -len(matched)] + sep + matched.lower()
-    s = _XFORM_FIRST_CAP.sub(r"\1" + sep + r"\2", name)
-    return _XFORM_END_CAP.sub(r"\1" + sep + r"\2", s).lower()
-
 
 def _load_aws_service_ops(
-    service_dir: Path,
+    index: sqlite3.Connection, service: str
 ) -> tuple[list[str], dict[str, list[str]], dict[str, list[str]], dict[str, list[str]]]:
-    """Parse `<service>/<api-version>/service-2.json` and return
+    """Read one service from the CLI's command index and return
     (subcommands, {subcommand: flags}, {subcommand: required flags},
     {subcommand: boolean flags}) exactly as the AWS CLI exposes them.
 
-    A boolean member becomes a `--name`/`--no-name` pair that takes no value.
-
-    A member listed in the input shape's `required` array is one the CLI refuses
-    to run without, so a snippet that omits it fails argument parsing before it
-    ever reaches AWS. Members carrying `idempotencyToken` are excluded: botocore
-    generates a value for those when the caller leaves them out, so requiring
-    them here would flag working commands.
+    A boolean parameter is a flag that takes no value. Most have a
+    `--name`/`--no-name` pair, and both forms are listed. Commands that take
+    positional arguments, such as `aws s3 cp`, are left out of the boolean map:
+    a bare word after a flag is not a stray value there.
     """
-    candidates = sorted(service_dir.glob("*/service-2.json"))
-    if not candidates:
-        return [], {}, {}, {}
-    data = json.loads(candidates[-1].read_text())
-    shapes = data.get("shapes", {})
-    subcommands: list[str] = []
-    flag_map: dict[str, list[str]] = {}
-    required_map: dict[str, list[str]] = {}
-    boolean_map: dict[str, list[str]] = {}
-    for op_name, op in data.get("operations", {}).items():
-        subcmd = _xform_name(op_name).replace("_", "-")
-        subcommands.append(subcmd)
-        flags: list[str] = []
-        required: list[str] = []
-        booleans: list[str] = []
-        input_ref = op.get("input")
-        if input_ref:
-            input_shape = shapes.get(input_ref.get("shape", ""), {})
-            required_members = set(input_shape.get("required", []))
-            for m_name, m_ref in input_shape.get("members", {}).items():
-                kebab = _xform_name(m_name).replace("_", "-")
-                flags.append(f"--{kebab}")
-                m_shape = shapes.get(m_ref.get("shape", ""), {})
-                if m_shape.get("type") == "boolean":
-                    flags.append(f"--no-{kebab}")
-                    booleans += [f"--{kebab}", f"--no-{kebab}"]
-                if m_name in required_members and not m_ref.get("idempotencyToken"):
-                    required.append(f"--{kebab}")
-        flag_map[subcmd] = sorted(set(flags))
-        required_map[subcmd] = sorted(set(required))
-        boolean_map[subcmd] = sorted(set(booleans))
-    return sorted(subcommands), flag_map, required_map, boolean_map
+    parent = f"aws.{service}"
+    subcommands = [
+        command
+        for (command,) in index.execute(
+            "SELECT command FROM command_table WHERE parent = ? ORDER BY command", (parent,)
+        )
+    ]
+    flag_map: dict[str, list[str]] = {name: [] for name in subcommands}
+    required_map: dict[str, list[str]] = {name: [] for name in subcommands}
+    boolean_map: dict[str, list[str]] = {name: [] for name in subcommands}
+    positional: set[str] = set()
+    for command, argname, type_name, required, is_positional in index.execute(
+        "SELECT command, argname, type_name, required, positional_arg FROM param_table"
+        " WHERE parent = ? ORDER BY argname",
+        (parent,),
+    ):
+        if is_positional and is_positional != "0":
+            positional.add(command)
+            continue
+        flag_map[command].append(f"--{argname}")
+        if required:
+            required_map[command].append(f"--{argname}")
+        if type_name == "boolean":
+            boolean_map[command].append(f"--{argname}")
+    for command in positional:
+        del boolean_map[command]
+    return subcommands, flag_map, required_map, boolean_map
 
 
 def detect_aws_services_from_policy() -> list[str]:
@@ -167,14 +128,14 @@ def detect_aws_services_from_policy() -> list[str]:
     return sorted(services)
 
 
-def find_aws_botocore_data_dir() -> Path | None:
-    """Locate the `botocore/data/` directory bundled with AWS CLI v2.
+def find_aws_command_index() -> Path | None:
+    """Locate the `ac.index` SQLite database bundled with AWS CLI v2.
 
     Handles both install layouts:
-      - Homebrew / pip:      `.../lib/python3.X/site-packages/awscli/botocore/data/`
-      - Official installer:  `.../aws-cli/v2/<ver>/dist/awscli/botocore/data/`
+      - Homebrew / pip:      `.../lib/python3.X/site-packages/awscli/data/ac.index`
+      - Official installer:  `.../aws-cli/v2/<ver>/dist/awscli/data/ac.index`
 
-    Returns None if AWS CLI v2 is not installed or the data dir is missing.
+    Returns None if AWS CLI v2 is not installed or the index is missing.
     """
     aws_path = subprocess.run(
         ["which", "aws"], capture_output=True, text=True
@@ -187,8 +148,8 @@ def find_aws_botocore_data_dir() -> Path | None:
     search_roots = [real_path.parent.parent, real_path.parent.parent.parent]
     for root in search_roots:
         for pattern in (
-            "**/dist/awscli/botocore/data",
-            "**/site-packages/awscli/botocore/data",
+            "**/dist/awscli/data/ac.index",
+            "**/site-packages/awscli/data/ac.index",
         ):
             candidates = list(root.glob(pattern))
             if candidates:
@@ -199,9 +160,8 @@ def find_aws_botocore_data_dir() -> Path | None:
 def build_aws_commands_db() -> tuple[
     dict[str, list[str]], dict[str, list[str]], dict[str, list[str]]
 ]:
-    """Build an in-memory AWS commands database by parsing the botocore
-    service-2.json files bundled with AWS CLI v2, scoped to services used
-    in the AWS policy.
+    """Build an in-memory AWS commands database from the command
+    index bundled with AWS CLI v2, scoped to services used in the AWS policy.
 
     Returns ({"<service>": [subcommands], "<service> <subcommand>": [flags]},
     {"<service> <subcommand>": [required flags]},
@@ -213,14 +173,14 @@ def build_aws_commands_db() -> tuple[
     if not services:
         return {}, {}, {}
 
-    data_dir = find_aws_botocore_data_dir()
-    if not data_dir:
+    index_path = find_aws_command_index()
+    if not index_path:
         print(
             "Error: AWS CLI v2 not found in PATH.\n"
             "\n"
             "Validating aws remediation commands requires the AWS CLI v2 to\n"
-            "be installed locally — the botocore service models bundled with\n"
-            "the CLI are the source of truth for valid commands and flags.\n"
+            "be installed locally — the command index bundled with\n"
+            "the CLI is the source of truth for valid commands and flags.\n"
             "The AWS CLI v1 (pip-installed) is not supported.\n"
             "\n"
             "Install options:\n"
@@ -241,16 +201,12 @@ def build_aws_commands_db() -> tuple[
     commands: dict[str, list[str]] = {}
     required: dict[str, list[str]] = {}
     booleans: dict[str, list[str]] = {}
+    index = sqlite3.connect(f"{index_path.as_uri()}?mode=ro", uri=True)
     for cli_name in services:
-        botocore_name = AWS_CLI_TO_BOTOCORE.get(cli_name, cli_name)
-        service_dir = data_dir / botocore_name
-        if not service_dir.is_dir():
-            print(
-                f"Warning: AWS service '{botocore_name}' not found under {data_dir}",
-                file=sys.stderr,
-            )
+        subcommands, flag_map, required_map, boolean_map = _load_aws_service_ops(index, cli_name)
+        if not subcommands:
+            print(f"Warning: AWS service '{cli_name}' not found in {index_path}", file=sys.stderr)
             continue
-        subcommands, flag_map, required_map, boolean_map = _load_aws_service_ops(service_dir)
         commands[cli_name] = subcommands
         for subcmd, flags in flag_map.items():
             commands[f"{cli_name} {subcmd}"] = sorted(set(flags + AWS_GLOBAL_FLAGS))
@@ -258,6 +214,7 @@ def build_aws_commands_db() -> tuple[
             required[f"{cli_name} {subcmd}"] = req
         for subcmd, flags in boolean_map.items():
             booleans[f"{cli_name} {subcmd}"] = flags
+    index.close()
     return commands, required, booleans
 
 
@@ -291,75 +248,9 @@ def parse_aws_command(cmd: str) -> tuple[str, str, list[str]]:
     return service, subcommand, flags
 
 
-# The AWS CLI synthesizes these subcommands and flags at runtime; they are
-# real CLI surface but never appear in the botocore service-2.json model the
-# database is built from.
-AWS_CLI_CUSTOM_SUBCOMMANDS = {
-    # Every service with a waiters-2.json model gets an `aws <service> wait`
-    # subcommand whose own arguments are waiter names, not model operations.
-    "wait",
-}
-
-# Service-scoped subcommands the AWS CLI synthesizes on top of the botocore
-# model. They are real CLI surface but have no service-2.json operation, so the
-# generated database never contains them. Each maps to the flags the CLI
-# exposes for that customization, on top of the global flags every command
-# accepts.
-AWS_CLI_CUSTOM_SERVICE_SUBCOMMANDS = {
-    "ecr": {
-        # `get-login-password` calls GetAuthorizationToken and prints the
-        # decoded registry password for `docker login --password-stdin`. It
-        # takes only the global flags.
-        "get-login-password": [],
-    },
-    "emr": {
-        # `modify-cluster-attributes` wraps SetVisibleToAllUsers /
-        # SetTerminationProtection / etc.; it replaces the removed
-        # set-visible-to-all-users command in CLI v2.
-        "modify-cluster-attributes": [
-            "--cluster-id",
-            "--visible-to-all-users",
-            "--no-visible-to-all-users",
-            "--termination-protected",
-            "--no-termination-protected",
-            "--unhealthy-node-replacement",
-            "--no-unhealthy-node-replacement",
-            "--auto-terminate",
-            "--no-auto-terminate",
-        ],
-    },
-}
-
-AWS_CLI_CUSTOM_FLAGS = {
-    # CLI customization that writes the seed material to a local file.
-    "iam create-virtual-mfa-device": ["--outfile", "--bootstrap-method"],
-    # Members typed as AttributeBooleanValue structures get boolean-style
-    # --flag/--no-flag forms in the CLI instead of a value argument.
-    "ec2 modify-subnet-attribute": [
-        "--map-public-ip-on-launch",
-        "--no-map-public-ip-on-launch",
-        "--assign-ipv6-address-on-creation",
-        "--no-assign-ipv6-address-on-creation",
-    ],
-    # ListClusters takes ClusterStates; the CLI adds --active/--terminated/
-    # --failed as shorthand for the common state groupings.
-    "emr list-clusters": ["--active", "--terminated", "--failed"],
-}
-
-# Parameters the botocore model marks required but the AWS CLI supplies a value
-# for, so a snippet that omits them still runs. Only add an entry after
-# confirming the command parses without the parameter — argument validation
-# happens client-side, so dummy credentials are enough to check:
-#
-#   AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE AWS_SECRET_ACCESS_KEY=dummy \
-#     aws ec2 run-instances --image-id ami-123 --instance-type t3.micro
-#
-# A ParamValidation error names a parameter that genuinely has to be there; any
-# other error means the command parsed and the entry belongs here.
-AWS_CLI_DEFAULTED_PARAMS = {
-    # The ec2 customization defaults both counts to 1 when neither is given.
-    "ec2 run-instances": ["--min-count", "--max-count"],
-}
+# `aws <service> wait` takes a waiter name as its own argument, so the word after
+# it is not a flag of the subcommand and there is nothing further to check.
+AWS_CLI_WAIT_SUBCOMMAND = "wait"
 
 # Global flags that take no value.
 AWS_GLOBAL_BOOLEAN_FLAGS = {
@@ -412,6 +303,11 @@ def boolean_flag_value_errors(cmd: str, boolean_flags: set[str]) -> list[str]:
 AWS_CLI_WHOLE_INPUT_FLAGS = {"--cli-input-json", "--cli-input-yaml", "--generate-cli-skeleton"}
 
 
+# Required booleans whose negated form the CLI renames to a word of its own, so
+# it does not start with `--no-`.
+AWS_CLI_NEGATED_FORMS = {"--egress": "--ingress"}
+
+
 def _missing_required_flags(
     key: str, flags: list[str], required_db: dict[str, list[str]]
 ) -> list[str]:
@@ -425,13 +321,12 @@ def _missing_required_flags(
         return []
     if AWS_CLI_WHOLE_INPUT_FLAGS.intersection(flags):
         return []
-    defaulted = set(AWS_CLI_DEFAULTED_PARAMS.get(key, []))
     supplied = set(flags)
     missing = []
     for flag in required:
-        if flag in defaulted or flag in supplied:
+        if flag in supplied:
             continue
-        if "--no-" + flag[2:] in supplied:
+        if AWS_CLI_NEGATED_FORMS.get(flag, "--no-" + flag[2:]) in supplied:
             continue
         missing.append(flag)
     return missing
@@ -463,16 +358,8 @@ def validate_aws_command(
     if subcommand.startswith("$"):
         return True, []
 
-    if subcommand in AWS_CLI_CUSTOM_SUBCOMMANDS:
+    if subcommand == AWS_CLI_WAIT_SUBCOMMAND:
         return True, []
-
-    custom_subcommands = AWS_CLI_CUSTOM_SERVICE_SUBCOMMANDS.get(service, {})
-    if subcommand in custom_subcommands:
-        valid_flags = set(custom_subcommands[subcommand]) | set(AWS_GLOBAL_FLAGS)
-        for flag in flags:
-            if flag not in valid_flags:
-                errors.append(f"unknown flag '{flag}' for '{service} {subcommand}'")
-        return len(errors) == 0, errors
 
     valid_subcommands = commands_db[service]
     if subcommand not in valid_subcommands:
@@ -482,7 +369,6 @@ def validate_aws_command(
     key = f"{service} {subcommand}"
     if key in commands_db:
         valid_flags = set(commands_db[key])
-        valid_flags.update(AWS_CLI_CUSTOM_FLAGS.get(key, []))
         for flag in flags:
             if flag not in valid_flags:
                 errors.append(f"unknown flag '{flag}' for '{service} {subcommand}'")
@@ -531,10 +417,8 @@ def validate_aws() -> tuple[int, int]:
                 {} if from_prose else required_db,
             )
             key = f"{service} {subcommand}"
-            # boolean_db holds every botocore operation, and those take no
-            # positional arguments, so a bare word after a boolean flag can only
-            # be a stray value. CLI customizations such as `aws s3 cp` are not in
-            # it and do take positionals, so they are left out on purpose.
+            # boolean_db holds the commands without positional arguments, so a
+            # bare word after a boolean flag can only be a stray value.
             if key in boolean_db:
                 bool_errors = boolean_flag_value_errors(
                     cmd, set(boolean_db[key]) | AWS_GLOBAL_BOOLEAN_FLAGS

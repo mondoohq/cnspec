@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-aws-security
     name: Mondoo AWS Security
-    version: 14.14.0
+    version: 14.15.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -265,6 +265,7 @@ policies:
           - uid: mondoo-aws-security-rds-snapshot-not-public
           - uid: mondoo-aws-security-rds-snapshot-not-shared
           - uid: mondoo-aws-security-rds-instance-auto-minor-version-upgrade
+          - uid: mondoo-aws-security-rds-instance-certificate-not-expiring
           - uid: mondoo-aws-security-rds-instance-log-exports-enabled
           - uid: mondoo-aws-security-rds-instance-no-active-security-recommendation
       - title: Amazon RDS Proxy
@@ -486,6 +487,7 @@ policies:
           - uid: mondoo-aws-security-cloudfront-private-origin-mtls
           - uid: mondoo-aws-security-cloudfront-trust-store-recently-updated
           - uid: mondoo-aws-security-cloudfront-s3-origin-oac-with-encryption
+          - uid: mondoo-aws-security-cloudfront-s3-origin-bucket-exists
       - title: AWS CloudTrail Trail
         filters: asset.platform == "aws" || asset.platform == "aws-cloudtrail-trail" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
@@ -504,6 +506,7 @@ policies:
           - uid: mondoo-aws-security-eks-cluster-cmks-in-kms
           - uid: mondoo-aws-security-eks-cluster-private-controlplane
           - uid: mondoo-aws-security-eks-cluster-logging-enabled
+          - uid: mondoo-aws-security-eks-cluster-supported-version
           - uid: mondoo-aws-security-eks-cluster-restrict-public-access
           - uid: mondoo-aws-security-eks-cluster-deletion-protection
           - uid: mondoo-aws-security-eks-nodegroup-encrypted-volumes
@@ -650,6 +653,7 @@ policies:
         filters: asset.platform == "aws" || asset.family.contains("terraform")
         checks:
           - uid: mondoo-aws-security-inspector-ec2-scanning-enabled
+          - uid: mondoo-aws-security-inspector-no-active-critical-high-findings
           - uid: mondoo-aws-security-inspector-ecr-scanning-enabled
           - uid: mondoo-aws-security-inspector-lambda-scanning-enabled
       - title: AWS Systems Manager (SSM)
@@ -771,6 +775,7 @@ policies:
           - uid: mondoo-aws-security-glue-crawler-security-configuration
           - uid: mondoo-aws-security-glue-catalog-encryption-enabled
           - uid: mondoo-aws-security-glue-catalog-encryption-cmk
+          - uid: mondoo-aws-security-glue-connection-password-encryption-enabled
           - uid: mondoo-aws-security-glue-security-config-s3-encryption
           - uid: mondoo-aws-security-glue-security-config-cloudwatch-encryption
           - uid: mondoo-aws-security-glue-security-config-bookmark-encryption
@@ -787,6 +792,7 @@ policies:
         filters: asset.platform == "aws" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
           - uid: mondoo-aws-security-elasticbeanstalk-enhanced-health
+          - uid: mondoo-aws-security-elasticbeanstalk-environment-php-supported-version
           - uid: mondoo-aws-security-elasticbeanstalk-environment-log-streaming-enabled
           - uid: mondoo-aws-security-elasticbeanstalk-environment-managed-updates-enabled
           - uid: mondoo-aws-security-elasticbeanstalk-environment-https-listener
@@ -1054,6 +1060,7 @@ policies:
           - uid: mondoo-aws-security-organizations-tag-policies-attached
           - uid: mondoo-aws-security-organizations-scp-restrict-regions
           - uid: mondoo-aws-security-organizations-delegated-admins-active
+          - uid: mondoo-aws-security-organizations-security-services-delegated-admin
           - uid: mondoo-aws-security-organizations-centralized-root-access
       - title: AWS CloudFormation
         filters: asset.platform == "aws"
@@ -20571,6 +20578,188 @@ queries:
       cloudformation.template.resources.where(type == "AWS::EKS::Cluster").all(
         properties['Logging']['ClusterLogging']['EnabledTypes'] != empty
       )
+  - uid: mondoo-aws-security-eks-cluster-supported-version
+    title: Ensure EKS clusters run a supported Kubernetes version
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-tvm-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-8
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-pr-ip-12
+      compliance/nist-csf-2: nist-csf-2-pr-ps-02
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sa-22
+      compliance/nist-sp-800-171: nist-sp-800-171--3-14-1
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: pcidss-requirement-12-3-4
+      compliance/soc2-2017: false
+      compliance/vda-isa-5: vda-isa-5-5-2-5
+    variants:
+      - uid: mondoo-aws-security-eks-cluster-supported-version-aws
+        tags:
+          mondoo.com/filter-title: Amazon EKS Cluster
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-eks-cluster-supported-version-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-eks-cluster-supported-version-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-eks-cluster-supported-version-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-eks-cluster-supported-version-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that each Amazon EKS cluster runs a Kubernetes version that still receives fixes from the Kubernetes project and is in standard support at AWS.
+
+        The Kubernetes project maintains a minor version for about 14 months. AWS keeps a version in standard support for a similar time and then moves it to extended support for one more year. The check compares the version with both published calendars, and the earlier date counts. The version is shown on the overview page of the cluster. A version that is not in the calendars yet fails as well.
+
+        **Why this matters**
+
+        After the end of maintenance, new vulnerabilities in the API server, the kubelet, or the admission path are published with a fix for newer versions only. Everyone can read in the fix what is broken in the old version. An attacker who controls a pod in the cluster can use such a flaw to reach the node or to raise permissions in the cluster.
+
+        During extended support AWS still backports critical patches to the control plane, at a higher price per cluster hour. Add-ons, operators, and node images from other vendors drop the old version on their own schedule. At the end of extended support, AWS upgrades the control plane by itself, at a time that the owner does not choose.
+
+        An upgrade goes one minor version at a time and can remove API versions that workloads use. Review the upgrade insights of the cluster before each step.
+      audit: |
+        ### Audit via Console
+
+        1. Open the Amazon EKS console at https://console.aws.amazon.com/eks/ and choose **Clusters**.
+        2. Read the **Kubernetes version** and the **Support period** of each cluster.
+        3. Compare the version with the end of life dates at https://kubernetes.io/releases/.
+
+        A passing cluster is in standard support and its version is maintained by the Kubernetes project. A failing cluster is in extended support or runs a version past its end of life.
+
+        ### Audit via CLI
+
+        1. Read the version of the cluster:
+
+        ```bash
+        aws eks describe-cluster --name <cluster-name> --query "cluster.version" --output text
+        ```
+
+        2. List the end of standard support of each version:
+
+        ```bash
+        aws eks describe-cluster-versions \
+          --query "clusterVersions[].[clusterVersion,endOfStandardSupportDate]" --output text
+        ```
+
+        A passing cluster runs a version whose end of standard support and whose end of life at https://kubernetes.io/releases/ are in the future. A failing cluster runs a version where one of the two dates has passed.
+      remediation:
+        - id: console
+          desc: |
+            To upgrade the Kubernetes version using the AWS Console:
+
+            1. Open the Amazon EKS console and select the cluster.
+            2. Open **Upgrade insights** and fix the reported findings.
+            3. Choose **Upgrade version**, select the next minor version, and confirm.
+            4. Upgrade the add-ons and the node groups to the same version.
+            5. Repeat the steps until the cluster runs a supported version.
+        - id: cli
+          desc: |
+            To upgrade the Kubernetes version using the AWS CLI, go to the next minor version:
+
+            ```bash
+            aws eks update-cluster-version --name <cluster-name> --kubernetes-version <next-minor-version>
+            aws eks wait cluster-active --name <cluster-name>
+            ```
+
+            Upgrade the node groups afterwards, and repeat both steps until the cluster runs a supported version:
+
+            ```bash
+            aws eks update-nodegroup-version --cluster-name <cluster-name> --nodegroup-name <nodegroup-name>
+            ```
+        - id: terraform
+          desc: |
+            To run a supported Kubernetes version using Terraform, raise `version` by one minor version per apply until it is supported:
+
+            ```hcl
+            resource "aws_eks_cluster" "example" {
+              name     = "example"
+              role_arn = "arn:aws:iam::123456789012:role/example-eks-cluster"
+              version  = "1.37"
+
+              vpc_config {
+                subnet_ids = ["subnet-0123456789abcdef0", "subnet-0fedcba9876543210"]
+              }
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To run a supported Kubernetes version using CloudFormation, raise `Version` by one minor version per stack update until it is supported:
+
+            ```yaml
+            Resources:
+              ExampleCluster:
+                Type: AWS::EKS::Cluster
+                Properties:
+                  Name: example
+                  RoleArn: arn:aws:iam::123456789012:role/example-eks-cluster
+                  Version: "1.37"
+                  ResourcesVpcConfig:
+                    SubnetIds:
+                      - subnet-0123456789abcdef0
+                      - subnet-0fedcba9876543210
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/eks/latest/userguide/kubernetes-versions.html
+        title: Understand the Kubernetes version lifecycle on Amazon EKS
+      - url: https://kubernetes.io/releases/patch-releases/
+        title: Kubernetes patch releases and end of life dates
+  # Kubernetes versions: the earlier of the end of life at kubernetes.io/releases and the end of standard support
+  # in the Amazon EKS release calendar. Last checked 2026-12-28. The variants carry the same table; edit them together.
+  - uid: mondoo-aws-security-eks-cluster-supported-version-aws
+    filters: asset.platform == "aws-eks-cluster"
+    mql: |
+      aws.eks.cluster.version == "1.37" && time.now < parse.date("2027-10-28") ||
+      aws.eks.cluster.version == "1.36" && time.now < parse.date("2027-06-28") ||
+      aws.eks.cluster.version == "1.35" && time.now < parse.date("2027-02-28")
+  - uid: mondoo-aws-security-eks-cluster-supported-version-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_eks_cluster")
+    mql: |
+      terraform.resources("aws_eks_cluster").all(
+        arguments["version"] == empty ||
+        arguments["version"] == "1.37" && time.now < parse.date("2027-10-28") ||
+        arguments["version"] == "1.36" && time.now < parse.date("2027-06-28") ||
+        arguments["version"] == "1.35" && time.now < parse.date("2027-02-28")
+      )
+  - uid: mondoo-aws-security-eks-cluster-supported-version-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_eks_cluster")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_eks_cluster" && change.after != empty).all(
+        change.after["version"] == empty ||
+        change.after["version"] == "1.37" && time.now < parse.date("2027-10-28") ||
+        change.after["version"] == "1.36" && time.now < parse.date("2027-06-28") ||
+        change.after["version"] == "1.35" && time.now < parse.date("2027-02-28")
+      )
+  - uid: mondoo-aws-security-eks-cluster-supported-version-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_eks_cluster")
+    mql: |
+      terraform.state.resources.where(type == "aws_eks_cluster").all(
+        values["version"] == empty ||
+        values["version"] == "1.37" && time.now < parse.date("2027-10-28") ||
+        values["version"] == "1.36" && time.now < parse.date("2027-06-28") ||
+        values["version"] == "1.35" && time.now < parse.date("2027-02-28")
+      )
+  - uid: mondoo-aws-security-eks-cluster-supported-version-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::EKS::Cluster")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::EKS::Cluster").all(
+        properties['Version'] == empty ||
+        properties['Version'] == "1.37" && time.now < parse.date("2027-10-28") ||
+        properties['Version'] == "1.36" && time.now < parse.date("2027-06-28") ||
+        properties['Version'] == "1.35" && time.now < parse.date("2027-02-28")
+      )
   - uid: mondoo-aws-security-opensearch-encrypted-at-rest
     title: Ensure OpenSearch Service domains have encryption at rest
     impact: 70
@@ -32190,6 +32379,98 @@ queries:
       terraform.state.resources.where(type == "aws_inspector2_enabler").all(
         values.resource_types.contains("EC2")
       )
+  # No Terraform variants: findings are the result of a scan and have no configuration analog.
+  # No CloudFormation variant: findings are the result of a scan and have no configuration analog.
+  - uid: mondoo-aws-security-inspector-no-active-critical-high-findings
+    title: Ensure Amazon Inspector has no open critical or high findings
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-tvm-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-308-a-1-ii-b-security-management-process-risk-management
+      compliance/iso-27001-2022: iso-27001-2022-a-8-8
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-rs-mi-3
+      compliance/nist-csf-2: nist-csf-2-id-ra-06
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ra-5
+      compliance/nist-sp-800-171: nist-sp-800-171--3-11-2
+      compliance/owasp-top-10-2025: false
+      compliance/pci-dss-4: pcidss-requirement-11-3-1
+      compliance/soc2-2017: soc2-control-cc7-4-8
+      compliance/vda-isa-5: vda-isa-5-5-2-5
+    filters: asset.platform == "aws"
+    mql: |
+      aws.inspector.accountStatuses.any(ec2Status == "ENABLED" || ecrStatus == "ENABLED" || lambdaStatus == "ENABLED")
+      aws.inspector.findings.where(status == "ACTIVE").none(severity == /^(CRITICAL|HIGH)$/)
+    docs:
+      desc: |
+        This check verifies that the vulnerabilities that Amazon Inspector rates as critical or high are fixed or suppressed by a decision.
+
+        Inspector scans EC2 instances, container images, and Lambda functions for packages with known vulnerabilities, for network paths, and for flaws in code. A finding is **Active** until the cause is gone, and then Inspector closes it by itself. A finding that a suppression rule matches has the status **Suppressed** and is not counted. Findings of medium and lower severity are not counted either. At least one scan type must be enabled in the account. Without scans, an empty list proves nothing, and the check fails.
+
+        **Why this matters**
+
+        An active critical or high finding is a known flaw with a public description on a system that runs now. For many of them, exploit code is available, and Inspector shows that in the finding. Attackers scan the internet for exactly these versions, often within days after the publication.
+
+        Work on the findings where a fix and an exploit are both available first, then on those that Inspector reports as reachable from the internet. Accept a risk with a suppression rule that names the reason, so that the open list stays short enough to act on.
+      audit: |
+        ### Audit via Console
+
+        1. Open the Amazon Inspector console at https://console.aws.amazon.com/inspector/v2/ and choose the region.
+        2. On the **Account management** page, check that at least one scan type is activated.
+        3. Choose **Findings**, and filter by the status **Active** and the severities **Critical** and **High**.
+
+        A passing account shows no findings with this filter in any region. A failing account shows one or more findings, or has no scan type activated.
+
+        ### Audit via CLI
+
+        1. Check that scans are enabled:
+
+        ```bash
+        aws inspector2 batch-get-account-status --query "accounts[].resourceState" --output json
+        ```
+
+        2. In each region, list the open critical and high findings:
+
+        ```bash
+        aws inspector2 list-findings \
+          --filter-criteria '{"findingStatus":[{"comparison":"EQUALS","value":"ACTIVE"}],"severity":[{"comparison":"EQUALS","value":"CRITICAL"},{"comparison":"EQUALS","value":"HIGH"}]}' \
+          --query "findings[].[severity,title]" --output text
+        ```
+
+        A passing account has a scan type with the status `ENABLED` and returns no findings. A failing account returns findings, or has no scan type enabled.
+      remediation:
+        - id: console
+          desc: |
+            To resolve the findings using the AWS Console:
+
+            1. Open the Amazon Inspector console, choose **Findings**, and filter by **Active** and **Critical**, then **High**.
+            2. Open a finding and follow the **Remediation** section.
+            3. On EC2 instances, install the fixed package version. Rebuild container images from a patched base image and deploy them. Update the dependencies of Lambda functions and deploy the function again.
+            4. For an accepted risk, choose **Suppression rules** and create a rule with the reason in its description.
+        - id: cli
+          desc: |
+            To resolve the findings using the AWS CLI, patch the affected EC2 instances with Systems Manager:
+
+            ```bash
+            aws ssm send-command --document-name AWS-RunPatchBaseline \
+              --targets Key=InstanceIds,Values=<instance-id> --parameters Operation=Install
+            ```
+
+            For container images and Lambda functions, build and deploy a new version with the fixed packages. To accept the risk of a vulnerability, create a suppression rule:
+
+            ```bash
+            aws inspector2 create-filter --name <rule-name> --action SUPPRESS --description "<reason>" \
+              --filter-criteria '{"vulnerabilityId":[{"comparison":"EQUALS","value":"<cve-id>"}]}'
+            ```
+        # No Terraform remediation: a finding is closed by patching the workload, not by a setting.
+        # No CloudFormation remediation: a finding is closed by patching the workload, not by a setting.
+    refs:
+      - url: https://docs.aws.amazon.com/inspector/latest/user/findings-understanding.html
+        title: Understanding findings in Amazon Inspector
+      - url: https://docs.aws.amazon.com/inspector/latest/user/findings-managing-supression-rules.html
+        title: Suppressing findings in Amazon Inspector
   # No CloudFormation variant: enabling Amazon Inspector for a resource type has no CloudFormation resource.
   # `AWS::InspectorV2` exposes CisScanConfiguration, CodeSecurityIntegration, CodeSecurityScanConfiguration, and
   # Filter only; the account enablement that Terraform models as `aws_inspector2_enabler` is absent.
@@ -33671,7 +33952,7 @@ queries:
       desc: |
         This check verifies that no VPC network ACL contains an inbound `allow` entry reaching port `22` or port `3389` from `0.0.0.0/0` or `::/0`, including an entry with protocol `-1` that covers every port. Leaving these management ports open at the network ACL level removes a defense-in-depth layer and exposes every subnet associated with that ACL.
 
-        Inbound entries are reviewed under **Network ACLs** in the VPC console, and narrowed with `aws ec2 replace-network-acl-entry --port-range From=22,To=22 --cidr-block <trusted-cidr> --rule-action allow --no-egress`.
+        Inbound entries are reviewed under **Network ACLs** in the VPC console, and narrowed with `aws ec2 replace-network-acl-entry --port-range From=22,To=22 --cidr-block <trusted-cidr> --rule-action allow --ingress`.
 
         **Why this matters**
 
@@ -33731,7 +34012,7 @@ queries:
             2. Replace each failing SSH or RDP entry, keeping its rule number, so it allows the port only from a trusted range. `<rule-number>` is the entry's `RuleNumber`, and `<trusted-cidr>` is the range of your administration network or bastion hosts, for example `203.0.113.0/24`. Use `From=3389,To=3389` for an RDP entry and `--ipv6-cidr-block` for an IPv6 entry:
 
             ```bash
-            aws ec2 replace-network-acl-entry --network-acl-id <acl-id> --rule-number <rule-number> --protocol tcp --port-range From=22,To=22 --cidr-block <trusted-cidr> --rule-action allow --no-egress
+            aws ec2 replace-network-acl-entry --network-acl-id <acl-id> --rule-number <rule-number> --protocol tcp --port-range From=22,To=22 --cidr-block <trusted-cidr> --rule-action allow --ingress
             ```
 
             3. An all-traffic entry from anywhere also carries every other port the subnet may rely on, including return traffic on ephemeral ports.
@@ -33742,8 +34023,8 @@ queries:
                Network ACLs are stateless, so an ephemeral return range of `1024-65535` would also cover 3389; split it into `1024-3388` and `3390-65535`:
 
             ```bash
-            aws ec2 create-network-acl-entry --network-acl-id <acl-id> --rule-number <new-rule-number> --protocol tcp --port-range From=443,To=443 --cidr-block 0.0.0.0/0 --rule-action allow --no-egress
-            aws ec2 delete-network-acl-entry --network-acl-id <acl-id> --rule-number <rule-number> --no-egress
+            aws ec2 create-network-acl-entry --network-acl-id <acl-id> --rule-number <new-rule-number> --protocol tcp --port-range From=443,To=443 --cidr-block 0.0.0.0/0 --rule-action allow --ingress
+            aws ec2 delete-network-acl-entry --network-acl-id <acl-id> --rule-number <rule-number> --ingress
             ```
         - id: terraform
           desc: |
@@ -33992,22 +34273,22 @@ queries:
             2. Replace the default allow-all entries, rule `100` in each direction, with deny entries:
 
             ```bash
-            aws ec2 replace-network-acl-entry --network-acl-id <default-acl-id> --rule-number 100 --protocol -1 --rule-action deny --cidr-block 0.0.0.0/0 --no-egress
+            aws ec2 replace-network-acl-entry --network-acl-id <default-acl-id> --rule-number 100 --protocol -1 --rule-action deny --cidr-block 0.0.0.0/0 --ingress
             aws ec2 replace-network-acl-entry --network-acl-id <default-acl-id> --rule-number 100 --protocol -1 --rule-action deny --cidr-block 0.0.0.0/0 --egress
             ```
 
             If the VPC has an associated IPv6 CIDR block, also replace the IPv6 allow rules:
 
             ```bash
-            aws ec2 replace-network-acl-entry --network-acl-id <default-acl-id> --rule-number 101 --protocol -1 --rule-action deny --ipv6-cidr-block ::/0 --no-egress
+            aws ec2 replace-network-acl-entry --network-acl-id <default-acl-id> --rule-number 101 --protocol -1 --rule-action deny --ipv6-cidr-block ::/0 --ingress
             aws ec2 replace-network-acl-entry --network-acl-id <default-acl-id> --rule-number 101 --protocol -1 --rule-action deny --ipv6-cidr-block ::/0 --egress
             ```
 
-            3. Any other allow entry still fails the check. List the remaining allow entries and delete each one, using `--no-egress` for an inbound entry and `--egress` for an outbound entry:
+            3. Any other allow entry still fails the check. List the remaining allow entries and delete each one, using `--ingress` for an inbound entry and `--egress` for an outbound entry:
 
             ```bash
             aws ec2 describe-network-acls --network-acl-ids <default-acl-id> --query "NetworkAcls[0].Entries[?RuleAction=='allow']"
-            aws ec2 delete-network-acl-entry --network-acl-id <default-acl-id> --rule-number <rule-number> --no-egress
+            aws ec2 delete-network-acl-entry --network-acl-id <default-acl-id> --rule-number <rule-number> --ingress
             ```
         - id: terraform
           desc: |
@@ -48763,6 +49044,213 @@ queries:
           _['Namespace'] == "aws:elasticbeanstalk:healthreporting:system" && _['Value'] == "enhanced"
         )
       )
+  - uid: mondoo-aws-security-elasticbeanstalk-environment-php-supported-version
+    title: Ensure Elastic Beanstalk PHP environments run a supported PHP version
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-tvm-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-8
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-pr-ip-12
+      compliance/nist-csf-2: nist-csf-2-pr-ps-02
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sa-22
+      compliance/nist-sp-800-171: nist-sp-800-171--3-14-1
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: pcidss-requirement-12-3-4
+      compliance/soc2-2017: false
+      compliance/vda-isa-5: vda-isa-5-5-2-5
+    variants:
+      - uid: mondoo-aws-security-elasticbeanstalk-environment-php-supported-version-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-elasticbeanstalk-environment-php-supported-version-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-elasticbeanstalk-environment-php-supported-version-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-elasticbeanstalk-environment-php-supported-version-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-elasticbeanstalk-environment-php-supported-version-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that Elastic Beanstalk environments on the PHP platform run a PHP version that still receives security fixes.
+
+        The platform branch of an environment fixes its PHP version, for example PHP 8.5 on Amazon Linux 2023. The PHP project publishes the date until which each version gets security fixes, and AWS publishes when it retires a platform branch. The check uses the earlier of the two dates. A version that is not in the calendars yet fails as well. Environments on other platforms are not evaluated.
+
+        **Why this matters**
+
+        PHP environments usually serve web requests from the internet, so a flaw in the interpreter is reachable without a login. After the end of security support, a new flaw is fixed in newer versions only, and the environment stays open to it. CVE-2024-4577, an argument injection in PHP on Windows, was used to install web shells within days after its publication.
+
+        AWS retires the branch some time later. A retired branch gets no more platform updates, which also ends the patches for the operating system and the web server of the instances.
+
+        Managed platform updates do not solve this. They install new versions within a branch and never move an environment to another branch, so the change to a newer PHP version has to be planned and tested.
+      audit: |
+        ### Audit via Console
+
+        1. Open the Elastic Beanstalk console at https://console.aws.amazon.com/elasticbeanstalk/ and choose **Environments**.
+        2. Read the **Platform** of each environment.
+        3. For PHP platforms, compare the version with https://www.php.net/supported-versions.php.
+
+        A passing environment runs a PHP version with security support. A failing environment runs a version whose security support has ended.
+
+        ### Audit via CLI
+
+        1. In each region, list the platform of the environments:
+
+        ```bash
+        aws elasticbeanstalk describe-environments --no-include-deleted \
+          --query "Environments[].[EnvironmentName,SolutionStackName]" --output text
+        ```
+
+        A passing PHP environment runs a version whose security support date at https://www.php.net/supported-versions.php is in the future. A failing PHP environment runs a version whose date has passed.
+      remediation:
+        - id: console
+          desc: |
+            To move an environment to a supported PHP version using the AWS Console:
+
+            1. Open the Elastic Beanstalk console and choose **Environments**.
+            2. Create a new environment on the newer PHP platform branch, with the same configuration and application version.
+            3. Test the application in the new environment.
+            4. On the old environment, choose **Actions**, then **Swap environment domain**, and select the new environment.
+            5. Terminate the old environment when it gets no more traffic.
+        - id: cli
+          desc: |
+            To move an environment to a supported PHP version using the AWS CLI, test the application on the new version first and then change the platform:
+
+            ```bash
+            aws elasticbeanstalk list-available-solution-stacks \
+              --query "SolutionStacks[?contains(@, 'PHP')]" --output text
+
+            aws elasticbeanstalk update-environment --environment-name <environment-name> \
+              --solution-stack-name "<solution-stack-name>"
+            ```
+
+            The change replaces the instances. An environment on Amazon Linux 2 cannot always be changed in place, so create a new environment and swap the domains in that case.
+        - id: terraform
+          desc: |
+            To run a supported PHP version using Terraform, set `solution_stack_name` to a platform with a newer version:
+
+            ```hcl
+            resource "aws_elastic_beanstalk_application" "example" {
+              name = "example"
+            }
+
+            resource "aws_elastic_beanstalk_environment" "example" {
+              name                = "example"
+              application         = aws_elastic_beanstalk_application.example.name
+              solution_stack_name = "64bit Amazon Linux 2023 v4.15.3 running PHP 8.5"
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To run a supported PHP version using CloudFormation, set `SolutionStackName` to a platform with a newer version:
+
+            ```yaml
+            Resources:
+              ExampleApplication:
+                Type: AWS::ElasticBeanstalk::Application
+                Properties:
+                  ApplicationName: example
+              ExampleEnvironment:
+                Type: AWS::ElasticBeanstalk::Environment
+                Properties:
+                  ApplicationName: !Ref ExampleApplication
+                  SolutionStackName: 64bit Amazon Linux 2023 v4.15.3 running PHP 8.5
+            ```
+    refs:
+      - url: https://www.php.net/supported-versions.php
+        title: PHP supported versions
+      - url: https://docs.aws.amazon.com/elasticbeanstalk/latest/dg/platforms-schedule.html
+        title: Elastic Beanstalk platform release schedule
+  # PHP versions: the earlier of the end of security support at php.net/supported-versions.php and the retirement
+  # date in the Elastic Beanstalk platform schedule. Last checked 2026-12-28. The variants carry the same table; edit them together.
+  - uid: mondoo-aws-security-elasticbeanstalk-environment-php-supported-version-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.elasticbeanstalk.environments.where(status != /^Terminat/).where(solutionStackName == /PHP/ || platformArn == /PHP/).all(
+        solutionStackName == /PHP 8\.6( |$)/ && time.now < parse.date("2030-12-31") ||
+        solutionStackName == /PHP 8\.5( |$)/ && time.now < parse.date("2029-12-31") ||
+        solutionStackName == /PHP 8\.4( |$)/ && time.now < parse.date("2028-12-31") ||
+        solutionStackName == /PHP 8\.3( |$)/ && time.now < parse.date("2027-12-31") ||
+        solutionStackName == /PHP 8\.2( |$)/ && time.now < parse.date("2026-12-31") ||
+        platformArn == /PHP 8\.6( |$)/ && time.now < parse.date("2030-12-31") ||
+        platformArn == /PHP 8\.5( |$)/ && time.now < parse.date("2029-12-31") ||
+        platformArn == /PHP 8\.4( |$)/ && time.now < parse.date("2028-12-31") ||
+        platformArn == /PHP 8\.3( |$)/ && time.now < parse.date("2027-12-31") ||
+        platformArn == /PHP 8\.2( |$)/ && time.now < parse.date("2026-12-31")
+      )
+  - uid: mondoo-aws-security-elasticbeanstalk-environment-php-supported-version-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_elastic_beanstalk_environment")
+    mql: |
+      terraform.resources("aws_elastic_beanstalk_environment").where(arguments["solution_stack_name"] == /PHP/ || arguments["platform_arn"] == /PHP/).all(
+        arguments["solution_stack_name"] == /PHP 8\.6( |$)/ && time.now < parse.date("2030-12-31") ||
+        arguments["solution_stack_name"] == /PHP 8\.5( |$)/ && time.now < parse.date("2029-12-31") ||
+        arguments["solution_stack_name"] == /PHP 8\.4( |$)/ && time.now < parse.date("2028-12-31") ||
+        arguments["solution_stack_name"] == /PHP 8\.3( |$)/ && time.now < parse.date("2027-12-31") ||
+        arguments["solution_stack_name"] == /PHP 8\.2( |$)/ && time.now < parse.date("2026-12-31") ||
+        arguments["platform_arn"] == /PHP 8\.6( |$)/ && time.now < parse.date("2030-12-31") ||
+        arguments["platform_arn"] == /PHP 8\.5( |$)/ && time.now < parse.date("2029-12-31") ||
+        arguments["platform_arn"] == /PHP 8\.4( |$)/ && time.now < parse.date("2028-12-31") ||
+        arguments["platform_arn"] == /PHP 8\.3( |$)/ && time.now < parse.date("2027-12-31") ||
+        arguments["platform_arn"] == /PHP 8\.2( |$)/ && time.now < parse.date("2026-12-31")
+      )
+  - uid: mondoo-aws-security-elasticbeanstalk-environment-php-supported-version-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_elastic_beanstalk_environment")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_elastic_beanstalk_environment" && change.after != empty).where(change.after["solution_stack_name"] == /PHP/ || change.after["platform_arn"] == /PHP/).all(
+        change.after["solution_stack_name"] == /PHP 8\.6( |$)/ && time.now < parse.date("2030-12-31") ||
+        change.after["solution_stack_name"] == /PHP 8\.5( |$)/ && time.now < parse.date("2029-12-31") ||
+        change.after["solution_stack_name"] == /PHP 8\.4( |$)/ && time.now < parse.date("2028-12-31") ||
+        change.after["solution_stack_name"] == /PHP 8\.3( |$)/ && time.now < parse.date("2027-12-31") ||
+        change.after["solution_stack_name"] == /PHP 8\.2( |$)/ && time.now < parse.date("2026-12-31") ||
+        change.after["platform_arn"] == /PHP 8\.6( |$)/ && time.now < parse.date("2030-12-31") ||
+        change.after["platform_arn"] == /PHP 8\.5( |$)/ && time.now < parse.date("2029-12-31") ||
+        change.after["platform_arn"] == /PHP 8\.4( |$)/ && time.now < parse.date("2028-12-31") ||
+        change.after["platform_arn"] == /PHP 8\.3( |$)/ && time.now < parse.date("2027-12-31") ||
+        change.after["platform_arn"] == /PHP 8\.2( |$)/ && time.now < parse.date("2026-12-31")
+      )
+  - uid: mondoo-aws-security-elasticbeanstalk-environment-php-supported-version-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_elastic_beanstalk_environment")
+    mql: |
+      terraform.state.resources.where(type == "aws_elastic_beanstalk_environment").where(values["solution_stack_name"] == /PHP/ || values["platform_arn"] == /PHP/).all(
+        values["solution_stack_name"] == /PHP 8\.6( |$)/ && time.now < parse.date("2030-12-31") ||
+        values["solution_stack_name"] == /PHP 8\.5( |$)/ && time.now < parse.date("2029-12-31") ||
+        values["solution_stack_name"] == /PHP 8\.4( |$)/ && time.now < parse.date("2028-12-31") ||
+        values["solution_stack_name"] == /PHP 8\.3( |$)/ && time.now < parse.date("2027-12-31") ||
+        values["solution_stack_name"] == /PHP 8\.2( |$)/ && time.now < parse.date("2026-12-31") ||
+        values["platform_arn"] == /PHP 8\.6( |$)/ && time.now < parse.date("2030-12-31") ||
+        values["platform_arn"] == /PHP 8\.5( |$)/ && time.now < parse.date("2029-12-31") ||
+        values["platform_arn"] == /PHP 8\.4( |$)/ && time.now < parse.date("2028-12-31") ||
+        values["platform_arn"] == /PHP 8\.3( |$)/ && time.now < parse.date("2027-12-31") ||
+        values["platform_arn"] == /PHP 8\.2( |$)/ && time.now < parse.date("2026-12-31")
+      )
+  - uid: mondoo-aws-security-elasticbeanstalk-environment-php-supported-version-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::ElasticBeanstalk::Environment")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::ElasticBeanstalk::Environment").where(properties['SolutionStackName'] == /PHP/ || properties['PlatformArn'] == /PHP/).all(
+        properties['SolutionStackName'] == /PHP 8\.6( |$)/ && time.now < parse.date("2030-12-31") ||
+        properties['SolutionStackName'] == /PHP 8\.5( |$)/ && time.now < parse.date("2029-12-31") ||
+        properties['SolutionStackName'] == /PHP 8\.4( |$)/ && time.now < parse.date("2028-12-31") ||
+        properties['SolutionStackName'] == /PHP 8\.3( |$)/ && time.now < parse.date("2027-12-31") ||
+        properties['SolutionStackName'] == /PHP 8\.2( |$)/ && time.now < parse.date("2026-12-31") ||
+        properties['PlatformArn'] == /PHP 8\.6( |$)/ && time.now < parse.date("2030-12-31") ||
+        properties['PlatformArn'] == /PHP 8\.5( |$)/ && time.now < parse.date("2029-12-31") ||
+        properties['PlatformArn'] == /PHP 8\.4( |$)/ && time.now < parse.date("2028-12-31") ||
+        properties['PlatformArn'] == /PHP 8\.3( |$)/ && time.now < parse.date("2027-12-31") ||
+        properties['PlatformArn'] == /PHP 8\.2( |$)/ && time.now < parse.date("2026-12-31")
+      )
   - uid: mondoo-aws-security-elasticbeanstalk-environment-log-streaming-enabled
     title: Ensure Elastic Beanstalk environments stream logs to CloudWatch Logs
     impact: 60
@@ -50087,7 +50575,7 @@ queries:
             aws sns subscribe \
               --topic-arn arn:aws:sns:region:account-id:topic-name \
               --protocol https \
-              --endpoint https://example.com/webhook
+              --notification-endpoint https://example.com/webhook
             ```
         - id: terraform
           desc: |
@@ -60833,19 +61321,19 @@ queries:
             Launch a cluster with the security configuration. Every EMR cluster needs a service role and an EC2 instance profile; `EMR_DefaultRole` and `EMR_EC2_DefaultRole` are the defaults that `aws emr create-default-roles` creates:
 
             ```bash
-            aws emr run-job-flow \
+            aws emr create-cluster \
               --name "encrypted-cluster" \
               --security-configuration "emr-encryption-config" \
               --release-label emr-7.0.0 \
               --service-role EMR_DefaultRole \
-              --job-flow-role EMR_EC2_DefaultRole \
-              --instances InstanceGroups='[{"InstanceRole":"MASTER","InstanceType":"m5.xlarge","InstanceCount":1},{"InstanceRole":"CORE","InstanceType":"m5.xlarge","InstanceCount":2}]'
+              --ec2-attributes InstanceProfile=EMR_EC2_DefaultRole \
+              --instance-groups InstanceGroupType=MASTER,InstanceType=m5.xlarge,InstanceCount=1 InstanceGroupType=CORE,InstanceType=m5.xlarge,InstanceCount=2
             ```
 
             After workloads move to the new cluster, terminate the unencrypted one. Termination destroys data held only in its HDFS, so copy anything you need to Amazon S3 first:
 
             ```bash
-            aws emr terminate-job-flows --job-flow-ids <old-cluster-id>
+            aws emr terminate-clusters --cluster-ids <old-cluster-id>
             ```
         - id: terraform
           desc: |
@@ -61088,13 +61576,13 @@ queries:
             Launch a cluster with the security configuration. `EMR_DefaultRole` and `EMR_EC2_DefaultRole` are the default service role and instance profile that `aws emr create-default-roles` creates:
 
             ```bash
-            aws emr run-job-flow \
+            aws emr create-cluster \
               --name "intransit-encrypted-cluster" \
               --security-configuration "emr-intransit-encryption-config" \
               --release-label emr-7.0.0 \
               --service-role EMR_DefaultRole \
-              --job-flow-role EMR_EC2_DefaultRole \
-              --instances InstanceGroups='[{"InstanceRole":"MASTER","InstanceType":"m5.xlarge","InstanceCount":1},{"InstanceRole":"CORE","InstanceType":"m5.xlarge","InstanceCount":2}]'
+              --ec2-attributes InstanceProfile=EMR_EC2_DefaultRole \
+              --instance-groups InstanceGroupType=MASTER,InstanceType=m5.xlarge,InstanceCount=1 InstanceGroupType=CORE,InstanceType=m5.xlarge,InstanceCount=2
             ```
 
             Verify the new cluster's security configuration:
@@ -61107,7 +61595,7 @@ queries:
             After workloads move to the new cluster, terminate the old one. Termination destroys data held only in its HDFS, so copy anything you need to Amazon S3 first:
 
             ```bash
-            aws emr terminate-job-flows --job-flow-ids <old-cluster-id>
+            aws emr terminate-clusters --cluster-ids <old-cluster-id>
             ```
         - id: terraform
           desc: |
@@ -61257,7 +61745,7 @@ queries:
       desc: |
         This check verifies that Amazon EMR clusters have a log URI configured, which sends cluster logs to Amazon S3. EMR logs include step logs, application logs, and bootstrap action logs.
 
-        Log settings cannot be changed on a running cluster, so logging must be configured at launch with `aws emr run-job-flow --log-uri s3://<bucket>/emr-logs/`.
+        Log settings cannot be changed on a running cluster, so logging must be configured at launch with `aws emr create-cluster --log-uri s3://<bucket>/emr-logs/`.
 
         **Why this matters**
 
@@ -61306,19 +61794,19 @@ queries:
             - `EMR_DefaultRole` and `EMR_EC2_DefaultRole` are the default service role and instance profile that `aws emr create-default-roles` creates.
 
             ```bash
-            aws emr run-job-flow \
+            aws emr create-cluster \
               --name "logged-cluster" \
               --log-uri s3://<bucket>/emr-logs/ \
               --release-label emr-7.0.0 \
               --service-role EMR_DefaultRole \
-              --job-flow-role EMR_EC2_DefaultRole \
-              --instances InstanceGroups='[{"InstanceRole":"MASTER","InstanceType":"m5.xlarge","InstanceCount":1},{"InstanceRole":"CORE","InstanceType":"m5.xlarge","InstanceCount":2}]'
+              --ec2-attributes InstanceProfile=EMR_EC2_DefaultRole \
+              --instance-groups InstanceGroupType=MASTER,InstanceType=m5.xlarge,InstanceCount=1 InstanceGroupType=CORE,InstanceType=m5.xlarge,InstanceCount=2
             ```
 
             After workloads move to the new cluster, terminate the cluster that has no log URI:
 
             ```bash
-            aws emr terminate-job-flows --job-flow-ids <old-cluster-id>
+            aws emr terminate-clusters --cluster-ids <old-cluster-id>
             ```
 
             Check if an existing cluster has logging configured:
@@ -61487,11 +61975,12 @@ queries:
             aws emr create-security-configuration --name my-security-config \
               --security-configuration file://security-config.json
 
-            aws emr run-job-flow \
+            aws emr create-cluster \
               --name my-cluster \
               --release-label emr-7.1.0 \
               --security-configuration my-security-config \
-              --instances InstanceGroups='[{"InstanceRole":"MASTER","InstanceType":"m5.xlarge","InstanceCount":1},{"InstanceRole":"CORE","InstanceType":"m5.xlarge","InstanceCount":2}]'
+              --use-default-roles \
+              --instance-groups InstanceGroupType=MASTER,InstanceType=m5.xlarge,InstanceCount=1 InstanceGroupType=CORE,InstanceType=m5.xlarge,InstanceCount=2
             ```
         - id: terraform
           desc: |
@@ -62464,19 +62953,19 @@ queries:
             Launch an EMR cluster with the security configuration. `EMR_DefaultRole` and `EMR_EC2_DefaultRole` are the default service role and instance profile that `aws emr create-default-roles` creates:
 
             ```bash
-            aws emr run-job-flow \
+            aws emr create-cluster \
               --name "secure-cluster" \
               --security-configuration "emr-encryption-config" \
               --release-label emr-6.15.0 \
               --service-role EMR_DefaultRole \
-              --job-flow-role EMR_EC2_DefaultRole \
-              --instances InstanceGroups='[{"InstanceRole":"MASTER","InstanceType":"m5.xlarge","InstanceCount":1}]'
+              --ec2-attributes InstanceProfile=EMR_EC2_DefaultRole \
+              --instance-groups InstanceGroupType=MASTER,InstanceType=m5.xlarge,InstanceCount=1
             ```
 
             After workloads move to the new cluster, terminate the unencrypted one. Termination destroys data held only in its HDFS, so copy anything you need to Amazon S3 first:
 
             ```bash
-            aws emr terminate-job-flows --job-flow-ids <old-cluster-id>
+            aws emr terminate-clusters --cluster-ids <old-cluster-id>
             ```
         - id: terraform
           desc: |
@@ -67020,18 +67509,18 @@ queries:
             Create a replacement cluster in a private subnet, meaning one whose route table has no route to an internet gateway and that does not auto-assign public IPs. `EMR_DefaultRole` and `EMR_EC2_DefaultRole` are the default service role and instance profile that `aws emr create-default-roles` creates:
 
             ```bash
-            aws emr run-job-flow \
-              --instances '{"Ec2SubnetId":"<private-subnet-id>","KeepJobFlowAliveWhenNoSteps":true,"InstanceGroups":[{"InstanceRole":"MASTER","InstanceCount":1,"InstanceType":"m5.xlarge"}]}' \
+            aws emr create-cluster \
+              --instance-groups InstanceGroupType=MASTER,InstanceType=m5.xlarge,InstanceCount=1 \
               --release-label emr-6.15.0 \
               --service-role EMR_DefaultRole \
-              --job-flow-role EMR_EC2_DefaultRole \
+              --ec2-attributes InstanceProfile=EMR_EC2_DefaultRole,SubnetId=<private-subnet-id> \
               --name "private-cluster"
             ```
 
             After workloads move to the new cluster, terminate the publicly reachable one. Termination destroys data held only in its HDFS, so copy anything you need to Amazon S3 first:
 
             ```bash
-            aws emr terminate-job-flows --job-flow-ids <old-cluster-id>
+            aws emr terminate-clusters --cluster-ids <old-cluster-id>
             ```
         - id: terraform
           desc: |
@@ -67238,20 +67727,20 @@ queries:
             - The option requires Amazon EMR 5.30.0 or later, excluding 6.0.0.
 
             ```bash
-            aws emr run-job-flow \
+            aws emr create-cluster \
               --name "encrypted-logs-cluster" \
               --release-label emr-7.0.0 \
               --log-uri s3://<bucket>/emr-logs/ \
               --log-encryption-kms-key-id <cmk-key-arn> \
               --service-role EMR_DefaultRole \
-              --job-flow-role EMR_EC2_DefaultRole \
-              --instances InstanceGroups='[{"InstanceRole":"MASTER","InstanceType":"m5.xlarge","InstanceCount":1},{"InstanceRole":"CORE","InstanceType":"m5.xlarge","InstanceCount":2}]'
+              --ec2-attributes InstanceProfile=EMR_EC2_DefaultRole \
+              --instance-groups InstanceGroupType=MASTER,InstanceType=m5.xlarge,InstanceCount=1 InstanceGroupType=CORE,InstanceType=m5.xlarge,InstanceCount=2
             ```
 
             After workloads move to the new cluster, terminate the cluster whose logs are not encrypted with the key:
 
             ```bash
-            aws emr terminate-job-flows --job-flow-ids <old-cluster-id>
+            aws emr terminate-clusters --cluster-ids <old-cluster-id>
             ```
         - id: terraform
           desc: |
@@ -90409,6 +90898,198 @@ queries:
         properties['DataCatalogEncryptionSettings']['EncryptionAtRest']['SseAwsKmsKeyId'] != null &&
         properties['DataCatalogEncryptionSettings']['EncryptionAtRest']['SseAwsKmsKeyId'] != ""
       )
+  - uid: mondoo-aws-security-glue-connection-password-encryption-enabled
+    title: Ensure AWS Glue encrypts the passwords stored in connections
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-2-iv-access-control-encryption-and-decryption
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-1
+      compliance/nist-csf-2: nist-csf-2-pr-ds-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-28
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-8
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-8-3-2
+      compliance/soc2-2017: soc2-control-cc6-1-10
+      compliance/vda-isa-5: vda-isa-5-5-1-1
+    variants:
+      - uid: mondoo-aws-security-glue-connection-password-encryption-enabled-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-glue-connection-password-encryption-enabled-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-glue-connection-password-encryption-enabled-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-glue-connection-password-encryption-enabled-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-glue-connection-password-encryption-enabled-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that AWS Glue keeps the passwords of its connections encrypted with a KMS key, in storage and in the answers of its API.
+
+        A Glue connection holds the address and the login of a data store, such as a JDBC database. The option is called **Encrypt connection passwords** and belongs to the Data Catalog settings of a region. It is separate from the encryption of the catalog metadata, so turning on one does not turn on the other. It is off by default.
+
+        **Why this matters**
+
+        With the option off, everyone who may call `glue:GetConnection` reads the database password in plain text. That permission is part of broad read access to Glue, which analysts and notebook roles often have. An attacker who gets such a role lists the connections and logs in to the databases behind them, outside of Glue and with the rights of the stored account.
+
+        With the option on, the password comes back encrypted, and only a caller who may also decrypt with the KMS key can use it. Give that permission to the job roles that open the connections. Jobs whose role lacks it fail to connect after the change, so add the permission first. Connections that take their login from AWS Secrets Manager store no password in Glue.
+      audit: |
+        ### Audit via Console
+
+        1. Open the AWS Glue console at https://console.aws.amazon.com/glue/.
+        2. In the navigation pane, choose **Catalog settings**.
+        3. Read the option **Encrypt connection passwords**, and repeat this in each region that you use.
+
+        A passing region has the option selected. A failing region has it cleared.
+
+        ### Audit via CLI
+
+        1. In each region, read the setting:
+
+        ```bash
+        aws glue get-data-catalog-encryption-settings \
+          --query "DataCatalogEncryptionSettings.ConnectionPasswordEncryption.ReturnConnectionPasswordEncrypted"
+        ```
+
+        A passing region returns `true`. A failing region returns `false`.
+      remediation:
+        - id: console
+          desc: |
+            To encrypt connection passwords using the AWS Console:
+
+            1. Give the roles of the jobs and crawlers that use connections the `kms:Decrypt` permission on the key.
+            2. Open the AWS Glue console and choose **Catalog settings**.
+            3. Select **Encrypt connection passwords** and choose the KMS key.
+            4. Save the settings, and repeat this in each region that you use.
+            5. Save each existing connection again with its password, so that the stored password is encrypted.
+        - id: cli
+          desc: |
+            To encrypt connection passwords using the AWS CLI:
+
+            ```bash
+            aws glue put-data-catalog-encryption-settings \
+              --data-catalog-encryption-settings '{
+                "EncryptionAtRest": {
+                  "CatalogEncryptionMode": "SSE-KMS",
+                  "SseAwsKmsKeyId": "<kms-key-arn>"
+                },
+                "ConnectionPasswordEncryption": {
+                  "ReturnConnectionPasswordEncrypted": true,
+                  "AwsKmsKeyId": "<kms-key-arn>"
+                }
+              }'
+            ```
+
+            The command replaces both settings, so keep the current values of `EncryptionAtRest` if they differ. Give the roles that use connections the `kms:Decrypt` permission on the key first, and save each existing connection again with its password afterwards.
+        - id: terraform
+          desc: |
+            To encrypt connection passwords using Terraform, set `return_connection_password_encrypted` to `true` and name a key:
+
+            ```hcl
+            resource "aws_kms_key" "glue" {
+              description         = "Glue Data Catalog"
+              enable_key_rotation = true
+            }
+
+            resource "aws_glue_data_catalog_encryption_settings" "example" {
+              data_catalog_encryption_settings {
+                connection_password_encryption {
+                  return_connection_password_encrypted = true
+                  aws_kms_key_id                       = aws_kms_key.glue.arn
+                }
+
+                encryption_at_rest {
+                  catalog_encryption_mode = "SSE-KMS"
+                  sse_aws_kms_key_id      = aws_kms_key.glue.arn
+                }
+              }
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To encrypt connection passwords using CloudFormation, add `ConnectionPasswordEncryption` to the settings:
+
+            ```yaml
+            Resources:
+              GlueKey:
+                Type: AWS::KMS::Key
+                Properties:
+                  Description: Glue Data Catalog
+                  EnableKeyRotation: true
+              CatalogEncryption:
+                Type: AWS::Glue::DataCatalogEncryptionSettings
+                Properties:
+                  CatalogId: !Ref AWS::AccountId
+                  DataCatalogEncryptionSettings:
+                    ConnectionPasswordEncryption:
+                      ReturnConnectionPasswordEncrypted: true
+                      KmsKeyId: !GetAtt GlueKey.Arn
+                    EncryptionAtRest:
+                      CatalogEncryptionMode: SSE-KMS
+                      SseAwsKmsKeyId: !GetAtt GlueKey.Arn
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/glue/latest/dg/encrypt-connection-passwords.html
+        title: Encrypting connection passwords in AWS Glue
+  - uid: mondoo-aws-security-glue-connection-password-encryption-enabled-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.glue.catalogEncryptionSettings.all(
+        _["ConnectionPasswordEncryption"]["ReturnConnectionPasswordEncrypted"] == true
+      )
+  - uid: mondoo-aws-security-glue-connection-password-encryption-enabled-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_glue_data_catalog_encryption_settings")
+    mql: |
+      terraform.resources("aws_glue_data_catalog_encryption_settings").all(
+        blocks.where(type == "data_catalog_encryption_settings").any(
+          blocks
+            .where(type == "connection_password_encryption")
+            .any(arguments["return_connection_password_encrypted"] == true)
+        )
+      )
+  - uid: mondoo-aws-security-glue-connection-password-encryption-enabled-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_glue_data_catalog_encryption_settings")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_glue_data_catalog_encryption_settings" && change.after != empty).all(
+        change.after["data_catalog_encryption_settings"] != empty &&
+          change.after["data_catalog_encryption_settings"].all(
+            _["connection_password_encryption"] != empty &&
+              _["connection_password_encryption"].all(_["return_connection_password_encrypted"] == true)
+          )
+      )
+  - uid: mondoo-aws-security-glue-connection-password-encryption-enabled-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_glue_data_catalog_encryption_settings")
+    mql: |
+      terraform.state.resources.where(type == "aws_glue_data_catalog_encryption_settings").all(
+        values["data_catalog_encryption_settings"] != empty &&
+          values["data_catalog_encryption_settings"].all(
+            _["connection_password_encryption"] != empty &&
+              _["connection_password_encryption"].all(_["return_connection_password_encrypted"] == true)
+          )
+      )
+  - uid: mondoo-aws-security-glue-connection-password-encryption-enabled-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::Glue::DataCatalogEncryptionSettings")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::Glue::DataCatalogEncryptionSettings").all(
+        properties['DataCatalogEncryptionSettings'] != empty &&
+          properties['DataCatalogEncryptionSettings']['ConnectionPasswordEncryption'] != empty &&
+          properties['DataCatalogEncryptionSettings']['ConnectionPasswordEncryption']['ReturnConnectionPasswordEncrypted'] == true
+      )
   - uid: mondoo-aws-security-glue-security-config-cmk-encryption
     title: Ensure Glue security configs encrypt bookmarks and S3 outputs with CMK
     impact: 70
@@ -94807,6 +95488,176 @@ queries:
           _['OriginAccessControlId'] != empty
         )
       )
+  # No Terraform variants: whether a bucket exists is known only to AWS, the configuration holds just its name.
+  # No CloudFormation variant: a template holds only the name of the bucket as well.
+  - uid: mondoo-aws-security-cloudfront-s3-origin-bucket-exists
+    title: Ensure CloudFront S3 origins point at buckets that exist
+    impact: 90
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: false
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-9
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ds-3
+      compliance/nist-csf-2: nist-csf-2-id-am-08
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cm-8
+      compliance/nist-sp-800-171: nist-sp-800-171--3-4-10
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: false
+      compliance/vda-isa-5: vda-isa-5-1-3-1
+    filters: asset.platform == "aws-cloudfront-distribution"
+    mql: |
+      aws.cloudfront.distribution.origins.where(s3Bucket != null).all(s3Bucket.exists == true)
+    docs:
+      desc: |
+        This check verifies that every S3 bucket that a CloudFront distribution uses as an origin still exists.
+
+        A distribution stores the origin as a host name, such as `example-assets.s3.us-east-1.amazonaws.com`. CloudFront does not notice when the bucket behind that name is deleted. The origins are listed on the **Origins** tab of the distribution. Buckets of other accounts count as existing, even when the scanning account may not read them.
+
+        **Why this matters**
+
+        Bucket names are unique across all AWS customers, and the name of a deleted bucket becomes free again. An attacker who finds the missing origin, for example from the `NoSuchBucket` error that the site returns, creates a bucket with that name in an own account and makes it public. The distribution then delivers the files of the attacker under the domain and the certificate of the company.
+
+        Scripts served that way run in the browser of the visitors with the rights of the site, so they can read session cookies and form input. The attack needs no access to the AWS account of the victim.
+
+        A legacy origin that no cache behavior uses should be removed as well, because a later change can route requests to it.
+      audit: |
+        ### Audit via Console
+
+        1. Open the CloudFront console at https://console.aws.amazon.com/cloudfront/ and select a distribution.
+        2. Open the **Origins** tab and note the origins whose domain ends with `amazonaws.com`.
+        3. Open the Amazon S3 console and look for a bucket with the first part of each domain as its name.
+
+        A passing distribution uses only buckets that exist. A failing distribution uses a bucket that is missing. For a bucket of another account, ask its owner.
+
+        ### Audit via CLI
+
+        1. List the origins of the distribution:
+
+        ```bash
+        aws cloudfront get-distribution-config --id <distribution-id> \
+          --query "DistributionConfig.Origins.Items[].DomainName" --output text
+        ```
+
+        2. For each S3 origin, ask for the bucket. The bucket name is the part before `.s3`:
+
+        ```bash
+        aws s3api head-bucket --bucket <bucket-name>
+        ```
+
+        A passing origin returns no error, or error `403` or `301` for a bucket that another account or region holds. A failing origin returns error `404`.
+      remediation:
+        - id: console
+          desc: |
+            To remove an origin without a bucket using the AWS Console:
+
+            1. Open the CloudFront console and select the distribution.
+            2. On the **Behaviors** tab, point the behaviors that use the origin at another origin, or delete them.
+            3. On the **Origins** tab, select the origin and choose **Delete**.
+            4. If the content is still needed, create the bucket again in your own account at once, block public access, and give the distribution access with an origin access control.
+        - id: cli
+          desc: |
+            To close the gap at once using the AWS CLI, create the bucket in your own account so that nobody else can take the name:
+
+            ```bash
+            aws s3api create-bucket --bucket <bucket-name> --region <region> \
+              --create-bucket-configuration LocationConstraint=<region>
+            ```
+
+            In the region `us-east-1`, leave out `--create-bucket-configuration`. Then remove the origin from the distribution, if it is not needed any more:
+
+            ```bash
+            aws cloudfront get-distribution-config --id <distribution-id> --query DistributionConfig > config.json
+            aws cloudfront get-distribution-config --id <distribution-id> --query ETag --output text
+            aws cloudfront update-distribution --id <distribution-id> --if-match <etag> --distribution-config file://config.json
+            ```
+
+            Edit `config.json` before the last command: delete the origin and lower `Quantity` by one.
+        - id: terraform
+          desc: |
+            To tie the origin to its bucket using Terraform, manage both together and reference the bucket, so that Terraform does not delete one without changing the other:
+
+            ```hcl
+            resource "aws_s3_bucket" "assets" {
+              bucket_prefix = "example-assets-"
+            }
+
+            resource "aws_cloudfront_origin_access_control" "assets" {
+              name                              = "example-assets"
+              origin_access_control_origin_type = "s3"
+              signing_behavior                  = "always"
+              signing_protocol                  = "sigv4"
+            }
+
+            resource "aws_cloudfront_distribution" "example" {
+              enabled = true
+
+              origin {
+                domain_name              = aws_s3_bucket.assets.bucket_regional_domain_name
+                origin_id                = "assets"
+                origin_access_control_id = aws_cloudfront_origin_access_control.assets.id
+              }
+
+              default_cache_behavior {
+                allowed_methods        = ["GET", "HEAD"]
+                cached_methods         = ["GET", "HEAD"]
+                target_origin_id       = "assets"
+                viewer_protocol_policy = "redirect-to-https"
+                cache_policy_id        = "658327ea-f89d-4fab-a63d-7e88639e58f6"
+              }
+
+              restrictions {
+                geo_restriction {
+                  restriction_type = "none"
+                }
+              }
+
+              viewer_certificate {
+                cloudfront_default_certificate = true
+              }
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To tie the origin to its bucket using CloudFormation, declare both in one stack and reference the bucket:
+
+            ```yaml
+            Resources:
+              AssetsBucket:
+                Type: AWS::S3::Bucket
+                DeletionPolicy: Retain
+                UpdateReplacePolicy: Retain
+              AssetsAccessControl:
+                Type: AWS::CloudFront::OriginAccessControl
+                Properties:
+                  OriginAccessControlConfig:
+                    Name: example-assets
+                    OriginAccessControlOriginType: s3
+                    SigningBehavior: always
+                    SigningProtocol: sigv4
+              ExampleDistribution:
+                Type: AWS::CloudFront::Distribution
+                Properties:
+                  DistributionConfig:
+                    Enabled: true
+                    Origins:
+                      - Id: assets
+                        DomainName: !GetAtt AssetsBucket.RegionalDomainName
+                        OriginAccessControlId: !GetAtt AssetsAccessControl.Id
+                        S3OriginConfig: {}
+                    DefaultCacheBehavior:
+                      TargetOriginId: assets
+                      ViewerProtocolPolicy: redirect-to-https
+                      CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/DownloadDistS3AndCustomOrigins.html
+        title: Use various origins with CloudFront distributions
+      - url: https://docs.aws.amazon.com/AmazonS3/latest/userguide/bucketnamingrules.html
+        title: General purpose bucket naming rules
   - uid: mondoo-aws-security-elbv2-listener-tls-1-2-minimum
     title: Ensure ALB and NLB TLS listeners use a TLS 1.2 (or higher) security policy
     impact: 80
@@ -104506,6 +105357,122 @@ queries:
         properties['AutoMinorVersionUpgrade'] != false
       )
 
+  # No Terraform variants: RDS issues the server certificate, so its expiry date is not part of the configuration.
+  # No CloudFormation variant: the expiry date is not part of a template either.
+  - uid: mondoo-aws-security-rds-instance-certificate-not-expiring
+    title: Ensure RDS instance certificates are not expired or expiring
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-2-ii-transmission-security-encryption
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-2
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-17
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-8
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1
+      compliance/soc2-2017: false
+      compliance/vda-isa-5: vda-isa-5-5-1-2
+    filters: asset.platform == "aws-rds-dbinstance"
+    mql: |
+      aws.rds.dbinstance.certificateExpiresAt > time.now + 30 * time.day
+    docs:
+      desc: |
+        This check verifies that the TLS certificate of each RDS DB instance stays valid for at least 30 more days.
+
+        Every DB instance has a server certificate that is signed by an Amazon RDS certificate authority. With a current authority, such as `rds-ca-rsa2048-g1`, RDS renews the server certificate before it expires. A certificate that is close to its end therefore points to an instance on an old authority or to a renewal that is waiting for a restart. The date is shown under **Certificate authority date** on the **Connectivity & security** tab.
+
+        **Why this matters**
+
+        When the certificate expires, every client that verifies it refuses to connect, and the application loses its database. The usual quick fix in that situation is to turn the verification off in the connection string.
+
+        A client without verification accepts any certificate. An attacker who can redirect the traffic, for example with a changed DNS record, then presents an own certificate, reads the login and the queries, and passes them on to the real database. The setting tends to stay after the outage is over.
+
+        Before changing the authority, make sure that the trust store of the clients holds the current RDS certificate bundle. Otherwise the change itself causes the outage.
+      audit: |
+        ### Audit via Console
+
+        1. Open the Amazon RDS console at https://console.aws.amazon.com/rds/ and choose **Databases**.
+        2. Select a DB instance and open the **Connectivity & security** tab.
+        3. Read the **DB instance certificate expiration date**.
+
+        A passing instance shows a date more than 30 days ahead. A failing instance shows a date that is closer or has passed.
+
+        ### Audit via CLI
+
+        1. In each region, list the expiry date of the server certificates:
+
+        ```bash
+        aws rds describe-db-instances \
+          --query "DBInstances[].[DBInstanceIdentifier,CertificateDetails.CAIdentifier,CertificateDetails.ValidTill]" \
+          --output text
+        ```
+
+        A passing instance returns a date more than 30 days ahead. A failing instance returns a date that is closer or has passed.
+      remediation:
+        - id: console
+          desc: |
+            To renew the certificate using the AWS Console:
+
+            1. Install the current RDS certificate bundle in the trust store of every client.
+            2. Open the Amazon RDS console, select the DB instance, and choose **Modify**.
+            3. Under **Certificate authority**, choose `rds-ca-rsa2048-g1`.
+            4. Choose **Continue**, decide between the next maintenance window and an immediate change, and choose **Modify DB instance**.
+        - id: cli
+          desc: |
+            To renew the certificate using the AWS CLI, install the current RDS certificate bundle in the clients first, and then set the certificate authority:
+
+            ```bash
+            aws rds modify-db-instance --db-instance-identifier <db-instance-identifier> \
+              --ca-certificate-identifier rds-ca-rsa2048-g1 --apply-immediately
+            ```
+
+            Some engine versions restart the instance for this change. Leave out `--apply-immediately` to wait for the maintenance window.
+        - id: terraform
+          desc: |
+            To renew the certificate using Terraform, set `ca_cert_identifier` to a current certificate authority:
+
+            ```hcl
+            resource "aws_db_instance" "example" {
+              identifier                  = "example"
+              engine                      = "postgres"
+              instance_class              = "db.t4g.micro"
+              allocated_storage           = 20
+              username                    = "example"
+              manage_master_user_password = true
+              storage_encrypted           = true
+              skip_final_snapshot         = true
+              ca_cert_identifier          = "rds-ca-rsa2048-g1"
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To renew the certificate using CloudFormation, set `CACertificateIdentifier` to a current certificate authority:
+
+            ```yaml
+            Resources:
+              ExampleDatabase:
+                Type: AWS::RDS::DBInstance
+                DeletionPolicy: Snapshot
+                UpdateReplacePolicy: Snapshot
+                Properties:
+                  Engine: postgres
+                  DBInstanceClass: db.t4g.micro
+                  AllocatedStorage: "20"
+                  MasterUsername: example
+                  ManageMasterUserPassword: true
+                  StorageEncrypted: true
+                  CACertificateIdentifier: rds-ca-rsa2048-g1
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.SSL.html
+        title: Using SSL/TLS to encrypt a connection to a DB instance or cluster
+      - url: https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.SSL-certificate-rotation.html
+        title: Rotating your SSL/TLS certificate
   - uid: mondoo-aws-security-rds-instance-log-exports-enabled
     title: Ensure RDS DB instances export database logs to CloudWatch Logs
     impact: 60
@@ -115859,6 +116826,139 @@ queries:
         From the management account, run `aws organizations list-delegated-administrators` and review each entry's status and owning team.
       remediation: |
         Remove stale delegations with `aws organizations deregister-delegated-administrator --account-id <id> --service-principal <service>` from the management account.
+  # No Terraform variants: the check compares the trusted access of the whole organization with all delegated administrators, which are usually spread over several configurations.
+  # No CloudFormation variant: trusted access for a service cannot be declared in a template.
+  - uid: mondoo-aws-security-organizations-security-services-delegated-admin
+    title: Ensure AWS security services are run from a delegated administrator account
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-04
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-5-3
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-5
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-4
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-2
+      compliance/soc2-2017: soc2-control-cc6-3-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    filters: |
+      asset.platform == "aws" &&
+      aws.account.organization != empty &&
+      aws.organization.masterAccountId == aws.account.id
+    mql: |
+      delegated = aws.organization.delegatedAdministrators.where(status == "ACTIVE").map(delegatedServices.map(servicePrincipal)).flat
+      aws.organization.trustedAccessServicePrincipals
+        .where(_ == /^(access-analyzer|auditmanager|config|config-multiaccountsetup|detective|fms|guardduty|inspector2|macie|security-ir|securityhub|securitylake)\.amazonaws\.com$/)
+        .containsOnly(delegated)
+    docs:
+      desc: |
+        This check verifies that the security services of an AWS organization are administered from a member account and not from the management account.
+
+        Services such as GuardDuty, Security Hub, and Inspector can cover all accounts of an organization. When one of them has trusted access, the organization can name a member account as its **delegated administrator**. The accounts are listed in the AWS Organizations console under **Services** for each service. The check looks at the security services that have trusted access, and every one of them needs an active delegated administrator. It is evaluated in the management account, which can read the list.
+
+        **Why this matters**
+
+        Service control policies do not apply to the management account, and it can create roles in every member account. Each person and each tool that signs in there to look at findings is one more way in. An attacker who takes over such a session controls the whole organization and can switch off the security services as well.
+
+        With a delegated administrator, the security team works in an account of its own. The service control policies apply to that account, and a lost session there does not give control over billing, accounts, and policies.
+
+        Only the management account can name the delegated administrator, so the change itself has to be made there once.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in to the management account and open the AWS Organizations console at https://console.aws.amazon.com/organizations/.
+        2. Choose **Services** and note the security services with trusted access enabled.
+        3. Open each of them and read the delegated administrator.
+
+        A passing organization shows a member account for each security service with trusted access. A failing organization has a security service with trusted access and no delegated administrator.
+
+        ### Audit via CLI
+
+        1. In the management account, list the services with trusted access:
+
+        ```bash
+        aws organizations list-aws-service-access-for-organization \
+          --query "EnabledServicePrincipals[].ServicePrincipal" --output text
+        ```
+
+        2. List the delegated administrators and the services of each one:
+
+        ```bash
+        aws organizations list-delegated-administrators --query "DelegatedAdministrators[].[Id,Status]" --output text
+        aws organizations list-delegated-services-for-account --account-id <account-id> \
+          --query "DelegatedServices[].ServicePrincipal" --output text
+        ```
+
+        A passing organization has every security service of the first list, such as `guardduty.amazonaws.com`, in the list of an active delegated administrator. A failing organization has a security service that is missing there.
+      remediation:
+        - id: console
+          desc: |
+            To name a delegated administrator using the AWS Console:
+
+            1. Choose a member account that only the security team uses.
+            2. Sign in to the management account and open the console of the service, for example Amazon GuardDuty.
+            3. Under **Settings** or **Accounts**, enter the account ID as the delegated administrator and confirm.
+            4. Repeat this for each security service and, for regional services, in each region.
+            5. Remove the access of the security team to the management account.
+        - id: cli
+          desc: |
+            To name a delegated administrator using the AWS CLI, run the command of the service in the management account. For regional services, repeat it in each region:
+
+            ```bash
+            aws guardduty enable-organization-admin-account --admin-account-id <security-account-id>
+            aws securityhub enable-organization-admin-account --admin-account-id <security-account-id>
+            aws inspector2 enable-delegated-admin-account --delegated-admin-account-id <security-account-id>
+            ```
+
+            For services without a command of their own, such as AWS Config, register the account with Organizations:
+
+            ```bash
+            aws organizations register-delegated-administrator --account-id <security-account-id> \
+              --service-principal config.amazonaws.com
+            ```
+        - id: terraform
+          desc: |
+            To name a delegated administrator using Terraform, apply this in the management account and in each region that you use:
+
+            ```hcl
+            resource "aws_guardduty_organization_admin_account" "security" {
+              admin_account_id = "123456789012"
+            }
+
+            resource "aws_securityhub_organization_admin_account" "security" {
+              admin_account_id = "123456789012"
+            }
+
+            resource "aws_inspector2_delegated_admin_account" "security" {
+              account_id = "123456789012"
+            }
+
+            resource "aws_organizations_delegated_administrator" "config" {
+              account_id        = "123456789012"
+              service_principal = "config.amazonaws.com"
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To name a delegated administrator using CloudFormation, deploy this in the management account. Of the security services, Security Hub has a resource for it. Use another method for the rest:
+
+            ```yaml
+            Resources:
+              SecurityHubAdministrator:
+                Type: AWS::SecurityHub::DelegatedAdmin
+                Properties:
+                  AdminAccountId: "123456789012"
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/organizations/latest/userguide/orgs_delegate_admin.html
+        title: Delegated administrator for AWS services that work with Organizations
+      - url: https://docs.aws.amazon.com/organizations/latest/userguide/orgs_best-practices_mgmt-acct.html
+        title: Best practices for the management account
   - uid: mondoo-aws-security-organizations-centralized-root-access
     title: Ensure centralized root access is enabled for the organization
     impact: 80
