@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-aws-security
     name: Mondoo AWS Security
-    version: 14.13.1
+    version: 14.14.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -239,6 +239,7 @@ policies:
           - uid: mondoo-aws-security-prefix-list-no-broad-cidrs
           - uid: mondoo-aws-security-vpc-encryption-in-transit-enforced
           - uid: mondoo-aws-security-vpc-peering-routes-least-access
+          - uid: mondoo-aws-security-ec2-transit-gateway-auto-accept-disabled
       - title: Amazon DynamoDB Table
         filters: asset.platform == "aws-dynamodb-table" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
@@ -461,6 +462,7 @@ policies:
           - uid: mondoo-aws-security-sagemaker-model-artifact-bucket-not-public
           - uid: mondoo-aws-security-sagemaker-endpoint-data-capture-cmk-encryption
           - uid: mondoo-aws-security-sagemaker-endpoint-config-kms-key-configured
+          - uid: mondoo-aws-security-sagemaker-feature-group-offline-store-kms-key
           - uid: mondoo-aws-security-sagemaker-partner-app-cmk-encryption
       - title: Amazon SageMaker Notebook Instance
         filters: asset.platform == "aws-sagemaker-notebookinstance" || asset.platform == "cloudformation" || asset.family.contains("terraform")
@@ -516,6 +518,7 @@ policies:
           - uid: mondoo-aws-security-guardduty-enabled
           - uid: mondoo-aws-security-guardduty-findings-publishing-frequency
           - uid: mondoo-aws-security-guardduty-all-features-enabled
+          - uid: mondoo-aws-security-guardduty-ai-protection-enabled
       - title: AWS Security Hub
         filters: asset.platform == "aws" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
@@ -775,6 +778,7 @@ policies:
           - uid: mondoo-aws-security-glue-job-supported-version
           - uid: mondoo-aws-security-glue-job-arguments-no-secrets
           - uid: mondoo-aws-security-glue-connection-no-plaintext-credentials
+          - uid: mondoo-aws-security-glue-connection-jdbc-ssl-enforced
           - uid: mondoo-aws-security-glue-data-catalog-policy-not-public
       # AWS AppConfig: scoped out for this batch — AppConfig's public-exposure
       # surface largely overlaps existing IAM resource-policy checks and there
@@ -783,6 +787,8 @@ policies:
         filters: asset.platform == "aws" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
           - uid: mondoo-aws-security-elasticbeanstalk-enhanced-health
+          - uid: mondoo-aws-security-elasticbeanstalk-environment-log-streaming-enabled
+          - uid: mondoo-aws-security-elasticbeanstalk-environment-managed-updates-enabled
           - uid: mondoo-aws-security-elasticbeanstalk-environment-https-listener
           - uid: mondoo-aws-security-elasticbeanstalk-environment-no-secrets
       - title: Amazon WorkSpaces
@@ -884,9 +890,10 @@ policies:
           - uid: mondoo-aws-security-transfer-web-app-not-public
           - uid: mondoo-aws-security-transfer-workflow-exception-handling
       - title: AWS DataSync
-        filters: asset.platform == "cloudformation" || asset.family.contains("terraform")
+        filters: asset.platform == "aws" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
           - uid: mondoo-aws-security-datasync-task-cloudwatch-logging-encryption
+          - uid: mondoo-aws-security-datasync-task-log-level-enabled
       - title: AWS App Mesh
         filters: asset.platform == "aws" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
@@ -30789,6 +30796,155 @@ queries:
         properties['Features'].length >= 6 &&
         properties['Features'].all(_['Status'] == "ENABLED")
       )
+  - uid: mondoo-aws-security-guardduty-ai-protection-enabled
+    title: Ensure GuardDuty AI Protection is enabled
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-log-03
+      compliance/dora: dora-art-10
+      compliance/hipaa: hipaa-security-ss164-312-b-audit-controls
+      compliance/iso-27001-2022: iso-27001-2022-a-8-16
+      compliance/nis-2: nis-2-21-2-b
+      compliance/nist-csf-1: false
+      compliance/nist-csf-2: nist-csf-2-de-cm-09
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-si-4
+      compliance/nist-sp-800-171: nist-sp-800-171--3-14-6
+      compliance/owasp-llm-top-10-2025: owasp-llm-top-10-2025-llm10
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a09
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc7-2-2
+      compliance/vda-isa-5: vda-isa-5-5-2-4
+    variants:
+      - uid: mondoo-aws-security-guardduty-ai-protection-enabled-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-guardduty-ai-protection-enabled-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-guardduty-ai-protection-enabled-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-guardduty-ai-protection-enabled-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-guardduty-ai-protection-enabled-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that Amazon GuardDuty watches the use of AI models in the account, by requiring that **AI Protection** is enabled on every detector.
+
+        With AI Protection, GuardDuty reads the CloudTrail data events of Amazon Bedrock, Amazon Bedrock AgentCore, and Amazon SageMaker AI. It learns which identities call which models and reports deviations. No trail has to be set up for this. A region where GuardDuty is not enabled, or does not offer the feature, is not evaluated here.
+
+        **Why this matters**
+
+        Stolen AWS credentials are used to run expensive models at the cost of the victim, an attack known as LLMjacking. The model calls are data events, which a standard trail does not record, so the first sign is often the invoice. AI Protection reports an identity that suddenly calls models or sends unusually expensive requests.
+
+        It also reports prompt attacks that Amazon Bedrock Guardrails recognized, which shows who tries to make a model ignore its instructions. That finding type needs a guardrail with a prompt attack filter. GuardDuty charges AI Protection by the volume of analyzed events.
+      audit: |
+        ### Audit via Console
+
+        1. Open the GuardDuty console at https://console.aws.amazon.com/guardduty/ and select the region.
+        2. In the navigation pane, choose **AI Protection**.
+        3. Read the status of the protection plan.
+
+        A passing region shows AI Protection as enabled. A failing region shows it as not enabled.
+
+        ### Audit via CLI
+
+        1. In each region, print the status of the feature:
+
+        ```bash
+        aws guardduty get-detector --detector-id <detector-id> \
+          --query "Features[?Name=='AI_PROTECTION'].Status" --output text
+        ```
+
+        A passing detector returns `ENABLED`. A failing detector returns `DISABLED`.
+      remediation:
+        - id: console
+          desc: |
+            To enable GuardDuty AI Protection using the AWS Console:
+
+            1. Open the GuardDuty console and select the region.
+            2. In the navigation pane, choose **AI Protection**.
+            3. Choose **Enable** and confirm. In an organization, do this in the delegated administrator account.
+            4. Repeat the steps in every region where GuardDuty is enabled.
+        - id: cli
+          desc: |
+            To enable GuardDuty AI Protection using the AWS CLI:
+
+            ```bash
+            aws guardduty update-detector --detector-id <detector-id> \
+              --features Name=AI_PROTECTION,Status=ENABLED
+            ```
+        - id: terraform
+          desc: |
+            To enable GuardDuty AI Protection using Terraform, add the feature to the detector:
+
+            ```hcl
+            resource "aws_guardduty_detector" "example" {
+              enable = true
+            }
+
+            resource "aws_guardduty_detector_feature" "ai_protection" {
+              detector_id = aws_guardduty_detector.example.id
+              name        = "AI_PROTECTION"
+              status      = "ENABLED"
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To enable GuardDuty AI Protection using CloudFormation, add the feature to the detector:
+
+            ```yaml
+            Resources:
+              ExampleDetector:
+                Type: AWS::GuardDuty::Detector
+                Properties:
+                  Enable: true
+                  Features:
+                    - Name: AI_PROTECTION
+                      Status: ENABLED
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/guardduty/latest/ug/ai-protection.html
+        title: GuardDuty AI Protection
+  - uid: mondoo-aws-security-guardduty-ai-protection-enabled-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.guardduty.detectors.all(
+        featureConfigurations.where(name == "AI_PROTECTION").all(status == "ENABLED")
+      )
+  - uid: mondoo-aws-security-guardduty-ai-protection-enabled-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_guardduty_detector_feature")
+    mql: |
+      terraform.resources("aws_guardduty_detector_feature").any(
+        arguments["name"] == "AI_PROTECTION" && arguments["status"] == "ENABLED"
+      )
+  - uid: mondoo-aws-security-guardduty-ai-protection-enabled-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_guardduty_detector_feature")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_guardduty_detector_feature" && change.after != empty).any(
+        change.after["name"] == "AI_PROTECTION" && change.after["status"] == "ENABLED"
+      )
+  - uid: mondoo-aws-security-guardduty-ai-protection-enabled-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_guardduty_detector_feature")
+    mql: |
+      terraform.state.resources.where(type == "aws_guardduty_detector_feature").any(
+        values["name"] == "AI_PROTECTION" && values["status"] == "ENABLED"
+      )
+  - uid: mondoo-aws-security-guardduty-ai-protection-enabled-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::GuardDuty::Detector")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::GuardDuty::Detector").all(
+        properties['Features'] != empty && properties['Features'].any(_['Name'] == "AI_PROTECTION" && _['Status'] == "ENABLED")
+      )
   - uid: mondoo-aws-security-neptune-cluster-iam-authentication
     title: Ensure Neptune DB clusters have IAM database authentication enabled
     impact: 80
@@ -48606,6 +48762,386 @@ queries:
         properties['OptionSettings'].any(
           _['Namespace'] == "aws:elasticbeanstalk:healthreporting:system" && _['Value'] == "enhanced"
         )
+      )
+  - uid: mondoo-aws-security-elasticbeanstalk-environment-log-streaming-enabled
+    title: Ensure Elastic Beanstalk environments stream logs to CloudWatch Logs
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-log-08
+      compliance/dora: dora-art-10
+      compliance/hipaa: hipaa-security-ss164-312-b-audit-controls
+      compliance/iso-27001-2022: iso-27001-2022-a-8-15
+      compliance/nis-2: nis-2-21-2-b
+      compliance/nist-csf-1: nist-csf-1-pr-pt-1
+      compliance/nist-csf-2: nist-csf-2-pr-ps-04
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-au-12
+      compliance/nist-sp-800-171: nist-sp-800-171--3-3-1
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a09
+      compliance/pci-dss-4: pcidss-requirement-10-2-1
+      compliance/soc2-2017: soc2-control-cc7-2-1
+      compliance/vda-isa-5: vda-isa-5-5-2-4
+    variants:
+      - uid: mondoo-aws-security-elasticbeanstalk-environment-log-streaming-enabled-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-elasticbeanstalk-environment-log-streaming-enabled-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-elasticbeanstalk-environment-log-streaming-enabled-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-elasticbeanstalk-environment-log-streaming-enabled-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-elasticbeanstalk-environment-log-streaming-enabled-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that the logs of AWS Elastic Beanstalk environments are kept outside the instances, by requiring that **Log streaming** to CloudWatch Logs is activated.
+
+        Elastic Beanstalk instances write web server, application, and deployment logs to their local disk. With log streaming, an agent on each instance sends them to CloudWatch Logs. The option `StreamLogs` is `false` unless it is set.
+
+        **Why this matters**
+
+        Instances of an environment come and go with scaling, deployments, and platform updates, and their local logs disappear with them. An attacker who got into an instance can also delete the files there. After an incident, the requests that show the exploit and the source address are gone.
+
+        In CloudWatch Logs the entries survive the instance, and metric filters can raise an alarm on them. Logs can hold personal data from requests, so set a retention period that fits the data.
+      audit: |
+        ### Audit via Console
+
+        1. Open the Elastic Beanstalk console at https://console.aws.amazon.com/elasticbeanstalk/ and choose **Environments**.
+        2. Select an environment and choose **Configuration**.
+        3. Under **Updates, monitoring, and logging**, read the value of **Log streaming**.
+
+        A passing environment shows the setting as activated. A failing environment shows it as deactivated.
+
+        ### Audit via CLI
+
+        1. Print the setting of each environment:
+
+        ```bash
+        aws elasticbeanstalk describe-configuration-settings \
+          --application-name <application-name> --environment-name <environment-name> \
+          --query "ConfigurationSettings[].OptionSettings[?Namespace=='aws:elasticbeanstalk:cloudwatch:logs'&&OptionName=='StreamLogs'].Value" --output text
+        ```
+
+        A passing environment returns `true`. A failing environment returns `false` or nothing.
+      remediation:
+        - id: console
+          desc: |
+            To activate log streaming using the AWS Console:
+
+            1. Open the Elastic Beanstalk console, select the environment, and choose **Configuration**.
+            2. Under **Updates, monitoring, and logging**, choose **Edit**.
+            3. Under **Instance log streaming to CloudWatch Logs**, activate **Log streaming**.
+            4. Choose the retention period and set the lifecycle to **Keep logs after terminating environment**.
+            5. Choose **Apply**.
+        - id: cli
+          desc: |
+            To activate log streaming using the AWS CLI:
+
+            ```bash
+            aws elasticbeanstalk update-environment --environment-name <environment-name> \
+              --option-settings \
+                Namespace=aws:elasticbeanstalk:cloudwatch:logs,OptionName=StreamLogs,Value=true \
+                Namespace=aws:elasticbeanstalk:cloudwatch:logs,OptionName=DeleteOnTerminate,Value=false \
+                Namespace=aws:elasticbeanstalk:cloudwatch:logs,OptionName=RetentionInDays,Value=90
+            ```
+
+            The instance profile needs permission to write to CloudWatch Logs. The managed policy `AWSElasticBeanstalkWebTier` contains it.
+        - id: terraform
+          desc: |
+            To activate log streaming using Terraform, add the settings to the environment:
+
+            ```hcl
+            resource "aws_elastic_beanstalk_application" "example" {
+              name = "example"
+            }
+
+            resource "aws_elastic_beanstalk_environment" "example" {
+              name                = "example"
+              application         = aws_elastic_beanstalk_application.example.name
+              solution_stack_name = "64bit Amazon Linux 2023 v4.16.0 running Python 3.13"
+
+              setting {
+                namespace = "aws:elasticbeanstalk:cloudwatch:logs"
+                name      = "StreamLogs"
+                value     = "true"
+              }
+
+              setting {
+                namespace = "aws:elasticbeanstalk:cloudwatch:logs"
+                name      = "DeleteOnTerminate"
+                value     = "false"
+              }
+
+              setting {
+                namespace = "aws:elasticbeanstalk:cloudwatch:logs"
+                name      = "RetentionInDays"
+                value     = "90"
+              }
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To activate log streaming using CloudFormation, add the settings to `OptionSettings`:
+
+            ```yaml
+            Resources:
+              ExampleApplication:
+                Type: AWS::ElasticBeanstalk::Application
+                Properties:
+                  ApplicationName: example
+              ExampleEnvironment:
+                Type: AWS::ElasticBeanstalk::Environment
+                Properties:
+                  ApplicationName: !Ref ExampleApplication
+                  SolutionStackName: 64bit Amazon Linux 2023 v4.16.0 running Python 3.13
+                  OptionSettings:
+                    - Namespace: aws:elasticbeanstalk:cloudwatch:logs
+                      OptionName: StreamLogs
+                      Value: "true"
+                    - Namespace: aws:elasticbeanstalk:cloudwatch:logs
+                      OptionName: DeleteOnTerminate
+                      Value: "false"
+                    - Namespace: aws:elasticbeanstalk:cloudwatch:logs
+                      OptionName: RetentionInDays
+                      Value: "90"
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/elasticbeanstalk/latest/dg/AWSHowTo.cloudwatchlogs.html
+        title: Using Elastic Beanstalk with Amazon CloudWatch Logs
+  - uid: mondoo-aws-security-elasticbeanstalk-environment-log-streaming-enabled-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.elasticbeanstalk.environments.where(status != /^Terminat/).all(
+        optionSettings.where(_["namespace"] == "aws:elasticbeanstalk:cloudwatch:logs" && _["optionName"] == "StreamLogs").any(_["value"] == /(?i)^true$/)
+      )
+  - uid: mondoo-aws-security-elasticbeanstalk-environment-log-streaming-enabled-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_elastic_beanstalk_environment")
+    mql: |
+      terraform.resources("aws_elastic_beanstalk_environment").all(
+        blocks
+          .where(type == "setting" && arguments["namespace"] == "aws:elasticbeanstalk:cloudwatch:logs" && arguments["name"] == "StreamLogs")
+          .any(arguments["value"] == /(?i)^true$/ || arguments["value"] == true)
+      )
+  - uid: mondoo-aws-security-elasticbeanstalk-environment-log-streaming-enabled-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_elastic_beanstalk_environment")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_elastic_beanstalk_environment" && change.after != empty).all(
+        change.after["setting"] != empty &&
+          change.after["setting"].where(_["namespace"] == "aws:elasticbeanstalk:cloudwatch:logs" && _["name"] == "StreamLogs").any(_["value"] == /(?i)^true$/ || _["value"] == true)
+      )
+  - uid: mondoo-aws-security-elasticbeanstalk-environment-log-streaming-enabled-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_elastic_beanstalk_environment")
+    mql: |
+      terraform.state.resources.where(type == "aws_elastic_beanstalk_environment").all(
+        values["setting"] != empty &&
+          values["setting"].where(_["namespace"] == "aws:elasticbeanstalk:cloudwatch:logs" && _["name"] == "StreamLogs").any(_["value"] == /(?i)^true$/ || _["value"] == true)
+      )
+  - uid: mondoo-aws-security-elasticbeanstalk-environment-log-streaming-enabled-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::ElasticBeanstalk::Environment")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::ElasticBeanstalk::Environment").all(
+        properties['OptionSettings'] != empty &&
+          properties['OptionSettings'].where(_['Namespace'] == "aws:elasticbeanstalk:cloudwatch:logs" && _['OptionName'] == "StreamLogs").any(_['Value'] == /(?i)^true$/ || _['Value'] == true)
+      )
+  - uid: mondoo-aws-security-elasticbeanstalk-environment-managed-updates-enabled
+    title: Ensure Elastic Beanstalk environments use managed platform updates
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-tvm-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-8
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-pr-ip-12
+      compliance/nist-csf-2: nist-csf-2-pr-ps-02
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-si-2
+      compliance/nist-sp-800-171: nist-sp-800-171--3-14-1
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: pcidss-requirement-6-3-3
+      compliance/soc2-2017: false
+      compliance/vda-isa-5: vda-isa-5-5-2-5
+    variants:
+      - uid: mondoo-aws-security-elasticbeanstalk-environment-managed-updates-enabled-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-elasticbeanstalk-environment-managed-updates-enabled-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-elasticbeanstalk-environment-managed-updates-enabled-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-elasticbeanstalk-environment-managed-updates-enabled-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-elasticbeanstalk-environment-managed-updates-enabled-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that AWS Elastic Beanstalk environments install new platform versions by themselves, by requiring that **Managed updates** is activated.
+
+        A platform version bundles the operating system, the language runtime, the web server, and the Elastic Beanstalk agent. With managed updates, Elastic Beanstalk moves the environment to the newest patch or minor version in a weekly maintenance window. The option `ManagedActionsEnabled` is `false` unless it is set.
+
+        **Why this matters**
+
+        AWS publishes security fixes for these components as new platform versions. An environment without managed updates stays on the version it was created with until someone updates it by hand, and its new instances start with the same old packages. An attacker who finds the application on the internet uses a published exploit for the web server or the runtime against software that AWS fixed long ago.
+
+        Managed updates replace instances, so test them in a staging environment and choose a window with little traffic. Major platform versions still need a manual migration.
+      audit: |
+        ### Audit via Console
+
+        1. Open the Elastic Beanstalk console at https://console.aws.amazon.com/elasticbeanstalk/ and choose **Environments**.
+        2. Select an environment and choose **Configuration**.
+        3. Under **Updates, monitoring, and logging**, read the value of **Managed updates**.
+
+        A passing environment shows the setting as activated. A failing environment shows it as deactivated.
+
+        ### Audit via CLI
+
+        1. Print the setting of each environment:
+
+        ```bash
+        aws elasticbeanstalk describe-configuration-settings \
+          --application-name <application-name> --environment-name <environment-name> \
+          --query "ConfigurationSettings[].OptionSettings[?Namespace=='aws:elasticbeanstalk:managedactions'&&OptionName=='ManagedActionsEnabled'].Value" --output text
+        ```
+
+        A passing environment returns `true`. A failing environment returns `false` or nothing.
+      remediation:
+        - id: console
+          desc: |
+            To activate managed platform updates using the AWS Console:
+
+            1. Open the Elastic Beanstalk console, select the environment, and choose **Configuration**.
+            2. Under **Updates, monitoring, and logging**, choose **Edit**.
+            3. Under **Managed platform updates**, activate **Managed updates**.
+            4. Choose the weekly update window and set the update level to **Minor and patch**.
+            5. Choose **Apply**.
+        - id: cli
+          desc: |
+            To activate managed platform updates using the AWS CLI:
+
+            ```bash
+            aws elasticbeanstalk update-environment --environment-name <environment-name> \
+              --option-settings \
+                Namespace=aws:elasticbeanstalk:managedactions,OptionName=ManagedActionsEnabled,Value=true \
+                Namespace=aws:elasticbeanstalk:managedactions,OptionName=PreferredStartTime,Value=Tue:03:00 \
+                Namespace=aws:elasticbeanstalk:managedactions:platformupdate,OptionName=UpdateLevel,Value=minor
+            ```
+
+            The environment needs a service role with the managed policy `AWSElasticBeanstalkManagedUpdatesCustomerRolePolicy` and enhanced health reporting.
+        - id: terraform
+          desc: |
+            To activate managed platform updates using Terraform, add the settings to the environment:
+
+            ```hcl
+            resource "aws_elastic_beanstalk_application" "example" {
+              name = "example"
+            }
+
+            resource "aws_elastic_beanstalk_environment" "example" {
+              name                = "example"
+              application         = aws_elastic_beanstalk_application.example.name
+              solution_stack_name = "64bit Amazon Linux 2023 v4.16.0 running Python 3.13"
+
+              setting {
+                namespace = "aws:elasticbeanstalk:managedactions"
+                name      = "ManagedActionsEnabled"
+                value     = "true"
+              }
+
+              setting {
+                namespace = "aws:elasticbeanstalk:managedactions"
+                name      = "PreferredStartTime"
+                value     = "Tue:03:00"
+              }
+
+              setting {
+                namespace = "aws:elasticbeanstalk:managedactions:platformupdate"
+                name      = "UpdateLevel"
+                value     = "minor"
+              }
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To activate managed platform updates using CloudFormation, add the settings to `OptionSettings`:
+
+            ```yaml
+            Resources:
+              ExampleApplication:
+                Type: AWS::ElasticBeanstalk::Application
+                Properties:
+                  ApplicationName: example
+              ExampleEnvironment:
+                Type: AWS::ElasticBeanstalk::Environment
+                Properties:
+                  ApplicationName: !Ref ExampleApplication
+                  SolutionStackName: 64bit Amazon Linux 2023 v4.16.0 running Python 3.13
+                  OptionSettings:
+                    - Namespace: aws:elasticbeanstalk:managedactions
+                      OptionName: ManagedActionsEnabled
+                      Value: "true"
+                    - Namespace: aws:elasticbeanstalk:managedactions
+                      OptionName: PreferredStartTime
+                      Value: "Tue:03:00"
+                    - Namespace: aws:elasticbeanstalk:managedactions:platformupdate
+                      OptionName: UpdateLevel
+                      Value: "minor"
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/elasticbeanstalk/latest/dg/environment-platform-update-managed.html
+        title: Managed platform updates
+  - uid: mondoo-aws-security-elasticbeanstalk-environment-managed-updates-enabled-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.elasticbeanstalk.environments.where(status != /^Terminat/).all(
+        optionSettings.where(_["namespace"] == "aws:elasticbeanstalk:managedactions" && _["optionName"] == "ManagedActionsEnabled").any(_["value"] == /(?i)^true$/)
+      )
+  - uid: mondoo-aws-security-elasticbeanstalk-environment-managed-updates-enabled-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_elastic_beanstalk_environment")
+    mql: |
+      terraform.resources("aws_elastic_beanstalk_environment").all(
+        blocks
+          .where(type == "setting" && arguments["namespace"] == "aws:elasticbeanstalk:managedactions" && arguments["name"] == "ManagedActionsEnabled")
+          .any(arguments["value"] == /(?i)^true$/ || arguments["value"] == true)
+      )
+  - uid: mondoo-aws-security-elasticbeanstalk-environment-managed-updates-enabled-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_elastic_beanstalk_environment")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_elastic_beanstalk_environment" && change.after != empty).all(
+        change.after["setting"] != empty &&
+          change.after["setting"].where(_["namespace"] == "aws:elasticbeanstalk:managedactions" && _["name"] == "ManagedActionsEnabled").any(_["value"] == /(?i)^true$/ || _["value"] == true)
+      )
+  - uid: mondoo-aws-security-elasticbeanstalk-environment-managed-updates-enabled-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_elastic_beanstalk_environment")
+    mql: |
+      terraform.state.resources.where(type == "aws_elastic_beanstalk_environment").all(
+        values["setting"] != empty &&
+          values["setting"].where(_["namespace"] == "aws:elasticbeanstalk:managedactions" && _["name"] == "ManagedActionsEnabled").any(_["value"] == /(?i)^true$/ || _["value"] == true)
+      )
+  - uid: mondoo-aws-security-elasticbeanstalk-environment-managed-updates-enabled-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::ElasticBeanstalk::Environment")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::ElasticBeanstalk::Environment").all(
+        properties['OptionSettings'] != empty &&
+          properties['OptionSettings'].where(_['Namespace'] == "aws:elasticbeanstalk:managedactions" && _['OptionName'] == "ManagedActionsEnabled").any(_['Value'] == /(?i)^true$/ || _['Value'] == true)
       )
   - uid: mondoo-aws-security-rds-proxy-tls-required
     title: Ensure RDS proxies require TLS for client connections
@@ -91910,6 +92446,169 @@ queries:
           _ == /(?i)[?&;](password|pwd)=[^&;\s]+/
         )
       )
+  - uid: mondoo-aws-security-glue-connection-jdbc-ssl-enforced
+    title: Ensure Glue JDBC connections enforce SSL
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-2-ii-transmission-security-encryption
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-2
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-8
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-8
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1
+      compliance/soc2-2017: soc2-control-cc6-7-2
+      compliance/vda-isa-5: vda-isa-5-5-1-2
+    variants:
+      - uid: mondoo-aws-security-glue-connection-jdbc-ssl-enforced-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-glue-connection-jdbc-ssl-enforced-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-glue-connection-jdbc-ssl-enforced-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-glue-connection-jdbc-ssl-enforced-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-glue-connection-jdbc-ssl-enforced-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that AWS Glue encrypts its traffic to databases, by requiring **Require SSL connection** on every connection of type JDBC.
+
+        A Glue connection stores how jobs and crawlers reach a data store. For JDBC, the property `JDBC_ENFORCE_SSL` makes the client open a TLS connection and compare the host name with the server certificate. It is `false` unless it is set. Other connection types have their own encryption settings and are not evaluated.
+
+        **Why this matters**
+
+        Without the property, the client decides together with the server whether to encrypt, and with many databases the result is plaintext. Glue jobs read whole tables, so one job run sends the full content of a database, together with the login, across the network. An attacker with a position in the VPC, in a peered network, or on the path to an on-premises database records it.
+
+        The host name check also stops an attacker who redirects the database name to another server and waits for Glue to log in there.
+      audit: |
+        ### Audit via Console
+
+        1. Open the AWS Glue console at https://console.aws.amazon.com/glue/ and choose **Data connections**.
+        2. Select a connection of type JDBC and open its details.
+        3. Read the value of **Require SSL connection**.
+
+        A passing connection requires SSL. A failing connection does not.
+
+        ### Audit via CLI
+
+        1. Print the SSL setting of the JDBC connections:
+
+        ```bash
+        aws glue get-connections --hide-password --filter ConnectionType=JDBC \
+          --query "ConnectionList[].[Name,ConnectionProperties.JDBC_ENFORCE_SSL]" --output text
+        ```
+
+        A passing connection returns `true`. A failing connection returns `false` or `None`.
+      remediation:
+        - id: console
+          desc: |
+            To enforce SSL on a Glue JDBC connection using the AWS Console:
+
+            1. Open the AWS Glue console, choose **Data connections**, and select the connection.
+            2. Choose **Actions**, then **Edit**.
+            3. Select **Require SSL connection**. For a private certificate authority, enter the Amazon S3 path of the certificate.
+            4. Save the connection and run **Test connection**.
+        - id: cli
+          desc: |
+            To enforce SSL on a Glue JDBC connection using the AWS CLI:
+
+            ```bash
+            aws glue update-connection --name <connection-name> --connection-input '{
+              "Name": "<connection-name>",
+              "ConnectionType": "JDBC",
+              "ConnectionProperties": {
+                "JDBC_CONNECTION_URL": "<jdbc-url>",
+                "SECRET_ID": "<secret-name>",
+                "JDBC_ENFORCE_SSL": "true"
+              }
+            }'
+            ```
+
+            The command replaces the whole connection. Include the subnet, security groups, and properties that the connection already has.
+        - id: terraform
+          desc: |
+            To enforce SSL on a Glue JDBC connection using Terraform, set `JDBC_ENFORCE_SSL` in the connection properties:
+
+            ```hcl
+            resource "aws_glue_connection" "example" {
+              name            = "example"
+              connection_type = "JDBC"
+
+              connection_properties = {
+                JDBC_CONNECTION_URL = "jdbc:postgresql://db.example.com:5432/sales"
+                SECRET_ID           = "example-database"
+                JDBC_ENFORCE_SSL    = "true"
+              }
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To enforce SSL on a Glue JDBC connection using CloudFormation, set `JDBC_ENFORCE_SSL` in the connection properties:
+
+            ```yaml
+            Resources:
+              ExampleConnection:
+                Type: AWS::Glue::Connection
+                Properties:
+                  CatalogId: !Ref AWS::AccountId
+                  ConnectionInput:
+                    Name: example
+                    ConnectionType: JDBC
+                    ConnectionProperties:
+                      JDBC_CONNECTION_URL: jdbc:postgresql://db.example.com:5432/sales
+                      SECRET_ID: example-database
+                      JDBC_ENFORCE_SSL: "true"
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/glue/latest/webapi/API_Connection.html
+        title: Connection in the AWS Glue API
+  - uid: mondoo-aws-security-glue-connection-jdbc-ssl-enforced-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.glue.connections.where(connectionType == "JDBC").all(connectionProperties["JDBC_ENFORCE_SSL"] == /(?i)^true$/)
+  - uid: mondoo-aws-security-glue-connection-jdbc-ssl-enforced-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_glue_connection")
+    mql: |
+      terraform.resources("aws_glue_connection")
+        .where(arguments["connection_type"] == "JDBC" || arguments["connection_type"] == empty)
+        .all(arguments["connection_properties"]["JDBC_ENFORCE_SSL"] == /(?i)^true$/ || arguments["connection_properties"]["JDBC_ENFORCE_SSL"] == true)
+  - uid: mondoo-aws-security-glue-connection-jdbc-ssl-enforced-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_glue_connection")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_glue_connection" && change.after != empty)
+        .where(change.after["connection_type"] == "JDBC" || change.after["connection_type"] == empty)
+        .all(change.after["connection_properties"]["JDBC_ENFORCE_SSL"] == /(?i)^true$/)
+  - uid: mondoo-aws-security-glue-connection-jdbc-ssl-enforced-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_glue_connection")
+    mql: |
+      terraform.state.resources.where(type == "aws_glue_connection")
+        .where(values["connection_type"] == "JDBC" || values["connection_type"] == empty)
+        .all(values["connection_properties"]["JDBC_ENFORCE_SSL"] == /(?i)^true$/)
+  - uid: mondoo-aws-security-glue-connection-jdbc-ssl-enforced-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::Glue::Connection")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::Glue::Connection")
+        .where(properties['ConnectionInput']['ConnectionType'] == "JDBC")
+        .all(
+          properties['ConnectionInput']['ConnectionProperties']['JDBC_ENFORCE_SSL'] == /(?i)^true$/ ||
+            properties['ConnectionInput']['ConnectionProperties']['JDBC_ENFORCE_SSL'] == true
+        )
   # No CloudFormation variant: the Data Catalog resource policy has no CloudFormation resource type.
   - uid: mondoo-aws-security-glue-data-catalog-policy-not-public
     title: Ensure the Glue Data Catalog resource policy does not allow public access
@@ -93550,8 +94249,6 @@ queries:
       cloudformation.template.resources.where(type == "AWS::EMR::Studio").all(
         properties['EncryptionKeyArn'] != empty
       )
-  # No runtime variant: the mql aws provider does not expose DataSync
-  # tasks. Revisit when an aws.datasync resource set is added.
   - uid: mondoo-aws-security-datasync-task-cloudwatch-logging-encryption
     title: Ensure DataSync tasks log to an encrypted CloudWatch log group
     impact: 50
@@ -93571,6 +94268,10 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-10
       compliance/vda-isa-5: vda-isa-5-5-1-1
     variants:
+      - uid: mondoo-aws-security-datasync-task-cloudwatch-logging-encryption-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
       - uid: mondoo-aws-security-datasync-task-cloudwatch-logging-encryption-terraform-hcl
         tags:
           mondoo.com/filter-title: Terraform HCL
@@ -93689,6 +94390,10 @@ queries:
     refs:
       - url: https://docs.aws.amazon.com/datasync/latest/userguide/monitor-datasync.html
         title: Monitoring AWS DataSync
+  - uid: mondoo-aws-security-datasync-task-cloudwatch-logging-encryption-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.datasync.tasks.all(cloudwatchLogGroup != empty)
   - uid: mondoo-aws-security-datasync-task-cloudwatch-logging-encryption-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_datasync_task")
     mql: |
@@ -93699,7 +94404,7 @@ queries:
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_datasync_task")
     mql: |
       terraform.plan.resourceChanges.where(type == "aws_datasync_task").all(
-        change.after.cloudwatch_log_group_arn != empty
+        change.after.cloudwatch_log_group_arn != empty || change.afterUnknown.cloudwatch_log_group_arn == true
       )
   - uid: mondoo-aws-security-datasync-task-cloudwatch-logging-encryption-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_datasync_task")
@@ -93713,6 +94418,154 @@ queries:
       cloudformation.template.resources.where(type == "AWS::DataSync::Task").all(
         properties['CloudWatchLogGroupArn'] != empty
       )
+  - uid: mondoo-aws-security-datasync-task-log-level-enabled
+    title: Ensure the log level of DataSync tasks is not off
+    impact: 50
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-log-08
+      compliance/dora: dora-art-10
+      compliance/hipaa: hipaa-security-ss164-312-b-audit-controls
+      compliance/iso-27001-2022: iso-27001-2022-a-8-15
+      compliance/nis-2: nis-2-21-2-b
+      compliance/nist-csf-1: nist-csf-1-pr-pt-1
+      compliance/nist-csf-2: nist-csf-2-pr-ps-04
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-au-12
+      compliance/nist-sp-800-171: nist-sp-800-171--3-3-1
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a09
+      compliance/pci-dss-4: pcidss-requirement-10-2-1
+      compliance/soc2-2017: soc2-control-cc7-2-1
+      compliance/vda-isa-5: vda-isa-5-5-2-4
+    variants:
+      - uid: mondoo-aws-security-datasync-task-log-level-enabled-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-datasync-task-log-level-enabled-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-datasync-task-log-level-enabled-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-datasync-task-log-level-enabled-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-datasync-task-log-level-enabled-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that AWS DataSync tasks write log entries about their transfers, by requiring the log level `BASIC` or `TRANSFER`.
+
+        A DataSync task has two log settings. The log group says where entries go, and the log level says which entries are written. `BASIC` records errors, `TRANSFER` records every file or object, and `OFF` records nothing, even when a log group is set. In the console the setting is **Log level** in the task logging section.
+
+        **Why this matters**
+
+        A task with a log group and the level `OFF` looks configured and leaves an empty log group. DataSync tasks copy whole file systems and buckets. An attacker with access to DataSync can start a task that copies data to a location outside the account, and nothing shows which files left.
+
+        `TRANSFER` answers that question for each object. It also produces one entry per object, so for tasks with many millions of files `BASIC` can be the better choice for cost reasons.
+      audit: |
+        ### Audit via Console
+
+        1. Open the DataSync console at https://console.aws.amazon.com/datasync/ and choose **Tasks**.
+        2. Select a task and open the **Logging** tab.
+        3. Read the value of **Log level**.
+
+        A passing task logs basic information or all transferred objects. A failing task shows that logging is turned off.
+
+        ### Audit via CLI
+
+        1. Print the log level of each task:
+
+        ```bash
+        aws datasync describe-task --task-arn <task-arn> --query "Options.LogLevel" --output text
+        ```
+
+        A passing task returns `BASIC` or `TRANSFER`. A failing task returns `OFF` or `None`.
+      remediation:
+        - id: console
+          desc: |
+            To turn on the log level of a DataSync task using the AWS Console:
+
+            1. Open the DataSync console, choose **Tasks**, and select the task.
+            2. Choose **Edit** and go to the task logging section.
+            3. Set **Log level** to log basic information or all transferred objects and files.
+            4. Choose a CloudWatch log group and save the task.
+        - id: cli
+          desc: |
+            To turn on the log level of a DataSync task using the AWS CLI:
+
+            ```bash
+            aws datasync update-task --task-arn <task-arn> \
+              --cloud-watch-log-group-arn <log-group-arn> --options LogLevel=TRANSFER
+            ```
+
+            The log group needs a resource policy that lets `datasync.amazonaws.com` write to it.
+        - id: terraform
+          desc: |
+            To turn on the log level of a DataSync task using Terraform, set `log_level` next to the log group. For a transfer between two object storage locations, also set `posix_permissions`, `uid`, and `gid` to `NONE`:
+
+            ```hcl
+            resource "aws_datasync_task" "example" {
+              name                     = "example"
+              source_location_arn      = "arn:aws:datasync:us-east-1:111122223333:location/loc-0123456789abcdef0"
+              destination_location_arn = "arn:aws:datasync:us-east-1:111122223333:location/loc-0fedcba9876543210"
+              cloudwatch_log_group_arn = "arn:aws:logs:us-east-1:111122223333:log-group:/aws/datasync/example"
+
+              options {
+                log_level = "TRANSFER"
+              }
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To turn on the log level of a DataSync task using CloudFormation, set `LogLevel` next to the log group:
+
+            ```yaml
+            Resources:
+              ExampleTask:
+                Type: AWS::DataSync::Task
+                Properties:
+                  Name: example
+                  SourceLocationArn: arn:aws:datasync:us-east-1:111122223333:location/loc-0123456789abcdef0
+                  DestinationLocationArn: arn:aws:datasync:us-east-1:111122223333:location/loc-0fedcba9876543210
+                  CloudWatchLogGroupArn: arn:aws:logs:us-east-1:111122223333:log-group:/aws/datasync/example
+                  Options:
+                    LogLevel: TRANSFER
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/datasync/latest/userguide/configure-logging.html
+        title: Monitoring data transfers with Amazon CloudWatch Logs
+  - uid: mondoo-aws-security-datasync-task-log-level-enabled-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.datasync.tasks.all(logLevel == /^(BASIC|TRANSFER)$/)
+  - uid: mondoo-aws-security-datasync-task-log-level-enabled-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_datasync_task")
+    mql: |
+      terraform.resources("aws_datasync_task").all(
+        blocks.where(type == "options").any(arguments["log_level"] == /^(BASIC|TRANSFER)$/)
+      )
+  - uid: mondoo-aws-security-datasync-task-log-level-enabled-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_datasync_task")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_datasync_task" && change.after != empty).all(
+        change.after["options"] != empty && change.after["options"].any(_["log_level"] == /^(BASIC|TRANSFER)$/)
+      )
+  - uid: mondoo-aws-security-datasync-task-log-level-enabled-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_datasync_task")
+    mql: |
+      terraform.state.resources.where(type == "aws_datasync_task").all(
+        values["options"] != empty && values["options"].any(_["log_level"] == /^(BASIC|TRANSFER)$/)
+      )
+  - uid: mondoo-aws-security-datasync-task-log-level-enabled-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::DataSync::Task")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::DataSync::Task").all(properties['Options']['LogLevel'] == /^(BASIC|TRANSFER)$/)
   - uid: mondoo-aws-security-cloudfront-s3-origin-oac-with-encryption
     title: Ensure CloudFront S3 origins are reached via origin access control
     impact: 70
@@ -100002,6 +100855,139 @@ queries:
         properties['DestinationCidrBlock'] != "0.0.0.0/0" &&
         properties['DestinationIpv6CidrBlock'] != "::/0"
       )
+  - uid: mondoo-aws-security-ec2-transit-gateway-auto-accept-disabled
+    title: Ensure transit gateways do not accept shared attachments automatically
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
+      compliance/iso-27001-2022: iso-27001-2022-a-8-20
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-5
+      compliance/nist-csf-2: nist-csf-2-pr-ir-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-7
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-1
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-1-3-1
+      compliance/soc2-2017: soc2-control-cc6-1-5
+      compliance/vda-isa-5: vda-isa-5-5-2-7
+    variants:
+      - uid: mondoo-aws-security-ec2-transit-gateway-auto-accept-disabled-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-ec2-transit-gateway-auto-accept-disabled-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-ec2-transit-gateway-auto-accept-disabled-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-ec2-transit-gateway-auto-accept-disabled-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-ec2-transit-gateway-auto-accept-disabled-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that connecting a VPC from another AWS account to a transit gateway needs an approval, by requiring that **Auto accept shared attachments** is turned off.
+
+        A transit gateway routes traffic between VPCs, VPN connections, and Direct Connect. When it is shared through AWS Resource Access Manager, the accounts that receive the share can request an attachment. The setting decides whether such a request waits for the owner or takes effect at once. It is off by default.
+
+        **Why this matters**
+
+        With the setting on, everyone who can create attachments in any of the sharing accounts can connect a VPC to the network. An attacker who takes over a test account attaches a VPC there. If the gateway also uses its default route table for new attachments, which is the default, that VPC gets routes to the other networks and can scan and reach internal services.
+
+        An approval step makes the owner look at each new network before traffic flows. Networks that attach new accounts by an automated process can keep that process by letting it accept the requests, so that each acceptance is recorded in CloudTrail.
+      audit: |
+        ### Audit via Console
+
+        1. Open the Amazon VPC console at https://console.aws.amazon.com/vpc/ and choose **Transit gateways**.
+        2. Select a transit gateway and open the **Details** tab.
+        3. Read the value of **Auto accept shared attachments**.
+
+        A passing transit gateway shows `Disable`. A failing transit gateway shows `Enable`.
+
+        ### Audit via CLI
+
+        1. In each region, list the setting of the transit gateways:
+
+        ```bash
+        aws ec2 describe-transit-gateways \
+          --query "TransitGateways[].[TransitGatewayId,Options.AutoAcceptSharedAttachments]" --output text
+        ```
+
+        A passing transit gateway returns `disable`. A failing transit gateway returns `enable`.
+      remediation:
+        - id: console
+          desc: |
+            To require an approval for shared attachments using the AWS Console:
+
+            1. Open the Amazon VPC console and choose **Transit gateways**.
+            2. Select the transit gateway and choose **Actions**, then **Modify transit gateway**.
+            3. Clear **Auto accept shared attachments** and save the change.
+            4. Under **Transit gateway attachments**, review the attachments of other accounts and delete the ones that are not expected.
+        - id: cli
+          desc: |
+            To require an approval for shared attachments using the AWS CLI:
+
+            ```bash
+            aws ec2 modify-transit-gateway --transit-gateway-id <transit-gateway-id> \
+              --options AutoAcceptSharedAttachments=disable
+            ```
+
+            Attachments that were accepted before stay in place. Review them separately.
+        - id: terraform
+          desc: |
+            To require an approval for shared attachments using Terraform, set `auto_accept_shared_attachments` to `disable`:
+
+            ```hcl
+            resource "aws_ec2_transit_gateway" "example" {
+              description                    = "example"
+              auto_accept_shared_attachments = "disable"
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To require an approval for shared attachments using CloudFormation, set `AutoAcceptSharedAttachments` to `disable`:
+
+            ```yaml
+            Resources:
+              ExampleTransitGateway:
+                Type: AWS::EC2::TransitGateway
+                Properties:
+                  Description: example
+                  AutoAcceptSharedAttachments: disable
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/vpc/latest/tgw/tgw-transit-gateways.html
+        title: Transit gateways in AWS Transit Gateway
+  - uid: mondoo-aws-security-ec2-transit-gateway-auto-accept-disabled-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.ec2.transitGateways.where(state != /^delet/).all(autoAcceptSharedAttachments == false)
+  - uid: mondoo-aws-security-ec2-transit-gateway-auto-accept-disabled-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_ec2_transit_gateway")
+    mql: |
+      terraform.resources("aws_ec2_transit_gateway").all(arguments["auto_accept_shared_attachments"] != "enable")
+  - uid: mondoo-aws-security-ec2-transit-gateway-auto-accept-disabled-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_ec2_transit_gateway")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_ec2_transit_gateway" && change.after != empty).all(change.after["auto_accept_shared_attachments"] != "enable")
+  - uid: mondoo-aws-security-ec2-transit-gateway-auto-accept-disabled-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_ec2_transit_gateway")
+    mql: |
+      terraform.state.resources.where(type == "aws_ec2_transit_gateway").all(values["auto_accept_shared_attachments"] != "enable")
+  - uid: mondoo-aws-security-ec2-transit-gateway-auto-accept-disabled-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::EC2::TransitGateway")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::EC2::TransitGateway").all(properties['AutoAcceptSharedAttachments'] != "enable")
   # No Terraform variants: verifying the identity of an attached managed policy in Terraform requires resolving policy_arn values that are frequently variable or data-source references, which cannot be evaluated statically.
   # No CloudFormation variant: AdministratorAccess attachment is expressed via cross-resource ARN references that are not statically resolvable in a template.
   - uid: mondoo-aws-security-iam-group-no-admin-policy
@@ -111625,6 +112611,190 @@ queries:
       cloudformation.template.resources.where(type == "AWS::SageMaker::EndpointConfig").all(
         properties['KmsKeyId'] != empty ||
         properties['ProductionVariants'].all(_['ServerlessConfig'] != empty)
+      )
+  - uid: mondoo-aws-security-sagemaker-feature-group-offline-store-kms-key
+    title: Ensure SageMaker feature group offline stores name a KMS key
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-2-iv-access-control-encryption-and-decryption
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-1
+      compliance/nist-csf-2: nist-csf-2-pr-ds-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-28
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-8
+      compliance/owasp-llm-top-10-2025: owasp-llm-top-10-2025-llm02
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-3-5-1
+      compliance/soc2-2017: soc2-control-cc6-1-10
+      compliance/vda-isa-5: vda-isa-5-5-1-1
+    variants:
+      - uid: mondoo-aws-security-sagemaker-feature-group-offline-store-kms-key-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-sagemaker-feature-group-offline-store-kms-key-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-sagemaker-feature-group-offline-store-kms-key-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-sagemaker-feature-group-offline-store-kms-key-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-sagemaker-feature-group-offline-store-kms-key-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that the training data in the offline store of Amazon SageMaker feature groups is encrypted with a key that the account chose, by requiring a KMS key in the storage configuration.
+
+        A feature group stores the input values of machine learning models. Its offline store keeps the full history as files in an Amazon S3 bucket. The key is set as **Offline store encryption key** when the feature group is created and cannot be changed later. Feature groups with only an online store are not evaluated.
+
+        **Why this matters**
+
+        Feature histories describe customers over years, such as payments, locations, and health values. Without a named key, the files get the default encryption of the bucket. If that is the S3 managed key, everybody with read access to the bucket reads the plaintext, because decryption needs no further permission.
+
+        With a customer managed key, reading a file also needs `kms:Decrypt` on that key. An attacker with a stolen role that can only read S3 gets encrypted objects, each use of the key is recorded in CloudTrail, and disabling the key cuts off all readers at once.
+      audit: |
+        ### Audit via Console
+
+        1. Open the Amazon SageMaker AI console at https://console.aws.amazon.com/sagemaker/ and open the feature store in Studio.
+        2. Select a feature group and open its details.
+        3. Read the encryption key of the offline store.
+
+        A passing feature group shows a KMS key. A failing feature group has an offline store without one.
+
+        ### Audit via CLI
+
+        1. Print the offline store configuration of each feature group:
+
+        ```bash
+        aws sagemaker describe-feature-group --feature-group-name <feature-group-name> \
+          --query "OfflineStoreConfig.S3StorageConfig"
+        ```
+
+        A passing feature group returns a `KmsKeyId`, or no offline store. A failing feature group returns an `S3Uri` without a `KmsKeyId`.
+      remediation:
+        - id: console
+          desc: |
+            To encrypt the offline store of a SageMaker feature group using the AWS Console:
+
+            1. Open the feature store in SageMaker Studio and choose **Create feature group**.
+            2. Enter the same feature definitions as the existing feature group.
+            3. Under the offline store settings, choose the S3 location and select a customer managed KMS key.
+            4. Create the feature group, copy the records, and switch the pipelines to it.
+            5. Delete the old feature group and its files in Amazon S3.
+        - id: cli
+          desc: |
+            To encrypt the offline store of a SageMaker feature group using the AWS CLI, create a new feature group with a key:
+
+            ```bash
+            aws sagemaker create-feature-group --feature-group-name <new-feature-group-name> \
+              --record-identifier-feature-name <record-id-feature> --event-time-feature-name <event-time-feature> \
+              --feature-definitions file://feature-definitions.json --role-arn <role-arn> \
+              --offline-store-config '{"S3StorageConfig":{"S3Uri":"s3://<bucket>/<prefix>","KmsKeyId":"<kms-key-arn>"}}'
+            ```
+
+            The key of an existing feature group cannot be changed. Copy the records, switch the pipelines, and delete the old feature group with its files.
+        - id: terraform
+          desc: |
+            To encrypt the offline store of a SageMaker feature group using Terraform, set `kms_key_id`. The change replaces the feature group:
+
+            ```hcl
+            resource "aws_sagemaker_feature_group" "example" {
+              feature_group_name             = "example"
+              record_identifier_feature_name = "customer_id"
+              event_time_feature_name        = "event_time"
+              role_arn                       = "arn:aws:iam::111122223333:role/example-feature-store"
+
+              feature_definition {
+                feature_name = "customer_id"
+                feature_type = "String"
+              }
+
+              feature_definition {
+                feature_name = "event_time"
+                feature_type = "String"
+              }
+
+              offline_store_config {
+                s3_storage_config {
+                  s3_uri     = "s3://example-feature-store/offline"
+                  kms_key_id = "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+                }
+              }
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To encrypt the offline store of a SageMaker feature group using CloudFormation, set `KmsKeyId`. The change replaces the feature group:
+
+            ```yaml
+            Resources:
+              ExampleFeatureGroup:
+                Type: AWS::SageMaker::FeatureGroup
+                Properties:
+                  FeatureGroupName: example
+                  RecordIdentifierFeatureName: customer_id
+                  EventTimeFeatureName: event_time
+                  RoleArn: arn:aws:iam::111122223333:role/example-feature-store
+                  FeatureDefinitions:
+                    - FeatureName: customer_id
+                      FeatureType: String
+                    - FeatureName: event_time
+                      FeatureType: String
+                  OfflineStoreConfig:
+                    S3StorageConfig:
+                      S3Uri: s3://example-feature-store/offline
+                      KmsKeyId: arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/sagemaker/latest/dg/feature-store-security.html
+        title: Security and access control in Feature Store
+      - url: https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_S3StorageConfig.html
+        title: S3StorageConfig
+  - uid: mondoo-aws-security-sagemaker-feature-group-offline-store-kms-key-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.sagemaker.featureGroups.all(
+        offlineStoreConfig == empty || offlineStoreConfig["S3StorageConfig"]["KmsKeyId"] != empty
+      )
+  - uid: mondoo-aws-security-sagemaker-feature-group-offline-store-kms-key-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_sagemaker_feature_group")
+    mql: |
+      terraform.resources("aws_sagemaker_feature_group").all(
+        blocks.where(type == "offline_store_config").all(
+          blocks.where(type == "s3_storage_config").all(arguments["kms_key_id"] != empty)
+        )
+      )
+  - uid: mondoo-aws-security-sagemaker-feature-group-offline-store-kms-key-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_sagemaker_feature_group")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_sagemaker_feature_group" && change.after != empty).all(
+        change.after["offline_store_config"] == empty ||
+          change.after["offline_store_config"].all(_["s3_storage_config"].all(_["kms_key_id"] != empty)) ||
+          change.afterUnknown["offline_store_config"].any(_["s3_storage_config"].any(_["kms_key_id"] == true))
+      )
+  - uid: mondoo-aws-security-sagemaker-feature-group-offline-store-kms-key-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_sagemaker_feature_group")
+    mql: |
+      terraform.state.resources.where(type == "aws_sagemaker_feature_group").all(
+        values["offline_store_config"] == empty ||
+          values["offline_store_config"].all(_["s3_storage_config"].all(_["kms_key_id"] != empty))
+      )
+  - uid: mondoo-aws-security-sagemaker-feature-group-offline-store-kms-key-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::SageMaker::FeatureGroup")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::SageMaker::FeatureGroup").all(
+        properties['OfflineStoreConfig'] == empty || properties['OfflineStoreConfig']['S3StorageConfig']['KmsKeyId'] != empty
       )
   # No Terraform variants: the hashicorp/aws provider has no resource for SageMaker partner AI apps.
   - uid: mondoo-aws-security-sagemaker-partner-app-cmk-encryption
