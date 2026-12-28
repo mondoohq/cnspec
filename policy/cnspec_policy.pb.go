@@ -9174,9 +9174,15 @@ func (x *ResolveReq) GetAssetFilters() []*Mquery {
 }
 
 type UpdateAssetJobsReq struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	AssetMrn      string                 `protobuf:"bytes,1,opt,name=asset_mrn,json=assetMrn,proto3" json:"asset_mrn,omitempty"`
-	AssetFilters  []*Mquery              `protobuf:"bytes,2,rep,name=asset_filters,json=assetFilters,proto3" json:"asset_filters,omitempty"`
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	AssetMrn     string                 `protobuf:"bytes,1,opt,name=asset_mrn,json=assetMrn,proto3" json:"asset_mrn,omitempty"`
+	AssetFilters []*Mquery              `protobuf:"bytes,2,rep,name=asset_filters,json=assetFilters,proto3" json:"asset_filters,omitempty"`
+	// scan_source names the scanner that resolves jobs for the asset, when it is
+	// not cnspec: one asset can be scanned by more than one scanner, each
+	// reporting the results of its own providers. Empty means cnspec. A scanner
+	// writes the same value into its scan database's metadata under the key
+	// "scan_source".
+	ScanSource    string `protobuf:"bytes,3,opt,name=scan_source,json=scanSource,proto3" json:"scan_source,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -9223,6 +9229,13 @@ func (x *UpdateAssetJobsReq) GetAssetFilters() []*Mquery {
 		return x.AssetFilters
 	}
 	return nil
+}
+
+func (x *UpdateAssetJobsReq) GetScanSource() string {
+	if x != nil {
+		return x.ScanSource
+	}
+	return ""
 }
 
 // ExceptionSource names the config file exceptions were read from. A source is
@@ -12776,10 +12789,12 @@ const file_cnspec_policy_proto_rawDesc = "" +
 	"ResolveReq\x12\x1d\n" +
 	"\n" +
 	"policy_mrn\x18\x01 \x01(\tR\tpolicyMrn\x12=\n" +
-	"\rasset_filters\x18\x02 \x03(\v2\x18.cnspec.policy.v1.MqueryR\fassetFilters\"p\n" +
+	"\rasset_filters\x18\x02 \x03(\v2\x18.cnspec.policy.v1.MqueryR\fassetFilters\"\x91\x01\n" +
 	"\x12UpdateAssetJobsReq\x12\x1b\n" +
 	"\tasset_mrn\x18\x01 \x01(\tR\bassetMrn\x12=\n" +
-	"\rasset_filters\x18\x02 \x03(\v2\x18.cnspec.policy.v1.MqueryR\fassetFilters\"\x89\x01\n" +
+	"\rasset_filters\x18\x02 \x03(\v2\x18.cnspec.policy.v1.MqueryR\fassetFilters\x12\x1f\n" +
+	"\vscan_source\x18\x03 \x01(\tR\n" +
+	"scanSource\"\x89\x01\n" +
 	"\x0fExceptionSource\x12\x14\n" +
 	"\x05scope\x18\x01 \x01(\tR\x05scope\x12\x1a\n" +
 	"\bprovider\x18\x02 \x01(\tR\bprovider\x12\x1e\n" +
