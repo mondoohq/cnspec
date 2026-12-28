@@ -290,7 +290,12 @@ func (r *helperRunner) Kill(context.Context) error {
 	}
 	return r.cmd.Process.Kill()
 }
-func (r *helperRunner) ID() string { return strconv.Itoa(r.cmd.Process.Pid) }
+func (r *helperRunner) ID() string {
+	if r.cmd.Process == nil {
+		return ""
+	}
+	return strconv.Itoa(r.cmd.Process.Pid)
+}
 func (r *helperRunner) PluginToHost(n, a string) (string, string, error) {
 	return n, a, nil
 }
