@@ -30,9 +30,10 @@ CREATE TABLE scores              (qr_id   TEXT PRIMARY KEY, checksum INTEGER NOT
 CREATE TABLE scored_risk_factors (mrn     TEXT PRIMARY KEY, checksum INTEGER NOT NULL) WITHOUT ROWID;
 CREATE TABLE resources           (name TEXT NOT NULL, id TEXT NOT NULL, checksum INTEGER NOT NULL,
                                   PRIMARY KEY (name, id)) WITHOUT ROWID;
-CREATE TABLE findings            (source TEXT NOT NULL, id TEXT NOT NULL, checksum INTEGER NOT NULL,
-                                  PRIMARY KEY (source, id)) WITHOUT ROWID;
-CREATE TABLE finding_sources     (source TEXT PRIMARY KEY, checksum INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TABLE findings            (source TEXT NOT NULL, kind TEXT NOT NULL, id TEXT NOT NULL, checksum INTEGER NOT NULL,
+                                  PRIMARY KEY (source, kind, id)) WITHOUT ROWID;
+CREATE TABLE finding_sources     (source TEXT NOT NULL, kind TEXT NOT NULL, checksum INTEGER NOT NULL,
+                                  PRIMARY KEY (source, kind)) WITHOUT ROWID;
 CREATE TABLE metadata            (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 `
 

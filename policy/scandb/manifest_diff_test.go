@@ -36,8 +36,8 @@ func buildManifest(t *testing.T, scanPath, manifestPath, assetMrn string) {
 		`INSERT INTO scores SELECT qr_id, checksum FROM scan.scores`,
 		`INSERT INTO scored_risk_factors SELECT mrn, checksum FROM scan.scored_risk_factors`,
 		`INSERT INTO resources SELECT name, id, checksum FROM scan.resources`,
-		`INSERT INTO findings SELECT source, id, checksum FROM scan.findings`,
-		`INSERT INTO finding_sources SELECT source, checksum FROM scan.finding_sources`,
+		`INSERT INTO findings SELECT source, kind, id, checksum FROM scan.findings`,
+		`INSERT INTO finding_sources SELECT source, kind, checksum FROM scan.finding_sources`,
 	} {
 		_, err = db.Exec(q)
 		require.NoError(t, err)
@@ -94,12 +94,12 @@ func diffAgainstManifest(t *testing.T, scanPath, manifestPath string) manifestDi
 		collect(&d.added, `SELECT '`+kind.prefix+`' || `+kind.key+` FROM (SELECT `+kind.key+` FROM `+kind.table+` EXCEPT SELECT `+kind.key+` FROM m.`+kind.table+`)`)
 		collect(&d.removed, `SELECT '`+kind.prefix+`' || `+kind.key+` FROM (SELECT `+kind.key+` FROM m.`+kind.table+` EXCEPT SELECT `+kind.key+` FROM `+kind.table+`)`)
 	}
-	collect(&d.changed, `SELECT 'finding:' || s.source || '/' || s.id FROM findings s JOIN m.findings mm USING(source, id) WHERE s.checksum != mm.checksum`)
-	collect(&d.added, `SELECT 'finding:' || source || '/' || id FROM (SELECT source, id FROM findings EXCEPT SELECT source, id FROM m.findings)`)
-	collect(&d.removed, `SELECT 'finding:' || source || '/' || id FROM (SELECT source, id FROM m.findings EXCEPT SELECT source, id FROM findings)`)
-	collect(&d.changed, `SELECT 'fsource:' || s.source FROM finding_sources s JOIN m.finding_sources mm USING(source) WHERE s.checksum != mm.checksum`)
-	collect(&d.added, `SELECT 'fsource:' || source FROM (SELECT source FROM finding_sources EXCEPT SELECT source FROM m.finding_sources)`)
-	collect(&d.removed, `SELECT 'fsource:' || source FROM (SELECT source FROM m.finding_sources EXCEPT SELECT source FROM finding_sources)`)
+	collect(&d.changed, `SELECT s.kind || ':' || s.source || '/' || s.id FROM findings s JOIN m.findings mm USING(source, kind, id) WHERE s.checksum != mm.checksum`)
+	collect(&d.added, `SELECT kind || ':' || source || '/' || id FROM (SELECT source, kind, id FROM findings EXCEPT SELECT source, kind, id FROM m.findings)`)
+	collect(&d.removed, `SELECT kind || ':' || source || '/' || id FROM (SELECT source, kind, id FROM m.findings EXCEPT SELECT source, kind, id FROM findings)`)
+	collect(&d.changed, `SELECT 'fsource:' || s.source || '/' || s.kind FROM finding_sources s JOIN m.finding_sources mm USING(source, kind) WHERE s.checksum != mm.checksum`)
+	collect(&d.added, `SELECT 'fsource:' || source || '/' || kind FROM (SELECT source, kind FROM finding_sources EXCEPT SELECT source, kind FROM m.finding_sources)`)
+	collect(&d.removed, `SELECT 'fsource:' || source || '/' || kind FROM (SELECT source, kind FROM m.finding_sources EXCEPT SELECT source, kind FROM finding_sources)`)
 	collect(&d.changed, `SELECT 'res:' || s.name || '/' || s.id FROM resources s JOIN m.resources mm USING(name, id) WHERE s.checksum != mm.checksum`)
 	collect(&d.added, `SELECT 'res:' || name || '/' || id FROM (SELECT name, id FROM resources EXCEPT SELECT name, id FROM m.resources)`)
 	collect(&d.removed, `SELECT 'res:' || name || '/' || id FROM (SELECT name, id FROM m.resources EXCEPT SELECT name, id FROM resources)`)
@@ -215,7 +215,7 @@ func TestManifestDiffSeesFindingChanges(t *testing.T) {
 		require.NoError(t, w.WriteFindingSources(ctx, []policy.FindingSource{{Source: "trivy", Complete: false}}))
 	})
 	diff := diffAgainstManifest(t, changed, manifestPath)
-	assert.ElementsMatch(t, []string{"fsource:trivy"}, diff.changed)
+	assert.ElementsMatch(t, []string{"fsource:trivy/finding"}, diff.changed)
 	assert.ElementsMatch(t, []string{"finding:yara/new"}, diff.added)
 	assert.ElementsMatch(t, []string{"finding:trivy/gone"}, diff.removed)
 }

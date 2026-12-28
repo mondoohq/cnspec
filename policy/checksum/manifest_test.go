@@ -43,18 +43,22 @@ func TestManifestSchema(t *testing.T) {
 	_, err = db.Exec(`INSERT INTO resources (name, id, checksum) VALUES (?, ?, ?)`, "user", "root", int64(2))
 	assert.Error(t, err, "the composite key is the identity")
 
-	// Findings are keyed by the (source, id) pair, finding sources by the
-	// source alone.
-	_, err = db.Exec(`INSERT INTO findings (source, id, checksum) VALUES (?, ?, ?)`, "yara", "f1", int64(1))
+	// Findings and vulnerabilities are keyed by (source, kind, id), finding
+	// sources by (source, kind).
+	_, err = db.Exec(`INSERT INTO findings (source, kind, id, checksum) VALUES (?, ?, ?, ?)`, "yara", "finding", "f1", int64(1))
 	require.NoError(t, err)
-	_, err = db.Exec(`INSERT INTO findings (source, id, checksum) VALUES (?, ?, ?)`, "trivy", "f1", int64(1))
+	_, err = db.Exec(`INSERT INTO findings (source, kind, id, checksum) VALUES (?, ?, ?, ?)`, "trivy", "finding", "f1", int64(1))
 	require.NoError(t, err, "the same id from another source is another finding")
-	_, err = db.Exec(`INSERT INTO findings (source, id, checksum) VALUES (?, ?, ?)`, "yara", "f1", int64(2))
+	_, err = db.Exec(`INSERT INTO findings (source, kind, id, checksum) VALUES (?, ?, ?, ?)`, "yara", "vulnerability", "f1", int64(1))
+	require.NoError(t, err, "the same id of another kind is another row")
+	_, err = db.Exec(`INSERT INTO findings (source, kind, id, checksum) VALUES (?, ?, ?, ?)`, "yara", "finding", "f1", int64(2))
 	assert.Error(t, err, "the composite key is the identity")
-	_, err = db.Exec(`INSERT INTO finding_sources (source, checksum) VALUES (?, ?)`, "yara", int64(1))
+	_, err = db.Exec(`INSERT INTO finding_sources (source, kind, checksum) VALUES (?, ?, ?)`, "yara", "finding", int64(1))
 	require.NoError(t, err)
-	_, err = db.Exec(`INSERT INTO finding_sources (source, checksum) VALUES (?, ?)`, "yara", int64(2))
-	assert.Error(t, err, "a source is listed once")
+	_, err = db.Exec(`INSERT INTO finding_sources (source, kind, checksum) VALUES (?, ?, ?)`, "yara", "vulnerability", int64(1))
+	require.NoError(t, err, "a source is listed once per kind")
+	_, err = db.Exec(`INSERT INTO finding_sources (source, kind, checksum) VALUES (?, ?, ?)`, "yara", "finding", int64(2))
+	assert.Error(t, err, "a source is listed once per kind")
 
 	for _, kv := range [][2]string{
 		{ManifestMetaAlgoVersion, "1"},

@@ -984,8 +984,9 @@ func TestSqliteScanDataStore_Findings(t *testing.T) {
 	assert.Error(t, reader.WriteFindingSources(ctx, []policy.FindingSource{{Source: "x"}}))
 }
 
-// TestSqliteScanDataStore_FindingsRejected: a document without a finding
-// exchange, source or id has no row key; the batch fails and writes nothing.
+// TestSqliteScanDataStore_FindingsRejected: a document that holds neither a
+// finding nor a vulnerability, or lacks a source or an id, has no row key;
+// the batch fails and writes nothing.
 func TestSqliteScanDataStore_FindingsRejected(t *testing.T) {
 	ctx := context.Background()
 	store, err := NewSqliteScanDataStore(filepath.Join(t.TempDir(), "f.db"), "//assets/a1")
@@ -993,18 +994,115 @@ func TestSqliteScanDataStore_FindingsRejected(t *testing.T) {
 	defer store.Close() //nolint:errcheck
 
 	for name, doc := range map[string]*fex.FindingDocument{
-		"vex":       {Finding: &fex.FindingDocument_Vex{Vex: &fex.VulnerabilityExchange{Id: "CVE-1"}}},
-		"no source": testFinding("", "a", "s"),
-		"no id":     testFinding("yara", "", "s"),
+		"empty":                   {},
+		"no source":               testFinding("", "a", "s"),
+		"no id":                   testFinding("yara", "", "s"),
+		"vulnerability no source": testVulnerability("", "CVE-1", "s"),
+		"vulnerability no id":     testVulnerability("nvd", "", "s"),
 	} {
 		err := store.WriteFindings(ctx, []*fex.FindingDocument{testFinding("yara", "ok", "s"), doc})
 		assert.Error(t, err, name)
 	}
 	assert.Error(t, store.WriteFindingSources(ctx, []policy.FindingSource{{Source: ""}}))
+	assert.Error(t, store.WriteFindingSources(ctx, []policy.FindingSource{{Source: "yara", Kind: policy.FindingKind(200)}}), "a kind with no stored name")
 
 	n := 0
 	require.NoError(t, store.StreamFindings(ctx, func(*fex.FindingDocument) error { n++; return nil }))
 	assert.Zero(t, n, "a failed batch is rolled back")
+}
+
+// TestSqliteScanDataStore_FindingKinds: findings and vulnerabilities share
+// the findings table. Synthetic: no scan writes a vulnerability yet.
+func TestSqliteScanDataStore_FindingKinds(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "kinds.db")
+	store, err := NewSqliteScanDataStore(dbPath, "//assets/a1")
+	require.NoError(t, err)
+
+	// One source states a finding and a vulnerability with the same id.
+	finding, vuln := testFinding("trivy", "CVE-2025-1", "finding"), testVulnerability("trivy", "CVE-2025-1", "vulnerability")
+	require.NoError(t, store.WriteFindings(ctx, []*fex.FindingDocument{vuln, finding, testVulnerability("nvd", "CVE-2025-2", "n")}))
+	// A second vulnerability with a key already written is ignored.
+	require.NoError(t, store.WriteFindings(ctx, []*fex.FindingDocument{testVulnerability("trivy", "CVE-2025-1", "second")}))
+
+	// Completeness is per source and kind: an incomplete write for the
+	// vulnerabilities leaves the findings of the same source complete.
+	require.NoError(t, store.WriteFindingSources(ctx, []policy.FindingSource{
+		{Source: "trivy", Complete: true},
+		{Source: "trivy", Complete: true, Kind: policy.FindingKindVulnerability},
+	}))
+	require.NoError(t, store.WriteFindingSources(ctx, []policy.FindingSource{{Source: "trivy", Complete: false, Kind: policy.FindingKindVulnerability}}))
+	require.NoError(t, store.Close())
+
+	reader, err := NewSqliteScanDataStoreReader(dbPath)
+	require.NoError(t, err)
+	defer reader.Close() //nolint:errcheck
+
+	var got []string
+	require.NoError(t, reader.StreamFindings(ctx, func(doc *fex.FindingDocument) error {
+		kind, source, id, ok := policy.FindingDocumentKey(doc)
+		require.True(t, ok)
+		summary := doc.GetFex().GetSummary() + doc.GetVex().GetSummary()
+		got = append(got, source+"/"+kind.String()+"/"+id+"="+summary)
+		return nil
+	}))
+	assert.Equal(t, []string{
+		"nvd/vulnerability/CVE-2025-2=n",
+		"trivy/finding/CVE-2025-1=finding",
+		"trivy/vulnerability/CVE-2025-1=vulnerability",
+	}, got, "both kinds are kept under one id, ordered by source, kind and id")
+
+	sources, err := reader.GetFindingSources(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, []policy.FindingSource{
+		{Source: "trivy", Complete: true},
+		{Source: "trivy", Complete: false, Kind: policy.FindingKindVulnerability},
+	}, sources)
+
+	// The kind column says what the document holds, so one kind is selected
+	// without decoding a document.
+	db, err := sql.Open("sqlite", dbPath)
+	require.NoError(t, err)
+	defer db.Close() //nolint:errcheck
+	var findings, vulns int
+	require.NoError(t, db.QueryRow(`SELECT count(*) FROM findings WHERE kind = 'finding'`).Scan(&findings))
+	require.NoError(t, db.QueryRow(`SELECT count(*) FROM findings WHERE kind = 'vulnerability'`).Scan(&vulns))
+	assert.Equal(t, 1, findings)
+	assert.Equal(t, 2, vulns)
+}
+
+// TestSqliteScanDataStore_FindingsUnknownKind: a row of a kind a later
+// client may write is skipped by this reader, in both tables, and the rows
+// it knows still read. Synthetic: no such kind exists.
+func TestSqliteScanDataStore_FindingsUnknownKind(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "later.db")
+	store, err := NewSqliteScanDataStore(dbPath, "//assets/a1")
+	require.NoError(t, err)
+	require.NoError(t, store.WriteFindings(ctx, []*fex.FindingDocument{testFinding("yara", "a", "a")}))
+	require.NoError(t, store.WriteFindingSources(ctx, []policy.FindingSource{{Source: "yara", Complete: true}}))
+	require.NoError(t, store.Close())
+
+	db, err := sql.Open("sqlite", dbPath)
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO findings (source, kind, id, data) VALUES ('yara', 'later', 'a', x'ff');
+		INSERT INTO finding_sources (source, kind, complete) VALUES ('yara', 'later', 1)`)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	reader, err := NewSqliteScanDataStoreReader(dbPath)
+	require.NoError(t, err)
+	defer reader.Close() //nolint:errcheck
+
+	var ids []string
+	require.NoError(t, reader.StreamFindings(ctx, func(doc *fex.FindingDocument) error {
+		ids = append(ids, doc.GetFex().GetId())
+		return nil
+	}), "the unknown row's bytes are not decoded")
+	assert.Equal(t, []string{"a"}, ids)
+	sources, err := reader.GetFindingSources(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, []policy.FindingSource{{Source: "yara", Complete: true}}, sources)
 }
 
 // TestSqliteScanDataStore_FindingsOlderFile: a file written before the
@@ -1072,7 +1170,7 @@ func TestSqliteScanDataStore_FindingSourcesMerge(t *testing.T) {
 			assert.Equal(t, []policy.FindingSource{{Source: "yara", Complete: tc.want}}, sources)
 			require.NoError(t, store.Close())
 
-			want, err := checksum.HashFindingSourceRow("yara", tc.want)
+			want, err := checksum.HashFindingSourceRow("yara", "finding", tc.want)
 			require.NoError(t, err)
 			assert.Equal(t, want, readChecksum(t, path, `SELECT checksum FROM finding_sources WHERE source = ?`, "yara"))
 		})

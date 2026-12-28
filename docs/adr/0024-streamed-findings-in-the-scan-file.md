@@ -105,7 +105,7 @@ with `--output-scan-db`.
 
 ### Duplicate ids between the routes: first write wins
 
-`InsertFinding` is `INSERT OR IGNORE` on `(source, id)`. A finding id written by one route and
+`InsertFinding` is `INSERT OR IGNORE` on `(source, kind, id)`. A finding id written by one route and
 then by the other keeps the first row, whichever route wrote it. The two routes derive ids the
 same way (mql's `fex.DeriveFindingID`), so the same finding reported both ways is stored once.
 Which values survive depends on timing: a stream that runs during the policy executes writes

@@ -46,24 +46,50 @@ scan file must also say which sources a scan observed completely.
 
 ```sql
 CREATE TABLE findings (
-    source TEXT NOT NULL,            -- FindingExchange.source.name (lowercase)
-    id TEXT NOT NULL,                -- FindingExchange.id
+    source TEXT NOT NULL,            -- the document's source.name (lowercase)
+    kind TEXT NOT NULL,              -- 'finding' or 'vulnerability'
+    id TEXT NOT NULL,                -- the document's id
     data BLOB NOT NULL,              -- protobuf encoded fex.FindingDocument
     checksum INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (source, id)
+    PRIMARY KEY (source, kind, id)
 );
 
 CREATE TABLE finding_sources (
-    source TEXT NOT NULL PRIMARY KEY,
+    source TEXT NOT NULL,
+    kind TEXT NOT NULL,              -- 'finding' or 'vulnerability'
     complete BOOLEAN NOT NULL,
-    checksum INTEGER NOT NULL DEFAULT 0
+    checksum INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (source, kind)
 );
 ```
 
-One row per finding, holding a protobuf-binary `fex.FindingDocument` whose `fex` field is
-set, keyed by source and id. A key written twice in one scan keeps the first row
-(`INSERT OR IGNORE`), so the writer is idempotent and may be called with many small
-batches, by more than one producer.
+One row per document, holding a protobuf-binary `fex.FindingDocument`, keyed by source,
+kind and id. A key written twice in one scan keeps the first row (`INSERT OR IGNORE`), so
+the writer is idempotent and may be called with many small batches, by more than one
+producer.
+
+### One table for findings and vulnerabilities
+
+A `fex.FindingDocument` holds either a `FindingExchange` or a `VulnerabilityExchange`, and
+the table stores both. `kind` says which, as `finding` or `vulnerability`:
+
+- It is a column, so a reader selects one kind with `WHERE kind = ...` and never decodes a
+  document it does not want.
+- It is part of the key, so a finding and a vulnerability of one source may carry the same
+  id without one replacing the other.
+- It is part of the key of `finding_sources` too. Completeness is per source and kind: a
+  scan that saw all of a source's findings says nothing about its vulnerabilities, and an
+  importer closes by absence only within the kind an entry names.
+
+The scan writes findings only today: `finding.exchange` and provider streams state
+findings, and a streamed vulnerability is refused before it reaches the store. The store
+itself takes both kinds, so writing vulnerabilities later needs no change to the file
+format. One thing is open for that step: a vulnerability's id is its CVE or advisory id,
+so two statements about one CVE from one source share a key and the first wins. Whether
+they are merged into one document or keyed more finely is decided when the scan starts to
+write them.
+
+A reader skips rows and source entries of a kind it does not know.
 
 `finding_sources` lists the sources the scan observed. It is a table, not metadata keys:
 it is a set with a flag per entry, it is queried by key, and it has to take part in the

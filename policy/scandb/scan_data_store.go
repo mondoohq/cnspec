@@ -52,13 +52,13 @@ type ScanDataStoreReader interface {
 	StreamData(ctx context.Context, callback func(string, *llx.Result) error) error
 	StreamRisks(ctx context.Context, callback func(*policy.ScoredRiskFactor) error) error
 	StreamResources(ctx context.Context, callback func(*llx.ResourceRecording) error) error
-	// StreamFindings reads the findings the scan's queries stated, one
-	// document at a time, ordered by source and id. A file without the
-	// findings table has none.
+	// StreamFindings reads the findings and vulnerabilities the scan
+	// stated, one document at a time, ordered by source, kind and id. A
+	// file without the findings table has none.
 	StreamFindings(ctx context.Context, callback func(*fex.FindingDocument) error) error
-	// GetFindingSources returns the finding sources the scan observed,
-	// ordered by source. A file without the finding_sources table observed
-	// none: an importer must then close nothing by absence.
+	// GetFindingSources returns the finding sources the scan observed, per
+	// kind, ordered by source and kind. A file without the finding_sources
+	// table observed none: an importer must then close nothing by absence.
 	GetFindingSources(ctx context.Context) ([]policy.FindingSource, error)
 
 	// Reader methods for specific items
@@ -422,10 +422,11 @@ func (s *SqliteScanDataStore) WriteResource(ctx context.Context, resource *llx.R
 }
 
 // WriteFindings stores a batch of findings, one row per document, in one
-// transaction. Every document must carry a FindingExchange with a source
-// name and an id: those are the row key. A key that is already in the file
-// is left as it is (INSERT OR IGNORE), so a finding the scan stated twice is
-// stored once, and the first one wins. The document is marshaled
+// transaction. Every document must carry a FindingExchange or a
+// VulnerabilityExchange with a source name and an id: those and the kind
+// are the row key. A key that is already in the file is left as it is
+// (INSERT OR IGNORE), so a document the scan stated twice is stored once,
+// and the first one wins. The document is marshaled
 // deterministically, so the same finding gives the same bytes and the same
 // row checksum on every scan by this build.
 //
@@ -448,11 +449,11 @@ func (s *SqliteScanDataStore) WriteFindings(ctx context.Context, findings []*fex
 	q := s.queries.WithTx(tx)
 
 	for _, doc := range findings {
-		f := doc.GetFex()
-		if f == nil {
-			return fmt.Errorf("cannot write a finding document without a finding exchange")
+		docKind, source, id, ok := policy.FindingDocumentKey(doc)
+		if !ok {
+			return fmt.Errorf("cannot write a finding document that holds neither a finding nor a vulnerability")
 		}
-		source, id := f.GetSource().GetName(), f.GetId()
+		kind := docKind.String()
 		if source == "" || id == "" {
 			return fmt.Errorf("cannot write finding %q of source %q: source and id are required", id, source)
 		}
@@ -462,10 +463,11 @@ func (s *SqliteScanDataStore) WriteFindings(ctx context.Context, findings []*fex
 		}
 		if err := q.InsertFinding(ctx, sqlc.InsertFindingParams{
 			Source: source,
+			Kind:   kind,
 			ID:     id,
 			Data:   data,
-			Checksum: s.rowChecksum("finding", source+"/"+id, &s.checksumStats.findings, func() (uint64, error) {
-				return checksum.HashFindingRow(source, id, data)
+			Checksum: s.rowChecksum("finding", source+"/"+kind+"/"+id, &s.checksumStats.findings, func() (uint64, error) {
+				return checksum.HashFindingRow(source, kind, id, data)
 			}),
 		}); err != nil {
 			return fmt.Errorf("failed to write finding %s/%s: %w", source, id, err)
@@ -503,7 +505,11 @@ func (s *SqliteScanDataStore) WriteFindingSources(ctx context.Context, sources [
 		// The merged value is what the row will hold; its checksum is the
 		// one stored, so the column always matches the row.
 		complete := src.Complete
-		prev, err := q.GetFindingSourceComplete(ctx, src.Source)
+		kind := src.Kind.String()
+		if kind == "" {
+			return fmt.Errorf("cannot write finding source %s: unknown kind %d", src.Source, src.Kind)
+		}
+		prev, err := q.GetFindingSourceComplete(ctx, sqlc.GetFindingSourceCompleteParams{Source: src.Source, Kind: kind})
 		switch {
 		case err == nil:
 			complete = complete && prev
@@ -512,9 +518,10 @@ func (s *SqliteScanDataStore) WriteFindingSources(ctx context.Context, sources [
 		}
 		if err := q.UpsertFindingSource(ctx, sqlc.UpsertFindingSourceParams{
 			Source:   src.Source,
+			Kind:     kind,
 			Complete: complete,
-			Checksum: s.rowChecksum("finding_source", src.Source, &s.checksumStats.findingSources, func() (uint64, error) {
-				return checksum.HashFindingSourceRow(src.Source, complete)
+			Checksum: s.rowChecksum("finding_source", src.Source+"/"+kind, &s.checksumStats.findingSources, func() (uint64, error) {
+				return checksum.HashFindingSourceRow(src.Source, kind, complete)
 			}),
 		}); err != nil {
 			return fmt.Errorf("failed to write finding source %s: %w", src.Source, err)
@@ -526,11 +533,12 @@ func (s *SqliteScanDataStore) WriteFindingSources(ctx context.Context, sources [
 	return nil
 }
 
-// StreamFindings reads the findings with a row cursor, holding one document
-// at a time, in (source, id) order. A file written before the findings
-// table existed reads as having no findings.
+// StreamFindings reads the findings and vulnerabilities with a row cursor,
+// holding one document at a time, in (source, kind, id) order. A file
+// written before the findings table existed reads as having none. A row of a
+// kind this build does not know is skipped.
 func (s *SqliteScanDataStore) StreamFindings(ctx context.Context, callback func(*fex.FindingDocument) error) error {
-	rows, err := s.sqlDB.QueryContext(ctx, `SELECT source, id, data FROM findings ORDER BY source, id`)
+	rows, err := s.sqlDB.QueryContext(ctx, `SELECT source, kind, id, data FROM findings ORDER BY source, kind, id`)
 	if err != nil {
 		if isMissingTable(err, "findings") {
 			return nil
@@ -540,10 +548,13 @@ func (s *SqliteScanDataStore) StreamFindings(ctx context.Context, callback func(
 	defer rows.Close() //nolint:errcheck
 
 	for rows.Next() {
-		var source, id string
+		var source, kind, id string
 		var data []byte
-		if err := rows.Scan(&source, &id, &data); err != nil {
+		if err := rows.Scan(&source, &kind, &id, &data); err != nil {
 			return fmt.Errorf("failed to scan finding row: %w", err)
+		}
+		if _, known := policy.ParseFindingKind(kind); !known {
+			continue
 		}
 		doc := &fex.FindingDocument{}
 		if err := proto.Unmarshal(data, doc); err != nil {
@@ -557,8 +568,9 @@ func (s *SqliteScanDataStore) StreamFindings(ctx context.Context, callback func(
 }
 
 // GetFindingSources returns the finding sources the scan observed, ordered
-// by source. A file written before the finding_sources table existed
-// observed none.
+// by source and kind. A file written before the finding_sources table
+// existed observed none. An entry of a kind this build does not know is
+// skipped.
 func (s *SqliteScanDataStore) GetFindingSources(ctx context.Context) ([]policy.FindingSource, error) {
 	rows, err := s.queries.StreamFindingSources(ctx)
 	if err != nil {
@@ -567,9 +579,13 @@ func (s *SqliteScanDataStore) GetFindingSources(ctx context.Context) ([]policy.F
 		}
 		return nil, fmt.Errorf("failed to get finding sources: %w", err)
 	}
-	res := make([]policy.FindingSource, len(rows))
+	res := make([]policy.FindingSource, 0, len(rows))
 	for i := range rows {
-		res[i] = policy.FindingSource{Source: rows[i].Source, Complete: rows[i].Complete}
+		kind, known := policy.ParseFindingKind(rows[i].Kind)
+		if !known {
+			continue
+		}
+		res = append(res, policy.FindingSource{Source: rows[i].Source, Complete: rows[i].Complete, Kind: kind})
 	}
 	return res, nil
 }

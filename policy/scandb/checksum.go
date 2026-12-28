@@ -278,7 +278,7 @@ func (s *SqliteScanDataStore) ComputeChecksums(ctx context.Context) (ChecksumCou
 // hashFindingRows cursors over the findings table. The stored document
 // bytes are the hashed content, exactly as WriteFindings hashed them.
 func (s *SqliteScanDataStore) hashFindingRows(ctx context.Context) ([]rowEntry, error) {
-	rows, err := s.sqlDB.QueryContext(ctx, `SELECT rowid, source, id, data FROM findings`)
+	rows, err := s.sqlDB.QueryContext(ctx, `SELECT rowid, source, kind, id, data FROM findings`)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query findings: %w", err)
 	}
@@ -287,12 +287,12 @@ func (s *SqliteScanDataStore) hashFindingRows(ctx context.Context) ([]rowEntry, 
 	var entries []rowEntry
 	for rows.Next() {
 		var rid int64
-		var source, id string
+		var source, kind, id string
 		var blob []byte
-		if err := rows.Scan(&rid, &source, &id, &blob); err != nil {
+		if err := rows.Scan(&rid, &source, &kind, &id, &blob); err != nil {
 			return nil, fmt.Errorf("failed to scan finding row: %w", err)
 		}
-		d, err := checksum.HashFindingRow(source, id, blob)
+		d, err := checksum.HashFindingRow(source, kind, id, blob)
 		if err != nil {
 			return nil, fmt.Errorf("finding row %s/%s: %w", source, id, err)
 		}
@@ -303,7 +303,7 @@ func (s *SqliteScanDataStore) hashFindingRows(ctx context.Context) ([]rowEntry, 
 
 // hashFindingSourceRows cursors over the finding_sources table.
 func (s *SqliteScanDataStore) hashFindingSourceRows(ctx context.Context) ([]rowEntry, error) {
-	rows, err := s.sqlDB.QueryContext(ctx, `SELECT rowid, source, complete FROM finding_sources`)
+	rows, err := s.sqlDB.QueryContext(ctx, `SELECT rowid, source, kind, complete FROM finding_sources`)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query finding sources: %w", err)
 	}
@@ -312,12 +312,12 @@ func (s *SqliteScanDataStore) hashFindingSourceRows(ctx context.Context) ([]rowE
 	var entries []rowEntry
 	for rows.Next() {
 		var rid int64
-		var source string
+		var source, kind string
 		var complete bool
-		if err := rows.Scan(&rid, &source, &complete); err != nil {
+		if err := rows.Scan(&rid, &source, &kind, &complete); err != nil {
 			return nil, fmt.Errorf("failed to scan finding source row: %w", err)
 		}
-		d, err := checksum.HashFindingSourceRow(source, complete)
+		d, err := checksum.HashFindingSourceRow(source, kind, complete)
 		if err != nil {
 			return nil, fmt.Errorf("finding source row %s: %w", source, err)
 		}

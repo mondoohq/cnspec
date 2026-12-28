@@ -77,24 +77,24 @@ SELECT code_id FROM asset_filters ORDER BY code_id;
 -- Finding operations (optional tables, announced by their presence;
 -- schema_version stays 1.0 - see SchemaVersion)
 -- name: InsertFinding :exec
-INSERT OR IGNORE INTO findings (source, id, data, checksum) VALUES (?, ?, ?, ?);
+INSERT OR IGNORE INTO findings (source, kind, id, data, checksum) VALUES (?, ?, ?, ?, ?);
 
 -- Findings are read with a row cursor (StreamFindings in
 -- scan_data_store.go), not a generated :many query, which would load every
 -- document of the scan into one slice.
 
--- A source written twice in one scan stays complete only if every write
+-- A source written twice for one kind in one scan stays complete only if every write
 -- said complete: an earlier "incomplete" is never overwritten. The caller
 -- passes the checksum of the merged value (it reads the row first with
 -- GetFindingSourceComplete in the same transaction).
 -- name: UpsertFindingSource :exec
-INSERT INTO finding_sources (source, complete, checksum) VALUES (?, ?, ?)
-ON CONFLICT(source) DO UPDATE SET
+INSERT INTO finding_sources (source, kind, complete, checksum) VALUES (?, ?, ?, ?)
+ON CONFLICT(source, kind) DO UPDATE SET
     complete = finding_sources.complete AND excluded.complete,
     checksum = excluded.checksum;
 
 -- name: GetFindingSourceComplete :one
-SELECT complete FROM finding_sources WHERE source = ?;
+SELECT complete FROM finding_sources WHERE source = ? AND kind = ?;
 
 -- name: StreamFindingSources :many
-SELECT source, complete FROM finding_sources ORDER BY source;
+SELECT source, kind, complete FROM finding_sources ORDER BY source, kind;
