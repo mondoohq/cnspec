@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-aws-security
     name: Mondoo AWS Security
-    version: 14.11.0
+    version: 14.12.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -900,10 +900,16 @@ policies:
         filters: asset.platform == "aws" || asset.platform == "aws-bedrock-custommodel" || asset.platform == "aws-bedrock-guardrail" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
           - uid: mondoo-aws-security-bedrock-custom-model-cmk-encryption
+          - uid: mondoo-aws-security-bedrock-imported-model-cmk-encryption
+          - uid: mondoo-aws-security-bedrock-batch-inference-output-cmk-encryption
+          - uid: mondoo-aws-security-bedrock-knowledge-base-data-source-cmk-encryption
           - uid: mondoo-aws-security-bedrock-agentcore-gateway-authenticated
           - uid: mondoo-aws-security-bedrock-agentcore-runtime-no-plaintext-secrets
           - uid: mondoo-aws-security-bedrock-guardrails-configured
           - uid: mondoo-aws-security-bedrock-guardrail-cmk-encryption
+          - uid: mondoo-aws-security-bedrock-guardrail-contextual-grounding-enabled
+          - uid: mondoo-aws-security-bedrock-guardrail-sensitive-information-filter-enabled
+          - uid: mondoo-aws-security-bedrock-guardrail-sensitive-information-filter-enforced
           - uid: mondoo-aws-security-bedrock-agent-cmk-encryption
           - uid: mondoo-aws-security-bedrock-flow-cmk-encryption
           - uid: mondoo-aws-security-bedrock-agentcore-gateway-not-public
@@ -915,6 +921,7 @@ policies:
           - uid: mondoo-aws-security-bedrock-agentcore-gateway-no-debug-exceptions
           - uid: mondoo-aws-security-bedrock-agentcore-gateway-waf-fail-closed
           - uid: mondoo-aws-security-bedrock-agent-role-not-admin
+          - uid: mondoo-aws-security-bedrock-agent-role-not-shared
           - uid: mondoo-aws-security-bedrock-agent-guardrail-attached
           - uid: mondoo-aws-security-bedrock-data-retention-no-provider-sharing
           - uid: mondoo-aws-security-bedrock-model-invocation-logging-enabled
@@ -86608,6 +86615,430 @@ queries:
       terraform.state.resources.where(type == "aws_bedrock_custom_model").all(
         values.custom_model_kms_key_id != null && values.custom_model_kms_key_id != ""
       )
+  # No Terraform variants: the AWS provider has no resource for Bedrock model import jobs or imported models.
+  # No CloudFormation variant: CloudFormation has no resource type for Bedrock model import jobs or imported models.
+  - uid: mondoo-aws-security-bedrock-imported-model-cmk-encryption
+    title: Ensure Bedrock imported models use a customer-managed KMS key
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-2-iv-access-control-encryption-and-decryption
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-1
+      compliance/nist-csf-2: nist-csf-2-pr-ds-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-28
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-8
+      compliance/owasp-llm-top-10-2025: owasp-llm-top-10-2025-llm02
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-3-5-1
+      compliance/soc2-2017: soc2-control-cc6-1-11
+      compliance/vda-isa-5: vda-isa-5-5-1-1
+    variants:
+      - uid: mondoo-aws-security-bedrock-imported-model-cmk-encryption-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+    docs:
+      desc: |
+        This check verifies that models imported into Amazon Bedrock are encrypted with a customer-managed KMS key.
+
+        Custom Model Import copies model weights from S3 into Bedrock. The copy is encrypted with a key that AWS owns unless the import job names a KMS key. The key is chosen under **Encryption** when the import job is created and cannot be changed on the imported model.
+
+        **Why this matters**
+
+        Imported weights are often the result of fine-tuning on internal data, and parts of that data can be recovered from the weights. With an AWS owned key, access to the model depends on Bedrock permissions alone, the use of the key does not appear in the account's CloudTrail logs, and the organization cannot revoke it.
+
+        A customer-managed key adds a second permission that an identity needs before it can use the model. Disabling the key makes the weights unreadable, which is a way to stop the use of a model that turns out to contain data it should not.
+      audit: |
+        ### Audit via Console
+
+        1. Open the Amazon Bedrock console at https://console.aws.amazon.com/bedrock/ and choose **Imported models**.
+        2. Select a model and read its encryption key in the model details.
+
+        A passing model shows the ARN of a customer-managed key. A failing model shows no KMS key.
+
+        ### Audit via CLI
+
+        1. For each imported model, read the KMS key:
+
+        ```bash
+        aws bedrock get-imported-model --model-identifier <model-arn> --query "modelKmsKeyArn" --output text
+        ```
+
+        2. Confirm that the key is customer managed:
+
+        ```bash
+        aws kms describe-key --key-id <key-arn> --query "KeyMetadata.KeyManager" --output text
+        ```
+
+        A passing model returns a key ARN in the first step and `CUSTOMER` in the second. A failing model returns `None` in the first step.
+      remediation:
+        - id: console
+          desc: |
+            The key of an imported model is set at import and cannot be changed. To import the model again with a customer-managed KMS key using the AWS Console:
+
+            1. Open the Amazon Bedrock console and choose **Imported models**.
+            2. Choose **Import model** and enter a new model name and the S3 location of the weights.
+            3. Under **Encryption**, choose your customer-managed key.
+            4. Start the import job. When it completes, point the applications to the new model.
+            5. Delete the previous imported model.
+        - id: cli
+          desc: |
+            The key of an imported model is set at import and cannot be changed. To import the model again with a customer-managed KMS key using the AWS CLI:
+
+            ```bash
+            aws bedrock create-model-import-job \
+              --job-name <job-name> \
+              --imported-model-name <new-model-name> \
+              --role-arn <import-role-arn> \
+              --model-data-source '{"s3DataSource":{"s3Uri":"s3://<bucket>/<prefix>/"}}' \
+              --imported-model-kms-key-id <kms-key-arn>
+            ```
+
+            After the applications use the new model, delete the previous one:
+
+            ```bash
+            aws bedrock delete-imported-model --model-identifier <old-model-arn>
+            ```
+        # No Terraform remediation: the AWS provider has no resource for Bedrock model import jobs or imported models.
+        # No CloudFormation remediation: CloudFormation has no resource type for Bedrock model import jobs or imported models.
+    refs:
+      - url: https://docs.aws.amazon.com/bedrock/latest/userguide/encryption-import-model.html
+        title: Encryption of imported custom models
+  - uid: mondoo-aws-security-bedrock-imported-model-cmk-encryption-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.bedrock.importedModels.all(kmsKey != empty && kmsKey.keyManager == "CUSTOMER")
+  # No CloudFormation variant: CloudFormation has no resource type for Bedrock batch inference jobs.
+  - uid: mondoo-aws-security-bedrock-batch-inference-output-cmk-encryption
+    title: Ensure Bedrock batch inference output uses a customer-managed KMS key
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-2-iv-access-control-encryption-and-decryption
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-1
+      compliance/nist-csf-2: nist-csf-2-pr-ds-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-28
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-8
+      compliance/owasp-llm-top-10-2025: owasp-llm-top-10-2025-llm02
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-3-5-1
+      compliance/soc2-2017: soc2-control-cc6-1-11
+      compliance/vda-isa-5: vda-isa-5-5-1-1
+    variants:
+      - uid: mondoo-aws-security-bedrock-batch-inference-output-cmk-encryption-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-bedrock-batch-inference-output-cmk-encryption-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-bedrock-batch-inference-output-cmk-encryption-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-bedrock-batch-inference-output-cmk-encryption-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+    docs:
+      desc: |
+        This check verifies that the results of Amazon Bedrock batch inference jobs are encrypted with a customer-managed KMS key, for jobs submitted in the last 30 days.
+
+        A batch inference job reads prompts from S3 and writes the responses back to S3. The job names the KMS key for the output objects. Without one, the objects get the default encryption of the output bucket. A job cannot be changed after it starts, so older jobs are not evaluated. In Terraform every declared job is evaluated.
+
+        **Why this matters**
+
+        Batch jobs process large sets of records at once, such as support tickets, contracts, or medical notes, and the output holds the model's summary or extraction for each of them. One output prefix is a condensed copy of the whole input set.
+
+        When the job names no key, the protection of that copy depends on the settings of a bucket that another team may own. A customer-managed key on the job keeps the output unreadable for an identity that has S3 read access but no permission on the key, whatever the bucket defaults are.
+      audit: |
+        ### Audit via Console
+
+        1. Open the Amazon Bedrock console at https://console.aws.amazon.com/bedrock/ and choose **Batch inference**.
+        2. Select each job submitted in the last 30 days and read the encryption key of its output data.
+
+        A passing job shows the ARN of a customer-managed key. A failing job shows no KMS key.
+
+        ### Audit via CLI
+
+        1. For each job submitted in the last 30 days, read the output key:
+
+        ```bash
+        aws bedrock get-model-invocation-job --job-identifier <job-arn> \
+          --query "outputDataConfig.s3OutputDataConfig.s3EncryptionKeyId" --output text
+        ```
+
+        2. Confirm that the key is customer managed:
+
+        ```bash
+        aws kms describe-key --key-id <key-arn> --query "KeyMetadata.KeyManager" --output text
+        ```
+
+        A passing job returns a key in the first step and `CUSTOMER` in the second. A failing job returns `None` in the first step.
+      remediation:
+        - id: console
+          desc: |
+            The output key of a batch inference job is set at creation. To run batch inference with a customer-managed KMS key using the AWS Console:
+
+            1. Open the Amazon Bedrock console and choose **Batch inference**.
+            2. Choose **Create job** and enter the model, the input location, and the output location.
+            3. For the output data, choose to encrypt with your customer-managed KMS key.
+            4. Create the job.
+            5. Delete the output of the earlier job from S3 once the new output is complete.
+        - id: cli
+          desc: |
+            The output key of a batch inference job is set at creation. To run batch inference with a customer-managed KMS key using the AWS CLI:
+
+            ```bash
+            aws bedrock create-model-invocation-job \
+              --job-name <job-name> \
+              --model-id <model-id> \
+              --role-arn <batch-role-arn> \
+              --input-data-config '{"s3InputDataConfig":{"s3Uri":"s3://<input-bucket>/records.jsonl"}}' \
+              --output-data-config '{"s3OutputDataConfig":{"s3Uri":"s3://<output-bucket>/","s3EncryptionKeyId":"<kms-key-arn>"}}'
+            ```
+        - id: terraform
+          desc: |
+            To run batch inference with a customer-managed KMS key using Terraform, set `s3_encryption_key_id` in the `s3_output_data_config` block:
+
+            ```hcl
+            resource "aws_bedrock_model_invocation_job" "example" {
+              job_name = "example"
+              model_id = "amazon.nova-lite-v1:0"
+              role_arn = aws_iam_role.batch.arn
+
+              input_data_config {
+                s3_input_data_config {
+                  s3_uri = "s3://example-batch-input/records.jsonl"
+                }
+              }
+
+              output_data_config {
+                s3_output_data_config {
+                  s3_uri               = "s3://example-batch-output/"
+                  s3_encryption_key_id = aws_kms_key.example.arn
+                }
+              }
+            }
+            ```
+        # No CloudFormation remediation: CloudFormation has no resource type for Bedrock batch inference jobs.
+    refs:
+      - url: https://docs.aws.amazon.com/bedrock/latest/userguide/batch-inference-create.html
+        title: Create a batch inference job
+  - uid: mondoo-aws-security-bedrock-batch-inference-output-cmk-encryption-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.bedrock.batchInferenceJobs
+        .where(submitTime > time.now - 30 * time.day)
+        .all(kmsKey != empty && kmsKey.keyManager == "CUSTOMER")
+  - uid: mondoo-aws-security-bedrock-batch-inference-output-cmk-encryption-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_bedrock_model_invocation_job")
+    mql: |
+      terraform.resources("aws_bedrock_model_invocation_job").all(
+        blocks.where(type == "output_data_config").any(
+          blocks.where(type == "s3_output_data_config").any(arguments.s3_encryption_key_id != empty)
+        )
+      )
+  - uid: mondoo-aws-security-bedrock-batch-inference-output-cmk-encryption-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_bedrock_model_invocation_job")
+    mql: |
+      terraform.plan.resourceChanges
+        .where(type == "aws_bedrock_model_invocation_job" && change.after != empty)
+        .all(
+          change.after.output_data_config.any(
+            _["s3_output_data_config"].any(_["s3_encryption_key_id"] != empty)
+          )
+        )
+  - uid: mondoo-aws-security-bedrock-batch-inference-output-cmk-encryption-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_bedrock_model_invocation_job")
+    mql: |
+      terraform.state.resources
+        .where(type == "aws_bedrock_model_invocation_job")
+        .all(
+          values.output_data_config.any(
+            _["s3_output_data_config"].any(_["s3_encryption_key_id"] != empty)
+          )
+        )
+  - uid: mondoo-aws-security-bedrock-knowledge-base-data-source-cmk-encryption
+    title: Ensure Bedrock knowledge base data sources use a customer-managed KMS key
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-2-iv-access-control-encryption-and-decryption
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-1
+      compliance/nist-csf-2: nist-csf-2-pr-ds-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-28
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-8
+      compliance/owasp-llm-top-10-2025: owasp-llm-top-10-2025-llm02
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-3-5-1
+      compliance/soc2-2017: soc2-control-cc6-1-11
+      compliance/vda-isa-5: vda-isa-5-5-1-1
+    variants:
+      - uid: mondoo-aws-security-bedrock-knowledge-base-data-source-cmk-encryption-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-bedrock-knowledge-base-data-source-cmk-encryption-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-bedrock-knowledge-base-data-source-cmk-encryption-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-bedrock-knowledge-base-data-source-cmk-encryption-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-bedrock-knowledge-base-data-source-cmk-encryption-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that every data source of an Amazon Bedrock knowledge base names a customer-managed KMS key for the data that Bedrock stores while it ingests documents.
+
+        During an ingestion job Bedrock fetches the documents, splits them into chunks, and keeps this data in transient storage. The data source sets the key for that storage. In the console it is the KMS key under **Advanced settings** of the data source. The encryption of the source bucket and of the vector store are separate settings that this check does not evaluate.
+
+        **Why this matters**
+
+        Knowledge bases are fed with the documents an organization wants its assistants to know, such as contracts, runbooks, and customer correspondence. Without a key on the data source, the ingestion copy is encrypted with a key that AWS owns. The organization can neither see its use in CloudTrail nor revoke it, even when the source bucket itself is protected with a customer-managed key.
+
+        Setting the key on the data source keeps the documents under the same key control during ingestion that they already have at the source.
+      audit: |
+        ### Audit via Console
+
+        1. Open the Amazon Bedrock console at https://console.aws.amazon.com/bedrock/ and choose **Knowledge Bases**.
+        2. Select a knowledge base, then select each of its data sources.
+        3. Read the KMS key for transient data storage in the data source details.
+
+        A passing data source shows the ARN of a customer-managed key. A failing data source shows no KMS key.
+
+        ### Audit via CLI
+
+        1. For each data source of each knowledge base, read the KMS key:
+
+        ```bash
+        aws bedrock-agent get-data-source --knowledge-base-id <knowledge-base-id> --data-source-id <data-source-id> \
+          --query "dataSource.serverSideEncryptionConfiguration.kmsKeyArn" --output text
+        ```
+
+        2. Confirm that the key is customer managed:
+
+        ```bash
+        aws kms describe-key --key-id <key-arn> --query "KeyMetadata.KeyManager" --output text
+        ```
+
+        A passing data source returns a key ARN in the first step and `CUSTOMER` in the second. A failing data source returns `None` in the first step.
+      remediation:
+        - id: console
+          desc: |
+            To set a customer-managed KMS key on a knowledge base data source using the AWS Console:
+
+            1. Open the Amazon Bedrock console and choose **Knowledge Bases**.
+            2. Select the knowledge base, select the data source, and choose **Edit**.
+            3. Under **Advanced settings**, choose your customer-managed key for transient data storage.
+            4. Save the changes. The next sync uses the key.
+        - id: cli
+          desc: |
+            To set a customer-managed KMS key on a knowledge base data source using the AWS CLI:
+
+            ```bash
+            aws bedrock-agent update-data-source \
+              --knowledge-base-id <knowledge-base-id> \
+              --data-source-id <data-source-id> \
+              --name <data-source-name> \
+              --data-source-configuration '{"type":"S3","s3Configuration":{"bucketArn":"arn:aws:s3:::<bucket>"}}' \
+              --server-side-encryption-configuration kmsKeyArn=<kms-key-arn>
+            ```
+
+            Pass the data source configuration that the data source already has, since the command replaces it.
+        - id: terraform
+          desc: |
+            To set a customer-managed KMS key on a knowledge base data source using Terraform, add a `server_side_encryption_configuration` block:
+
+            ```hcl
+            resource "aws_bedrockagent_data_source" "example" {
+              name              = "example"
+              knowledge_base_id = aws_bedrockagent_knowledge_base.example.id
+
+              data_source_configuration {
+                type = "S3"
+                s3_configuration {
+                  bucket_arn = aws_s3_bucket.documents.arn
+                }
+              }
+
+              server_side_encryption_configuration {
+                kms_key_arn = aws_kms_key.example.arn
+              }
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To set a customer-managed KMS key on a knowledge base data source using CloudFormation, set `ServerSideEncryptionConfiguration`:
+
+            ```yaml
+            Resources:
+              MyDataSource:
+                Type: AWS::Bedrock::DataSource
+                Properties:
+                  Name: example
+                  KnowledgeBaseId: !Ref MyKnowledgeBase
+                  DataSourceConfiguration:
+                    Type: S3
+                    S3Configuration:
+                      BucketArn: !GetAtt DocumentsBucket.Arn
+                  ServerSideEncryptionConfiguration:
+                    KmsKeyArn: !GetAtt MyKey.Arn
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/bedrock/latest/userguide/encryption-kb.html
+        title: Encryption of knowledge base resources
+  - uid: mondoo-aws-security-bedrock-knowledge-base-data-source-cmk-encryption-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.bedrock.knowledgeBases.all(
+        dataSourceDetails.all(kmsKey != empty && kmsKey.keyManager == "CUSTOMER")
+      )
+  - uid: mondoo-aws-security-bedrock-knowledge-base-data-source-cmk-encryption-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_bedrockagent_data_source")
+    mql: |
+      terraform.resources("aws_bedrockagent_data_source").all(
+        blocks.where(type == "server_side_encryption_configuration").any(arguments.kms_key_arn != empty)
+      )
+  - uid: mondoo-aws-security-bedrock-knowledge-base-data-source-cmk-encryption-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_bedrockagent_data_source")
+    mql: |
+      terraform.plan.resourceChanges
+        .where(type == "aws_bedrockagent_data_source" && change.after != empty)
+        .all(change.after.server_side_encryption_configuration.any(_["kms_key_arn"] != empty))
+  - uid: mondoo-aws-security-bedrock-knowledge-base-data-source-cmk-encryption-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_bedrockagent_data_source")
+    mql: |
+      terraform.state.resources
+        .where(type == "aws_bedrockagent_data_source")
+        .all(values.server_side_encryption_configuration.any(_["kms_key_arn"] != empty))
+  - uid: mondoo-aws-security-bedrock-knowledge-base-data-source-cmk-encryption-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::Bedrock::DataSource")
+    mql: |
+      cloudformation.template.resources
+        .where(type == "AWS::Bedrock::DataSource")
+        .all(properties['ServerSideEncryptionConfiguration']['KmsKeyArn'] != empty)
   - uid: mondoo-aws-security-waf-managed-rule-groups
     title: Ensure WAF Web ACLs include SQLi, XSS, and known-bad input rules
     impact: 80
@@ -105520,6 +105951,666 @@ queries:
       cloudformation.template.resources.where(type == "AWS::Bedrock::Guardrail").all(
         properties['KmsKeyArn'] != empty
       )
+  - uid: mondoo-aws-security-bedrock-guardrail-contextual-grounding-enabled
+    title: Ensure Bedrock guardrails check responses for grounding and relevance
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: false
+      compliance/dora: false
+      compliance/hipaa: false
+      compliance/iso-27001-2022: false
+      compliance/nis-2: false
+      compliance/nist-csf-1: false
+      compliance/nist-csf-2: false
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-si-15
+      compliance/nist-sp-800-171: false
+      compliance/owasp-llm-top-10-2025: owasp-llm-top-10-2025-llm09
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: false
+      compliance/vda-isa-5: false
+    variants:
+      - uid: mondoo-aws-security-bedrock-guardrail-contextual-grounding-enabled-aws
+        tags:
+          mondoo.com/filter-title: AWS Bedrock Guardrail
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-bedrock-guardrail-contextual-grounding-enabled-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-bedrock-guardrail-contextual-grounding-enabled-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-bedrock-guardrail-contextual-grounding-enabled-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-bedrock-guardrail-contextual-grounding-enabled-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that Amazon Bedrock guardrails test model responses against the source material and the user's question, by requiring an active contextual grounding filter of each type, `GROUNDING` and `RELEVANCE`.
+
+        The grounding filter scores whether a response is supported by the reference text that the application passed in, such as retrieved documents. The relevance filter scores whether the response answers the query. A response that scores below the configured threshold is blocked. In the Bedrock console the two filters are the **Grounding** and **Relevance** checks on the **Contextual grounding check** page of the guardrail.
+
+        **Why this matters**
+
+        A model that answers from retrieved documents still invents facts, quotes figures that are not in the source, or answers a different question than the one asked. Without the grounding and relevance filters the guardrail passes such a response to the user as long as it contains no blocked content. In a support assistant or an internal knowledge tool that means wrong account data, wrong policy statements, or wrong instructions delivered with full confidence.
+
+        The filters only work when the application supplies the grounding source and the query with each call. A guardrail used for plain chat without reference text gains nothing from them, so apply an exception for guardrails that never see retrieved content.
+      audit: |
+        ### Audit via Console
+
+        1. Open the Amazon Bedrock console at https://console.aws.amazon.com/bedrock/ and choose **Guardrails**.
+        2. Select a guardrail and open its working draft.
+        3. Open **Contextual grounding check**.
+
+        A passing guardrail shows **Grounding** and **Relevance** enabled, each with a threshold and the action **Block**. A failing guardrail shows either check disabled or set to detect without blocking.
+
+        ### Audit via CLI
+
+        1. For each guardrail, read the contextual grounding filters:
+
+        ```bash
+        aws bedrock get-guardrail --guardrail-identifier <guardrail-id> \
+          --query "contextualGroundingPolicy.filters"
+        ```
+
+        A passing guardrail returns an entry of type `GROUNDING` and an entry of type `RELEVANCE`, neither with `enabled` set to `false` or `action` set to `NONE`. A failing guardrail returns `null`, lacks one of the two types, or has one of them disabled.
+      remediation:
+        - id: console
+          desc: |
+            To enable the grounding and relevance filters on a Bedrock guardrail using the AWS Console:
+
+            1. Open the Amazon Bedrock console and choose **Guardrails**.
+            2. Select the guardrail and choose **Edit** on its working draft.
+            3. Open **Contextual grounding check**.
+            4. Enable **Grounding** and **Relevance**, set a threshold for each, and keep the action **Block**.
+            5. Save the draft and create a new version for the applications that use the guardrail.
+        - id: cli
+          desc: |
+            To enable the grounding and relevance filters on a Bedrock guardrail using the AWS CLI:
+
+            ```bash
+            aws bedrock update-guardrail --guardrail-identifier <guardrail-id> \
+              --name <guardrail-name> \
+              --blocked-input-messaging "Your request cannot be processed." \
+              --blocked-outputs-messaging "The response was blocked." \
+              --contextual-grounding-policy-config '{"filtersConfig":[{"type":"GROUNDING","threshold":0.75},{"type":"RELEVANCE","threshold":0.75}]}'
+            ```
+
+            The `update-guardrail` command replaces the whole guardrail configuration. Pass the policies the guardrail already has along with the changed one, or they are removed.
+        - id: terraform
+          desc: |
+            To enable the grounding and relevance filters on a Bedrock guardrail using Terraform, add a `contextual_grounding_policy_config` block with both filter types:
+
+            ```hcl
+            resource "aws_bedrock_guardrail" "example" {
+              name                      = "example"
+              blocked_input_messaging   = "Your request cannot be processed."
+              blocked_outputs_messaging = "The response was blocked."
+
+              contextual_grounding_policy_config {
+                filters_config {
+                  type      = "GROUNDING"
+                  threshold = 0.75
+                }
+                filters_config {
+                  type      = "RELEVANCE"
+                  threshold = 0.75
+                }
+              }
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To enable the grounding and relevance filters on a Bedrock guardrail using CloudFormation, set `ContextualGroundingPolicyConfig` with both filter types:
+
+            ```yaml
+            Resources:
+              ExampleGuardrail:
+                Type: AWS::Bedrock::Guardrail
+                Properties:
+                  Name: example
+                  BlockedInputMessaging: "Your request cannot be processed."
+                  BlockedOutputsMessaging: "The response was blocked."
+                  ContextualGroundingPolicyConfig:
+                    FiltersConfig:
+                      - Type: GROUNDING
+                        Threshold: 0.75
+                      - Type: RELEVANCE
+                        Threshold: 0.75
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails-contextual-grounding-check.html
+        title: Use contextual grounding check to filter hallucinations in responses
+      - url: https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails.html
+        title: Stop harmful content with Amazon Bedrock Guardrails
+  - uid: mondoo-aws-security-bedrock-guardrail-contextual-grounding-enabled-aws
+    filters: asset.platform == "aws-bedrock-guardrail"
+    mql: |
+      aws.bedrock.guardrail.contextualGroundingPolicy["Filters"] != empty &&
+        aws.bedrock.guardrail.contextualGroundingPolicy["Filters"].any(
+          _["Type"] == "GROUNDING" && _["Enabled"] != false && _["Action"] != "NONE"
+        )
+      aws.bedrock.guardrail.contextualGroundingPolicy["Filters"] != empty &&
+        aws.bedrock.guardrail.contextualGroundingPolicy["Filters"].any(
+          _["Type"] == "RELEVANCE" && _["Enabled"] != false && _["Action"] != "NONE"
+        )
+  - uid: mondoo-aws-security-bedrock-guardrail-contextual-grounding-enabled-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_bedrock_guardrail")
+    mql: |
+      terraform.resources("aws_bedrock_guardrail").all(
+        blocks.where(type == "contextual_grounding_policy_config").any(
+          blocks.where(type == "filters_config").any(arguments.type == "GROUNDING")
+        )
+      )
+      terraform.resources("aws_bedrock_guardrail").all(
+        blocks.where(type == "contextual_grounding_policy_config").any(
+          blocks.where(type == "filters_config").any(arguments.type == "RELEVANCE")
+        )
+      )
+  - uid: mondoo-aws-security-bedrock-guardrail-contextual-grounding-enabled-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_bedrock_guardrail")
+    mql: |
+      terraform.plan.resourceChanges
+        .where(type == "aws_bedrock_guardrail" && change.after != empty)
+        .all(
+          change.after.contextual_grounding_policy_config.any(
+            _["filters_config"].any(_["type"] == "GROUNDING")
+          )
+        )
+      terraform.plan.resourceChanges
+        .where(type == "aws_bedrock_guardrail" && change.after != empty)
+        .all(
+          change.after.contextual_grounding_policy_config.any(
+            _["filters_config"].any(_["type"] == "RELEVANCE")
+          )
+        )
+  - uid: mondoo-aws-security-bedrock-guardrail-contextual-grounding-enabled-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_bedrock_guardrail")
+    mql: |
+      terraform.state.resources
+        .where(type == "aws_bedrock_guardrail")
+        .all(
+          values.contextual_grounding_policy_config.any(
+            _["filters_config"].any(_["type"] == "GROUNDING")
+          )
+        )
+      terraform.state.resources
+        .where(type == "aws_bedrock_guardrail")
+        .all(
+          values.contextual_grounding_policy_config.any(
+            _["filters_config"].any(_["type"] == "RELEVANCE")
+          )
+        )
+  - uid: mondoo-aws-security-bedrock-guardrail-contextual-grounding-enabled-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::Bedrock::Guardrail")
+    mql: |
+      cloudformation.template.resources
+        .where(type == "AWS::Bedrock::Guardrail")
+        .all(
+          properties['ContextualGroundingPolicyConfig']['FiltersConfig'].any(
+            _['Type'] == "GROUNDING" && _['Enabled'] != false && _['Action'] != "NONE"
+          )
+        )
+      cloudformation.template.resources
+        .where(type == "AWS::Bedrock::Guardrail")
+        .all(
+          properties['ContextualGroundingPolicyConfig']['FiltersConfig'].any(
+            _['Type'] == "RELEVANCE" && _['Enabled'] != false && _['Action'] != "NONE"
+          )
+        )
+  - uid: mondoo-aws-security-bedrock-guardrail-sensitive-information-filter-enabled
+    title: Ensure Bedrock guardrails have a sensitive information filter
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-dsp-17
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-12
+      compliance/nis-2: nis-2-21-1
+      compliance/nist-csf-1: nist-csf-1-pr-ds-5
+      compliance/nist-csf-2: nist-csf-2-pr-ds-10
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-4
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-3
+      compliance/owasp-llm-top-10-2025: owasp-llm-top-10-2025-llm02
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-7-1
+      compliance/vda-isa-5: false
+    variants:
+      - uid: mondoo-aws-security-bedrock-guardrail-sensitive-information-filter-enabled-aws
+        tags:
+          mondoo.com/filter-title: AWS Bedrock Guardrail
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-bedrock-guardrail-sensitive-information-filter-enabled-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-bedrock-guardrail-sensitive-information-filter-enabled-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-bedrock-guardrail-sensitive-information-filter-enabled-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-bedrock-guardrail-sensitive-information-filter-enabled-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that Amazon Bedrock guardrails screen prompts and responses for sensitive data, by requiring at least one PII entity type or one custom regular expression in the sensitive information filter.
+
+        The filter recognizes built-in entity types such as names, email addresses, card numbers, and AWS secret keys, and custom patterns given as regular expressions. For each entry the guardrail blocks the request or replaces the match with a placeholder. In the Bedrock console the entries appear under **PII types** and **Regex patterns** on the **Sensitive information filters** page of the guardrail.
+
+        **Why this matters**
+
+        Users paste customer records, credentials, and internal identifiers into prompts, and models repeat such data from retrieved documents and earlier turns. A guardrail without a sensitive information filter passes all of it through. The data then reaches the model provider, the invocation logs, and every system that stores the response, and a user who should not see another person's data receives it in an answer.
+
+        Which entity types matter depends on the application, so this check asserts only that the filter has at least one entry. A separate check covers whether the configured entries act on model output.
+      audit: |
+        ### Audit via Console
+
+        1. Open the Amazon Bedrock console at https://console.aws.amazon.com/bedrock/ and choose **Guardrails**.
+        2. Select a guardrail and open its working draft.
+        3. Open **Sensitive information filters**.
+
+        A passing guardrail lists at least one entry under **PII types** or **Regex patterns**. A failing guardrail lists none.
+
+        ### Audit via CLI
+
+        1. For each guardrail, count the sensitive information entries:
+
+        ```bash
+        aws bedrock get-guardrail --guardrail-identifier <guardrail-id> \
+          --query "{Pii:length(sensitiveInformationPolicy.piiEntities || `[]`),Regexes:length(sensitiveInformationPolicy.regexes || `[]`)}"
+        ```
+
+        A passing guardrail returns a number above `0` for `Pii` or `Regexes`. A failing guardrail returns `0` for both.
+      remediation:
+        - id: console
+          desc: |
+            To add a sensitive information filter to a Bedrock guardrail using the AWS Console:
+
+            1. Open the Amazon Bedrock console and choose **Guardrails**.
+            2. Select the guardrail and choose **Edit** on its working draft.
+            3. Open **Sensitive information filters**.
+            4. Under **PII types**, add the entity types the application must not expose and choose **Block** or **Mask** for each.
+            5. Save the draft and create a new version for the applications that use the guardrail.
+        - id: cli
+          desc: |
+            To add a sensitive information filter to a Bedrock guardrail using the AWS CLI:
+
+            ```bash
+            aws bedrock update-guardrail --guardrail-identifier <guardrail-id> \
+              --name <guardrail-name> \
+              --blocked-input-messaging "Your request cannot be processed." \
+              --blocked-outputs-messaging "The response was blocked." \
+              --sensitive-information-policy-config '{"piiEntitiesConfig":[{"type":"EMAIL","action":"ANONYMIZE"},{"type":"CREDIT_DEBIT_CARD_NUMBER","action":"BLOCK"}]}'
+            ```
+
+            The `update-guardrail` command replaces the whole guardrail configuration. Pass the policies the guardrail already has along with the changed one, or they are removed.
+        - id: terraform
+          desc: |
+            To add a sensitive information filter to a Bedrock guardrail using Terraform, add a `sensitive_information_policy_config` block:
+
+            ```hcl
+            resource "aws_bedrock_guardrail" "example" {
+              name                      = "example"
+              blocked_input_messaging   = "Your request cannot be processed."
+              blocked_outputs_messaging = "The response was blocked."
+
+              sensitive_information_policy_config {
+                pii_entities_config {
+                  type   = "EMAIL"
+                  action = "ANONYMIZE"
+                }
+                pii_entities_config {
+                  type   = "CREDIT_DEBIT_CARD_NUMBER"
+                  action = "BLOCK"
+                }
+              }
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To add a sensitive information filter to a Bedrock guardrail using CloudFormation, set `SensitiveInformationPolicyConfig`:
+
+            ```yaml
+            Resources:
+              ExampleGuardrail:
+                Type: AWS::Bedrock::Guardrail
+                Properties:
+                  Name: example
+                  BlockedInputMessaging: "Your request cannot be processed."
+                  BlockedOutputsMessaging: "The response was blocked."
+                  SensitiveInformationPolicyConfig:
+                    PiiEntitiesConfig:
+                      - Type: EMAIL
+                        Action: ANONYMIZE
+                      - Type: CREDIT_DEBIT_CARD_NUMBER
+                        Action: BLOCK
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails-sensitive-filters.html
+        title: Remove PII from conversations by using sensitive information filters
+      - url: https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails.html
+        title: Stop harmful content with Amazon Bedrock Guardrails
+  - uid: mondoo-aws-security-bedrock-guardrail-sensitive-information-filter-enabled-aws
+    filters: asset.platform == "aws-bedrock-guardrail"
+    mql: |
+      aws.bedrock.guardrail.sensitiveInformationPolicy["PiiEntities"] != empty ||
+        aws.bedrock.guardrail.sensitiveInformationPolicy["Regexes"] != empty
+  - uid: mondoo-aws-security-bedrock-guardrail-sensitive-information-filter-enabled-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_bedrock_guardrail")
+    mql: |
+      terraform.resources("aws_bedrock_guardrail").all(
+        blocks.where(type == "sensitive_information_policy_config").any(
+          blocks.any(type == /^(pii_entities_config|regexes_config)$/)
+        )
+      )
+  - uid: mondoo-aws-security-bedrock-guardrail-sensitive-information-filter-enabled-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_bedrock_guardrail")
+    mql: |
+      terraform.plan.resourceChanges
+        .where(type == "aws_bedrock_guardrail" && change.after != empty)
+        .all(
+          change.after.sensitive_information_policy_config.any(
+            _["pii_entities_config"] != empty || _["regexes_config"] != empty
+          )
+        )
+  - uid: mondoo-aws-security-bedrock-guardrail-sensitive-information-filter-enabled-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_bedrock_guardrail")
+    mql: |
+      terraform.state.resources
+        .where(type == "aws_bedrock_guardrail")
+        .all(
+          values.sensitive_information_policy_config.any(
+            _["pii_entities_config"] != empty || _["regexes_config"] != empty
+          )
+        )
+  - uid: mondoo-aws-security-bedrock-guardrail-sensitive-information-filter-enabled-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::Bedrock::Guardrail")
+    mql: |
+      cloudformation.template.resources
+        .where(type == "AWS::Bedrock::Guardrail")
+        .all(
+          properties['SensitiveInformationPolicyConfig']['PiiEntitiesConfig'] != empty ||
+            properties['SensitiveInformationPolicyConfig']['RegexesConfig'] != empty
+        )
+  - uid: mondoo-aws-security-bedrock-guardrail-sensitive-information-filter-enforced
+    title: Ensure Bedrock guardrail sensitive information filters act on model output
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-dsp-17
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-11
+      compliance/nis-2: nis-2-21-1
+      compliance/nist-csf-1: nist-csf-1-pr-ds-5
+      compliance/nist-csf-2: nist-csf-2-pr-ds-10
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-si-15
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-3
+      compliance/owasp-llm-top-10-2025: owasp-llm-top-10-2025-llm02
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-7-1
+      compliance/vda-isa-5: false
+    variants:
+      - uid: mondoo-aws-security-bedrock-guardrail-sensitive-information-filter-enforced-aws
+        tags:
+          mondoo.com/filter-title: AWS Bedrock Guardrail
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-bedrock-guardrail-sensitive-information-filter-enforced-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-bedrock-guardrail-sensitive-information-filter-enforced-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-bedrock-guardrail-sensitive-information-filter-enforced-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-bedrock-guardrail-sensitive-information-filter-enforced-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that the sensitive information filter of an Amazon Bedrock guardrail removes what it finds from model responses, by requiring every PII entity and every regular expression entry to block or mask on output.
+
+        Each entry has an action, `BLOCK`, `ANONYMIZE`, or `NONE`, and optionally a separate action and an enabled flag for input and for output. With `NONE` the guardrail only records the match in its trace and returns the text unchanged. The check fails on an entry whose output evaluation is disabled, or whose effective output action is `NONE`. The effective output action is the output action when one is set, and the general action otherwise. A guardrail without entries passes this check and fails the check that requires a sensitive information filter.
+
+        **Why this matters**
+
+        A filter in detect mode looks like protection in a configuration review, since the entity types are listed. The response that reaches the user still contains the card number, the access key, or the other person's address. The match shows up only in a trace that few teams read.
+
+        Detect mode is useful while tuning a new entity type against real traffic. Leave it for the tuning period only, and switch the entry to block or mask before the guardrail version goes to production.
+      audit: |
+        ### Audit via Console
+
+        1. Open the Amazon Bedrock console at https://console.aws.amazon.com/bedrock/ and choose **Guardrails**.
+        2. Select a guardrail and open its working draft.
+        3. Open **Sensitive information filters**.
+        4. For each entry under **PII types** and **Regex patterns**, read the output behavior.
+
+        A passing guardrail shows **Block** or **Mask** for the output of every entry. A failing guardrail shows an entry whose output is set to **Detect** or is disabled.
+
+        ### Audit via CLI
+
+        1. For each guardrail, list the entries with their output settings:
+
+        ```bash
+        aws bedrock get-guardrail --guardrail-identifier <guardrail-id> \
+          --query "sensitiveInformationPolicy.[piiEntities[].{Name:type,Action:action,OutputAction:outputAction,OutputEnabled:outputEnabled},regexes[].{Name:name,Action:action,OutputAction:outputAction,OutputEnabled:outputEnabled}][]"
+        ```
+
+        A passing guardrail returns only entries whose `OutputAction` is `BLOCK` or `ANONYMIZE`, or whose `OutputAction` is `null` with an `Action` of `BLOCK` or `ANONYMIZE`, and none with `OutputEnabled` set to `false`. A failing guardrail returns an entry that does not meet this.
+      remediation:
+        - id: console
+          desc: |
+            To make the sensitive information filter of a Bedrock guardrail act on model output using the AWS Console:
+
+            1. Open the Amazon Bedrock console and choose **Guardrails**.
+            2. Select the guardrail and choose **Edit** on its working draft.
+            3. Open **Sensitive information filters**.
+            4. For each entry under **PII types** and **Regex patterns**, enable the output evaluation and set the output action to **Block** or **Mask**.
+            5. Save the draft and create a new version for the applications that use the guardrail.
+        - id: cli
+          desc: |
+            To make the sensitive information filter of a Bedrock guardrail act on model output using the AWS CLI, set a blocking or masking action on every entry:
+
+            ```bash
+            aws bedrock update-guardrail --guardrail-identifier <guardrail-id> \
+              --name <guardrail-name> \
+              --blocked-input-messaging "Your request cannot be processed." \
+              --blocked-outputs-messaging "The response was blocked." \
+              --sensitive-information-policy-config '{"piiEntitiesConfig":[{"type":"EMAIL","action":"ANONYMIZE"},{"type":"CREDIT_DEBIT_CARD_NUMBER","action":"BLOCK"}]}'
+            ```
+
+            The `update-guardrail` command replaces the whole guardrail configuration. Pass the policies the guardrail already has along with the changed one, or they are removed.
+        - id: terraform
+          desc: |
+            To make the sensitive information filter of a Bedrock guardrail act on model output using Terraform, set `action` to `BLOCK` or `ANONYMIZE` on every entry, and do not set `output_action` to `NONE` or `output_enabled` to `false`:
+
+            ```hcl
+            resource "aws_bedrock_guardrail" "example" {
+              name                      = "example"
+              blocked_input_messaging   = "Your request cannot be processed."
+              blocked_outputs_messaging = "The response was blocked."
+
+              sensitive_information_policy_config {
+                pii_entities_config {
+                  type   = "EMAIL"
+                  action = "ANONYMIZE"
+                }
+                pii_entities_config {
+                  type   = "CREDIT_DEBIT_CARD_NUMBER"
+                  action = "BLOCK"
+                }
+              }
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To make the sensitive information filter of a Bedrock guardrail act on model output using CloudFormation, set `Action` to `BLOCK` or `ANONYMIZE` on every entry, and do not set `OutputAction` to `NONE` or `OutputEnabled` to `false`:
+
+            ```yaml
+            Resources:
+              ExampleGuardrail:
+                Type: AWS::Bedrock::Guardrail
+                Properties:
+                  Name: example
+                  BlockedInputMessaging: "Your request cannot be processed."
+                  BlockedOutputsMessaging: "The response was blocked."
+                  SensitiveInformationPolicyConfig:
+                    PiiEntitiesConfig:
+                      - Type: EMAIL
+                        Action: ANONYMIZE
+                      - Type: CREDIT_DEBIT_CARD_NUMBER
+                        Action: BLOCK
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails-sensitive-filters.html
+        title: Remove PII from conversations by using sensitive information filters
+      - url: https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails.html
+        title: Stop harmful content with Amazon Bedrock Guardrails
+  - uid: mondoo-aws-security-bedrock-guardrail-sensitive-information-filter-enforced-aws
+    filters: asset.platform == "aws-bedrock-guardrail"
+    mql: |
+      aws.bedrock.guardrail.sensitiveInformationPolicy["PiiEntities"] == empty ||
+        aws.bedrock.guardrail.sensitiveInformationPolicy["PiiEntities"].all(_["OutputEnabled"] != false)
+      aws.bedrock.guardrail.sensitiveInformationPolicy["PiiEntities"] == empty ||
+        aws.bedrock.guardrail.sensitiveInformationPolicy["PiiEntities"].all(
+          _["OutputAction"] == /^(BLOCK|ANONYMIZE)$/ || _["OutputAction"] == empty && _["Action"] == /^(BLOCK|ANONYMIZE)$/
+        )
+      aws.bedrock.guardrail.sensitiveInformationPolicy["Regexes"] == empty ||
+        aws.bedrock.guardrail.sensitiveInformationPolicy["Regexes"].all(_["OutputEnabled"] != false)
+      aws.bedrock.guardrail.sensitiveInformationPolicy["Regexes"] == empty ||
+        aws.bedrock.guardrail.sensitiveInformationPolicy["Regexes"].all(
+          _["OutputAction"] == /^(BLOCK|ANONYMIZE)$/ || _["OutputAction"] == empty && _["Action"] == /^(BLOCK|ANONYMIZE)$/
+        )
+  - uid: mondoo-aws-security-bedrock-guardrail-sensitive-information-filter-enforced-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_bedrock_guardrail")
+    mql: |
+      terraform.resources("aws_bedrock_guardrail").all(
+        blocks.where(type == "sensitive_information_policy_config").all(
+          blocks.where(type == "pii_entities_config").all(
+            arguments.output_enabled != false &&
+              arguments.output_action == /^(BLOCK|ANONYMIZE)$/ ||
+              arguments.output_enabled != false &&
+              arguments.output_action == empty &&
+              arguments.action == /^(BLOCK|ANONYMIZE)$/
+          )
+        )
+      )
+      terraform.resources("aws_bedrock_guardrail").all(
+        blocks.where(type == "sensitive_information_policy_config").all(
+          blocks.where(type == "regexes_config").all(
+            arguments.output_enabled != false &&
+              arguments.output_action == /^(BLOCK|ANONYMIZE)$/ ||
+              arguments.output_enabled != false &&
+              arguments.output_action == empty &&
+              arguments.action == /^(BLOCK|ANONYMIZE)$/
+          )
+        )
+      )
+  - uid: mondoo-aws-security-bedrock-guardrail-sensitive-information-filter-enforced-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_bedrock_guardrail")
+    mql: |
+      terraform.plan.resourceChanges
+        .where(type == "aws_bedrock_guardrail" && change.after != empty)
+        .all(
+          change.after.sensitive_information_policy_config.all(
+            _["pii_entities_config"].all(
+              _["output_enabled"] != false &&
+                _["output_action"] == /^(BLOCK|ANONYMIZE)$/ ||
+                _["output_enabled"] != false &&
+                _["output_action"] == empty &&
+                _["action"] == /^(BLOCK|ANONYMIZE)$/
+            )
+          )
+        )
+      terraform.plan.resourceChanges
+        .where(type == "aws_bedrock_guardrail" && change.after != empty)
+        .all(
+          change.after.sensitive_information_policy_config.all(
+            _["regexes_config"].all(
+              _["output_enabled"] != false &&
+                _["output_action"] == /^(BLOCK|ANONYMIZE)$/ ||
+                _["output_enabled"] != false &&
+                _["output_action"] == empty &&
+                _["action"] == /^(BLOCK|ANONYMIZE)$/
+            )
+          )
+        )
+  - uid: mondoo-aws-security-bedrock-guardrail-sensitive-information-filter-enforced-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_bedrock_guardrail")
+    mql: |
+      terraform.state.resources
+        .where(type == "aws_bedrock_guardrail")
+        .all(
+          values.sensitive_information_policy_config.all(
+            _["pii_entities_config"].all(
+              _["output_enabled"] != false &&
+                _["output_action"] == /^(BLOCK|ANONYMIZE)$/ ||
+                _["output_enabled"] != false &&
+                _["output_action"] == empty &&
+                _["action"] == /^(BLOCK|ANONYMIZE)$/
+            )
+          )
+        )
+      terraform.state.resources
+        .where(type == "aws_bedrock_guardrail")
+        .all(
+          values.sensitive_information_policy_config.all(
+            _["regexes_config"].all(
+              _["output_enabled"] != false &&
+                _["output_action"] == /^(BLOCK|ANONYMIZE)$/ ||
+                _["output_enabled"] != false &&
+                _["output_action"] == empty &&
+                _["action"] == /^(BLOCK|ANONYMIZE)$/
+            )
+          )
+        )
+  - uid: mondoo-aws-security-bedrock-guardrail-sensitive-information-filter-enforced-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::Bedrock::Guardrail")
+    mql: |
+      cloudformation.template.resources
+        .where(type == "AWS::Bedrock::Guardrail")
+        .all(
+          properties['SensitiveInformationPolicyConfig']['PiiEntitiesConfig'] == empty ||
+            properties['SensitiveInformationPolicyConfig']['PiiEntitiesConfig'].all(
+              _['OutputEnabled'] != false &&
+                _['OutputAction'] == /^(BLOCK|ANONYMIZE)$/ ||
+                _['OutputEnabled'] != false &&
+                _['OutputAction'] == empty &&
+                _['Action'] == /^(BLOCK|ANONYMIZE)$/
+            )
+        )
+      cloudformation.template.resources
+        .where(type == "AWS::Bedrock::Guardrail")
+        .all(
+          properties['SensitiveInformationPolicyConfig']['RegexesConfig'] == empty ||
+            properties['SensitiveInformationPolicyConfig']['RegexesConfig'].all(
+              _['OutputEnabled'] != false &&
+                _['OutputAction'] == /^(BLOCK|ANONYMIZE)$/ ||
+                _['OutputEnabled'] != false &&
+                _['OutputAction'] == empty &&
+                _['Action'] == /^(BLOCK|ANONYMIZE)$/
+            )
+        )
   - uid: mondoo-aws-security-bedrock-agent-cmk-encryption
     title: Ensure Bedrock agents use a customer-managed KMS key
     impact: 80
@@ -107070,6 +108161,155 @@ queries:
       aws.bedrock.agents.all(
         iamRole == empty || iamRole.attachedPolicies.none(name == "AdministratorAccess")
       )
+  # No Terraform variants: agents that share a role are often declared in different configurations, so one configuration does not show the sharing.
+  # No CloudFormation variant: agents that share a role are often declared in different stacks, so one template does not show the sharing.
+  - uid: mondoo-aws-security-bedrock-agent-role-not-shared
+    title: Ensure Bedrock agents do not share a service role
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-5-15
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-6
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-5
+      compliance/owasp-llm-top-10-2025: owasp-llm-top-10-2025-llm06
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-2
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    variants:
+      - uid: mondoo-aws-security-bedrock-agent-role-not-shared-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+    docs:
+      desc: |
+        This check verifies that each Amazon Bedrock agent has a service role of its own, by requiring that no two agents name the same role ARN.
+
+        The service role is what Bedrock assumes to invoke the model, query the agent's knowledge bases, and call its action groups. It appears under **Permissions** in the agent details. The check compares the role in the current configuration of each agent in all scanned regions. Roles that only an older agent version still carries are not evaluated.
+
+        **Why this matters**
+
+        A role that several agents share must allow what each of them needs. An agent that answers public questions then also holds the permissions of the agent that reads payroll documents. A prompt injection against the first agent reaches the data of the second, although nobody granted that access on purpose.
+
+        Sharing also blurs the audit trail. CloudTrail records the role for each call, and with a shared role the log does not show which agent was steered into making it.
+      audit: |
+        ### Audit via Console
+
+        1. Open the Amazon Bedrock console at https://console.aws.amazon.com/bedrock/ and choose **Agents**.
+        2. Select each agent and note its service role under **Permissions**.
+
+        A passing account shows a different role for every agent. A failing account shows the same role on two or more agents.
+
+        ### Audit via CLI
+
+        1. List the agents in each region:
+
+        ```bash
+        aws bedrock-agent list-agents --query "agentSummaries[].agentId" --output text
+        ```
+
+        2. For each agent, read the service role:
+
+        ```bash
+        aws bedrock-agent get-agent --agent-id <agent-id> --query "agent.agentResourceRoleArn" --output text
+        ```
+
+        A passing account returns a different ARN for every agent. A failing account returns the same ARN for two or more agents.
+      remediation:
+        - id: console
+          desc: |
+            To give a Bedrock agent a service role of its own using the AWS Console:
+
+            1. Open the Amazon Bedrock console and choose **Agents**.
+            2. Select one of the agents that share the role and choose **Edit in Agent builder**.
+            3. Under **Agent resource role**, choose **Create and use a new service role**.
+            4. Save the agent, choose **Prepare**, and point its alias to a new version.
+            5. Remove the permissions from the old role that only this agent needed.
+        - id: cli
+          desc: |
+            To give a Bedrock agent a service role of its own using the AWS CLI:
+
+            1. Create a role that trusts `bedrock.amazonaws.com` and allows only what this agent needs:
+
+            ```bash
+            aws iam create-role --role-name <agent-role-name> --assume-role-policy-document file://trust-policy.json
+            aws iam put-role-policy --role-name <agent-role-name> --policy-name agent --policy-document file://agent-policy.json
+            ```
+
+            2. Assign the role to the agent and prepare it:
+
+            ```bash
+            aws bedrock-agent update-agent \
+              --agent-id <agent-id> \
+              --agent-name <agent-name> \
+              --foundation-model <model-id> \
+              --agent-resource-role-arn <new-role-arn>
+            aws bedrock-agent prepare-agent --agent-id <agent-id>
+            ```
+
+            The `update-agent` command replaces the agent configuration. Pass the instruction, guardrail, and key settings the agent already has.
+        - id: terraform
+          desc: |
+            To give each Bedrock agent a service role of its own using Terraform, declare one role per agent and reference it in `agent_resource_role_arn`:
+
+            ```hcl
+            data "aws_iam_policy_document" "agent_trust" {
+              statement {
+                actions = ["sts:AssumeRole"]
+                principals {
+                  type        = "Service"
+                  identifiers = ["bedrock.amazonaws.com"]
+                }
+              }
+            }
+
+            resource "aws_iam_role" "support_agent" {
+              name               = "support-agent"
+              assume_role_policy = data.aws_iam_policy_document.agent_trust.json
+            }
+
+            resource "aws_bedrockagent_agent" "support" {
+              agent_name              = "support"
+              foundation_model        = "amazon.nova-lite-v1:0"
+              agent_resource_role_arn = aws_iam_role.support_agent.arn
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To give each Bedrock agent a service role of its own using CloudFormation, declare one role per agent and reference it in `AgentResourceRoleArn`:
+
+            ```yaml
+            Resources:
+              SupportAgentRole:
+                Type: AWS::IAM::Role
+                Properties:
+                  AssumeRolePolicyDocument:
+                    Version: "2012-10-17"
+                    Statement:
+                      - Effect: Allow
+                        Principal:
+                          Service: bedrock.amazonaws.com
+                        Action: sts:AssumeRole
+              SupportAgent:
+                Type: AWS::Bedrock::Agent
+                Properties:
+                  AgentName: support
+                  FoundationModel: amazon.nova-lite-v1:0
+                  AgentResourceRoleArn: !GetAtt SupportAgentRole.Arn
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/bedrock/latest/userguide/agents-permissions.html
+        title: Create a service role for Amazon Bedrock Agents
+  - uid: mondoo-aws-security-bedrock-agent-role-not-shared-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.bedrock.agents.where(agentResourceRoleArn != empty).duplicates(agentResourceRoleArn).none()
   - uid: mondoo-aws-security-bedrock-agent-guardrail-attached
     title: Ensure Bedrock agents have a guardrail attached
     impact: 80
