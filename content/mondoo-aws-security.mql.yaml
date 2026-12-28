@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-aws-security
     name: Mondoo AWS Security
-    version: 14.10.0
+    version: 14.11.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -1011,6 +1011,9 @@ policies:
         checks:
           - uid: mondoo-aws-security-networkfirewall-logging-enabled
           - uid: mondoo-aws-security-networkfirewall-change-protection-enabled
+          - uid: mondoo-aws-security-networkfirewall-policy-full-packets-not-passed-by-default
+          - uid: mondoo-aws-security-networkfirewall-policy-fragmented-packets-not-passed-by-default
+          - uid: mondoo-aws-security-networkfirewall-policy-rule-group-associated
           - uid: mondoo-aws-security-networkfirewall-cmk-encryption
       - title: Amazon SES
         filters: asset.platform == "aws" || asset.platform == "cloudformation" || asset.family.contains("terraform")
@@ -1777,6 +1780,527 @@ queries:
       cloudformation.template.resources
         .where(type == "AWS::NetworkFirewall::Firewall")
         .all(properties['SubnetChangeProtection'] == true)
+  - uid: mondoo-aws-security-networkfirewall-policy-full-packets-not-passed-by-default
+    title: Ensure Network Firewall policies do not pass full packets by default
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-20
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-pr-pt-4
+      compliance/nist-csf-2: nist-csf-2-pr-ir-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-7
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-6
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: pcidss-requirement-1-3-1
+      compliance/soc2-2017: soc2-control-cc6-6-1
+      compliance/vda-isa-5: vda-isa-5-5-2-7
+    variants:
+      - uid: mondoo-aws-security-networkfirewall-policy-full-packets-not-passed-by-default-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-networkfirewall-policy-full-packets-not-passed-by-default-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-networkfirewall-policy-full-packets-not-passed-by-default-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-networkfirewall-policy-full-packets-not-passed-by-default-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-networkfirewall-policy-full-packets-not-passed-by-default-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that AWS Network Firewall policies do not let full packets through without inspection when no stateless rule matches.
+
+        A firewall policy evaluates each packet against its stateless rule groups first. A packet that matches none of them gets the stateless default action: pass it without further inspection, drop it, or forward it to the stateful rule groups. In the VPC console this is **Rule action for full packets** under **Stateless default actions** of the firewall policy. The check requires `aws:drop` or `aws:forward_to_sfe`, which the console shows as **Drop** and **Forward to stateful rule groups**.
+
+        **Why this matters**
+
+        With the default action `aws:pass`, every packet that no stateless rule names leaves the firewall uninspected. The stateful rule groups of the policy, including managed threat signatures and domain filtering, never see that traffic. An attacker who reaches a workload behind the firewall then exfiltrates data or reaches a command and control server over any port and protocol that the stateless rules do not list.
+
+        A stateless rule that passes selected traffic on purpose, such as a health check from a known range, stays possible with either required default action.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in to the AWS Management Console and open the VPC console at https://console.aws.amazon.com/vpc/.
+        2. In the left navigation pane, under **Network Firewall**, choose **Firewall policies**.
+        3. Select a firewall policy.
+        4. Under **Stateless default actions**, read **Rule action for full packets**.
+
+        A passing policy shows **Drop** or **Forward to stateful rule groups**. A failing policy shows **Pass**.
+
+        ### Audit via CLI
+
+        1. For each firewall policy, read the default action:
+
+        ```bash
+        aws network-firewall describe-firewall-policy --firewall-policy-name <policy-name> \
+          --query "FirewallPolicy.StatelessDefaultActions"
+        ```
+
+        A passing policy returns a list that contains `aws:drop` or `aws:forward_to_sfe`. A failing policy returns `aws:pass` without either of them.
+      remediation:
+        - id: console
+          desc: |
+            To set the default action for full packets on a Network Firewall policy using the AWS Console:
+
+            1. Open the VPC console and choose **Firewall policies** under **Network Firewall**.
+            2. Select the firewall policy.
+            3. In the **Stateless default actions** section, choose **Edit**.
+            4. For **Rule action for full packets**, choose **Forward to stateful rule groups** or **Drop**.
+            5. Save the changes.
+        - id: cli
+          desc: |
+            To set the default action for full packets on a Network Firewall policy using the AWS CLI:
+
+            1. Save the current policy and note its update token:
+
+            ```bash
+            aws network-firewall describe-firewall-policy --firewall-policy-name <policy-name> \
+              --query "FirewallPolicy" > firewall-policy.json
+            aws network-firewall describe-firewall-policy --firewall-policy-name <policy-name> \
+              --query "UpdateToken" --output text
+            ```
+
+            2. In `firewall-policy.json`, set `StatelessDefaultActions` to `["aws:forward_to_sfe"]` or `["aws:drop"]`.
+            3. Write the policy back:
+
+            ```bash
+            aws network-firewall update-firewall-policy --firewall-policy-name <policy-name> \
+              --update-token <update-token> --firewall-policy file://firewall-policy.json
+            ```
+        - id: terraform
+          desc: |
+            To set the default action for full packets on a Network Firewall policy using Terraform, set `stateless_default_actions` in the `firewall_policy` block:
+
+            ```hcl
+            resource "aws_networkfirewall_firewall_policy" "example" {
+              name = "example"
+
+              firewall_policy {
+                stateless_default_actions          = ["aws:forward_to_sfe"]
+                stateless_fragment_default_actions = ["aws:forward_to_sfe"]
+
+                stateful_rule_group_reference {
+                  resource_arn = aws_networkfirewall_rule_group.example.arn
+                }
+              }
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To set the default action for full packets on a Network Firewall policy using CloudFormation, set `StatelessDefaultActions`:
+
+            ```yaml
+            Resources:
+              MyFirewallPolicy:
+                Type: AWS::NetworkFirewall::FirewallPolicy
+                Properties:
+                  FirewallPolicyName: example
+                  FirewallPolicy:
+                    StatelessDefaultActions:
+                      - aws:forward_to_sfe
+                    StatelessFragmentDefaultActions:
+                      - aws:forward_to_sfe
+                    StatefulRuleGroupReferences:
+                      - ResourceArn: !Ref MyRuleGroup
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/network-firewall/latest/developerguide/stateless-default-actions.html
+        title: Stateless default actions in your firewall policy
+      - url: https://docs.aws.amazon.com/network-firewall/latest/developerguide/firewall-policy-updating.html
+        title: Updating a firewall policy in AWS Network Firewall
+  - uid: mondoo-aws-security-networkfirewall-policy-full-packets-not-passed-by-default-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.networkfirewall.policies.all(statelessDefaultActions.any(_ == /^aws:(drop|forward_to_sfe)$/))
+  - uid: mondoo-aws-security-networkfirewall-policy-full-packets-not-passed-by-default-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_networkfirewall_firewall_policy")
+    mql: |
+      terraform.resources("aws_networkfirewall_firewall_policy").all(
+        blocks.where(type == "firewall_policy").all(arguments["stateless_default_actions"].any(_ == /^aws:(drop|forward_to_sfe)$/))
+      )
+  - uid: mondoo-aws-security-networkfirewall-policy-full-packets-not-passed-by-default-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_networkfirewall_firewall_policy")
+    mql: |
+      terraform.plan.resourceChanges
+        .where(type == "aws_networkfirewall_firewall_policy" && change.after != empty)
+        .all(change.after.firewall_policy.all(_["stateless_default_actions"].any(_ == /^aws:(drop|forward_to_sfe)$/)))
+  - uid: mondoo-aws-security-networkfirewall-policy-full-packets-not-passed-by-default-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_networkfirewall_firewall_policy")
+    mql: |
+      terraform.state.resources
+        .where(type == "aws_networkfirewall_firewall_policy")
+        .all(values.firewall_policy.all(_["stateless_default_actions"].any(_ == /^aws:(drop|forward_to_sfe)$/)))
+  - uid: mondoo-aws-security-networkfirewall-policy-full-packets-not-passed-by-default-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::NetworkFirewall::FirewallPolicy")
+    mql: |
+      cloudformation.template.resources
+        .where(type == "AWS::NetworkFirewall::FirewallPolicy")
+        .all(properties['FirewallPolicy']['StatelessDefaultActions'].any(_ == /^aws:(drop|forward_to_sfe)$/))
+  - uid: mondoo-aws-security-networkfirewall-policy-fragmented-packets-not-passed-by-default
+    title: Ensure Network Firewall policies do not pass fragmented packets by default
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-20
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-pr-pt-4
+      compliance/nist-csf-2: nist-csf-2-pr-ir-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-7
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-6
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: pcidss-requirement-1-3-1
+      compliance/soc2-2017: soc2-control-cc6-6-1
+      compliance/vda-isa-5: vda-isa-5-5-2-7
+    variants:
+      - uid: mondoo-aws-security-networkfirewall-policy-fragmented-packets-not-passed-by-default-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-networkfirewall-policy-fragmented-packets-not-passed-by-default-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-networkfirewall-policy-fragmented-packets-not-passed-by-default-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-networkfirewall-policy-fragmented-packets-not-passed-by-default-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-networkfirewall-policy-fragmented-packets-not-passed-by-default-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that AWS Network Firewall policies do not let fragmented packets through without inspection when no stateless rule matches.
+
+        A firewall policy evaluates each packet against its stateless rule groups first. A packet that matches none of them gets the stateless default action: pass it without further inspection, drop it, or forward it to the stateful rule groups. Fragmented UDP packets have a default action of their own, because the stateless engine cannot match a fragment against rules that need the transport header. In the VPC console this is **Rule action for fragmented packets** under **Stateless default actions** of the firewall policy. The check requires `aws:drop` or `aws:forward_to_sfe`, which the console shows as **Drop** and **Forward to stateful rule groups**.
+
+        **Why this matters**
+
+        With the default action `aws:pass`, every packet that no stateless rule names leaves the firewall uninspected. The stateful rule groups of the policy, including managed threat signatures and domain filtering, never see that traffic. An attacker who knows this splits a payload into IP fragments so that it bypasses the stateful engine, a long-known technique for evading network inspection.
+
+        A stateless rule that passes selected traffic on purpose, such as a health check from a known range, stays possible with either required default action.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in to the AWS Management Console and open the VPC console at https://console.aws.amazon.com/vpc/.
+        2. In the left navigation pane, under **Network Firewall**, choose **Firewall policies**.
+        3. Select a firewall policy.
+        4. Under **Stateless default actions**, read **Rule action for fragmented packets**.
+
+        A passing policy shows **Drop** or **Forward to stateful rule groups**. A failing policy shows **Pass**.
+
+        ### Audit via CLI
+
+        1. For each firewall policy, read the default action:
+
+        ```bash
+        aws network-firewall describe-firewall-policy --firewall-policy-name <policy-name> \
+          --query "FirewallPolicy.StatelessFragmentDefaultActions"
+        ```
+
+        A passing policy returns a list that contains `aws:drop` or `aws:forward_to_sfe`. A failing policy returns `aws:pass` without either of them.
+      remediation:
+        - id: console
+          desc: |
+            To set the default action for fragmented packets on a Network Firewall policy using the AWS Console:
+
+            1. Open the VPC console and choose **Firewall policies** under **Network Firewall**.
+            2. Select the firewall policy.
+            3. In the **Stateless default actions** section, choose **Edit**.
+            4. For **Rule action for fragmented packets**, choose **Forward to stateful rule groups** or **Drop**.
+            5. Save the changes.
+        - id: cli
+          desc: |
+            To set the default action for fragmented packets on a Network Firewall policy using the AWS CLI:
+
+            1. Save the current policy and note its update token:
+
+            ```bash
+            aws network-firewall describe-firewall-policy --firewall-policy-name <policy-name> \
+              --query "FirewallPolicy" > firewall-policy.json
+            aws network-firewall describe-firewall-policy --firewall-policy-name <policy-name> \
+              --query "UpdateToken" --output text
+            ```
+
+            2. In `firewall-policy.json`, set `StatelessFragmentDefaultActions` to `["aws:forward_to_sfe"]` or `["aws:drop"]`.
+            3. Write the policy back:
+
+            ```bash
+            aws network-firewall update-firewall-policy --firewall-policy-name <policy-name> \
+              --update-token <update-token> --firewall-policy file://firewall-policy.json
+            ```
+        - id: terraform
+          desc: |
+            To set the default action for fragmented packets on a Network Firewall policy using Terraform, set `stateless_fragment_default_actions` in the `firewall_policy` block:
+
+            ```hcl
+            resource "aws_networkfirewall_firewall_policy" "example" {
+              name = "example"
+
+              firewall_policy {
+                stateless_default_actions          = ["aws:forward_to_sfe"]
+                stateless_fragment_default_actions = ["aws:forward_to_sfe"]
+
+                stateful_rule_group_reference {
+                  resource_arn = aws_networkfirewall_rule_group.example.arn
+                }
+              }
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To set the default action for fragmented packets on a Network Firewall policy using CloudFormation, set `StatelessFragmentDefaultActions`:
+
+            ```yaml
+            Resources:
+              MyFirewallPolicy:
+                Type: AWS::NetworkFirewall::FirewallPolicy
+                Properties:
+                  FirewallPolicyName: example
+                  FirewallPolicy:
+                    StatelessDefaultActions:
+                      - aws:forward_to_sfe
+                    StatelessFragmentDefaultActions:
+                      - aws:forward_to_sfe
+                    StatefulRuleGroupReferences:
+                      - ResourceArn: !Ref MyRuleGroup
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/network-firewall/latest/developerguide/stateless-default-actions.html
+        title: Stateless default actions in your firewall policy
+      - url: https://docs.aws.amazon.com/network-firewall/latest/developerguide/firewall-policy-updating.html
+        title: Updating a firewall policy in AWS Network Firewall
+  - uid: mondoo-aws-security-networkfirewall-policy-fragmented-packets-not-passed-by-default-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.networkfirewall.policies.all(statelessFragmentDefaultActions.any(_ == /^aws:(drop|forward_to_sfe)$/))
+  - uid: mondoo-aws-security-networkfirewall-policy-fragmented-packets-not-passed-by-default-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_networkfirewall_firewall_policy")
+    mql: |
+      terraform.resources("aws_networkfirewall_firewall_policy").all(
+        blocks.where(type == "firewall_policy").all(arguments["stateless_fragment_default_actions"].any(_ == /^aws:(drop|forward_to_sfe)$/))
+      )
+  - uid: mondoo-aws-security-networkfirewall-policy-fragmented-packets-not-passed-by-default-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_networkfirewall_firewall_policy")
+    mql: |
+      terraform.plan.resourceChanges
+        .where(type == "aws_networkfirewall_firewall_policy" && change.after != empty)
+        .all(change.after.firewall_policy.all(_["stateless_fragment_default_actions"].any(_ == /^aws:(drop|forward_to_sfe)$/)))
+  - uid: mondoo-aws-security-networkfirewall-policy-fragmented-packets-not-passed-by-default-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_networkfirewall_firewall_policy")
+    mql: |
+      terraform.state.resources
+        .where(type == "aws_networkfirewall_firewall_policy")
+        .all(values.firewall_policy.all(_["stateless_fragment_default_actions"].any(_ == /^aws:(drop|forward_to_sfe)$/)))
+  - uid: mondoo-aws-security-networkfirewall-policy-fragmented-packets-not-passed-by-default-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::NetworkFirewall::FirewallPolicy")
+    mql: |
+      cloudformation.template.resources
+        .where(type == "AWS::NetworkFirewall::FirewallPolicy")
+        .all(properties['FirewallPolicy']['StatelessFragmentDefaultActions'].any(_ == /^aws:(drop|forward_to_sfe)$/))
+  - uid: mondoo-aws-security-networkfirewall-policy-rule-group-associated
+    title: Ensure Network Firewall policies have at least one rule group associated
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-09
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-20
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-pr-pt-4
+      compliance/nist-csf-2: nist-csf-2-pr-ir-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-7
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-1
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: pcidss-requirement-1-2-1
+      compliance/soc2-2017: soc2-control-cc6-6-4
+      compliance/vda-isa-5: vda-isa-5-5-2-7
+    variants:
+      - uid: mondoo-aws-security-networkfirewall-policy-rule-group-associated-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-networkfirewall-policy-rule-group-associated-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-networkfirewall-policy-rule-group-associated-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-networkfirewall-policy-rule-group-associated-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-networkfirewall-policy-rule-group-associated-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that AWS Network Firewall policies contain rules, by requiring at least one stateless or stateful rule group on each firewall policy.
+
+        A firewall policy holds no rules of its own. It references rule groups, and those carry the stateless rules, the Suricata compatible stateful rules, the domain lists, and the AWS managed threat signatures. In the VPC console the references appear under **Stateless rule groups** and **Stateful rule groups** of the firewall policy.
+
+        **Why this matters**
+
+        A policy without a rule group filters nothing by rule. Every packet gets the default action, so the firewall either passes all traffic or drops all of it. In the passing case the firewall appears in the route tables, its endpoints show as healthy, and it produces a bill, while an attacker who controls a workload behind it reaches any destination on any port. A review that only confirms that a firewall is deployed does not notice this.
+
+        A policy that drops everything by default and has no rule group is a deliberate block of all traffic. It still fails this check, because the firewall then does nothing that a route table without a route would not do.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in to the AWS Management Console and open the VPC console at https://console.aws.amazon.com/vpc/.
+        2. In the left navigation pane, under **Network Firewall**, choose **Firewall policies**.
+        3. Select a firewall policy.
+        4. Review the **Stateless rule groups** and **Stateful rule groups** sections.
+
+        A passing policy lists at least one rule group in either section. A failing policy lists none.
+
+        ### Audit via CLI
+
+        1. For each firewall policy, count the rule group references:
+
+        ```bash
+        aws network-firewall describe-firewall-policy --firewall-policy-name <policy-name> \
+          --query "FirewallPolicy.{Stateless:length(StatelessRuleGroupReferences || `[]`),Stateful:length(StatefulRuleGroupReferences || `[]`)}"
+        ```
+
+        A passing policy returns a number above `0` for `Stateless` or `Stateful`. A failing policy returns `0` for both.
+      remediation:
+        - id: console
+          desc: |
+            To add a rule group to a Network Firewall policy using the AWS Console:
+
+            1. Open the VPC console and choose **Firewall policies** under **Network Firewall**.
+            2. Select the firewall policy.
+            3. In the **Stateful rule groups** section, choose **Actions**, then **Add unmanaged stateful rule groups** or **Add managed stateful rule groups**.
+            4. Select the rule groups and choose **Add stateful rule group**.
+        - id: cli
+          desc: |
+            To add a rule group to a Network Firewall policy using the AWS CLI:
+
+            1. Save the current policy and note its update token:
+
+            ```bash
+            aws network-firewall describe-firewall-policy --firewall-policy-name <policy-name> \
+              --query "FirewallPolicy" > firewall-policy.json
+            aws network-firewall describe-firewall-policy --firewall-policy-name <policy-name> \
+              --query "UpdateToken" --output text
+            ```
+
+            2. In `firewall-policy.json`, add the ARN of a rule group to `StatefulRuleGroupReferences` as `{"ResourceArn": "<rule-group-arn>"}`.
+            3. Write the policy back:
+
+            ```bash
+            aws network-firewall update-firewall-policy --firewall-policy-name <policy-name> \
+              --update-token <update-token> --firewall-policy file://firewall-policy.json
+            ```
+        - id: terraform
+          desc: |
+            To add a rule group to a Network Firewall policy using Terraform, add a `stateful_rule_group_reference` or `stateless_rule_group_reference` block:
+
+            ```hcl
+            resource "aws_networkfirewall_firewall_policy" "example" {
+              name = "example"
+
+              firewall_policy {
+                stateless_default_actions          = ["aws:forward_to_sfe"]
+                stateless_fragment_default_actions = ["aws:forward_to_sfe"]
+
+                stateful_rule_group_reference {
+                  resource_arn = aws_networkfirewall_rule_group.example.arn
+                }
+              }
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To add a rule group to a Network Firewall policy using CloudFormation, set `StatefulRuleGroupReferences` or `StatelessRuleGroupReferences`:
+
+            ```yaml
+            Resources:
+              MyFirewallPolicy:
+                Type: AWS::NetworkFirewall::FirewallPolicy
+                Properties:
+                  FirewallPolicyName: example
+                  FirewallPolicy:
+                    StatelessDefaultActions:
+                      - aws:forward_to_sfe
+                    StatelessFragmentDefaultActions:
+                      - aws:forward_to_sfe
+                    StatefulRuleGroupReferences:
+                      - ResourceArn: !Ref MyRuleGroup
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/network-firewall/latest/developerguide/stateless-default-actions.html
+        title: Stateless default actions in your firewall policy
+      - url: https://docs.aws.amazon.com/network-firewall/latest/developerguide/firewall-policy-updating.html
+        title: Updating a firewall policy in AWS Network Firewall
+  - uid: mondoo-aws-security-networkfirewall-policy-rule-group-associated-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.networkfirewall.policies.all(
+        statelessRuleGroupReferences != empty || statefulRuleGroupReferences != empty
+      )
+  - uid: mondoo-aws-security-networkfirewall-policy-rule-group-associated-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_networkfirewall_firewall_policy")
+    mql: |
+      terraform.resources("aws_networkfirewall_firewall_policy").all(
+        blocks.where(type == "firewall_policy").all(
+          blocks.any(type == /^(stateless|stateful)_rule_group_reference$/)
+        )
+      )
+  - uid: mondoo-aws-security-networkfirewall-policy-rule-group-associated-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_networkfirewall_firewall_policy")
+    mql: |
+      terraform.plan.resourceChanges
+        .where(type == "aws_networkfirewall_firewall_policy" && change.after != empty)
+        .all(
+          change.after.firewall_policy.all(
+            _["stateless_rule_group_reference"] != empty || _["stateful_rule_group_reference"] != empty
+          )
+        )
+  - uid: mondoo-aws-security-networkfirewall-policy-rule-group-associated-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_networkfirewall_firewall_policy")
+    mql: |
+      terraform.state.resources
+        .where(type == "aws_networkfirewall_firewall_policy")
+        .all(
+          values.firewall_policy.all(
+            _["stateless_rule_group_reference"] != empty || _["stateful_rule_group_reference"] != empty
+          )
+        )
+  - uid: mondoo-aws-security-networkfirewall-policy-rule-group-associated-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::NetworkFirewall::FirewallPolicy")
+    mql: |
+      cloudformation.template.resources
+        .where(type == "AWS::NetworkFirewall::FirewallPolicy")
+        .all(
+          properties['FirewallPolicy']['StatelessRuleGroupReferences'] != empty ||
+            properties['FirewallPolicy']['StatefulRuleGroupReferences'] != empty
+        )
   # No CloudFormation variant: AWS::NetworkFirewall::Firewall does not expose an encryption configuration property, so the customer-managed KMS setting cannot be expressed or verified in a CloudFormation template.
   - uid: mondoo-aws-security-networkfirewall-cmk-encryption
     title: Ensure Network Firewall firewalls use customer-managed KMS encryption
