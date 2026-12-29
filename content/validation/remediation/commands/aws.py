@@ -109,9 +109,7 @@ def _load_aws_service_ops(
 
 def detect_aws_services_from_policy() -> list[str]:
     """Return the set of top-level aws CLI services used in the AWS policies."""
-    content = "\n".join(f.read_text() for f in AWS_POLICY_FILES if f.exists())
-    if not content:
-        return []
+    content = "\n".join(f.read_text() for f in AWS_POLICY_FILES)
 
     services = set()
     blocks = [m.group(1) for m in re.finditer(r"```bash\s*\n(.*?)```", content, re.DOTALL)]
