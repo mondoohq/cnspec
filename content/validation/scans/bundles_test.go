@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/cnspec/policy/scan"
+	"go.mondoo.com/mql/llx"
 	"go.mondoo.com/mql/providers-sdk/v1/inventory"
 	"go.mondoo.com/mql/providers-sdk/v1/recording"
 )
@@ -69,14 +70,25 @@ func k8sAsset(dir string) *inventory.Asset {
 
 // recordingAsset scans a provider recording, as `cnspec scan <connector>
 // --use-recording <file>` does. The recording holds the asset's data, so the
-// connection only names the asset the recording was made for.
-func recordingAsset(connector, host string) *inventory.Asset {
-	return &inventory.Asset{
-		Connections: []*inventory.Config{{
-			Type: connector,
-			Host: host,
-		}},
+// connection only has to name the asset the recording was made for. It takes
+// that name from the recording, so a fixture recorded for another site cannot
+// drift from the asset the test scans.
+func recordingAsset(rec llx.Recording, connector string) (*inventory.Asset, error) {
+	assets := rec.GetAssets()
+	if len(assets) != 1 {
+		return nil, fmt.Errorf("the recording holds %d assets, want 1", len(assets))
 	}
+	for _, conn := range assets[0].Connections {
+		if conn.Type == connector {
+			return &inventory.Asset{
+				Connections: []*inventory.Config{{
+					Type: connector,
+					Host: conn.Host,
+				}},
+			}, nil
+		}
+	}
+	return nil, fmt.Errorf("the recording has no %s connection", connector)
 }
 
 func runBundle(policyBundlePath string, policyMrn string, asset *inventory.Asset, opts ...scan.ScannerOption) (*policy.Report, error) {
@@ -239,8 +251,10 @@ func TestBundles(t *testing.T) {
 			score: 5,
 		},
 		// The WordPress fixtures are recordings for the wordpress provider, as a
-		// site writes them:
+		// site writes them. Each is for its own site (www.example.com passes,
+		// legacy.example.com fails); the test scans the site its recording names:
 		// cnspec scan wordpress --use-recording fixtures/bundles/mondoo-wordpress-security-pass/recording.json -f mondoo-wordpress-security.mql.yaml
+		// cnspec scan wordpress --use-recording fixtures/bundles/mondoo-wordpress-security-fail/recording.json -f mondoo-wordpress-security.mql.yaml
 		{
 			provider:   "wordpress",
 			bundleFile: "mondoo-wordpress-security.mql.yaml",
@@ -276,7 +290,8 @@ func TestBundles(t *testing.T) {
 			case "wordpress":
 				rec, err := recording.NewWithFile(filepath.Join(fixtureDir, "recording.json"), recording.RecordingOptions{})
 				require.NoError(t, err)
-				asset = recordingAsset("wordpress", "www.example.com")
+				asset, err = recordingAsset(rec, "wordpress")
+				require.NoError(t, err)
 				opts = append(opts, scan.WithRecording(rec))
 			default:
 				t.Fatalf("unknown provider type: %s", test.provider)
