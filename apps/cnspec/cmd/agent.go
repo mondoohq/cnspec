@@ -12,12 +12,14 @@ import (
 	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
 	"go.mondoo.com/cnspec/cli/launcher/agent"
+	"go.mondoo.com/cnspec/cli/launcher/mqlshell"
 	"go.mondoo.com/cnspec/cli/launcher/pickers"
 	"go.mondoo.com/cnspec/cli/launcher/ui"
 )
 
 func init() {
 	agentCmd.Flags().String("report", "", "Open a report written with --output json-full")
+	agentCmd.Flags().String("mode", string(mqlshell.ModeAuto), "What the agent asks you for: auto (queries that run commands) or approve (queries that contact the network too)")
 	// Run one request non-interactively, for scripting: no terminal needed;
 	// the transcript is printed as JSON.
 	agentCmd.Flags().String("ask", "", "Run one request non-interactively and print the transcript as JSON")
@@ -72,8 +74,11 @@ review and start, and read the results.
 
 MQL reads what the connected target exposes: on this computer that
 includes files the agent queries and network endpoints. A query of the
-agent's that runs commands (command, powershell and the like) waits for
-you to approve it, and shows the full query. Secrets are typed into forms
+agent's that runs commands (command, powershell and the like) always
+waits for you to approve it, and shows the full query. In auto mode, the
+default, its other queries run; in approve mode, those that contact the
+network (http.get, tls, dns and the like) wait too. --mode picks the mode
+and /mode switches it. Secrets are typed into forms
 only, never into the chat, and never reach the agent. Signing in,
 installing providers and settings stay yours (/login, /providers). Asking
 about a check sends its details, including failing resources, to the
@@ -83,8 +88,13 @@ and policies.`,
 	Hidden: true,
 	Args:   cobra.NoArgs,
 	Run: func(cmd *cobra.Command, args []string) {
+		name, _ := cmd.Flags().GetString("mode")
+		mode, err := mqlshell.ParseMode(name)
+		if err != nil {
+			log.Fatal().Err(err).Msg("invalid --mode")
+		}
 		if cmd.Flags().Changed("ask") {
-			os.Exit(askOnce(cmd))
+			os.Exit(askOnce(cmd, mode))
 		}
 		if os.Getenv("TERM") == "dumb" || !isatty.IsTerminal(os.Stdin.Fd()) || !isatty.IsTerminal(os.Stdout.Fd()) {
 			log.Fatal().Msg("cnspec agent needs a terminal; try `cnspec scan --help`")
@@ -93,7 +103,7 @@ and policies.`,
 		prev := zerolog.GlobalLevel()
 		zerolog.SetGlobalLevel(zerolog.Disabled)
 		report, _ := cmd.Flags().GetString("report")
-		err := ui.Run(ui.Options{Report: report, Pick: pickers.Local().Values, Modes: agentModes()})
+		err = ui.Run(ui.Options{Report: report, Pick: pickers.Local().Values, Modes: agentModes(), Mode: mode})
 		zerolog.SetGlobalLevel(prev)
 		if err != nil {
 			log.Fatal().Err(err).Msg("cnspec agent failed")
@@ -103,12 +113,12 @@ and policies.`,
 
 // askOnce runs one request non-interactively and prints the transcript as
 // JSON on stdout; logs go to stderr. It returns the exit code.
-func askOnce(cmd *cobra.Command) int {
+func askOnce(cmd *cobra.Command, mode mqlshell.Mode) int {
 	req, _ := cmd.Flags().GetString("ask")
 	id, _ := cmd.Flags().GetString("with")
 	timeout, _ := cmd.Flags().GetDuration("timeout")
 	commands, _ := cmd.Flags().GetString("commands")
-	return ui.Ask(cmd.Context(), ui.AskOptions{Request: req, Agent: id, Timeout: timeout, Commands: commands, Modes: agentModes()}, os.Stdout)
+	return ui.Ask(cmd.Context(), ui.AskOptions{Request: req, Agent: id, Timeout: timeout, Commands: commands, Modes: agentModes(), Mode: mode}, os.Stdout)
 }
 
 // agentModes are the connectors each of vuln, sbom, aibom and discover runs

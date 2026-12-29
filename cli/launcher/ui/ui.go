@@ -87,6 +87,8 @@ type Options struct {
 	// Modes are the connectors each of vuln, sbom, aibom and discover
 	// runs on.
 	Modes map[string][]string
+	// Mode is what the agent's queries wait for the user for; auto when empty.
+	Mode mqlshell.Mode
 }
 
 type model struct {

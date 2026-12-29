@@ -184,7 +184,8 @@ func Tools(catalog []forms.Connector, host Host) []Tool {
 		tool("query",
 			"Run MQL live and get a one-line summary (\"Summary: 3 users · name, shell\") and then the result as JSON: on this computer, where cnspec runs, unless the user connected another target (the active one: the last the user scanned or connected). "+
 				"Answer questions about the live system from its result; the user sees every query. "+
-				"A query that runs commands (command, powershell) needs the user's approval and may be denied; prefer typed resources (users, packages, services, file). "+
+				"A query that runs commands (command, powershell) always needs the user's approval and may be denied; use typed resources instead (users, packages, services, file). "+
+				"In approve mode, so does one that contacts the network (http.get). "+
 				"Big results are cut: ask for the fields you need. mql-compiler checks a query first.",
 			obj(map[string]any{
 				"mql":        str("the MQL query, e.g. users.where(shell != /nologin|false/) { name shell }"),
