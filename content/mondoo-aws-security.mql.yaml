@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-aws-security
     name: Mondoo AWS Security
-    version: 14.15.0
+    version: 14.16.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -707,6 +707,7 @@ policies:
           - uid: mondoo-aws-security-route53-domain-contact-privacy
           - uid: mondoo-aws-security-route53-domain-auto-renew
           - uid: mondoo-aws-security-route53-record-no-dangling-s3-website
+          - uid: mondoo-aws-security-route53-record-no-dangling-ip-address
       - title: Amazon Cognito User Pool
         filters: asset.platform == "aws-cognito-userpool" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
@@ -43654,6 +43655,133 @@ queries:
         title: Configuring a static website using a custom domain registered with Route 53
       - url: https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/protection-from-dangling-dns.html
         title: Protection from dangling delegation records in Route 53
+  # No Terraform or CloudFormation variants: the check compares a record with the addresses that the account
+  # holds now. A configuration does not show which addresses were released, and a reference from a record to an
+  # Elastic IP reads as an unresolved value.
+  - uid: mondoo-aws-security-route53-record-no-dangling-ip-address
+    title: Ensure Route 53 records do not point at released AWS IP addresses
+    impact: 80
+    filters: asset.platform == "aws"
+    mql: |
+      owned = aws.ec2.eips.map(publicIp) +
+        aws.ec2.networkInterfaces.where(publicIp != empty).map(publicIp) +
+        aws.ec2.networkInterfaces.map(ipv6Addresses).flat +
+        aws.lightsail.instances.map(publicIpAddress) +
+        aws.lightsail.instances.map(ipv6Addresses).flat +
+        aws.globalaccelerator.accelerators.map(ipSets.map(_["IpAddresses"])).flat
+      aws.route53.hostedZones.where(isPrivate == false).all(
+        records.where(type == /^(A|AAAA)$/ && isAlias == false).all(
+          awsAddresses.all(_.in(owned))
+        )
+      )
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: false
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-9
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ds-3
+      compliance/nist-csf-2: nist-csf-2-id-am-08
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cm-8
+      compliance/nist-sp-800-171: nist-sp-800-171--3-4-10
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: false
+      compliance/vda-isa-5: vda-isa-5-1-3-1
+    docs:
+      desc: |
+        This check verifies that no DNS record in a public Route 53 hosted zone points at an AWS IP address that the account does not hold.
+
+        An A or AAAA record maps a name to a fixed address. When an Elastic IP address is released or an instance with a public address is terminated, the address goes back to the pool of AWS, and the record stays. The check takes the values that lie in the address ranges that AWS publishes and looks for each of them among the Elastic IP addresses, the network interfaces, the Lightsail instances, and the Global Accelerator addresses of the account. Alias records and addresses outside of AWS are not evaluated.
+
+        **Why this matters**
+
+        A released address is assigned to another customer sooner or later. That customer then receives every request for the name. Attackers do this on purpose: they allocate and release Elastic IP addresses in a loop until they get one that a known domain still points at.
+
+        The server of the attacker then answers under a trusted name. It passes the HTTP validation of a certificate authority and gets a valid TLS certificate, it hosts phishing pages, and it reads cookies that are scoped to the parent domain. The attack needs no access to the AWS account of the victim.
+
+        A record that points at an address in another account of the same organization also fails, because the check sees only the account it runs in. The same is true for addresses of AWS services that no resource of the account shows, such as an unattached Lightsail static IP address. Confirm who holds the address and document the exception.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **Route 53** console and select **Hosted zones**.
+        2. Open each public hosted zone and filter the records by the types **A** and **AAAA**.
+        3. Note the values of the records that are not an alias.
+        4. Open the **Amazon EC2** console and search for each address under **Elastic IPs** and under **Network Interfaces**, in every Region that the account uses.
+
+        A passing record has an address that the account holds or that does not belong to AWS. A failing record has an AWS address that appears nowhere in the account.
+
+        ### Audit via CLI
+
+        1. List the A and AAAA records of a hosted zone that are not an alias:
+
+        ```bash
+        aws route53 list-resource-record-sets \
+          --hosted-zone-id <hosted-zone-id> \
+          --query "ResourceRecordSets[?(Type=='A' || Type=='AAAA') && ResourceRecords].{name:Name,values:ResourceRecords[].Value}"
+        ```
+
+        2. Look for an IPv4 address among the network interfaces and the Elastic IP addresses, in every Region that the account uses:
+
+        ```bash
+        aws ec2 describe-network-interfaces \
+          --region <region> \
+          --filters Name=association.public-ip,Values=<ip-address> \
+          --query "NetworkInterfaces[].NetworkInterfaceId"
+
+        aws ec2 describe-addresses \
+          --region <region> \
+          --filters Name=public-ip,Values=<ip-address> \
+          --query "Addresses[].AllocationId"
+        ```
+
+        3. Look for an IPv6 address:
+
+        ```bash
+        aws ec2 describe-network-interfaces \
+          --region <region> \
+          --filters Name=ipv6-addresses.ipv6-address,Values=<ipv6-address> \
+          --query "NetworkInterfaces[].NetworkInterfaceId"
+        ```
+
+        A passing address returns an identifier in one Region. A failing address lies in the published AWS ranges and returns an empty list in every Region.
+      remediation:
+        - id: console
+          desc: |
+            To remove a dangling record using the AWS Console:
+
+            1. Open the **Route 53** console and select **Hosted zones**.
+            2. Open the hosted zone and select the A or AAAA record that points at the released address.
+            3. Select **Delete record**, and confirm.
+
+            If the service still exists, change the value to its current address instead. For a load balancer, a CloudFront distribution, or an API, use an alias record, which follows the resource. When you retire a server in the future, delete the record first and release the address second.
+        - id: cli
+          desc: |
+            To remove a dangling record using the AWS CLI:
+
+            1. Print the record exactly as it is stored:
+
+            ```bash
+            aws route53 list-resource-record-sets \
+              --hosted-zone-id <hosted-zone-id> \
+              --query "ResourceRecordSets[?Name=='<record-name>.']"
+            ```
+
+            2. Delete it. The name, type, TTL, and value must match the stored record:
+
+            ```bash
+            aws route53 change-resource-record-sets \
+              --hosted-zone-id <hosted-zone-id> \
+              --change-batch '{"Changes":[{"Action":"DELETE","ResourceRecordSet":{"Name":"<record-name>","Type":"A","TTL":300,"ResourceRecords":[{"Value":"<ip-address>"}]}}]}'
+            ```
+        # No Terraform remediation: the fix removes a record whose address was released. Which record that is depends on the live account, not on a configuration value.
+        # No CloudFormation remediation: the fix removes a record whose address was released. Which record that is depends on the live account, not on a template property.
+    refs:
+      - url: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/elastic-ip-addresses-eip.html
+        title: AWS Documentation - Elastic IP addresses
+      - url: https://docs.aws.amazon.com/vpc/latest/userguide/aws-ip-ranges.html
+        title: AWS Documentation - AWS IP address ranges
   - uid: mondoo-aws-security-memorydb-cluster-tls-enabled
     title: Ensure MemoryDB clusters have encryption in transit (TLS) enabled
     impact: 90
@@ -69446,9 +69574,6 @@ queries:
         title: AWS Documentation - Fargate task networking
       - url: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/networking-best-practices.html
         title: AWS Documentation - Amazon ECS networking best practices
-  # No runtime variant: the aws provider lists no task sets for a service in releases before
-  # https://github.com/mondoohq/mql/pull/14660, so a query over them passes on every account.
-  # Add the variant once a provider release with that change is the minimum this policy requires.
   - uid: mondoo-aws-security-ecs-task-set-no-public-ip
     title: Ensure ECS task sets do not assign public IP addresses
     impact: 80
@@ -69468,6 +69593,10 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-5
       compliance/vda-isa-5: vda-isa-5-5-2-7
     variants:
+      - uid: mondoo-aws-security-ecs-task-set-no-public-ip-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
       - uid: mondoo-aws-security-ecs-task-set-no-public-ip-terraform-hcl
         tags:
           mondoo.com/filter-title: Terraform HCL
@@ -69600,6 +69729,14 @@ queries:
         title: External deployments for Amazon ECS
       - url: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-task-networking.html
         title: Fargate task networking
+  - uid: mondoo-aws-security-ecs-task-set-no-public-ip-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.ecs.clusters.all(
+        services.all(
+          taskSets.all(networkConfiguration == null || networkConfiguration.assignPublicIp != "ENABLED")
+        )
+      )
   - uid: mondoo-aws-security-ecs-task-set-no-public-ip-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_ecs_task_set")
     mql: |
