@@ -35,6 +35,7 @@ Our comprehensive collection of security policies covers major platforms and ser
 
 - **Alibaba Cloud** - `mondoo-alibaba-security.mql.yaml` - Secure Alibaba Cloud identity, storage, compute, database, registry, serverless, AI, key management, and network resources
 - **AWS** - `mondoo-aws-security.mql.yaml` - Comprehensive AWS security baseline and best practices
+- **AWS Resilience** - `mondoo-aws-resilience.mql.yaml` - AWS availability, backup, and recovery checks for databases, compute, networking, and storage
 - **Azure** - `mondoo-azure-security.mql.yaml` - Microsoft Azure security configuration and compliance checks
 - **DigitalOcean** - `mondoo-digitalocean-security.mql.yaml` - DigitalOcean Droplets, Databases, Load Balancers, DOKS, Spaces, and App Platform security
 - **Exoscale** - `mondoo-exoscale-security.mql.yaml` - Exoscale security groups, compute instances, SKS clusters, managed databases, KMS keys, and IAM security

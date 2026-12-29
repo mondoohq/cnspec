@@ -34,7 +34,10 @@ from common import (
 # avoids shipping a large, frequently-churning aws_commands.json in the repo.
 # Requires the AWS CLI v2 to be installed in the environment running validation.
 
-AWS_POLICY_FILE = CONTENT_DIR / "mondoo-aws-security.mql.yaml"
+AWS_POLICY_FILES = [
+    CONTENT_DIR / "mondoo-aws-security.mql.yaml",
+    CONTENT_DIR / "mondoo-aws-resilience.mql.yaml",
+]
 
 # Global flags available on every AWS CLI command.
 AWS_GLOBAL_FLAGS = [
@@ -105,11 +108,11 @@ def _load_aws_service_ops(
 
 
 def detect_aws_services_from_policy() -> list[str]:
-    """Return the set of top-level aws CLI services used in the AWS policy."""
-    if not AWS_POLICY_FILE.exists():
+    """Return the set of top-level aws CLI services used in the AWS policies."""
+    content = "\n".join(f.read_text() for f in AWS_POLICY_FILES if f.exists())
+    if not content:
         return []
 
-    content = AWS_POLICY_FILE.read_text()
     services = set()
     blocks = [m.group(1) for m in re.finditer(r"```bash\s*\n(.*?)```", content, re.DOTALL)]
     # Prose spans are scanned too, and the model for a service they are the
@@ -381,69 +384,71 @@ def validate_aws_command(
 
 def validate_aws() -> tuple[int, int]:
     """Validate AWS CLI commands. Returns (pass_count, fail_count)."""
-    if not AWS_POLICY_FILE.exists():
-        print(f"Error: Policy file not found: {AWS_POLICY_FILE}", file=sys.stderr)
-        sys.exit(1)
+    for policy_file in AWS_POLICY_FILES:
+        if not policy_file.exists():
+            print(f"Error: Policy file not found: {policy_file}", file=sys.stderr)
+            sys.exit(1)
 
     commands_db, required_db, boolean_db = build_aws_commands_db()
     if not commands_db:
         return 0, 0
 
-    content = AWS_POLICY_FILE.read_text()
-    blocks = extract_command_sources(content, include_audit=True)
-
     pass_count = 0
     fail_count = 0
 
-    relpath = policy_relpath(AWS_POLICY_FILE)
+    for policy_file in AWS_POLICY_FILES:
+        content = policy_file.read_text()
+        blocks = extract_command_sources(content, include_audit=True)
 
-    for block_text, block_line, uid, from_prose in blocks:
-        commands = split_commands(block_text, "aws", block_line)
-        for cmd, line_num in commands:
-            service, subcommand, flags = parse_aws_command(cmd)
+        relpath = policy_relpath(policy_file)
 
-            if not service:
-                continue
+        for block_text, block_line, uid, from_prose in blocks:
+            commands = split_commands(block_text, "aws", block_line)
+            for cmd, line_num in commands:
+                service, subcommand, flags = parse_aws_command(cmd)
 
-            is_valid, errors = validate_aws_command(
-                service,
-                subcommand,
-                flags,
-                commands_db,
-                # A sentence quoting `aws s3api put-bucket-policy --policy
-                # ...` is naming the call, not writing it out, so required
-                # parameters are not expected. Flags it does name are still
-                # checked, which is the point.
-                {} if from_prose else required_db,
-            )
-            key = f"{service} {subcommand}"
-            # boolean_db holds the commands without positional arguments, so a
-            # bare word after a boolean flag can only be a stray value.
-            if key in boolean_db:
-                bool_errors = boolean_flag_value_errors(
-                    cmd, set(boolean_db[key]) | AWS_GLOBAL_BOOLEAN_FLAGS
+                if not service:
+                    continue
+
+                is_valid, errors = validate_aws_command(
+                    service,
+                    subcommand,
+                    flags,
+                    commands_db,
+                    # A sentence quoting `aws s3api put-bucket-policy --policy
+                    # ...` is naming the call, not writing it out, so required
+                    # parameters are not expected. Flags it does name are still
+                    # checked, which is the point.
+                    {} if from_prose else required_db,
                 )
-                if bool_errors:
-                    is_valid = False
-                    errors = errors + bool_errors
+                key = f"{service} {subcommand}"
+                # boolean_db holds the commands without positional arguments, so a
+                # bare word after a boolean flag can only be a stray value.
+                if key in boolean_db:
+                    bool_errors = boolean_flag_value_errors(
+                        cmd, set(boolean_db[key]) | AWS_GLOBAL_BOOLEAN_FLAGS
+                    )
+                    if bool_errors:
+                        is_valid = False
+                        errors = errors + bool_errors
 
-            if is_valid:
-                print(f"[PASS] {uid}")
-                print(f"       {truncate_cmd(cmd)}")
-                pass_count += 1
-            else:
-                print(f"[FAIL] {uid}")
-                print(f"       {truncate_cmd(cmd)}")
-                for error in errors:
-                    print(f"       {error}")
-                fail_count += 1
-                FAILURES.append({
-                    "file": relpath,
-                    "line": line_num,
-                    "uid": uid,
-                    "command": truncate_cmd(cmd),
-                    "errors": errors,
-                    "cloud": "aws",
-                })
+                if is_valid:
+                    print(f"[PASS] {uid}")
+                    print(f"       {truncate_cmd(cmd)}")
+                    pass_count += 1
+                else:
+                    print(f"[FAIL] {uid}")
+                    print(f"       {truncate_cmd(cmd)}")
+                    for error in errors:
+                        print(f"       {error}")
+                    fail_count += 1
+                    FAILURES.append({
+                        "file": relpath,
+                        "line": line_num,
+                        "uid": uid,
+                        "command": truncate_cmd(cmd),
+                        "errors": errors,
+                        "cloud": "aws",
+                    })
 
     return pass_count, fail_count
