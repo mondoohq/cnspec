@@ -82,6 +82,14 @@ func (m *model) dockTitle(w int, full bool) (string, []hit) {
 		add(" · ", rule.Render, "")
 		add("MQL", styleDim.Render, "mql")
 	}
+	if label := string(m.mode()) + " mode"; !a.none() && w >= 50 {
+		st := styleDim.Render
+		if m.mode() == mqlshell.ModeApprove {
+			st = styleAccent.Render
+		}
+		add(" · ", rule.Render, "")
+		add(label, st, "switch-mode")
+	}
 	add(" ", rule.Render, "")
 	right := " ▴ expand "
 	if a.expanded {
@@ -987,6 +995,12 @@ func (m *model) dockMouse(msg tea.MouseMsg) tea.Cmd {
 		m.toggleDock()
 	case "mode":
 		m.toggleMQL()
+	case "switch-mode":
+		if m.mode() == mqlshell.ModeAuto {
+			m.setMode(mqlshell.ModeApprove)
+		} else {
+			m.setMode(mqlshell.ModeAuto)
+		}
 	case "ask":
 		a.mql = false
 	case "next-conn":

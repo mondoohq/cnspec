@@ -31,7 +31,8 @@ import (
 // runs it with the query tool, and the dock shows every query it runs with
 // its result. An agent's query that uses a resource that runs command lines
 // or scripts (mqlshell.Approval) waits for the user to approve it, with the
-// whole query shown (asks.go); the user's own queries run as typed.
+// whole query shown (asks.go). In approve mode, so does one that contacts the
+// network (mqlshell.Network). The user's own queries run as typed.
 // The permissions of the user's mondoo.yml apply to both.
 //
 // A connection keeps the form's values, secrets included, in memory only,
@@ -393,14 +394,15 @@ func (m *model) connectDone(c *connection, msg shellReadyMsg) {
 func (m *model) runOnly(q pendingQuery, c *connection) tea.Cmd {
 	sess := c.session
 	rules := []mqlshell.Rule{mqlshell.UserRule()}
+	mode := m.mode()
 	return func() tea.Msg {
 		if q.byAgent && !q.approved {
-			uses, err := sess.Needs(q.src, mqlshell.Approval)
+			needs, err := sess.Needs(q.src, mode)
 			if err != nil { // not known what it runs: it does not run
 				return queryDoneMsg{pendingQuery: q, err: err}
 			}
-			if len(uses) > 0 {
-				return approveMsg{q, c, uses}
+			if !needs.None() {
+				return approveMsg{q, c, needs}
 			}
 		}
 		q.target = c.name()
@@ -415,11 +417,11 @@ func (m *model) runOnly(q pendingQuery, c *connection) tea.Cmd {
 	}
 }
 
-// approveMsg is an agent's query that runs commands: it waits for the user.
+// approveMsg is an agent's query that needs approval: it waits for the user.
 type approveMsg struct {
-	q    pendingQuery
-	conn *connection
-	uses []string
+	q     pendingQuery
+	conn  *connection
+	needs mqlshell.Needed
 }
 
 // approve asks the user whether the agent's query may run, showing all of
@@ -430,12 +432,12 @@ func (m *model) approve(msg approveMsg) tea.Cmd {
 		ran.summary = "waits for you"
 	}
 	m.agent.push(ask{
-		title:  fmt.Sprintf("The agent's query runs commands on %s (%s). Run it?", c.name(), strings.Join(msg.uses, ", ")),
+		title:  approveTitle(msg.needs, c.name()),
 		detail: visible(q.src), yes: "Run", no: "Deny", agent: q.agent,
 		done: func(m *model, yes bool) tea.Cmd {
 			switch {
 			case !yes:
-				return m.queryDone(queryDoneMsg{pendingQuery: q, err: deniedErr(msg.uses)})
+				return m.queryDone(queryDoneMsg{pendingQuery: q, err: deniedErr(msg.needs)})
 			case !slices.Contains(m.shell.conns, c) || c.session == nil:
 				return m.queryDone(queryDoneMsg{pendingQuery: q, err: fmt.Errorf("the connection to %s was closed", c.name())})
 			}
@@ -448,9 +450,50 @@ func (m *model) approve(msg approveMsg) tea.Cmd {
 	return nil
 }
 
-// deniedErr tells the agent the user denied its query that runs commands.
-func deniedErr(uses []string) error {
-	return fmt.Errorf("the user denied this query: it uses %s, which runs commands on the target", strings.Join(uses, ", "))
+// mode is what the agent's queries wait for the user for.
+func (m *model) mode() mqlshell.Mode {
+	if m.opts.Mode == "" {
+		return mqlshell.ModeAuto
+	}
+	return m.opts.Mode
+}
+
+// setMode switches the mode. Queries that already wait keep waiting.
+func (m *model) setMode(mode mqlshell.Mode) {
+	m.opts.Mode = mode
+	m.note(modeText(mode))
+}
+
+// modeText says what a mode asks for.
+func modeText(mode mqlshell.Mode) string {
+	if mode == mqlshell.ModeApprove {
+		return "approve mode: the agent's queries that contact the network or run commands wait for your approval"
+	}
+	return "auto mode: the agent's queries that run commands wait for your approval; its other queries run"
+}
+
+// approveTitle is the question about a query that needs approval.
+func approveTitle(n mqlshell.Needed, target string) string {
+	what := "contacts the network"
+	if len(n.Commands) > 0 {
+		what = "runs commands on " + target
+		if len(n.Network) > 0 {
+			what += " and contacts the network"
+		}
+	}
+	return fmt.Sprintf("The agent's query %s (%s). Run it?", what, strings.Join(n.Uses(), ", "))
+}
+
+// deniedErr tells the agent the user denied its query, and why it asked.
+func deniedErr(n mqlshell.Needed) error {
+	var why []string
+	if len(n.Commands) > 0 {
+		why = append(why, strings.Join(n.Commands, ", ")+", which runs commands on the target")
+	}
+	if len(n.Network) > 0 {
+		why = append(why, strings.Join(n.Network, ", ")+", which contacts the network")
+	}
+	return fmt.Errorf("the user denied this query: it uses %s", strings.Join(why, ", and "))
 }
 
 // ranLine is a query's line in the dock, or nil.

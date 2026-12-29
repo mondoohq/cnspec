@@ -419,14 +419,18 @@ func UserRule() Rule {
 	return Rule{Permissions: p, Source: source}
 }
 
-// Needs lists which of names the query uses, e.g. the resources in
-// Approval; it compiles the query without running it.
-func (s *Session) Needs(src string, names []string) ([]string, error) {
+// Needs is what src needs the user's approval for in mode, when the agent
+// wrote it; it compiles the query without running it.
+func (s *Session) Needs(src string, mode Mode) (Needed, error) {
 	c, err := s.compile(src)
 	if err != nil {
-		return nil, &CompileError{err}
+		return Needed{}, &CompileError{err}
 	}
-	return Uses(c.bundle, s.schema(), names), nil
+	n := Needed{Commands: Uses(c.bundle, s.schema(), Approval)}
+	if mode != ModeAuto {
+		n.Network = Uses(c.bundle, s.schema(), Network)
+	}
+	return n, nil
 }
 
 // WithTestAssets gives a test session discovered assets: picking one

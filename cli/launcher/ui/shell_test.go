@@ -428,3 +428,83 @@ func TestAgentQueryStopsWhenTheCheckFails(t *testing.T) {
 	assert.ErrorContains(t, done.err, "schema not loaded yet")
 	assert.Zero(t, ran)
 }
+
+func TestQueryModes(t *testing.T) {
+	const get, run = `http.get("https://a.example").body`, `powershell("Get-Process").stdout`
+	ask := func(m *model, src string) chan queryReply {
+		reply := make(chan queryReply, 1)
+		drive(m, m.query(pendingQuery{agent: true, src: src, reply: reply}))
+		return reply
+	}
+	setup := func(t *testing.T) (*model, *[]string) {
+		m, _ := agentModel(t)
+		m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+		return m, fakeShell(t, m)
+	}
+
+	t.Run("auto is the default", func(t *testing.T) {
+		m, ran := setup(t)
+		assert.Contains(t, ansi.Strip(m.View()), "auto mode")
+		ask(m, get)
+		assert.Nil(t, m.agent.asking(), "the network needs no approval")
+		assert.Equal(t, []string{get}, *ran)
+		ask(m, run)
+		require.NotNil(t, m.agent.asking(), "a script does")
+		assert.Len(t, *ran, 1)
+	})
+
+	t.Run("approve asks for the network too", func(t *testing.T) {
+		m, ran := setup(t)
+		runLine(m, "/mode approve")
+		assert.Contains(t, ansi.Strip(m.View()), "approve mode")
+		ask(m, `users { name }`)
+		assert.Nil(t, m.agent.asking(), "reading the target needs no approval")
+		require.Len(t, *ran, 1)
+
+		reply := ask(m, get)
+		require.NotNil(t, m.agent.asking())
+		assert.Len(t, *ran, 1)
+		view := ansi.Strip(m.View())
+		assert.Contains(t, view, "The agent's query contacts the network (http.get). Run it?")
+		assert.Contains(t, view, get)
+		m.Update(key("esc"))
+		assert.EqualError(t, (<-reply).err, "the user denied this query: it uses http.get, which contacts the network")
+		assert.Len(t, *ran, 1)
+
+		reply = ask(m, get)
+		m.View() // the whole query was on screen
+		later()
+		m.Update(key("left"))
+		_, cmd := m.Update(key("enter"))
+		drive(m, cmd)
+		require.NoError(t, (<-reply).err)
+		assert.Equal(t, get, (*ran)[1])
+
+		ask(m, `command("id").stdout == http.get("https://a.example").body`)
+		assert.Contains(t, m.agent.asking().title, "runs commands on This computer and contacts the network (command, http.get)")
+		m.Update(key("esc"))
+
+		drive(m, m.query(pendingQuery{src: get})) // typed by the user
+		assert.Nil(t, m.agent.asking())
+		assert.Len(t, *ran, 3)
+	})
+
+	t.Run("switching", func(t *testing.T) {
+		m, ran := setup(t)
+		tap(t, m, "switch-mode")
+		assert.Equal(t, mqlshell.ModeApprove, m.mode())
+		ask(m, get)
+		require.NotNil(t, m.agent.asking())
+		m.setMode(mqlshell.ModeAuto)
+		assert.NotNil(t, m.agent.asking(), "what waits keeps waiting")
+		assert.Empty(t, *ran)
+		m.Update(key("esc"))
+
+		runLine(m, "/mode approve")
+		runLine(m, "/mode nope")
+		assert.Equal(t, mqlshell.ModeApprove, m.mode(), "an unknown mode changes nothing")
+		assert.Contains(t, dockText(m), `the mode is auto or approve, not "nope"`)
+		tap(t, m, "switch-mode")
+		assert.Equal(t, mqlshell.ModeAuto, m.mode())
+	})
+}
