@@ -932,6 +932,8 @@ func (m *model) dockMouse(msg tea.MouseMsg) tea.Cmd {
 	y := msg.Y - d.y
 	if step := wheel(msg); step != 0 {
 		switch {
+		case a.asking() != nil: // scrolls from its top, the chat from its end
+			a.scroll = max(a.scroll+3*step, 0)
 		case m.chatOpen():
 			a.scroll = max(a.scroll-3*step, 0)
 		case step < 0 && len(a.entries) > 0 && !small(m.frameSize()):

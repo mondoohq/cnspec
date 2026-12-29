@@ -93,6 +93,7 @@ type shellState struct {
 
 type pendingQuery struct {
 	agent      bool
+	byAgent    bool // the agent wrote src; the user can be the one who runs it again
 	src, asset string
 	conn       string // the agent's connection: an id or a name
 	reply      chan queryReply
@@ -273,9 +274,10 @@ func (m *model) findConn(ref string) *connection {
 // connection opens if it has to.
 func (m *model) query(q pendingQuery) tea.Cmd {
 	q.entry = -1
+	q.byAgent = q.byAgent || q.agent
 	if !q.silent {
 		q.entry = m.agent.base + len(m.agent.entries)
-		m.agent.entries = append(m.agent.entries, chatEntry{kind: chatMQL, text: clean(q.src), byAgent: q.agent, summary: "running…"})
+		m.agent.entries = append(m.agent.entries, chatEntry{kind: chatMQL, text: clean(q.src), byAgent: q.byAgent, summary: "running…"})
 	}
 	c := m.shell.active
 	if q.conn != "" {
@@ -392,8 +394,12 @@ func (m *model) runOnly(q pendingQuery, c *connection) tea.Cmd {
 	sess := c.session
 	rules := []mqlshell.Rule{mqlshell.UserRule()}
 	return func() tea.Msg {
-		if q.agent && !q.approved {
-			if uses, err := sess.Needs(q.src, mqlshell.Approval); err == nil && len(uses) > 0 {
+		if q.byAgent && !q.approved {
+			uses, err := sess.Needs(q.src, mqlshell.Approval)
+			if err != nil { // not known what it runs: it does not run
+				return queryDoneMsg{pendingQuery: q, err: err}
+			}
+			if len(uses) > 0 {
 				return approveMsg{q, c, uses}
 			}
 		}
@@ -425,7 +431,7 @@ func (m *model) approve(msg approveMsg) tea.Cmd {
 	}
 	m.agent.push(ask{
 		title:  fmt.Sprintf("The agent's query runs commands on %s (%s). Run it?", c.name(), strings.Join(msg.uses, ", ")),
-		detail: visible(q.src), yes: "Run", no: "Deny", agent: true,
+		detail: visible(q.src), yes: "Run", no: "Deny", agent: q.agent,
 		done: func(m *model, yes bool) tea.Cmd {
 			switch {
 			case !yes:
@@ -489,7 +495,7 @@ func (m *model) queryDone(msg queryDoneMsg) tea.Cmd {
 			a.entries = append(a.entries, chatEntry{kind: chatError, text: msg.err.Error()})
 		default:
 			info := &queryInfo{src: msg.src, target: msg.target, json: msg.res.JSON, printed: msg.res.Printed,
-				summary: summary, took: msg.took, at: now(), byAgent: msg.agent}
+				summary: summary, took: msg.took, at: now(), byAgent: msg.byAgent}
 			text := out
 			if len(text) > mqlshell.DefaultMaxBytes {
 				text = msg.res.Printed // the step previews it; the pane has it all

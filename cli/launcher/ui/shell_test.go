@@ -383,3 +383,48 @@ func TestReconnectWithSudo(t *testing.T) {
 	assert.Equal(t, "local", msg.conn.Name)
 	assert.Equal(t, "true", msg.values["sudo"])
 }
+
+// The user running an agent's query again is asked like the first time, and so
+// is a run of that run.
+func TestRerunOfAgentQueryAsks(t *testing.T) {
+	m, _ := agentModel(t)
+	ran := fakeShell(t, m)
+	m.agent.entries = append(m.agent.entries, chatEntry{kind: chatMQL, text: `command("id").stdout`, byAgent: true})
+	for range 2 {
+		m.openDetails(m.agent.base + len(m.agent.entries) - 1)
+		require.NotNil(t, m.details)
+		drive(m, m.detailsAct("details-rerun"))
+		require.NotNil(t, m.agent.asking(), "asks before it runs")
+		assert.Contains(t, m.agent.asking().detail, `command("id").stdout`)
+		drive(m, m.answerAsk(false))
+		assert.Empty(t, *ran)
+		for len(m.agent.entries) > 0 && m.agent.entries[len(m.agent.entries)-1].kind != chatMQL {
+			m.agent.entries = m.agent.entries[:len(m.agent.entries)-1]
+		}
+	}
+
+	drive(m, m.query(pendingQuery{src: `command("id").stdout`}))
+	assert.Nil(t, m.agent.asking(), "the user's own query runs at once")
+	assert.Len(t, *ran, 1)
+}
+
+// When cnspec cannot tell what an agent's query runs, the query does not run,
+// even if it would compile the next time.
+func TestAgentQueryStopsWhenTheCheckFails(t *testing.T) {
+	compiles, ran := 0, 0
+	sess := mqlshell.NewTestSession("box", nil,
+		func(string) (*llx.CodeBundle, error) {
+			compiles++
+			if compiles == 1 {
+				return nil, errors.New("schema not loaded yet")
+			}
+			return &llx.CodeBundle{}, nil
+		},
+		func(context.Context, *llx.CodeBundle) (any, error) { ran++; return nil, nil })
+	m, _ := agentModel(t)
+	msg := m.runOnly(pendingQuery{src: "x", agent: true, byAgent: true}, &connection{session: sess})()
+	done, ok := msg.(queryDoneMsg)
+	require.True(t, ok)
+	assert.ErrorContains(t, done.err, "schema not loaded yet")
+	assert.Zero(t, ran)
+}

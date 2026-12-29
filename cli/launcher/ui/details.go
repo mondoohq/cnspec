@@ -970,7 +970,7 @@ func (m *model) detailsAct(act string) tea.Cmd {
 			return nil
 		}
 		n := a.base + len(a.entries)
-		cmd := m.query(pendingQuery{src: e.text})
+		cmd := m.query(pendingQuery{src: e.text, byAgent: e.byAgent})
 		if a.entry(n) != nil {
 			m.openDetails(n) // the pane follows the new run
 		}
