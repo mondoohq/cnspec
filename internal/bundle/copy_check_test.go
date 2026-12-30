@@ -118,8 +118,8 @@ func TestCopyCheck(t *testing.T) {
 	assert.ErrorContains(t, err, "has no check")
 }
 
-// Each check of the policies in content/ can be copied: the copy has its text,
-// its properties and its variants, and the original stays as it is.
+// The checks of the policies in content/ can be copied: a copy has its text, its
+// properties and its variants, and the bundle it is added to is complete.
 func TestCopyCheckOfContent(t *testing.T) {
 	files, err := filepath.Glob("../../content/*.mql.yaml")
 	require.NoError(t, err)
