@@ -150,3 +150,22 @@ func TestPassesEmpty(t *testing.T) {
 	assert.False(t, PassesEmpty(schema, `users.any(uid == 0)`))
 	assert.False(t, PassesEmpty(schema, `users.length > 0`))
 }
+
+func TestBareVersion(t *testing.T) {
+	schema := osSchema()
+	const newer = `version(package("git").version) >= version("2.40")`
+	for src, want := range map[string]bool{
+		newer: true,
+		`package("git").installed` + "\n" + newer:                    true,
+		`version("2.40") <= version(package("git").version)`:         true,
+		`package("git").installed && ` + newer:                       false,
+		newer + ` && package("git").installed`:                       true,
+		newer + ` && version(package("git").version) < version("9")`: true,
+		`package("git").version == empty || ` + newer:                false,
+		`package("git").version >= version("2.40")`:                  false,
+		`version("8.0") >= version("2.40")`:                          false,
+		`users.length > 0`:                                           false,
+	} {
+		assert.Equal(t, want, BareVersion(schema, src), src)
+	}
+}

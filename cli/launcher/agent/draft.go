@@ -133,6 +133,9 @@ func draftReply(host Host, d checkdraft.Draft, run DraftRun) string {
 	default:
 		b.WriteString("On " + run.Target + " its result is: " + run.Result + ".")
 	}
+	if checkdraft.BareVersion(host.Schema(), d.MQL) {
+		b.WriteString(` version() of a value that is missing is an error, no failure. Unless the filter makes sure that it is there, ask that first in the same statement, on the left: package("x").installed && version(package("x").version) >= version("1.2").`)
+	}
 	b.WriteString(" The user sees it in the draft policy next to the chat: do not repeat its MQL. Nothing is saved: when they want to save, call save_policy.")
 	if c := host.Requirements().Counts(); c.Total > 0 {
 		b.WriteString(" " + c.String() + ".")

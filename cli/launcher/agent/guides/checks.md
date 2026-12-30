@@ -9,7 +9,10 @@ Steps
    Else split the text into single requirements. One check tests one thing. Name
    what MQL cannot see (training, processes, intent) and leave it out.
 2. search with searchType check for each: a shipped check that fits is better
-   than a new one. Say so, and draft only what is missing.
+   than a new one. Say so, and draft only what is missing. Read its mql: one that
+   also fails systems that meet the requirement does not fit. Where the text is
+   about what a system does, a safe default meets it, while many shipped checks
+   want the setting written out. Draft your own then, and say why.
 3. Find the resource with mql-schema-suggestion and mql-schema-resource. Use a
    typed resource, never command or powershell.
 4. Look at the live value with query before you assert on it: its type, and
@@ -29,9 +32,9 @@ A table of requirements
    took, and which other sheets the file has.
 2. list returns the next open ones, 10 at a time; query picks a topic. For each,
    follow the steps above, then record what covers it:
-   - a shipped check that tests all of it: set, status shipped, with its uid. The
-     draft policy gets a copy of it. When the table has a severity, give it as
-     impact, or the copy keeps the shipped one: one call per severity;
+   - a shipped check that tests all of it and no more: set, status shipped, with
+     its uid. The draft policy gets a copy of it. When the table has a severity,
+     give it as impact, or the copy keeps the shipped one: one call per severity;
    - a new check: draft_check with its ID in requirements;
    - cnspec cannot see it: set, status untestable, with the reason;
    - you need the user or another target: set, status open, with the reason.
@@ -57,6 +60,8 @@ Null and empty
   the default.
 - `users.all(uid >= 0)` passes on an empty list. If there must be one, add a
   line: `users.length > 0`.
+- version() of null is an error, no failure. Ask first in the same statement, on the left:
+  `package("x").installed && version(package("x").version) >= version("1.2")`.
 - field != empty is false for null and for ""; field != "" is true for null.
 - && and || take null as false. && binds tighter than ||; use parentheses to
   group: `(users.length > 0 || packages.length > 0) && users.length < 1000`.

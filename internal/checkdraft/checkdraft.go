@@ -255,6 +255,46 @@ func PassesEmpty(schema resources.ResourcesSchema, src string) bool {
 	return false
 }
 
+// BareVersion tells whether a statement of the query compares version() of a
+// value without asking first whether the value is there. version() of null is
+// an error, so where a package is missing the check ends in an error, also when
+// another statement of it is false. On the right of a false another statement of it is false. After installed && it does not run.another statement of it is false. After installed && it does not run. it does no harm.
+func BareVersion(schema resources.ResourcesSchema, src string) bool {
+	b, err := compile(schema, src)
+	if err != nil {
+		return false
+	}
+	code := b.CodeV2
+	var bare func(ref uint64) bool
+	bare = func(ref uint64) bool {
+		c := code.Chunk(ref)
+		if c.Function == nil || c.Id == "if" {
+			return false
+		}
+		if c.Function.Binding != 0 && bare(c.Function.Binding) {
+			return true
+		}
+		// the compiler adds the operand's type to the name of these
+		if strings.HasPrefix(c.Id, "&&") || strings.HasPrefix(c.Id, "||") {
+			return false // what stands on the left was asked first
+		}
+		for _, arg := range c.Function.Args {
+			if types.Type(arg.Type) != types.Ref {
+				continue
+			}
+			// version("1.2") has a string here, not a reference
+			if c.Id == "version" && types.Type(c.Function.Type) == types.Version {
+				return true
+			}
+			if r, ok := arg.RefV2(); ok && bare(r) {
+				return true
+			}
+		}
+		return false
+	}
+	return slices.ContainsFunc(code.Entrypoints(), bare)
+}
+
 // provider is the short name of the provider a query's resources come from:
 // the first one that is not core, whose resources apply to every asset.
 func provider(schema resources.ResourcesSchema, b *llx.CodeBundle) string {

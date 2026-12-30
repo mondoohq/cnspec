@@ -44,6 +44,11 @@ func TestDraftCheck(t *testing.T) {
 		assert.Contains(t, out, want)
 	}
 
+	assert.NotContains(t, out, "version()")
+	out, err = draft(map[string]any{"mql": `version(package("git").version) >= version("2.40")`})
+	require.NoError(t, err)
+	assert.Contains(t, out, "version() of a value that is missing")
+
 	out, err = callTool(t, host, "save_policy", `{"file":"policies/team.mql.yaml","checks":["A","B"]}`)
 	require.NoError(t, err)
 	assert.Contains(t, out, "Nothing is saved yet")

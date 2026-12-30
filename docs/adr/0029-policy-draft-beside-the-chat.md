@@ -64,6 +64,11 @@ had before, was not shown.
    new checks. A check for several requirements gets the highest of theirs. A
    check that is in the file already keeps the impact it has there, since the
    file's owner may have set it.
+10. **A shipped check that asks for more than the requirement is not used.** Many
+   shipped checks want a setting written out, also where the default is safe.
+   Copied for a requirement about what the system does, such a check fails a
+   system that meets it. The agent reads the check's MQL and writes its
+   own in that case. This is an instruction to the model; cnspec cannot test it.
 
 ## Security implications
 
