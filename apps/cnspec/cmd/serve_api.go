@@ -18,6 +18,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 	cnspec_config "go.mondoo.com/cnspec/apps/cnspec/cmd/config"
+	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/cnspec/policy/scan"
 	"go.mondoo.com/mql/cli/config"
 	"go.mondoo.com/mql/logger"
@@ -61,7 +62,7 @@ var serveApiCmd = &cobra.Command{
 			log.Fatal().Msg("no service account configured")
 		}
 
-		log.Info().Msg("using service account credentials")
+		log.Info().Msg(credentialsNote(&opts.Config))
 		upstreamConfig := upstream.UpstreamConfig{
 			SpaceMrn:    opts.GetParentMrn(),
 			ApiEndpoint: opts.UpstreamApiEndpoint(),
@@ -70,10 +71,7 @@ var serveApiCmd = &cobra.Command{
 			Creds:       serviceAccount,
 		}
 
-		enabledAutoUpdate := true
-		if viper.IsSet("auto_update") {
-			enabledAutoUpdate = viper.GetBool("auto_update")
-		}
+		enabledAutoUpdate := AutoUpdateEnabled()
 
 		scanner := scan.NewLocalScanner(
 			scan.WithAutoUpdate(enabledAutoUpdate),
@@ -81,6 +79,8 @@ var serveApiCmd = &cobra.Command{
 			scan.DisableProgressBar(),
 			scan.WithRecording(recording.Null{}),
 			scan.WithScanSource(scan.ScanSourceService),
+			// Each run here is a remote request to the scan API.
+			scan.WithActivityTrigger(policy.AssetActivityTrigger_ASSET_ACTIVITY_TRIGGER_TRIGGERED),
 		)
 		if err := scanner.EnableQueue(); err != nil {
 			log.Fatal().Err(err).Msg("could not enable scan queue")

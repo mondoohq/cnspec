@@ -30,6 +30,8 @@ type Library interface {
 	QueryExists(ctx context.Context, mrn string) (bool, error)
 	// PolicyExists checks if the given MRN exists
 	PolicyExists(ctx context.Context, mrn string) (bool, error)
+	// GetQuery returns the query with the given MRN
+	GetQuery(ctx context.Context, mrn string) (*Mquery, error)
 }
 
 type Services struct {
@@ -42,11 +44,21 @@ type Services struct {
 // yield results for a request, and the upstream handler is defined, it will
 // be used instead.
 type LocalServices struct {
-	DataLake    DataLake
-	Upstream    *Services
-	Incognito   bool
-	Runtime     llx.Runtime
+	DataLake  DataLake
+	Upstream  *Services
+	Incognito bool
+	Runtime   llx.Runtime
+	// Strict is the fallback MQL strict mode (mql ADR 043) for policies that
+	// declare none of their own. A policy that declares one always wins; this
+	// only decides what an undeclared policy inherits.
+	Strict      bool
 	NowProvider func() time.Time
+
+	// AssetExceptions are exception groups (IGNORED or DISABLE) to apply to an
+	// asset's policy when it is resolved locally, keyed by asset MRN. They are
+	// the exceptions read from config files (ADR-0006). With an upstream they
+	// are never applied here: the upstream resolves, and decides what applies.
+	AssetExceptions map[string][]*PolicyGroup
 }
 
 // NewLocalServices initializes a reasonably configured local services struct
@@ -91,7 +103,9 @@ func (l *LocalServices) Schema() resources.ResourcesSchema {
 }
 
 func (l *LocalServices) NewCompilerConfig() mqlc.CompilerConfig {
-	return mqlc.NewConfig(l.Schema(), mql.DefaultFeatures)
+	conf := mqlc.NewConfig(l.Schema(), mql.DefaultFeatures)
+	conf.Strict = l.Strict
+	return conf
 }
 
 // maxParallelConnHTTPTransport restricts the parallel connections upstream.
@@ -116,8 +130,25 @@ func newMaxParallelConnTransport(transport http.RoundTripper, parallel int64) *m
 	}
 }
 
+// NoStoreResults is an upstream resolver that does not receive results.
+// The SQLite datalake wraps its upstream in it: results are written to the
+// local scan data store, which is uploaded to the bucket in one file at the
+// end of the scan.
 type NoStoreResults struct {
 	PolicyResolver
+}
+
+// UploadsResultsToBucket reports whether StoreResults keeps results in the
+// local scan data store for the upload to the bucket, instead of sending them
+// upstream in StoreResults requests. Those requests are what the per-result
+// message size limit protects; a result in the scan data store only has to
+// fit the upload (see executor MAX_SCAN_DATA_STORE_RESULT).
+func (s *LocalServices) UploadsResultsToBucket() bool {
+	if s.Upstream == nil || s.Incognito {
+		return false
+	}
+	_, ok := s.Upstream.PolicyResolver.(*NoStoreResults)
+	return ok
 }
 
 func (n *NoStoreResults) StoreResults(context.Context, *StoreResultsReq) (*Empty, error) {

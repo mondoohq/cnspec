@@ -31,6 +31,11 @@ const (
 
 type LintOptions struct {
 	SkipProviderDownload bool
+	// RequireStrictDeclaration turns on the check that every policy states its
+	// MQL strict mode (mql ADR 043). Opt-in while first-party content is being
+	// migrated - it fires on every policy written before the field existed - and
+	// becomes the default in v14.
+	RequireStrictDeclaration bool
 }
 
 // Lint loads a file and lints its content
@@ -155,19 +160,29 @@ func LintPolicyBundle(schema resources.ResourcesSchema, filename string, data []
 		}
 
 		aggregatedEntries = append(aggregatedEntries, lintDeprecatedSymbols(schema, compilerConfig, filename, policyBundle)...)
+		aggregatedEntries = append(aggregatedEntries, lintStandaloneWhere(compilerConfig, filename, policyBundle)...)
+		aggregatedEntries = append(aggregatedEntries, lintPropertyPrompts(compilerConfig, filename, policyBundle)...)
+		aggregatedEntries = append(aggregatedEntries, lintFilterPlatforms(compilerConfig, filename, policyBundle, installedProviderPlatforms(), compiledQueryProviders(policyBundleForCompilation))...)
+		aggregatedEntries = append(aggregatedEntries, lintGroupFilterResources(compilerConfig, filename, policyBundle)...)
+		if compileErr == nil {
+			aggregatedEntries = append(aggregatedEntries, lintRequiredProviders(filename, policyBundle, policyBundleForCompilation)...)
+		}
 	}
 
-	aggregatedEntries = append(aggregatedEntries, lintParsedBundle(schema, filename, policyBundle)...)
+	aggregatedEntries = append(aggregatedEntries, lintParsedBundle(schema, filename, policyBundle, opts)...)
 
-	return aggregatedEntries
+	return applyLintIgnores(filename, data, aggregatedEntries)
 }
 
 // lintParsedBundle lints parsed bundle with the default set of rules
-func lintParsedBundle(schema resources.ResourcesSchema, filename string, policyBundle *Bundle) []*Entry {
+func lintParsedBundle(schema resources.ResourcesSchema, filename string, policyBundle *Bundle, opts LintOptions) []*Entry {
 	aggregatedEntries := []*Entry{}
 
 	bundleRules := GetBundleLintRules()
 	policyRules := GetPolicyLintRules()
+	if opts.RequireStrictDeclaration {
+		policyRules = append(policyRules, StrictDeclarationLintRule())
+	}
 	querypackRules := GetQueryPackLintRules()
 	queryRules := GetQueryLintRules()
 	migrationRules := GetBundleMigrationsLintRules()
@@ -300,6 +315,12 @@ func lintParsedBundle(schema resources.ResourcesSchema, filename string, policyB
 	for _, p := range policyBundle.Policies {
 		for _, group := range p.Groups {
 			for _, checkQuery := range group.Checks {
+				// An override is a reference plus adjustments, not a query
+				// definition. The query rules would judge it as one and demand
+				// a title and MQL it has no business carrying.
+				if isOverrideEntry(group.Type, checkQuery.Action) {
+					continue
+				}
 				if isQueryDefinitionComplete(checkQuery) {
 					for _, check := range queryRules {
 						entries := check.Run(lintCtx, QueryLintInput{Query: checkQuery, IsGlobal: false})
@@ -308,6 +329,9 @@ func lintParsedBundle(schema resources.ResourcesSchema, filename string, policyB
 				}
 			}
 			for _, dataQuery := range group.Queries {
+				if isOverrideEntry(group.Type, dataQuery.Action) {
+					continue
+				}
 				if isQueryDefinitionComplete(dataQuery) {
 					for _, check := range queryRules {
 						entries := check.Run(lintCtx, QueryLintInput{Query: dataQuery, IsGlobal: false})

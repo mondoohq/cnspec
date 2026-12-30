@@ -3,11 +3,12 @@
 policies:
   - uid: mondoo-http-security
     name: Mondoo HTTP Security
-    version: 1.3.1
+    version: 1.4.4
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
       mondoo.com/platform: host
+      mondoo.com/icon: policy
     require:
       - provider: network
     authors:
@@ -24,14 +25,37 @@ policies:
         - Strict-Transport-Security (HSTS)
         - X-Content-Type-Options
         - X-Frame-Options and frame-ancestors
-        - Referrer-Policy and Permissions-Policy
+        - Referrer-Policy
         - Server and technology fingerprinting headers
 
         Have suggestions for new checks in this policy? Visit our [cnspec repository](https://github.com/mondoohq/cnspec).
     groups:
+      # This group's filter is deterministic on purpose. The other groups here
+      # select on `http.get.header != empty` and `tls.certificates != empty`,
+      # both of which reach out over the network to decide whether the group
+      # applies — and when the request cannot be made, the expression errors
+      # rather than returning empty. A filter that errors is not a filter that
+      # is false: the resolver drops the checks behind it from the resolved
+      # policy, so a host with nothing answering on the scanned port came back
+      # with zero checks and a clean score. A comparison on `asset.platform` cannot
+      # fail, so this one check always runs and reports the unreachable endpoint
+      # as the finding it is, while the header groups keep their request filter
+      # and stay quiet rather than failing every header individually.
+      #
+      # That leaves the partial case open: when the host answers but a header
+      # group's own request fails transiently, that group still disappears
+      # without a trace, and this check passes. Observed on a healthy host — one
+      # run of this policy returned the three HSTS checks and the next did not.
+      # Closing it means teaching the resolver to tell a filter that errored
+      # from one that was false, rather than dropping both.
+      - title: HTTP endpoint
+        filters: |
+          asset.platform == 'host' || asset.platform == 'domain'
+        checks:
+          - uid: mondoo-http-security-endpoint-responds
       - title: Headers for HTTP/HTTPS communication
         filters: |
-          asset.platform == 'host' && http.get.header != empty
+          asset.platform == 'host' && http.get.header != empty || asset.platform == 'domain' && http.get.header != empty
         checks:
           - uid: mondoo-http-security-x-content-type-options-nosniff
           - uid: mondoo-http-security-content-security-policy
@@ -43,13 +67,19 @@ policies:
           - uid: mondoo-http-security-x-frame-options
           - uid: mondoo-http-security-referrer-policy
       - title: Headers for HTTPS communication
-        # Joined with && rather than left as two lines of a block scalar. Both
-        # forms select the same assets, but a block scalar is a single Mquery
-        # whose statements become independent datapoints that are all evaluated,
-        # so the TLS handshake was attempted against every asset this filter ran
-        # against instead of short-circuiting on the platform test.
+        # Browsers honor Strict-Transport-Security only on a response delivered
+        # over HTTPS, so this group selects on the scheme of the request the
+        # header checks read, plus a response to read. A TLS handshake is not
+        # enough: a target scanned as `host:8443` with no scheme completes a
+        # handshake but receives `http://`, gets no HTTP response, and every
+        # check reading `http.get.header.sts` errors on a null header.
+        #
+        # Joined with && rather than left as lines of a block scalar. A block
+        # scalar is a single Mquery whose statements are all evaluated, so the
+        # request would run against every asset instead of short-circuiting on
+        # the platform and scheme tests.
         filters: |
-          asset.platform == 'host' && tls.certificates != empty
+          asset.platform == 'host' && http.get.url.scheme == "https" && http.get.header != empty || asset.platform == 'domain' && http.get.url.scheme == "https" && http.get.header != empty
         checks:
           - uid: mondoo-http-security-strict-transport-security
           - uid: mondoo-http-security-hsts-max-age
@@ -57,25 +87,48 @@ policies:
           - uid: mondoo-http-security-hsts-preload
     scoring_system: highest impact
 queries:
+  - uid: mondoo-http-security-endpoint-responds
+    title: Ensure the host answers an HTTP request
+    impact: 70
+    mql: http.get.header != empty
+    docs:
+      desc: |
+        This check verifies that the scanned host answers an HTTP request with response headers, which is the precondition for every header check in this policy.
+
+        A failure means no HTTP response was obtained at all: nothing is listening on the scanned port, the port is filtered, or the connection was reset before headers were returned. Confirm with `curl -sSI https://<host>/`, which prints the status line and headers when the endpoint answers and the transport error when it does not.
+
+        **Why this matters**
+
+        This check exists because its absence scored the wrong answer. The header groups in this policy select assets with `http.get.header != empty`, an expression that performs the request; when the request cannot be made the expression errors, and a check whose filter errors is dropped from the resolved policy rather than failed. A host that answered nothing therefore reported zero checks and a passing score — indistinguishable, in the report, from a host that returned every security header this policy asks for.
+
+        Treating "no answer" as "nothing to report" also hides the ordinary causes of an unreachable endpoint, which are worth knowing: a service that is down, a listener bound to the wrong interface, or a firewall rule that is broader than intended.
+      audit: |
+        Run `curl -sSI https://<HOST>/` and confirm that a status line and response headers are returned.
+      remediation: |
+        Serve HTTP on the scanned port, or scan the port that is served.
+
+        - Confirm the service is listening on the expected interface: `ss -lntp | grep -E ':(80|443)'`.
+        - Confirm no firewall drops the port: `sudo iptables -L -n | grep -E '(80|443)'`, or the equivalent cloud security-group rule.
+        - If the site is fronted by a load balancer, reverse proxy, or CDN, scan that endpoint — it is where the response headers this policy assesses are set.
   - uid: mondoo-http-security-x-content-type-options-nosniff
     title: Set X-Content-Type-Options HTTP header to 'nosniff'
     impact: 60
     tags:
       compliance/bsi-sys-1-5: false
-      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-03
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ais-02
       compliance/dora: dora-art-9
-      compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
-      compliance/iso-27001-2022: iso-27001-2022-a-8-23
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-26
       compliance/nis-2: nis-2-21-2-e
-      compliance/nist-csf-1: nist-csf-1-pr-ac-5
-      compliance/nist-csf-2: nist-csf-2-pr-ir-01
-      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-7
-      compliance/nist-sp-800-171: nist-sp-800-171--3-13-6
+      compliance/nist-csf-1: nist-csf-1-pr-ip-1
+      compliance/nist-csf-2: nist-csf-2-pr-ps-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cm-6
+      compliance/nist-sp-800-171: nist-sp-800-171--3-4-2
       compliance/owasp-asvs-5: owasp-asvs-5-3-4-4
       compliance/owasp-top-10-2025: owasp-top-10-2025-a02
-      compliance/pci-dss-4: pcidss-requirement-1-3-1
-      compliance/soc2-2017: soc2-control-cc6-6-4
-      compliance/vda-isa-5: vda-isa-5-5-2-6
+      compliance/pci-dss-4: pcidss-requirement-6-2-4
+      compliance/soc2-2017: soc2-control-cc7-1-1
+      compliance/vda-isa-5: vda-isa-5-5-3-1
     mql: http.get.header.xContentTypeOptions.downcase == "nosniff"
     docs:
       desc: |
@@ -156,7 +209,7 @@ queries:
                 iisreset
                 ```
     refs:
-      - url: https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/X-Content-Type-Options
+      - url: https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/X-Content-Type-Options
         title: MDN Web Docs X-Content-Type-Options
       - url: https://cheatsheetseries.owasp.org/cheatsheets/HTTP_Headers_Cheat_Sheet.html#x-content-type-options
         title: OWASP HTTP Security Response Headers Cheat Sheet
@@ -165,20 +218,20 @@ queries:
     impact: 70
     tags:
       compliance/bsi-sys-1-5: false
-      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-03
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ais-02
       compliance/dora: dora-art-9
-      compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
-      compliance/iso-27001-2022: iso-27001-2022-a-8-23
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-26
       compliance/nis-2: nis-2-21-2-e
-      compliance/nist-csf-1: nist-csf-1-pr-ac-5
-      compliance/nist-csf-2: nist-csf-2-pr-ir-01
-      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-7
-      compliance/nist-sp-800-171: nist-sp-800-171--3-13-6
+      compliance/nist-csf-1: nist-csf-1-pr-ip-1
+      compliance/nist-csf-2: nist-csf-2-pr-ps-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-18
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-13
       compliance/owasp-asvs-5: owasp-asvs-5-3-4-3
       compliance/owasp-top-10-2025: owasp-top-10-2025-a02
-      compliance/pci-dss-4: pcidss-requirement-1-3-1
-      compliance/soc2-2017: soc2-control-cc6-6-4
-      compliance/vda-isa-5: vda-isa-5-5-2-6
+      compliance/pci-dss-4: pcidss-requirement-6-4-3
+      compliance/soc2-2017: soc2-control-cc7-1-1
+      compliance/vda-isa-5: vda-isa-5-5-3-1
     mql: http.get.header.params.keys.any(downcase == "content-security-policy")
     docs:
       desc: |
@@ -294,14 +347,14 @@ queries:
             5. Once the policy no longer reports violations for legitimate traffic, remove the report-only header and add a header named `Content-Security-Policy` with the finished policy value.
             6. Click OK. The change takes effect immediately.
     refs:
-      - url: https://developer.mozilla.org/en-US/docs/Web/HTTP/CSP
+      - url: https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/CSP
         title: MDN Web Docs Content Security Policy (CSP)
   - uid: mondoo-http-security-strict-transport-security
     title: Set Strict-Transport-Security (HSTS) HTTP header
     impact: 80
     tags:
       compliance/bsi-sys-1-5: false
-      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-04
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
       compliance/dora: dora-art-9
       compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
       compliance/iso-27001-2022: iso-27001-2022-a-8-24
@@ -416,34 +469,40 @@ queries:
 
             5. The setting applies to the next request. On IIS releases older than 10.0 version 1709 the `<hsts>` element does not exist, so emit the header from the application or from a URL Rewrite outbound rule conditioned on `HTTPS` being `on`.
     refs:
-      - url: https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Strict-Transport-Security
+      - url: https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Strict-Transport-Security
         title: MDN Web Docs Strict-Transport-Security
   - uid: mondoo-http-security-obfuscate-server
     title: Remove or obfuscate the Server header
     impact: 40
     tags:
       compliance/bsi-sys-1-5: false
-      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ais-02
       compliance/dora: dora-art-9
-      compliance/hipaa: hipaa-security-ss164-312-a-2-iv-access-control-encryption-and-decryption
+      compliance/hipaa: false
       compliance/iso-27001-2022: iso-27001-2022-a-8-9
       compliance/mitre-attack: mitre-attack-t1592-002
       compliance/nis-2: nis-2-21-2-e
-      compliance/nist-csf-1: nist-csf-1-pr-ds-1
-      compliance/nist-csf-2: nist-csf-2-pr-ds-01
-      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-28
-      compliance/nist-sp-800-171: nist-sp-800-171--3-13-16
+      compliance/nist-csf-1: nist-csf-1-pr-ip-1
+      compliance/nist-csf-2: nist-csf-2-pr-ps-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cm-6
+      compliance/nist-sp-800-171: nist-sp-800-171--3-4-2
       compliance/owasp-asvs-5: owasp-asvs-5-13-4-6
       compliance/owasp-top-10-2025: owasp-top-10-2025-a02
-      compliance/pci-dss-4: pcidss-requirement-3-5-1
-      compliance/soc2-2017: soc2-control-cc6-1-10
-      compliance/vda-isa-5: vda-isa-5-5-1-1
-    mql: http.get.header.server == empty || http.get.header.server.downcase != /nginx|microsoft|apache|litespeed|lsws|openresty/
+      compliance/pci-dss-4: pcidss-requirement-2-2-6
+      compliance/soc2-2017: soc2-control-cc7-1-1
+      compliance/vda-isa-5: vda-isa-5-5-3-1
+    mql: |
+      if (http.get.header.server != empty) {
+        http.get.header.server
+        http.get.header.server.downcase != /nginx|microsoft|apache|litespeed|lsws|openresty|tengine|caddy|lighttpd|kestrel|jetty|tomcat|gunicorn|uvicorn|werkzeug|envoy/
+      } else {
+        true
+      }
     docs:
       desc: |
         This check verifies that responses do not advertise which web server software is answering requests.
 
-        The instrument is the `Server` response header. The check passes when the server sends no `Server` header at all, and otherwise when the value it sends does not name the product. A value containing `nginx`, `microsoft`, `apache`, `litespeed`, `lsws`, or `openresty` in any capitalization fails.
+        The instrument is the `Server` response header. The check passes when the server sends no `Server` header at all, and otherwise when the value it sends does not name the product. A value containing `nginx`, `microsoft`, `apache`, `litespeed`, `lsws`, `openresty`, `tengine`, `caddy`, `lighttpd`, `kestrel`, `jetty`, `tomcat`, `gunicorn`, `uvicorn`, `werkzeug`, or `envoy` in any capitalization fails. A value that identifies only a content delivery network, such as `cloudflare`, passes.
 
         **Why this matters**
 
@@ -463,7 +522,7 @@ queries:
 
         2. Review the output.
 
-        A passing result returns no `Server` header, or a value that does not disclose the underlying server software. A failing result returns a `Server` header that names software such as `nginx`, `Apache`, `Microsoft-IIS`, `LiteSpeed`, or `openresty`.
+        A passing result returns no `Server` header, or a value that does not disclose the underlying server software. A failing result returns a `Server` header that names software such as `nginx`, `Apache`, `Microsoft-IIS`, `LiteSpeed`, `openresty`, `Kestrel`, `Caddy`, or `gunicorn`.
       remediation:
         - id: nginx
           desc: |
@@ -567,6 +626,36 @@ queries:
                 ```
 
             On IIS versions before 10, use the URL Rewrite module with an outbound rule that rewrites the `RESPONSE_Server` server variable to an empty value.
+        - id: kestrel
+          desc: |
+            **Using ASP.NET Core Kestrel**
+
+            Kestrel sends `Server: Kestrel` on every response unless the option that adds it is turned off.
+
+            1. In `Program.cs`, disable the header when configuring Kestrel:
+
+                ```csharp
+                builder.WebHost.ConfigureKestrel(options => options.AddServerHeader = false);
+                ```
+
+            2. Rebuild and redeploy the application.
+        - id: caddy
+          desc: |
+            **Using Caddy**
+
+            Caddy sends `Server: Caddy` on every response by default.
+
+            1. In the `Caddyfile`, add the following inside each site block:
+
+                ```caddyfile
+                header -Server
+                ```
+
+            2. Reload Caddy:
+
+                ```bash
+                caddy reload --config /etc/caddy/Caddyfile
+                ```
     refs:
       - url: https://cheatsheetseries.owasp.org/cheatsheets/HTTP_Headers_Cheat_Sheet.html#server
         title: OWASP HTTP Security Response Headers Cheat Sheet
@@ -575,21 +664,21 @@ queries:
     impact: 40
     tags:
       compliance/bsi-sys-1-5: false
-      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ais-02
       compliance/dora: dora-art-9
-      compliance/hipaa: hipaa-security-ss164-312-a-2-iv-access-control-encryption-and-decryption
+      compliance/hipaa: false
       compliance/iso-27001-2022: iso-27001-2022-a-8-9
       compliance/mitre-attack: mitre-attack-t1592-002
       compliance/nis-2: nis-2-21-2-e
-      compliance/nist-csf-1: nist-csf-1-pr-ds-1
-      compliance/nist-csf-2: nist-csf-2-pr-ds-01
-      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-28
-      compliance/nist-sp-800-171: nist-sp-800-171--3-13-16
+      compliance/nist-csf-1: nist-csf-1-pr-ip-1
+      compliance/nist-csf-2: nist-csf-2-pr-ps-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cm-6
+      compliance/nist-sp-800-171: nist-sp-800-171--3-4-2
       compliance/owasp-asvs-5: owasp-asvs-5-13-4-6
       compliance/owasp-top-10-2025: owasp-top-10-2025-a02
-      compliance/pci-dss-4: pcidss-requirement-3-5-1
-      compliance/soc2-2017: soc2-control-cc6-1-10
-      compliance/vda-isa-5: vda-isa-5-5-1-1
+      compliance/pci-dss-4: pcidss-requirement-2-2-6
+      compliance/soc2-2017: soc2-control-cc7-1-1
+      compliance/vda-isa-5: vda-isa-5-5-3-1
     mql: http.get.header.params.keys.none(downcase == "x-powered-by")
     docs:
       desc: |
@@ -675,21 +764,21 @@ queries:
     impact: 30
     tags:
       compliance/bsi-sys-1-5: false
-      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ais-02
       compliance/dora: dora-art-9
-      compliance/hipaa: hipaa-security-ss164-312-a-2-iv-access-control-encryption-and-decryption
+      compliance/hipaa: false
       compliance/iso-27001-2022: iso-27001-2022-a-8-9
       compliance/mitre-attack: mitre-attack-t1592-002
       compliance/nis-2: nis-2-21-2-e
-      compliance/nist-csf-1: nist-csf-1-pr-ds-1
-      compliance/nist-csf-2: nist-csf-2-pr-ds-01
-      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-28
-      compliance/nist-sp-800-171: nist-sp-800-171--3-13-16
+      compliance/nist-csf-1: nist-csf-1-pr-ip-1
+      compliance/nist-csf-2: nist-csf-2-pr-ps-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cm-6
+      compliance/nist-sp-800-171: nist-sp-800-171--3-4-2
       compliance/owasp-asvs-5: owasp-asvs-5-13-4-6
       compliance/owasp-top-10-2025: owasp-top-10-2025-a02
-      compliance/pci-dss-4: pcidss-requirement-3-5-1
-      compliance/soc2-2017: soc2-control-cc6-1-10
-      compliance/vda-isa-5: vda-isa-5-5-1-1
+      compliance/pci-dss-4: pcidss-requirement-2-2-6
+      compliance/soc2-2017: soc2-control-cc7-1-1
+      compliance/vda-isa-5: vda-isa-5-5-3-1
     mql: http.get.header.params.keys.none(downcase == "x-aspnet-version")
     docs:
       desc: |
@@ -780,21 +869,21 @@ queries:
     impact: 30
     tags:
       compliance/bsi-sys-1-5: false
-      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ais-02
       compliance/dora: dora-art-9
-      compliance/hipaa: hipaa-security-ss164-312-a-2-iv-access-control-encryption-and-decryption
+      compliance/hipaa: false
       compliance/iso-27001-2022: iso-27001-2022-a-8-9
       compliance/mitre-attack: mitre-attack-t1592-002
       compliance/nis-2: nis-2-21-2-e
-      compliance/nist-csf-1: nist-csf-1-pr-ds-1
-      compliance/nist-csf-2: nist-csf-2-pr-ds-01
-      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-28
-      compliance/nist-sp-800-171: nist-sp-800-171--3-13-16
+      compliance/nist-csf-1: nist-csf-1-pr-ip-1
+      compliance/nist-csf-2: nist-csf-2-pr-ps-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cm-6
+      compliance/nist-sp-800-171: nist-sp-800-171--3-4-2
       compliance/owasp-asvs-5: owasp-asvs-5-13-4-6
       compliance/owasp-top-10-2025: owasp-top-10-2025-a02
-      compliance/pci-dss-4: pcidss-requirement-3-5-1
-      compliance/soc2-2017: soc2-control-cc6-1-10
-      compliance/vda-isa-5: vda-isa-5-5-1-1
+      compliance/pci-dss-4: pcidss-requirement-2-2-6
+      compliance/soc2-2017: soc2-control-cc7-1-1
+      compliance/vda-isa-5: vda-isa-5-5-3-1
     mql: http.get.header.params.keys.none(downcase == "x-aspnetmvc-version")
     docs:
       desc: |
@@ -886,19 +975,19 @@ queries:
     impact: 40
     tags:
       compliance/bsi-sys-1-5: false
-      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ais-02
       compliance/dora: dora-art-9
-      compliance/hipaa: hipaa-security-ss164-312-a-2-iv-access-control-encryption-and-decryption
+      compliance/hipaa: false
       compliance/iso-27001-2022: iso-27001-2022-a-8-9
       compliance/nis-2: nis-2-21-2-e
-      compliance/nist-csf-1: nist-csf-1-pr-ds-1
-      compliance/nist-csf-2: nist-csf-2-pr-ds-01
-      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-28
-      compliance/nist-sp-800-171: nist-sp-800-171--3-13-16
+      compliance/nist-csf-1: nist-csf-1-pr-pt-3
+      compliance/nist-csf-2: nist-csf-2-pr-ps-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cm-7
+      compliance/nist-sp-800-171: nist-sp-800-171--3-4-6
       compliance/owasp-asvs-5: false
       compliance/owasp-top-10-2025: owasp-top-10-2025-a02
-      compliance/pci-dss-4: pcidss-requirement-3-5-1
-      compliance/soc2-2017: soc2-control-cc6-1-10
+      compliance/pci-dss-4: pcidss-requirement-2-2-4
+      compliance/soc2-2017: soc2-control-cc7-1-1
       compliance/vda-isa-5: vda-isa-5-5-1-1
     mql: http.get.header.params.keys.none(downcase == "public-key-pins")
     docs:
@@ -979,34 +1068,41 @@ queries:
       - url: https://cheatsheetseries.owasp.org/cheatsheets/HTTP_Headers_Cheat_Sheet.html#public-key-pins-hpkp
         title: OWASP HTTP Security Response Headers Cheat Sheet
   - uid: mondoo-http-security-x-frame-options
-    title: Set X-Frame-Options HTTP header
+    title: Prevent other sites from framing pages
     impact: 60
     tags:
       compliance/bsi-sys-1-5: false
-      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-03
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ais-02
       compliance/dora: dora-art-9
-      compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
-      compliance/iso-27001-2022: iso-27001-2022-a-8-23
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-26
       compliance/nis-2: nis-2-21-2-e
-      compliance/nist-csf-1: nist-csf-1-pr-ac-5
-      compliance/nist-csf-2: nist-csf-2-pr-ir-01
-      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-7
-      compliance/nist-sp-800-171: nist-sp-800-171--3-13-6
+      compliance/nist-csf-1: nist-csf-1-pr-ip-1
+      compliance/nist-csf-2: nist-csf-2-pr-ps-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cm-6
+      compliance/nist-sp-800-171: nist-sp-800-171--3-4-2
       compliance/owasp-asvs-5: owasp-asvs-5-3-4-6
       compliance/owasp-top-10-2025: owasp-top-10-2025-a02
-      compliance/pci-dss-4: pcidss-requirement-1-3-1
-      compliance/soc2-2017: soc2-control-cc6-6-4
-      compliance/vda-isa-5: vda-isa-5-5-2-6
-    mql: http.get.header.params.keys.any(downcase == "x-frame-options")
+      compliance/pci-dss-4: pcidss-requirement-6-2-4
+      compliance/soc2-2017: soc2-control-cc7-1-1
+      compliance/vda-isa-5: vda-isa-5-5-3-1
+    mql: |
+      if (http.get.header.csp != empty && http.get.header.csp.keys.contains("frame-ancestors")) {
+        http.get.header.csp["frame-ancestors"].downcase.split(",").any(_ != /(^|\s)(\*|https?:(\/\/\*)?)(\s|$)/)
+      } else {
+        http.get.header.xFrameOptions.downcase == /(^|[\s,])(deny|sameorigin)([\s,]|$)/
+      }
     docs:
       desc: |
-        This check verifies that the server tells browsers whether the page may be displayed inside another site's frame.
+        This check verifies that the server tells browsers not to display the page inside another site's frame.
 
-        The instrument is the `X-Frame-Options` response header, and the check requires only that a header by that name is present. The two values that do anything are `DENY`, which forbids framing outright, and `SAMEORIGIN`, which permits it from your own origin only. `ALLOW-FROM` was never widely implemented and is ignored by current browsers, so an origin allowlist has to come from the Content-Security-Policy `frame-ancestors` directive instead. Set the header in the `server` block in Nginx, with `Header set` in Apache, or under HTTP Response Headers in IIS.
+        Browsers read two instruments, and the check follows the order they apply them in. When the `Content-Security-Policy` header carries a `frame-ancestors` directive, browsers enforce that directive and ignore `X-Frame-Options` entirely, so the check judges `frame-ancestors` alone: it passes unless the source list allows every origin with `*`, `https:`, or `http:`. A response can carry several policies, in separate headers or separated by commas in one header, and browsers enforce all of them. One restrictive `frame-ancestors` directive is then enough to pass, whatever the other policies allow. Without `frame-ancestors`, the check requires `X-Frame-Options` to be `DENY`, which forbids framing outright, or `SAMEORIGIN`, which permits it from your own origin only. `ALLOW-FROM` is ignored by current browsers and leaves the page framable, so it fails, as does a response that sends neither instrument.
+
+        Set the headers in the `server` block in Nginx, with `Header set` in Apache, or under HTTP Response Headers in IIS.
 
         **Why this matters**
 
-        Without the header, any site can load your pages in a `<frame>`, `<iframe>`, `<embed>`, or `<object>` element. An attacker builds a page that does exactly that, makes the frame fully transparent, and positions it so a button on your page sits underneath something their own page invites the visitor to click. The visitor clicks what looks like a play button and actually clicks Transfer, or Authorize, or Delete Account, in a session where they are already signed in. Their browser sends the request with their cookies attached, and your application cannot tell it apart from a deliberate action.
+        Without either instrument, any site can load your pages in a `<frame>`, `<iframe>`, `<embed>`, or `<object>` element. An attacker builds a page that does exactly that, makes the frame fully transparent, and positions it so a button on your page sits underneath something their own page invites the visitor to click. The visitor clicks what looks like a play button and actually clicks Transfer, or Authorize, or Delete Account, in a session where they are already signed in. Their browser sends the request with their cookies attached, and your application cannot tell it apart from a deliberate action.
 
         The technique does not stop at a single click. An overlaid frame can be repositioned between clicks to walk a victim through a multi-step flow, and a transparent frame placed over a text field captures keystrokes the visitor believed they were typing into the attacker's page.
 
@@ -1014,15 +1110,19 @@ queries:
       audit: |
         Use `curl` to inspect the response headers returned by the site:
 
-        1. Request the headers from the target host:
+        1. Request the `X-Frame-Options` header from the target host:
 
             ```bash
             curl -sI https://example.com | grep -i '^X-Frame-Options:'
             ```
 
-        2. Review the output.
+        2. Request the `frame-ancestors` directive of the Content Security Policy:
 
-        A passing result returns an `X-Frame-Options` header with a value such as `DENY` or `SAMEORIGIN`. A failing result returns no `X-Frame-Options` header.
+            ```bash
+            curl -sI https://example.com | grep -i '^Content-Security-Policy:' | grep -io 'frame-ancestors[^;,]*'
+            ```
+
+        A passing result returns a `frame-ancestors` directive limited to `'none'`, `'self'`, or named origins. When the command prints several directives, one that is limited this way is enough. Without `frame-ancestors`, a passing result returns `X-Frame-Options` with `DENY` or `SAMEORIGIN`. A failing result returns only `frame-ancestors` directives that allow every origin, such as `frame-ancestors *`, an `X-Frame-Options` value of `ALLOW-FROM`, or neither header.
       remediation:
         - id: nginx
           desc: |
@@ -1091,39 +1191,39 @@ queries:
                 iisreset
                 ```
     refs:
-      - url: https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/X-Frame-Options
+      - url: https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/X-Frame-Options
         title: MDN Web Docs X-Frame-Options
       - url: https://cheatsheetseries.owasp.org/cheatsheets/HTTP_Headers_Cheat_Sheet.html#x-frame-options
         title: OWASP HTTP Security Response Headers Cheat Sheet
   - uid: mondoo-http-security-referrer-policy
-    title: Set Referrer-Policy HTTP header
+    title: Set a Referrer-Policy that does not send full URLs to other sites
     impact: 50
     tags:
       compliance/bsi-sys-1-5: false
-      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-03
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-dsp-17
       compliance/dora: dora-art-9
       compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
-      compliance/iso-27001-2022: iso-27001-2022-a-8-23
+      compliance/iso-27001-2022: iso-27001-2022-a-8-12
       compliance/nis-2: nis-2-21-2-e
-      compliance/nist-csf-1: nist-csf-1-pr-ac-5
-      compliance/nist-csf-2: nist-csf-2-pr-ir-01
-      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-7
-      compliance/nist-sp-800-171: nist-sp-800-171--3-13-6
+      compliance/nist-csf-1: nist-csf-1-pr-ds-5
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cm-6
+      compliance/nist-sp-800-171: nist-sp-800-171--3-4-2
       compliance/owasp-asvs-5: owasp-asvs-5-3-4-5
       compliance/owasp-top-10-2025: owasp-top-10-2025-a02
-      compliance/pci-dss-4: pcidss-requirement-1-3-1
-      compliance/soc2-2017: soc2-control-cc6-6-4
-      compliance/vda-isa-5: vda-isa-5-5-2-6
-    mql: http.get.header.params.keys.any(downcase == "referrer-policy")
+      compliance/pci-dss-4: pcidss-requirement-2-2-6
+      compliance/soc2-2017: soc2-control-cc6-7-1
+      compliance/vda-isa-5: vda-isa-5-5-3-1
+    mql: http.get.header.referrerPolicy.downcase == /(^|[\s,])(no-referrer|same-origin|origin|strict-origin|strict-origin-when-cross-origin|origin-when-cross-origin)[\s,]*$/
     docs:
       desc: |
         This check verifies that the server states how much of the current URL browsers may disclose when a user follows a link or the page loads an external resource.
 
-        The instrument is the `Referrer-Policy` response header, and the check requires only that a header by that name is present. `strict-origin-when-cross-origin` is the usual choice, sending the full URL within your own site and only the bare origin to anyone else. `no-referrer` sends nothing at all, and `same-origin` sends the URL internally and nothing externally. Set it in the `server` block in Nginx, with `Header set` in Apache, or under HTTP Response Headers in IIS.
+        The instrument is the `Referrer-Policy` response header. `strict-origin-when-cross-origin` is the usual choice, sending the full URL within your own site and only the bare origin to anyone else. `no-referrer` sends nothing at all, and `same-origin` sends the URL internally and nothing externally. The check passes for those values and for `origin`, `strict-origin`, and `origin-when-cross-origin`. It fails when the header is absent, and when it is `unsafe-url` or `no-referrer-when-downgrade`, the two values that send the full URL to other sites. A header may list several values as fallbacks for older browsers, and browsers apply the last one they recognize, so the check judges the last value in the list. Set it in the `server` block in Nginx, with `Header set` in Apache, or under HTTP Response Headers in IIS.
 
         **Why this matters**
 
-        Without the header the browser applies its own default, and that default sends the full URL of the page the user came from, path and query string included, to every third party the page touches. URLs carry secrets far more often than anyone intends. Password reset links, email confirmation tokens, invitation links, single sign-on parameters, and session identifiers in older applications all live in the query string, and any one of them is enough to take over the account it belongs to.
+        Without the header the browser applies its own default. Current releases of the major browsers default to `strict-origin-when-cross-origin`, but older browsers and many embedded web views default to `no-referrer-when-downgrade`, which sends the full URL of the page the user came from, path and query string included, to every HTTPS third party the page touches. `unsafe-url` sends it everywhere, in every browser. URLs carry secrets far more often than anyone intends. Password reset links, email confirmation tokens, invitation links, single sign-on parameters, and session identifiers in older applications all live in the query string, and any one of them is enough to take over the account it belongs to.
 
         The recipient list is larger than it looks. Every image, font, script, advertisement, and analytics beacon on the page receives the referrer, as does every outbound link the user clicks. A password reset page that loads one third-party script has handed the reset token to that vendor and to anyone with access to their request logs.
 
@@ -1141,7 +1241,7 @@ queries:
 
         2. Review the output.
 
-        A passing result returns a `Referrer-Policy` header with a defined value. A failing result returns no `Referrer-Policy` header.
+        A passing result returns a `Referrer-Policy` header whose last value is `strict-origin-when-cross-origin`, `no-referrer`, `same-origin`, `origin`, `strict-origin`, or `origin-when-cross-origin`. A failing result returns no `Referrer-Policy` header, or one whose last value is `unsafe-url` or `no-referrer-when-downgrade`.
       remediation:
         - id: nginx
           desc: |
@@ -1193,7 +1293,7 @@ queries:
                 iisreset
                 ```
     refs:
-      - url: https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Referrer-Policy
+      - url: https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Referrer-Policy
         title: MDN Web Docs Referrer-Policy
       - url: https://cheatsheetseries.owasp.org/cheatsheets/HTTP_Headers_Cheat_Sheet.html#referrer-policy
         title: OWASP HTTP Security Response Headers Cheat Sheet
@@ -1202,7 +1302,7 @@ queries:
     impact: 70
     tags:
       compliance/bsi-sys-1-5: false
-      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-04
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
       compliance/dora: dora-art-9
       compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
       compliance/iso-27001-2022: iso-27001-2022-a-8-24
@@ -1299,7 +1399,7 @@ queries:
 
             4. The setting applies to the next request. If the site still carries a `Strict-Transport-Security` entry under `HTTP Response Headers`, remove it, because that copy is also sent over plain HTTP and can override the intended `max-age`.
     refs:
-      - url: https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Strict-Transport-Security
+      - url: https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Strict-Transport-Security
         title: MDN Web Docs Strict-Transport-Security
       - url: https://hstspreload.org/
         title: HSTS Preload List Submission
@@ -1308,7 +1408,7 @@ queries:
     impact: 60
     tags:
       compliance/bsi-sys-1-5: false
-      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-04
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
       compliance/dora: dora-art-9
       compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
       compliance/iso-27001-2022: iso-27001-2022-a-8-24
@@ -1408,14 +1508,14 @@ queries:
             4. Do not enable `preload` unless you intend to submit the domain to browser preload lists, which is a long-term commitment that is slow to reverse.
             5. The setting applies to the next request.
     refs:
-      - url: https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Strict-Transport-Security
+      - url: https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Strict-Transport-Security
         title: MDN Web Docs Strict-Transport-Security
   - uid: mondoo-http-security-hsts-preload
     title: Ensure HSTS preload is enabled
     impact: 40
     tags:
       compliance/bsi-sys-1-5: false
-      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-04
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
       compliance/dora: dora-art-9
       compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
       compliance/iso-27001-2022: iso-27001-2022-a-8-24
@@ -1530,5 +1630,5 @@ queries:
     refs:
       - url: https://hstspreload.org/
         title: HSTS Preload List Submission
-      - url: https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Strict-Transport-Security
+      - url: https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Strict-Transport-Security
         title: MDN Web Docs Strict-Transport-Security

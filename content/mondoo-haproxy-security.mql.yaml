@@ -1,0 +1,1737 @@
+# Copyright Mondoo, Inc. 2024, 2026
+# SPDX-License-Identifier: BUSL-1.1
+policies:
+  - uid: mondoo-haproxy-security
+    name: Mondoo HAProxy Security
+    version: 1.0.0
+    license: BUSL-1.1
+    tags:
+      mondoo.com/category: security
+      mondoo.com/platform: linux,unix
+      mondoo.com/icon: haproxy
+    require:
+      - provider: os
+    authors:
+      - name: Mondoo, Inc.
+        email: hello@mondoo.com
+    summary: Harden HAProxy process isolation, TLS, admin interfaces, connection limits, and logging
+    docs:
+      desc: |
+        The Mondoo HAProxy Security policy reads the HAProxy configuration on a host or container image and checks it against security best practices. It reads every file HAProxy loads, keeps only the branches of conditional blocks that the installed HAProxy takes, and evaluates the global section, defaults, frontends, listen sections, backends, and their servers.
+
+        This policy provides security checks across five areas:
+
+        - Process isolation: a non-root user, a chroot jail, a restricted Runtime API socket, and protected configuration files
+        - TLS on listeners and toward backend servers: protocol versions, cipher suites, HSTS, HTTPS redirects, and server certificate verification
+        - Access control for the statistics page and HTTP basic authentication users
+        - Connection limits and timeouts that keep slow or idle clients from exhausting HAProxy
+        - Logging and a configuration that reads without errors
+
+        A load balancer terminates TLS and sees every request in the clear, so a weak HAProxy configuration exposes the traffic of every service behind it. The checks read the configuration files, so they also cover listeners that a network scan cannot reach and the connections from HAProxy to its backend servers.
+
+        Have suggestions for new checks in this policy? Visit our [cnspec repository](https://github.com/mondoohq/cnspec).
+    groups:
+      - title: Process Isolation
+        filters: asset.family.contains("unix")
+        checks:
+          - uid: mondoo-haproxy-security-process-drops-root
+          - uid: mondoo-haproxy-security-process-chroot
+          - uid: mondoo-haproxy-security-runtime-api-restricted
+          - uid: mondoo-haproxy-security-config-not-world-writable
+      - title: TLS
+        filters: asset.family.contains("unix")
+        checks:
+          - uid: mondoo-haproxy-security-bind-tls-min-version
+          - uid: mondoo-haproxy-security-bind-no-weak-ciphers
+          - uid: mondoo-haproxy-security-frontend-hsts
+          - uid: mondoo-haproxy-security-frontend-https-redirect
+          - uid: mondoo-haproxy-security-server-tls-verify
+      - title: Access Control
+        filters: asset.family.contains("unix")
+        checks:
+          - uid: mondoo-haproxy-security-stats-page-auth
+          - uid: mondoo-haproxy-security-userlist-hashed-passwords
+      - title: Connection Limits
+        filters: asset.family.contains("unix")
+        checks:
+          - uid: mondoo-haproxy-security-proxy-timeouts
+          - uid: mondoo-haproxy-security-http-request-timeout
+          - uid: mondoo-haproxy-security-global-maxconn
+      - title: Logging and Configuration
+        filters: asset.family.contains("unix")
+        checks:
+          - uid: mondoo-haproxy-security-logging-enabled
+          - uid: mondoo-haproxy-security-config-loads-cleanly
+    scoring_system: highest impact
+queries:
+  - uid: mondoo-haproxy-security-process-drops-root
+    filters: asset.family.contains("unix") && haproxy.config.file.exists
+    title: Ensure HAProxy drops root privileges after startup
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-8-2
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-5
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-6
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-5
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    mql: |
+      haproxy.config.global.user != empty && haproxy.config.global.user != "root" && haproxy.config.global.user != "0"
+    docs:
+      desc: |
+        This check verifies that HAProxy switches to an unprivileged account after it starts.
+
+        HAProxy starts as root so it can bind to ports below 1024 and read private keys, then switches to the account named by the `user` directive in the `global` section. The directive must name an account other than `root` or uid `0`. Without it, every worker process keeps running as root for as long as HAProxy runs.
+
+        **Why this matters**
+
+        HAProxy parses untrusted input from every client that connects to it: TLS handshakes, HTTP headers, and request bodies. A memory corruption bug in that code, such as the request smuggling and HTTP/2 flaws HAProxy has fixed over the years, runs the attacker's code with the privileges of the worker process. As root, that is full control of the host, including every private key and every other service on it.
+
+        As an unprivileged account, the same bug leaves the attacker confined to what that account can read. Combine this with a chroot jail so the account also cannot reach the rest of the filesystem.
+      audit: |
+        Show the `user` and `group` directives in the HAProxy configuration:
+
+        ```bash
+        grep -nE '^\s*(user|uid|group|gid)\s' /etc/haproxy/haproxy.cfg
+        ```
+
+        A passing result shows a `user` line that names an account other than `root`, such as `user haproxy`. A failing result shows `user root`, `uid 0`, or no `user` line at all.
+
+        HAProxy may load other files than `/etc/haproxy/haproxy.cfg`. Run `systemctl cat haproxy` and read the `-f` arguments of the `ExecStart` line to find them, and check each one.
+      remediation:
+        - id: cli
+          desc: |
+            **Using the CLI**
+
+            To make HAProxy drop root privileges using the CLI:
+
+            1. Confirm that the unprivileged account exists. Distribution packages create one named `haproxy`:
+
+            ```bash
+            id haproxy
+            ```
+
+            2. Set `user` and `group` in the `global` section of `/etc/haproxy/haproxy.cfg`:
+
+            ```haproxy
+            global
+                user haproxy
+                group haproxy
+            ```
+
+            3. Make sure that the account can read every file HAProxy opens after it drops privileges, such as error pages and map files. Certificates and private keys are read before the switch and can stay readable by root only.
+
+            4. Validate the configuration and reload HAProxy:
+
+            ```bash
+            haproxy -c -f /etc/haproxy/haproxy.cfg
+            systemctl reload haproxy
+            ```
+        - id: ansible
+          desc: |
+            **Using Ansible**
+
+            To make HAProxy drop root privileges using Ansible:
+
+            ```yaml
+            ---
+            - name: Ensure HAProxy drops root privileges after startup
+              hosts: all
+              become: true
+
+              tasks:
+                - name: Set the HAProxy user
+                  ansible.builtin.lineinfile:
+                    path: /etc/haproxy/haproxy.cfg
+                    regexp: '^\s*(user|uid)\s'
+                    line: '    user haproxy'
+                    insertafter: '^global'
+                    validate: haproxy -c -f %s
+                  notify: Reload HAProxy
+
+                - name: Set the HAProxy group
+                  ansible.builtin.lineinfile:
+                    path: /etc/haproxy/haproxy.cfg
+                    regexp: '^\s*(group|gid)\s'
+                    line: '    group haproxy'
+                    insertafter: '^\s*user\s'
+                    validate: haproxy -c -f %s
+                  notify: Reload HAProxy
+
+              handlers:
+                - name: Reload HAProxy
+                  ansible.builtin.service:
+                    name: haproxy
+                    state: reloaded
+            ```
+        # No bash remediation: the fix is one directive in the global section, which the CLI and Ansible methods already set without a script.
+    refs:
+      - url: https://docs.haproxy.org/2.8/configuration.html#3.1-user
+        title: HAProxy global parameter user
+  - uid: mondoo-haproxy-security-process-chroot
+    filters: asset.family.contains("unix") && haproxy.config.file.exists
+    title: Ensure HAProxy runs in a chroot jail
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-8-3
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-5
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-39
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: pcidss-requirement-2-2-6
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: false
+    mql: |
+      haproxy.config.global.chroot != empty
+    docs:
+      desc: |
+        This check verifies that HAProxy confines itself to a chroot jail.
+
+        The `chroot` directive in the `global` section makes HAProxy change its root directory to an empty directory after it has loaded its configuration, certificates, and error pages. From then on, the process cannot open any file outside that directory. Distribution packages use `/var/lib/haproxy`.
+
+        **Why this matters**
+
+        An attacker who gets code execution in an HAProxy worker through a parsing bug next looks for files to read and binaries to run: private keys, credentials of other services, a shell. Inside an empty chroot jail none of those exist, so the foothold does not turn into access to the rest of the host.
+
+        A chroot jail only holds an unprivileged process, because root can break out of it. Pair this check with a non-root `user` directive.
+      audit: |
+        Show the `chroot` directive in the HAProxy configuration:
+
+        ```bash
+        grep -nE '^\s*chroot\s' /etc/haproxy/haproxy.cfg
+        ```
+
+        A passing result shows a `chroot` line with a directory, such as `chroot /var/lib/haproxy`. No `chroot` line fails the check.
+      remediation:
+        - id: cli
+          desc: |
+            **Using the CLI**
+
+            To run HAProxy in a chroot jail using the CLI:
+
+            1. Create an empty directory that only root can write to:
+
+            ```bash
+            install -d -o root -g root -m 0755 /var/lib/haproxy
+            ```
+
+            2. Set `chroot` in the `global` section of `/etc/haproxy/haproxy.cfg`:
+
+            ```haproxy
+            global
+                chroot /var/lib/haproxy
+            ```
+
+            3. Validate the configuration and reload HAProxy:
+
+            ```bash
+            haproxy -c -f /etc/haproxy/haproxy.cfg
+            systemctl reload haproxy
+            ```
+
+            A logging target of `/dev/log` stops working inside the jail unless the syslog daemon also listens on `/var/lib/haproxy/dev/log`. Distribution packages configure rsyslog for this. Otherwise, send logs to a network target such as `127.0.0.1:514`.
+        - id: ansible
+          desc: |
+            **Using Ansible**
+
+            To run HAProxy in a chroot jail using Ansible:
+
+            ```yaml
+            ---
+            - name: Ensure HAProxy runs in a chroot jail
+              hosts: all
+              become: true
+
+              tasks:
+                - name: Create the chroot directory
+                  ansible.builtin.file:
+                    path: /var/lib/haproxy
+                    state: directory
+                    owner: root
+                    group: root
+                    mode: '0755'
+
+                - name: Set the HAProxy chroot directory
+                  ansible.builtin.lineinfile:
+                    path: /etc/haproxy/haproxy.cfg
+                    regexp: '^\s*chroot\s'
+                    line: '    chroot /var/lib/haproxy'
+                    insertafter: '^global'
+                    validate: haproxy -c -f %s
+                  notify: Reload HAProxy
+
+              handlers:
+                - name: Reload HAProxy
+                  ansible.builtin.service:
+                    name: haproxy
+                    state: reloaded
+            ```
+        # No bash remediation: the fix is one directive in the global section, which the CLI and Ansible methods already set without a script.
+    refs:
+      - url: https://docs.haproxy.org/2.8/configuration.html#3.1-chroot
+        title: HAProxy global parameter chroot
+  - uid: mondoo-haproxy-security-runtime-api-restricted
+    filters: asset.family.contains("unix") && haproxy.config.file.exists
+    title: Ensure the HAProxy Runtime API is a local socket closed to other users
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-16
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-8-2
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-7
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-3
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-1
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    mql: |
+      haproxy.config.global.statsSocket == empty || haproxy.config.global.statsSocket == /^(unix@)?\// && haproxy.config.global.statsSocketMode == /^0?[0-7]?[0-7][0-7]0$/
+    docs:
+      desc: |
+        This check verifies that the HAProxy Runtime API can only be reached by the accounts that administer HAProxy.
+
+        The `stats socket` directive in the `global` section opens the Runtime API. The check requires that the socket is a UNIX socket with a filesystem path, not a TCP or abstract socket, and that the line sets a `mode` that gives other users no access, such as `mode 660` or `mode 600`. A configuration without a `stats socket` line passes.
+
+        **Why this matters**
+
+        The Runtime API has no authentication of its own. Whoever can connect to it can disable and enable servers, change their weights and addresses, rewrite maps and ACLs, and, at the `admin` level, shut down sessions. An attacker who reaches it can take a service offline or send its traffic to a server they control.
+
+        A socket on a TCP port is open to anyone who can reach that port. An abstract UNIX socket is open to every process on the host. A UNIX socket with a restrictive mode is open only to its owner and group, which leaves the Runtime API to the HAProxy administrators.
+      audit: |
+        Show the `stats socket` directive in the HAProxy configuration:
+
+        ```bash
+        grep -nE '^\s*stats\s+socket\s' /etc/haproxy/haproxy.cfg
+        ```
+
+        A passing result shows a socket path that starts with `/`, such as `/run/haproxy/admin.sock`, and a `mode` whose last digit is `0`, such as `mode 660`. A failing result shows an address such as `ipv4@0.0.0.0:9999`, `127.0.0.1:9999`, or `abns@haproxy`, a mode such as `666`, or no `mode` at all.
+      remediation:
+        - id: cli
+          desc: |
+            **Using the CLI**
+
+            To restrict the HAProxy Runtime API using the CLI:
+
+            1. Replace the `stats socket` line in the `global` section of `/etc/haproxy/haproxy.cfg` with a UNIX socket that only the `haproxy` group can use:
+
+            ```haproxy
+            global
+                stats socket /run/haproxy/admin.sock mode 660 level admin
+            ```
+
+            2. Point any tooling that used a TCP address at the socket path instead. Remote administration can go through SSH, which authenticates the administrator first:
+
+            ```bash
+            ssh admin@lb1 'echo "show info" | socat stdio /run/haproxy/admin.sock'
+            ```
+
+            3. Validate the configuration and reload HAProxy:
+
+            ```bash
+            haproxy -c -f /etc/haproxy/haproxy.cfg
+            systemctl reload haproxy
+            ```
+        - id: ansible
+          desc: |
+            **Using Ansible**
+
+            To restrict the HAProxy Runtime API using Ansible:
+
+            ```yaml
+            ---
+            - name: Ensure the HAProxy Runtime API is a local socket closed to other users
+              hosts: all
+              become: true
+
+              tasks:
+                - name: Set the Runtime API socket
+                  ansible.builtin.lineinfile:
+                    path: /etc/haproxy/haproxy.cfg
+                    regexp: '^\s*stats\s+socket\s'
+                    line: '    stats socket /run/haproxy/admin.sock mode 660 level admin'
+                    insertafter: '^global'
+                    validate: haproxy -c -f %s
+                  notify: Reload HAProxy
+
+              handlers:
+                - name: Reload HAProxy
+                  ansible.builtin.service:
+                    name: haproxy
+                    state: reloaded
+            ```
+        # No bash remediation: the fix is one directive in the global section, which the CLI and Ansible methods already set without a script.
+    refs:
+      - url: https://docs.haproxy.org/2.8/management.html#9.3
+        title: HAProxy Runtime API
+  - uid: mondoo-haproxy-security-config-not-world-writable
+    filters: asset.family.contains("unix") && haproxy.config.file.exists
+    title: Ensure HAProxy configuration files are not writable by other users
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ccc-04
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-8-9
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-171: nist-sp-800-171--3-4-5
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cm-5
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-1
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    mql: |
+      haproxy.config.files.all(permissions.other_writeable == false)
+    docs:
+      desc: |
+        This check verifies that no user outside the file's owner and group can change the HAProxy configuration.
+
+        The check reads the permissions of every configuration file HAProxy loads, the main file and every other file passed with `-f`. None of them may be writable by other users.
+
+        **Why this matters**
+
+        HAProxy runs as root when it reads its configuration. Any local user who can write to it can add a frontend that forwards traffic to a server they control, turn off TLS verification toward the backends, or open the Runtime API on a network port. The change takes effect on the next reload, which administrators and automation trigger routinely, and it looks like a legitimate configuration change.
+      audit: |
+        List the permissions of the HAProxy configuration files:
+
+        ```bash
+        ls -l /etc/haproxy/haproxy.cfg
+        find /etc/haproxy -type f -perm -o+w
+        ```
+
+        A passing result shows no `w` in the last three permission characters, such as `-rw-r--r--`, and no output from `find`. A failing result shows a mode such as `-rw-rw-rw-`.
+
+        Run `systemctl cat haproxy` and check every file named by a `-f` argument of the `ExecStart` line the same way.
+      remediation:
+        - id: cli
+          desc: |
+            **Using the CLI**
+
+            To remove write access for other users using the CLI:
+
+            ```bash
+            chmod o-w /etc/haproxy/haproxy.cfg
+            find /etc/haproxy -type f -perm -o+w -exec chmod o-w {} +
+            ```
+
+            Repeat this for every other file HAProxy loads with `-f`.
+        - id: ansible
+          desc: |
+            **Using Ansible**
+
+            To remove write access for other users using Ansible:
+
+            ```yaml
+            ---
+            - name: Ensure HAProxy configuration files are not writable by other users
+              hosts: all
+              become: true
+
+              tasks:
+                - name: Remove write access for other users from the HAProxy configuration
+                  ansible.builtin.file:
+                    path: /etc/haproxy/haproxy.cfg
+                    mode: o-w
+            ```
+        # No bash remediation: the fix is the chmod command of the CLI method.
+    refs:
+      - url: https://docs.haproxy.org/2.8/management.html#3
+        title: HAProxy starting and stopping
+  - uid: mondoo-haproxy-security-bind-tls-min-version
+    filters: asset.family.contains("unix") && haproxy.config.file.exists
+    title: Ensure HAProxy TLS listeners accept only TLS 1.2 or later
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-2-ii-transmission-security-encryption
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-2
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-8
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-8
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1
+      compliance/soc2-2017: soc2-control-cc6-7-2
+      compliance/vda-isa-5: vda-isa-5-5-1-2
+    mql: |
+      haproxy.config.frontends.all(binds.where(ssl == true).all(
+        sslMinVer == /^TLSv1\.[23]$/ ||
+        sslMinVer == empty && noTlsv10 == true && noTlsv11 == true ||
+        sslMinVer == empty && haproxy.config.global.sslDefaultBindOptions == /ssl-min-ver TLSv1\.[23]/ ||
+        sslMinVer == empty && haproxy.config.global.sslDefaultBindOptions == /no-tlsv10/ && haproxy.config.global.sslDefaultBindOptions == /no-tlsv11/ ||
+        sslMinVer == empty && haproxy.config.global.sslDefaultBindOptions != /ssl-min-ver|force-|no-tlsv12/ && haproxy.version == /^(2\.([2-9]|[1-9][0-9])|[3-9])\./
+      ))
+      haproxy.config.listens.all(binds.where(ssl == true).all(
+        sslMinVer == /^TLSv1\.[23]$/ ||
+        sslMinVer == empty && noTlsv10 == true && noTlsv11 == true ||
+        sslMinVer == empty && haproxy.config.global.sslDefaultBindOptions == /ssl-min-ver TLSv1\.[23]/ ||
+        sslMinVer == empty && haproxy.config.global.sslDefaultBindOptions == /no-tlsv10/ && haproxy.config.global.sslDefaultBindOptions == /no-tlsv11/ ||
+        sslMinVer == empty && haproxy.config.global.sslDefaultBindOptions != /ssl-min-ver|force-|no-tlsv12/ && haproxy.version == /^(2\.([2-9]|[1-9][0-9])|[3-9])\./
+      ))
+    docs:
+      desc: |
+        This check verifies that every listener on which HAProxy terminates TLS refuses SSL 3.0, TLS 1.0, and TLS 1.1.
+
+        A listener terminates TLS when its `bind` line carries the `ssl` keyword. The check reads, in this order, `ssl-min-ver` on the `bind` line, `no-tlsv10` and `no-tlsv11` on the `bind` line, and the same settings in `ssl-default-bind-options` in the `global` section. Each listener must end up at `TLSv1.2` or `TLSv1.3`. When neither the listener nor the `global` section sets a minimum, the listener passes on HAProxy 2.2 and later, whose built-in minimum is TLS 1.2, and fails on older versions.
+
+        **Why this matters**
+
+        TLS 1.0 and 1.1 depend on SHA-1 and on CBC constructions that attacks such as BEAST and Lucky Thirteen have broken, and SSL 3.0 falls to POODLE. A listener that still accepts them lets an attacker in a position to tamper with the connection negotiate down to a broken version and read or modify the traffic. RFC 8996 deprecated both TLS versions in 2021, and PCI DSS has prohibited them for cardholder data since 2018.
+
+        Every client that HAProxy serves today supports TLS 1.2. Clients that cannot are embedded devices and software too old to receive security fixes, and those are better served by a separate, documented exception than by weakening every listener.
+      audit: |
+        Show the TLS settings of the `bind` lines and of the `global` section:
+
+        ```bash
+        grep -nE '^\s*(bind\s.*\sssl(\s|$)|ssl-default-bind-options)' /etc/haproxy/haproxy.cfg
+        haproxy -v
+        ```
+
+        A listener passes when its `bind` line has `ssl-min-ver TLSv1.2` or `TLSv1.3`, or both `no-tlsv10` and `no-tlsv11`, or when it sets neither and `ssl-default-bind-options` does. A listener that sets nothing also passes when `ssl-default-bind-options` sets no minimum and `haproxy -v` reports version 2.2 or later. A `bind` line with `ssl-min-ver TLSv1.0` or `TLSv1.1` fails.
+
+        To confirm the result on a running listener, try to connect with TLS 1.1. The handshake must fail:
+
+        ```bash
+        openssl s_client -connect lb.example.com:443 -tls1_1 < /dev/null
+        ```
+      remediation:
+        - id: cli
+          desc: |
+            **Using the CLI**
+
+            To accept only TLS 1.2 or later using the CLI:
+
+            1. Set the minimum for every listener in the `global` section of `/etc/haproxy/haproxy.cfg`:
+
+            ```haproxy
+            global
+                ssl-default-bind-options ssl-min-ver TLSv1.2 no-tls-tickets
+            ```
+
+            2. Remove `ssl-min-ver TLSv1.0`, `ssl-min-ver TLSv1.1`, and any `force-tlsv10` or `force-tlsv11` from the `bind` lines, so they inherit the global minimum:
+
+            ```bash
+            grep -nE '^\s*bind\s.*(ssl-min-ver TLSv1\.[01]|force-(sslv3|tlsv1[01]))' /etc/haproxy/haproxy.cfg
+            ```
+
+            3. Validate the configuration and reload HAProxy:
+
+            ```bash
+            haproxy -c -f /etc/haproxy/haproxy.cfg
+            systemctl reload haproxy
+            ```
+        - id: ansible
+          desc: |
+            **Using Ansible**
+
+            To accept only TLS 1.2 or later using Ansible:
+
+            ```yaml
+            ---
+            - name: Ensure HAProxy TLS listeners accept only TLS 1.2 or later
+              hosts: all
+              become: true
+
+              tasks:
+                - name: Set the minimum TLS version for every listener
+                  ansible.builtin.lineinfile:
+                    path: /etc/haproxy/haproxy.cfg
+                    regexp: '^\s*ssl-default-bind-options\s'
+                    line: '    ssl-default-bind-options ssl-min-ver TLSv1.2 no-tls-tickets'
+                    insertafter: '^global'
+                    validate: haproxy -c -f %s
+                  notify: Reload HAProxy
+
+                - name: Remove weaker minimums from bind lines
+                  ansible.builtin.replace:
+                    path: /etc/haproxy/haproxy.cfg
+                    regexp: '^(\s*bind\s.*?)\s+ssl-min-ver\s+TLSv1\.[01]\b'
+                    replace: '\1'
+                    validate: haproxy -c -f %s
+                  notify: Reload HAProxy
+
+              handlers:
+                - name: Reload HAProxy
+                  ansible.builtin.service:
+                    name: haproxy
+                    state: reloaded
+            ```
+        # No bash remediation: the fix is one directive in the global section plus edits to individual bind lines, which the CLI and Ansible methods already cover.
+    refs:
+      - url: https://docs.haproxy.org/2.8/configuration.html#5.1-ssl-min-ver
+        title: HAProxy bind option ssl-min-ver
+      - url: https://datatracker.ietf.org/doc/html/rfc8996
+        title: "RFC 8996: Deprecating TLS 1.0 and TLS 1.1"
+  - uid: mondoo-haproxy-security-bind-no-weak-ciphers
+    filters: asset.family.contains("unix") && haproxy.config.file.exists
+    title: Ensure HAProxy TLS listeners do not offer weak cipher suites
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-04
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-2-ii-transmission-security-encryption
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-2
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-11
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-13
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1
+      compliance/soc2-2017: soc2-control-cc6-7-2
+      compliance/vda-isa-5: vda-isa-5-5-1-1
+    mql: |
+      haproxy.config.global.sslDefaultBindCiphers == empty || haproxy.config.global.sslDefaultBindCiphers.split(":").where(_ != /^!/).none(_ == /(?i)(RC4|DES|NULL|EXP|MD5|ADH|AECDH|anon)/)
+      haproxy.config.frontends.all(binds.all(ciphers == empty || ciphers.split(":").where(_ != /^!/).none(_ == /(?i)(RC4|DES|NULL|EXP|MD5|ADH|AECDH|anon)/)))
+      haproxy.config.listens.all(binds.all(ciphers == empty || ciphers.split(":").where(_ != /^!/).none(_ == /(?i)(RC4|DES|NULL|EXP|MD5|ADH|AECDH|anon)/)))
+    docs:
+      desc: |
+        This check verifies that HAProxy does not offer broken or unauthenticated cipher suites to TLS clients.
+
+        The check reads the TLS 1.2 cipher list in `ssl-default-bind-ciphers` in the `global` section and in the `ciphers` option of every `bind` line. No entry may enable RC4, DES, 3DES, NULL encryption, export-grade suites, MD5, or anonymous key exchange. Entries that start with `!` remove suites and are allowed. A listener that sets no list uses the OpenSSL default, which excludes these suites.
+
+        **Why this matters**
+
+        Each of these suites fails in a known way. RC4 has statistical biases that leak plaintext. 3DES has a 64-bit block that the Sweet32 attack exploits on long connections. Export-grade suites are the target of the FREAK and Logjam downgrade attacks. NULL suites do not encrypt at all, and anonymous suites skip server authentication, so anyone between the client and HAProxy can impersonate it.
+
+        A client and server agree on the strongest suite both support only when nothing interferes with the handshake. An attacker who can tamper with it pushes both sides to the weakest suite the server still offers, so offering a weak suite is enough to expose the connection.
+      audit: |
+        Show the cipher lists in the HAProxy configuration:
+
+        ```bash
+        grep -nE '^\s*(ssl-default-bind-ciphers|bind\s.*\sciphers\s)' /etc/haproxy/haproxy.cfg
+        ```
+
+        A passing result shows lists of AES-GCM and ChaCha20 suites, such as `ECDHE-RSA-AES128-GCM-SHA256`, with weak families only behind `!`. A failing result shows an entry such as `RC4-SHA`, `DES-CBC3-SHA`, `EXP-RC4-MD5`, or `ADH-AES128-SHA`.
+      remediation:
+        - id: cli
+          desc: |
+            **Using the CLI**
+
+            To offer only strong cipher suites using the CLI:
+
+            1. Set the default cipher lists in the `global` section of `/etc/haproxy/haproxy.cfg`. This list follows the Mozilla intermediate profile:
+
+            ```haproxy
+            global
+                ssl-default-bind-ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305
+                ssl-default-bind-ciphersuites TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256
+            ```
+
+            2. Remove the `ciphers` option from `bind` lines that do not need their own list, so they inherit the global one. Find them with:
+
+            ```bash
+            grep -nE '^\s*bind\s.*\sciphers\s' /etc/haproxy/haproxy.cfg
+            ```
+
+            3. Validate the configuration and reload HAProxy:
+
+            ```bash
+            haproxy -c -f /etc/haproxy/haproxy.cfg
+            systemctl reload haproxy
+            ```
+        - id: ansible
+          desc: |
+            **Using Ansible**
+
+            To offer only strong cipher suites using Ansible:
+
+            ```yaml
+            ---
+            - name: Ensure HAProxy TLS listeners do not offer weak cipher suites
+              hosts: all
+              become: true
+              vars:
+                haproxy_ciphers:
+                  - ECDHE-ECDSA-AES128-GCM-SHA256
+                  - ECDHE-RSA-AES128-GCM-SHA256
+                  - ECDHE-ECDSA-AES256-GCM-SHA384
+                  - ECDHE-RSA-AES256-GCM-SHA384
+                  - ECDHE-ECDSA-CHACHA20-POLY1305
+                  - ECDHE-RSA-CHACHA20-POLY1305
+
+              tasks:
+                - name: Set the default TLS 1.2 cipher list
+                  ansible.builtin.lineinfile:
+                    path: /etc/haproxy/haproxy.cfg
+                    regexp: '^\s*ssl-default-bind-ciphers\s'
+                    line: "    ssl-default-bind-ciphers {{ haproxy_ciphers | join(':') }}"
+                    insertafter: '^global'
+                    validate: haproxy -c -f %s
+                  notify: Reload HAProxy
+
+                - name: Remove per-listener cipher lists so listeners inherit the default
+                  ansible.builtin.replace:
+                    path: /etc/haproxy/haproxy.cfg
+                    regexp: '^(\s*bind\s.*?)\s+ciphers\s+\S+'
+                    replace: '\1'
+                    validate: haproxy -c -f %s
+                  notify: Reload HAProxy
+
+              handlers:
+                - name: Reload HAProxy
+                  ansible.builtin.service:
+                    name: haproxy
+                    state: reloaded
+            ```
+        # No bash remediation: the fix is one directive in the global section plus edits to individual bind lines, which the CLI and Ansible methods already cover.
+    refs:
+      - url: https://ssl-config.mozilla.org/#server=haproxy&config=intermediate
+        title: Mozilla SSL Configuration Generator for HAProxy
+      - url: https://docs.haproxy.org/2.8/configuration.html#3.1-ssl-default-bind-ciphers
+        title: HAProxy global parameter ssl-default-bind-ciphers
+  - uid: mondoo-haproxy-security-frontend-hsts
+    filters: asset.family.contains("unix") && haproxy.config.file.exists
+    title: Ensure HAProxy sends HSTS on HTTP listeners that terminate TLS
+    impact: 50
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-2
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-8
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-8
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1
+      compliance/soc2-2017: soc2-control-cc6-7-2
+      compliance/vda-isa-5: vda-isa-5-5-1-2
+    mql: |
+      haproxy.config.frontends.where(binds.any(ssl == true) && mode == "http" || binds.any(ssl == true) && mode == empty && haproxy.config.defaults.any(mode == "http")).all(httpResponseRules.any(_ == /(?i)strict-transport-security/) || params["http-after-response"] == /(?i)strict-transport-security/)
+      haproxy.config.listens.where(binds.any(ssl == true) && mode == "http" || binds.any(ssl == true) && mode == empty && haproxy.config.defaults.any(mode == "http")).all(httpResponseRules.any(_ == /(?i)strict-transport-security/) || params["http-after-response"] == /(?i)strict-transport-security/)
+    docs:
+      desc: |
+        This check verifies that HAProxy tells browsers to reach its HTTPS sites only over HTTPS.
+
+        The `Strict-Transport-Security` response header, HSTS, instructs a browser to use HTTPS for the site for as long as `max-age` says, and to refuse to connect when the certificate is invalid. The check applies to every frontend and listen section in HTTP mode with a `bind` line that terminates TLS, and requires an `http-response` or `http-after-response` rule that sets the header.
+
+        **Why this matters**
+
+        Without HSTS, a user who types the site name or follows an `http://` link starts over plaintext HTTP, and only a redirect moves them to HTTPS. An attacker on the same network intercepts that first request and keeps the user on HTTP while talking HTTPS to the site, the SSL stripping attack. The user sees a working site and sends credentials and session cookies in the clear.
+
+        Once a browser has seen the header, it rewrites every `http://` request for the site to HTTPS before sending it, so there is no plaintext request left to intercept. Set `max-age` to at least one year. Add `includeSubDomains` only when every subdomain serves HTTPS.
+      audit: |
+        Show the frontend and listen sections and the rules that set response headers:
+
+        ```bash
+        grep -nE '^\s*(frontend|listen)\s|^\s*bind\s.*\sssl(\s|$)|strict-transport-security' -i /etc/haproxy/haproxy.cfg
+        ```
+
+        A passing result shows a line such as `http-response set-header Strict-Transport-Security "max-age=31536000"` in every HTTP section with an `ssl` bind line. A section with an `ssl` bind line and no such rule fails.
+
+        To confirm on a running site, request a page and look for the header:
+
+        ```bash
+        curl -sI https://www.example.com/ | grep -i strict-transport-security
+        ```
+      remediation:
+        - id: cli
+          desc: |
+            **Using the CLI**
+
+            To send HSTS using the CLI:
+
+            1. Add the header to every frontend or listen section that terminates TLS for browsers in `/etc/haproxy/haproxy.cfg`:
+
+            ```haproxy
+            frontend web
+                bind :443 ssl crt /etc/haproxy/certs/site.pem
+                http-response set-header Strict-Transport-Security "max-age=31536000"
+            ```
+
+            2. Validate the configuration and reload HAProxy:
+
+            ```bash
+            haproxy -c -f /etc/haproxy/haproxy.cfg
+            systemctl reload haproxy
+            ```
+        - id: ansible
+          desc: |
+            **Using Ansible**
+
+            To send HSTS using Ansible, set `haproxy_frontend` to the name of the frontend that terminates TLS:
+
+            ```yaml
+            ---
+            - name: Ensure HAProxy sends HSTS on HTTP listeners that terminate TLS
+              hosts: all
+              become: true
+              vars:
+                haproxy_frontend: web
+
+              tasks:
+                - name: Send the Strict-Transport-Security header
+                  ansible.builtin.lineinfile:
+                    path: /etc/haproxy/haproxy.cfg
+                    regexp: '^\s*http-response\s+set-header\s+Strict-Transport-Security\s'
+                    line: '    http-response set-header Strict-Transport-Security "max-age=31536000"'
+                    insertafter: '^frontend\s+{{ haproxy_frontend }}\s*$'
+                    validate: haproxy -c -f %s
+                  notify: Reload HAProxy
+
+              handlers:
+                - name: Reload HAProxy
+                  ansible.builtin.service:
+                    name: haproxy
+                    state: reloaded
+            ```
+
+            The `regexp` matches the first HSTS rule in the file. With several TLS frontends, run the play once per frontend and give each rule its own line, or manage the file from a template.
+        # No bash remediation: the rule goes into a named frontend whose name differs on every host, which a generic script cannot pick.
+    refs:
+      - url: https://www.haproxy.com/documentation/haproxy-configuration-tutorials/security/ssl-tls/client-side-encryption/#http-strict-transport-security
+        title: HAProxy HSTS
+      - url: https://datatracker.ietf.org/doc/html/rfc6797
+        title: "RFC 6797: HTTP Strict Transport Security"
+  - uid: mondoo-haproxy-security-frontend-https-redirect
+    filters: asset.family.contains("unix") && haproxy.config.file.exists
+    title: Ensure HAProxy redirects plain HTTP on port 80 to HTTPS
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-2
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-8
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-8
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1
+      compliance/soc2-2017: soc2-control-cc6-7-2
+      compliance/vda-isa-5: vda-isa-5-5-1-2
+    mql: |
+      haproxy.config.frontends.where(binds.any(ssl == false && port == 80 && address != /^(127\.|localhost|::1|\[::1\])/) && mode == "http" || binds.any(ssl == false && port == 80 && address != /^(127\.|localhost|::1|\[::1\])/) && mode == empty && haproxy.config.defaults.any(mode == "http")).all(httpRequestRules.any(_ == /^redirect\s+scheme\s+https/) || redirects.any(_ == /^scheme\s+https/))
+      haproxy.config.listens.where(binds.any(ssl == false && port == 80 && address != /^(127\.|localhost|::1|\[::1\])/) && mode == "http" || binds.any(ssl == false && port == 80 && address != /^(127\.|localhost|::1|\[::1\])/) && mode == empty && haproxy.config.defaults.any(mode == "http")).all(httpRequestRules.any(_ == /^redirect\s+scheme\s+https/) || params["redirect"] == /(^|,)scheme\s+https/)
+    docs:
+      desc: |
+        This check verifies that HAProxy moves clients that connect over plain HTTP to HTTPS instead of serving them.
+
+        The check applies to every frontend and listen section in HTTP mode that listens on port 80 without TLS on an address other than loopback. Each must carry a `redirect scheme https` or `http-request redirect scheme https` rule.
+
+        **Why this matters**
+
+        A site that answers on port 80 with content serves its pages, its forms, and the session cookies of its users in the clear. Anyone on the network path reads them, and can change the page on the way, such as by injecting a script or rewriting a download link.
+
+        Redirecting to HTTPS keeps port 80 open for the clients that start there while making sure no content is exchanged over it. Pair it with HSTS, so browsers that have visited once skip the plaintext request entirely.
+      audit: |
+        Show the sections, the port 80 listeners, and the redirect rules:
+
+        ```bash
+        grep -nE '^\s*(frontend|listen)\s|^\s*bind\s.*:80(\s|$)|redirect\s+scheme\s+https' /etc/haproxy/haproxy.cfg
+        ```
+
+        A passing result shows a `redirect scheme https` or `http-request redirect scheme https` line in every HTTP section with a port 80 `bind` line. A section that binds port 80 on a public address without such a rule fails.
+
+        To confirm on a running site, request it over HTTP. The response must be a redirect to `https://`:
+
+        ```bash
+        curl -sI http://www.example.com/ | grep -iE '^(HTTP|location)'
+        ```
+      remediation:
+        - id: cli
+          desc: |
+            **Using the CLI**
+
+            To redirect plain HTTP to HTTPS using the CLI:
+
+            1. Add the redirect to every frontend or listen section that listens on port 80 in `/etc/haproxy/haproxy.cfg`. The `unless { ssl_fc }` condition leaves requests that arrived over TLS alone when the section binds both ports:
+
+            ```haproxy
+            frontend web
+                bind :80
+                bind :443 ssl crt /etc/haproxy/certs/site.pem
+                http-request redirect scheme https code 301 unless { ssl_fc }
+            ```
+
+            2. Validate the configuration and reload HAProxy:
+
+            ```bash
+            haproxy -c -f /etc/haproxy/haproxy.cfg
+            systemctl reload haproxy
+            ```
+        - id: ansible
+          desc: |
+            **Using Ansible**
+
+            To redirect plain HTTP to HTTPS using Ansible, set `haproxy_frontend` to the name of the frontend that listens on port 80:
+
+            ```yaml
+            ---
+            - name: Ensure HAProxy redirects plain HTTP on port 80 to HTTPS
+              hosts: all
+              become: true
+              vars:
+                haproxy_frontend: web
+
+              tasks:
+                - name: Redirect plain HTTP requests to HTTPS
+                  ansible.builtin.lineinfile:
+                    path: /etc/haproxy/haproxy.cfg
+                    regexp: '^\s*http-request\s+redirect\s+scheme\s+https\b'
+                    line: '    http-request redirect scheme https code 301 unless { ssl_fc }'
+                    insertafter: '^frontend\s+{{ haproxy_frontend }}\s*$'
+                    validate: haproxy -c -f %s
+                  notify: Reload HAProxy
+
+              handlers:
+                - name: Reload HAProxy
+                  ansible.builtin.service:
+                    name: haproxy
+                    state: reloaded
+            ```
+
+            The `regexp` matches the first redirect rule in the file. With several port 80 frontends, run the play once per frontend and give each rule its own line, or manage the file from a template.
+        # No bash remediation: the rule goes into a named frontend whose name differs on every host, which a generic script cannot pick.
+    refs:
+      - url: https://docs.haproxy.org/2.8/configuration.html#4.2-http-request%20redirect
+        title: HAProxy http-request redirect
+  - uid: mondoo-haproxy-security-server-tls-verify
+    filters: asset.family.contains("unix") && haproxy.config.file.exists
+    title: Ensure HAProxy verifies the certificates of TLS backend servers
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ac-7
+      compliance/nist-csf-2: nist-csf-2-pr-aa-03
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-15
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-23
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1
+      compliance/soc2-2017: soc2-control-cc6-7-2
+      compliance/vda-isa-5: vda-isa-5-5-1-2
+    mql: |
+      haproxy.config.global.params["ssl-server-verify"] != "none"
+      haproxy.config.backends.all(servers.where(ssl == true).all(verify != "none"))
+      haproxy.config.listens.all(servers.where(ssl == true).all(verify != "none"))
+      haproxy.config.backends.all(defaultServer["verify"] != "none")
+      haproxy.config.listens.all(defaultServer["verify"] != "none")
+    docs:
+      desc: |
+        This check verifies that HAProxy authenticates the backend servers it connects to over TLS.
+
+        When a `server` line carries `ssl`, HAProxy encrypts the connection to that server and, by default, verifies its certificate against the CA file named by `ca-file`. The check fails when `ssl-server-verify none` in the `global` section turns verification off for every server, or when a `server` or `default-server` line carries `verify none`.
+
+        **Why this matters**
+
+        Encryption without verification protects only against an eavesdropper who never touches the traffic. An attacker who can redirect the connection between HAProxy and a backend, through ARP or DNS spoofing or a compromised host on the backend network, presents any certificate and HAProxy accepts it. The attacker then reads and modifies every request and response, including the credentials and session tokens that clients sent to HAProxy over a properly verified connection.
+
+        `verify none` usually appears because the backends use self-signed certificates. Issue them from an internal CA instead and point `ca-file` at it.
+      audit: |
+        Show the global verification setting and the TLS `server` lines:
+
+        ```bash
+        grep -nE '^\s*(ssl-server-verify|(default-)?server\s.*\s(ssl|verify)\s)' /etc/haproxy/haproxy.cfg
+        ```
+
+        A passing result shows `ssl-server-verify required` or no `ssl-server-verify` line, and `server` lines with `ssl verify required ca-file` or `ssl` with no `verify` option. A failing result shows `ssl-server-verify none` or a `server` or `default-server` line with `verify none`.
+      remediation:
+        - id: cli
+          desc: |
+            **Using the CLI**
+
+            To verify backend server certificates using the CLI:
+
+            1. Remove `ssl-server-verify none` from the `global` section of `/etc/haproxy/haproxy.cfg`, or set it explicitly:
+
+            ```haproxy
+            global
+                ssl-server-verify required
+            ```
+
+            2. On every TLS `server` and `default-server` line, replace `verify none` with `verify required` and a CA file that holds the CA that issued the backend certificates:
+
+            ```haproxy
+            backend app
+                server app1 10.0.0.11:8443 ssl verify required ca-file /etc/haproxy/ca/internal-ca.pem sni str(app1.internal.example.com) check
+            ```
+
+            Find the lines to change with:
+
+            ```bash
+            grep -nE '^\s*(default-)?server\s.*verify\s+none' /etc/haproxy/haproxy.cfg
+            ```
+
+            3. Validate the configuration and reload HAProxy:
+
+            ```bash
+            haproxy -c -f /etc/haproxy/haproxy.cfg
+            systemctl reload haproxy
+            ```
+        - id: ansible
+          desc: |
+            **Using Ansible**
+
+            To verify backend server certificates using Ansible, set `haproxy_backend_ca` to the CA file that holds the CA that issued the backend certificates:
+
+            ```yaml
+            ---
+            - name: Ensure HAProxy verifies the certificates of TLS backend servers
+              hosts: all
+              become: true
+              vars:
+                haproxy_backend_ca: /etc/haproxy/ca/internal-ca.pem
+
+              tasks:
+                - name: Require server certificate verification globally
+                  ansible.builtin.lineinfile:
+                    path: /etc/haproxy/haproxy.cfg
+                    regexp: '^\s*ssl-server-verify\s'
+                    line: '    ssl-server-verify required'
+                    insertafter: '^global'
+                    validate: haproxy -c -f %s
+                  notify: Reload HAProxy
+
+                - name: Verify the certificates of individual servers
+                  ansible.builtin.replace:
+                    path: /etc/haproxy/haproxy.cfg
+                    regexp: '^(\s*(default-)?server\s.*?)\bverify\s+none\b'
+                    replace: '\1verify required ca-file {{ haproxy_backend_ca }}'
+                    validate: haproxy -c -f %s
+                  notify: Reload HAProxy
+
+              handlers:
+                - name: Reload HAProxy
+                  ansible.builtin.service:
+                    name: haproxy
+                    state: reloaded
+            ```
+
+            A server line that already names a `ca-file` keeps it, and HAProxy rejects the configuration with two. Change those lines by hand.
+        # No bash remediation: the fix needs the CA of the backend servers, which only the operator knows, so the CLI and Ansible methods ask for it.
+    refs:
+      - url: https://docs.haproxy.org/2.8/configuration.html#5.2-verify
+        title: HAProxy server option verify
+      - url: https://docs.haproxy.org/2.8/configuration.html#3.1-ssl-server-verify
+        title: HAProxy global parameter ssl-server-verify
+  - uid: mondoo-haproxy-security-stats-page-auth
+    filters: asset.family.contains("unix") && haproxy.config.file.exists
+    title: Ensure the HAProxy statistics page requires authentication
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-14
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-d-person-or-entity-authentication
+      compliance/iso-27001-2022: iso-27001-2022-a-8-5
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-7
+      compliance/nist-csf-2: nist-csf-2-pr-aa-03
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-1
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-2
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-8-3-1
+      compliance/soc2-2017: soc2-control-cc6-1-4
+      compliance/vda-isa-5: vda-isa-5-4-1-2
+    mql: |
+      haproxy.config.sections.where(type == /^(frontend|listen|backend)$/ && params["stats"] == /(^|,)(enable|uri\s)/).all(params["stats"] == /(^|,)(auth\s|http-request\s+auth)/ || params["http-request"] == /(^|,)auth(\s|$)/)
+    docs:
+      desc: |
+        This check verifies that the HAProxy statistics page asks for credentials before it shows anything.
+
+        `stats enable` or `stats uri` in a frontend, listen, or backend section turns on a web page that reports every frontend, backend, and server, their addresses, health, and traffic. The check requires that each section that enables the page also has a `stats auth` line, a `stats http-request auth` rule, or an `http-request auth` rule.
+
+        **Why this matters**
+
+        The statistics page is a map of the infrastructure behind HAProxy: the internal address of every backend server, which ones are down, and how much traffic each carries. An attacker uses it to pick targets and to time an attack for when capacity is low.
+
+        With `stats admin`, the page also has buttons that put servers into maintenance or drain them. An unauthenticated page with admin enabled lets anyone who reaches it take the service offline.
+      audit: |
+        Show the `stats` and `http-request auth` lines of each section:
+
+        ```bash
+        grep -nE '^\s*(frontend|listen|backend)\s|^\s*stats\s|^\s*http-request\s+auth' /etc/haproxy/haproxy.cfg
+        ```
+
+        A passing result shows a `stats auth user:password` or `http-request auth` line in every section that has `stats enable` or `stats uri`. A failing result shows a section with `stats enable` and neither line.
+
+        To confirm on a running page, request it without credentials. The response must be `401`:
+
+        ```bash
+        curl -s -o /dev/null -w '%{http_code}\n' http://lb.example.com:8404/stats
+        ```
+      remediation:
+        - id: cli
+          desc: |
+            **Using the CLI**
+
+            To require authentication for the statistics page using the CLI:
+
+            1. Add credentials to the section that enables the page in `/etc/haproxy/haproxy.cfg`, and bind it to an internal address. Use a userlist with a hashed password so the password is not stored in the clear:
+
+            ```haproxy
+            userlist stats-users
+                user admin password $6$rounds=656000$examplesalt$examplehash
+
+            frontend stats
+                bind 10.0.0.5:8404
+                stats enable
+                stats uri /stats
+                http-request auth realm HAProxy unless { http_auth(stats-users) }
+            ```
+
+            Generate the password hash with:
+
+            ```bash
+            mkpasswd -m sha-512
+            ```
+
+            2. Validate the configuration and reload HAProxy:
+
+            ```bash
+            haproxy -c -f /etc/haproxy/haproxy.cfg
+            systemctl reload haproxy
+            ```
+        - id: ansible
+          desc: |
+            **Using Ansible**
+
+            To require authentication for the statistics page using Ansible, set `haproxy_stats_section` to the name of the frontend that serves the page and keep the password in Ansible Vault:
+
+            ```yaml
+            ---
+            - name: Ensure the HAProxy statistics page requires authentication
+              hosts: all
+              become: true
+              vars:
+                haproxy_stats_section: stats
+                haproxy_stats_user: admin
+                haproxy_stats_password: "{{ vault_haproxy_stats_password }}"
+
+              tasks:
+                - name: Require credentials for the statistics page
+                  ansible.builtin.lineinfile:
+                    path: /etc/haproxy/haproxy.cfg
+                    regexp: '^\s*stats\s+auth\s'
+                    line: "    stats auth {{ haproxy_stats_user }}:{{ haproxy_stats_password }}"
+                    insertafter: '^frontend\s+{{ haproxy_stats_section }}\s*$'
+                    validate: haproxy -c -f %s
+                  no_log: true
+                  notify: Reload HAProxy
+
+              handlers:
+                - name: Reload HAProxy
+                  ansible.builtin.service:
+                    name: haproxy
+                    state: reloaded
+            ```
+        # No bash remediation: the fix needs a password chosen by the operator in a frontend whose name differs on every host, which a generic script cannot pick.
+    refs:
+      - url: https://docs.haproxy.org/2.8/configuration.html#4.2-stats%20auth
+        title: HAProxy stats auth
+  - uid: mondoo-haproxy-security-userlist-hashed-passwords
+    filters: asset.family.contains("unix") && haproxy.config.file.exists
+    title: Ensure HAProxy userlists store hashed passwords
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-15
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-308-a-5-ii-d-security-awareness-training-and-tools-password-management
+      compliance/iso-27001-2022: iso-27001-2022-a-5-17
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ac-1
+      compliance/nist-csf-2: nist-csf-2-pr-aa-01
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-7
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-5
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-8-3-2
+      compliance/soc2-2017: false
+      compliance/vda-isa-5: vda-isa-5-4-1-3
+    mql: |
+      haproxy.config.userlists.all(users.all(_["hashed"] == true))
+    docs:
+      desc: |
+        This check verifies that HAProxy keeps the passwords of its HTTP authentication users as hashes, not in the clear.
+
+        A `userlist` section defines the users that `http-request auth` and `http_auth()` check against. Each `user` line stores its password either with `password`, followed by a crypt hash, or with `insecure-password`, followed by the password itself. Every user must use `password`.
+
+        **Why this matters**
+
+        HAProxy configuration files are read by more people and systems than the passwords in them should be: they are copied into backups, version control, configuration management, and support tickets. A plaintext password in any of those copies is a working credential for the protected application, and often for other systems where the same password was reused.
+
+        A crypt hash such as SHA-512 lets HAProxy verify the password without storing it. Use a high round count, because HAProxy computes the hash on every request that carries credentials, and a slow hash also slows down an attacker who obtained the file.
+      audit: |
+        Show the users of every userlist:
+
+        ```bash
+        grep -nE '^\s*(userlist|user)\s' /etc/haproxy/haproxy.cfg
+        ```
+
+        A passing result shows every `user` line with `password` followed by a hash that starts with `$`, such as `$6$`. A `user` line with `insecure-password` fails.
+      remediation:
+        - id: cli
+          desc: |
+            **Using the CLI**
+
+            To store hashed passwords using the CLI:
+
+            1. Generate a SHA-512 crypt hash for each user:
+
+            ```bash
+            mkpasswd -m sha-512
+            ```
+
+            2. In `/etc/haproxy/haproxy.cfg`, replace each `insecure-password` with `password` and the hash:
+
+            ```haproxy
+            userlist admins
+                user ops password $6$rounds=656000$examplesalt$examplehash
+            ```
+
+            3. Validate the configuration and reload HAProxy:
+
+            ```bash
+            haproxy -c -f /etc/haproxy/haproxy.cfg
+            systemctl reload haproxy
+            ```
+        - id: ansible
+          desc: |
+            **Using Ansible**
+
+            To store hashed passwords using Ansible, keep the passwords in Ansible Vault and list the users in `haproxy_userlist_users`:
+
+            ```yaml
+            ---
+            - name: Ensure HAProxy userlists store hashed passwords
+              hosts: all
+              become: true
+              vars:
+                haproxy_userlist_users:
+                  - name: ops
+                    password: "{{ vault_haproxy_ops_password }}"
+
+              tasks:
+                - name: Replace plaintext passwords with SHA-512 hashes
+                  ansible.builtin.replace:
+                    path: /etc/haproxy/haproxy.cfg
+                    regexp: '^(\s*user\s+{{ item.name }}\s+)insecure-password\s+\S+'
+                    replace: "\\1password {{ item.password | password_hash('sha512', rounds=656000) }}"
+                    validate: haproxy -c -f %s
+                  loop: "{{ haproxy_userlist_users }}"
+                  loop_control:
+                    label: "{{ item.name }}"
+                  no_log: true
+                  notify: Reload HAProxy
+
+              handlers:
+                - name: Reload HAProxy
+                  ansible.builtin.service:
+                    name: haproxy
+                    state: reloaded
+            ```
+        # No bash remediation: the fix needs each user's password, which only the operator knows, so the CLI and Ansible methods ask for it.
+    refs:
+      - url: https://docs.haproxy.org/2.8/configuration.html#3.4
+        title: HAProxy userlists
+  - uid: mondoo-haproxy-security-proxy-timeouts
+    filters: asset.family.contains("unix") && haproxy.config.file.exists
+    title: Ensure HAProxy sets client, server, and connect timeouts
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-09
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-6
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-pr-pt-5
+      compliance/nist-csf-2: nist-csf-2-pr-ir-03
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-9
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-5
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: pcidss-requirement-2-2-6
+      compliance/soc2-2017: false
+      compliance/vda-isa-5: false
+    mql: |
+      haproxy.config.frontends.all(timeouts["client"] != empty || haproxy.config.defaults.any(timeouts["client"] != empty))
+      haproxy.config.listens.all(timeouts["client"] != empty || haproxy.config.defaults.any(timeouts["client"] != empty))
+      haproxy.config.backends.all(timeouts["server"] != empty || haproxy.config.defaults.any(timeouts["server"] != empty))
+      haproxy.config.listens.all(timeouts["server"] != empty || haproxy.config.defaults.any(timeouts["server"] != empty))
+      haproxy.config.backends.all(timeouts["connect"] != empty || haproxy.config.defaults.any(timeouts["connect"] != empty))
+      haproxy.config.listens.all(timeouts["connect"] != empty || haproxy.config.defaults.any(timeouts["connect"] != empty))
+    docs:
+      desc: |
+        This check verifies that HAProxy closes connections that stop making progress.
+
+        `timeout client` limits how long HAProxy waits for a client that has gone quiet, `timeout server` does the same for a backend server, and `timeout connect` limits how long HAProxy waits for a backend to accept a connection. Each frontend and listen section needs `timeout client`, and each backend and listen section needs `timeout server` and `timeout connect`, set in the section itself or in a `defaults` section.
+
+        **Why this matters**
+
+        Without these timeouts, HAProxy waits indefinitely. Every connection holds a slot of `maxconn` and memory for its buffers, so a client that opens connections and then sends nothing, or a backend that hangs, keeps those slots occupied forever. An attacker needs only a modest number of idle connections to fill every slot, after which HAProxy refuses legitimate clients.
+
+        HAProxy warns at startup when a proxy has no timeouts, because the result is connections that never close. Typical values are a few seconds for `connect` and 30 to 60 seconds for `client` and `server`.
+      audit: |
+        Show the sections and their timeouts:
+
+        ```bash
+        grep -nE '^\s*(defaults|frontend|backend|listen)(\s|$)|^\s*timeout\s+(client|server|connect)\s' /etc/haproxy/haproxy.cfg
+        ```
+
+        A passing result shows `timeout client`, `timeout server`, and `timeout connect` in a `defaults` section, or in every frontend, backend, and listen section that needs them. A section without the timeout and no `defaults` section that sets it fails. `haproxy -c -f /etc/haproxy/haproxy.cfg` also prints a warning for every proxy with missing timeouts.
+      remediation:
+        - id: cli
+          desc: |
+            **Using the CLI**
+
+            To set timeouts using the CLI:
+
+            1. Set the timeouts in the `defaults` section of `/etc/haproxy/haproxy.cfg`, so every proxy inherits them:
+
+            ```haproxy
+            defaults
+                timeout connect 5s
+                timeout client 30s
+                timeout server 30s
+            ```
+
+            2. Validate the configuration and reload HAProxy:
+
+            ```bash
+            haproxy -c -f /etc/haproxy/haproxy.cfg
+            systemctl reload haproxy
+            ```
+
+            Proxies that carry long-lived connections, such as WebSockets, can raise `timeout tunnel` in their own section instead of raising the defaults for everyone.
+        - id: ansible
+          desc: |
+            **Using Ansible**
+
+            To set timeouts using Ansible:
+
+            ```yaml
+            ---
+            - name: Ensure HAProxy sets client, server, and connect timeouts
+              hosts: all
+              become: true
+
+              tasks:
+                - name: Set the default timeouts
+                  ansible.builtin.lineinfile:
+                    path: /etc/haproxy/haproxy.cfg
+                    regexp: '^\s*timeout\s+{{ item.name }}\s'
+                    line: '    timeout {{ item.name }} {{ item.value }}'
+                    insertafter: '^defaults'
+                    validate: haproxy -c -f %s
+                  loop:
+                    - { name: connect, value: 5s }
+                    - { name: client, value: 30s }
+                    - { name: server, value: 30s }
+                  notify: Reload HAProxy
+
+              handlers:
+                - name: Reload HAProxy
+                  ansible.builtin.service:
+                    name: haproxy
+                    state: reloaded
+            ```
+
+            The `regexp` matches the first line that sets each timeout. When frontends or backends set their own timeouts above the `defaults` section, manage the file from a template instead.
+        # No bash remediation: the fix is three directives in the defaults section, which the CLI and Ansible methods already set without a script.
+    refs:
+      - url: https://docs.haproxy.org/2.8/configuration.html#4.2-timeout%20client
+        title: HAProxy timeout client
+      - url: https://docs.haproxy.org/2.8/configuration.html#4.2-timeout%20server
+        title: HAProxy timeout server
+  - uid: mondoo-haproxy-security-http-request-timeout
+    filters: asset.family.contains("unix") && haproxy.config.file.exists
+    title: Ensure HAProxy limits how long clients take to send HTTP request headers
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-09
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-6
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-pr-pt-5
+      compliance/nist-csf-2: nist-csf-2-pr-ir-03
+      compliance/nist-sp-800-171: false
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-5
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: pcidss-requirement-2-2-6
+      compliance/soc2-2017: false
+      compliance/vda-isa-5: false
+    mql: |
+      haproxy.config.frontends.where(mode == "http" || mode == empty && haproxy.config.defaults.any(mode == "http")).all(timeouts["http-request"] != empty || haproxy.config.defaults.any(timeouts["http-request"] != empty))
+      haproxy.config.listens.where(mode == "http" || mode == empty && haproxy.config.defaults.any(mode == "http")).all(timeouts["http-request"] != empty || haproxy.config.defaults.any(timeouts["http-request"] != empty))
+    docs:
+      desc: |
+        This check verifies that HAProxy closes HTTP connections whose request headers arrive too slowly.
+
+        `timeout http-request` limits the time a client has to send a complete set of request headers. Without it, HAProxy waits for the headers as long as `timeout client` allows, and that timer restarts every time a byte arrives. Every frontend and listen section in HTTP mode must set it, in the section itself or in a `defaults` section.
+
+        **Why this matters**
+
+        The Slowloris attack opens many connections and sends a request header line every few seconds, never finishing a request. Each byte resets `timeout client`, so the connections stay open indefinitely and fill every connection slot with a small number of attacking hosts and very little bandwidth.
+
+        `timeout http-request` counts from the start of the request regardless of how many bytes trickle in, so a slow request is closed after a fixed time. A value of 10 seconds is common, well above what a real client needs.
+      audit: |
+        Show the sections, their mode, and the HTTP request timeouts:
+
+        ```bash
+        grep -nE '^\s*(defaults|frontend|listen)(\s|$)|^\s*mode\s|^\s*timeout\s+http-request\s' /etc/haproxy/haproxy.cfg
+        ```
+
+        A passing result shows `timeout http-request` in a `defaults` section or in every frontend and listen section in `mode http`. An HTTP section without it, and no `defaults` section that sets it, fails. Sections in `mode tcp` are not assessed.
+      remediation:
+        - id: cli
+          desc: |
+            **Using the CLI**
+
+            To limit the time for HTTP request headers using the CLI:
+
+            1. Set the timeout in the `defaults` section of `/etc/haproxy/haproxy.cfg`:
+
+            ```haproxy
+            defaults
+                mode http
+                timeout http-request 10s
+            ```
+
+            2. Validate the configuration and reload HAProxy:
+
+            ```bash
+            haproxy -c -f /etc/haproxy/haproxy.cfg
+            systemctl reload haproxy
+            ```
+        - id: ansible
+          desc: |
+            **Using Ansible**
+
+            To limit the time for HTTP request headers using Ansible:
+
+            ```yaml
+            ---
+            - name: Ensure HAProxy limits how long clients take to send HTTP request headers
+              hosts: all
+              become: true
+
+              tasks:
+                - name: Set the HTTP request timeout
+                  ansible.builtin.lineinfile:
+                    path: /etc/haproxy/haproxy.cfg
+                    regexp: '^\s*timeout\s+http-request\s'
+                    line: '    timeout http-request 10s'
+                    insertafter: '^defaults'
+                    validate: haproxy -c -f %s
+                  notify: Reload HAProxy
+
+              handlers:
+                - name: Reload HAProxy
+                  ansible.builtin.service:
+                    name: haproxy
+                    state: reloaded
+            ```
+        # No bash remediation: the fix is one directive in the defaults section, which the CLI and Ansible methods already set without a script.
+    refs:
+      - url: https://docs.haproxy.org/2.8/configuration.html#4.2-timeout%20http-request
+        title: HAProxy timeout http-request
+  - uid: mondoo-haproxy-security-global-maxconn
+    filters: asset.family.contains("unix") && haproxy.config.file.exists
+    title: Ensure HAProxy sets a global connection limit
+    impact: 40
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-02
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-6
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-pr-ds-4
+      compliance/nist-csf-2: nist-csf-2-pr-ir-04
+      compliance/nist-sp-800-171: false
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-5
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: pcidss-requirement-2-2-6
+      compliance/soc2-2017: false
+      compliance/vda-isa-5: false
+    mql: |
+      haproxy.config.global.maxconn > 0
+    docs:
+      desc: |
+        This check verifies that HAProxy caps the number of connections it accepts at once.
+
+        `maxconn` in the `global` section sets the highest number of concurrent connections the HAProxy process accepts. Connections beyond it wait in the kernel's queue instead of being accepted. Without it, HAProxy derives a limit from the file descriptor limit and the available memory, which on a large host can be far more connections than the host or the backends can handle.
+
+        **Why this matters**
+
+        Every connection costs memory for its buffers and a file descriptor. During a connection flood, a process without an explicit limit accepts connections until the host runs out of one or the other, and then fails in ways that are harder to recover from than refusing new connections: the kernel's out-of-memory killer ends HAProxy, or existing connections fail.
+
+        An explicit limit sized to the host keeps HAProxy responsive for the connections it has accepted, and makes the capacity of the load balancer a documented number that monitoring can alert on.
+      audit: |
+        Show the `maxconn` directive in the `global` section:
+
+        ```bash
+        sed -n '/^global/,/^[a-z]/p' /etc/haproxy/haproxy.cfg | grep -nE '^\s*maxconn\s'
+        ```
+
+        A passing result shows a line such as `maxconn 20000`. No output fails the check.
+      remediation:
+        - id: cli
+          desc: |
+            **Using the CLI**
+
+            To set a global connection limit using the CLI:
+
+            1. Set `maxconn` in the `global` section of `/etc/haproxy/haproxy.cfg`. Size it to the memory of the host, at roughly 32 KB per connection with default buffers, and keep it below the file descriptor limit:
+
+            ```haproxy
+            global
+                maxconn 20000
+            ```
+
+            2. Validate the configuration and reload HAProxy:
+
+            ```bash
+            haproxy -c -f /etc/haproxy/haproxy.cfg
+            systemctl reload haproxy
+            ```
+        - id: ansible
+          desc: |
+            **Using Ansible**
+
+            To set a global connection limit using Ansible:
+
+            ```yaml
+            ---
+            - name: Ensure HAProxy sets a global connection limit
+              hosts: all
+              become: true
+              vars:
+                haproxy_maxconn: 20000
+
+              tasks:
+                - name: Set the global connection limit
+                  ansible.builtin.lineinfile:
+                    path: /etc/haproxy/haproxy.cfg
+                    regexp: '^\s*maxconn\s'
+                    line: '    maxconn {{ haproxy_maxconn }}'
+                    insertafter: '^global'
+                    firstmatch: true
+                    validate: haproxy -c -f %s
+                  notify: Reload HAProxy
+
+              handlers:
+                - name: Reload HAProxy
+                  ansible.builtin.service:
+                    name: haproxy
+                    state: reloaded
+            ```
+
+            The `regexp` matches the first `maxconn` line in the file. When a `defaults` section or a frontend above the `global` section sets its own `maxconn`, manage the file from a template instead.
+        # No bash remediation: the fix is one directive in the global section, which the CLI and Ansible methods already set without a script.
+    refs:
+      - url: https://docs.haproxy.org/2.8/configuration.html#3.2-maxconn
+        title: HAProxy global parameter maxconn
+  - uid: mondoo-haproxy-security-logging-enabled
+    filters: asset.family.contains("unix") && haproxy.config.file.exists
+    title: Ensure HAProxy logs traffic
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-log-08
+      compliance/dora: dora-art-10
+      compliance/hipaa: hipaa-security-ss164-312-b-audit-controls
+      compliance/iso-27001-2022: iso-27001-2022-a-8-15
+      compliance/nis-2: nis-2-21-2-b
+      compliance/nist-csf-1: nist-csf-1-pr-pt-1
+      compliance/nist-csf-2: nist-csf-2-pr-ps-04
+      compliance/nist-sp-800-171: nist-sp-800-171--3-3-3
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-au-12
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a09
+      compliance/pci-dss-4: pcidss-requirement-10-2-1
+      compliance/soc2-2017: soc2-control-cc7-2-1
+      compliance/vda-isa-5: vda-isa-5-5-2-4
+    mql: |
+      haproxy.config.global.log != empty
+      haproxy.config.frontends.all(log != empty || haproxy.config.defaults.any(log != empty))
+      haproxy.config.listens.all(log != empty || haproxy.config.defaults.any(log != empty))
+    docs:
+      desc: |
+        This check verifies that HAProxy records the connections and requests it handles.
+
+        HAProxy sends logs to syslog targets. The `log` directive in the `global` section names the targets, and each frontend and listen section logs only when it has its own `log` line, usually `log global`, or inherits one from a `defaults` section. The check requires a `log` target in the `global` section and a `log` line for every frontend and listen section.
+
+        **Why this matters**
+
+        HAProxy sees every request that reaches the services behind it, so its log is often the only record of who connected, when, from where, and what they asked for. Without it, an investigation of a breach, a credential stuffing campaign, or a scan of the application cannot reconstruct what happened, and monitoring cannot alert on spikes of errors or rejected requests while they happen.
+
+        Send the logs to a central log server as well as to the local syslog daemon, so an attacker who gains access to the load balancer cannot erase them.
+      audit: |
+        Show the `log` lines and the sections:
+
+        ```bash
+        grep -nE '^\s*(global|defaults|frontend|listen)(\s|$)|^\s*log\s' /etc/haproxy/haproxy.cfg
+        ```
+
+        A passing result shows a `log` line with a target, such as `log /dev/log local0`, in the `global` section, and `log global` in a `defaults` section or in every frontend and listen section. A `global` section without `log`, or a frontend without a `log` line and no `defaults` section that has one, fails.
+      remediation:
+        - id: cli
+          desc: |
+            **Using the CLI**
+
+            To enable logging using the CLI:
+
+            1. Add a log target to the `global` section and `log global` to the `defaults` section of `/etc/haproxy/haproxy.cfg`:
+
+            ```haproxy
+            global
+                log /dev/log local0
+                log /dev/log local1 notice
+
+            defaults
+                log global
+                option httplog
+            ```
+
+            2. Make sure the syslog daemon receives the messages. Distribution packages configure rsyslog to write them to `/var/log/haproxy.log`.
+
+            3. Validate the configuration and reload HAProxy:
+
+            ```bash
+            haproxy -c -f /etc/haproxy/haproxy.cfg
+            systemctl reload haproxy
+            ```
+        - id: ansible
+          desc: |
+            **Using Ansible**
+
+            To enable logging using Ansible:
+
+            ```yaml
+            ---
+            - name: Ensure HAProxy logs traffic
+              hosts: all
+              become: true
+
+              tasks:
+                - name: Send HAProxy logs to the local syslog daemon
+                  ansible.builtin.lineinfile:
+                    path: /etc/haproxy/haproxy.cfg
+                    regexp: '^\s*log\s+/dev/log\s+local0\s*$'
+                    line: '    log /dev/log local0'
+                    insertafter: '^global'
+                    validate: haproxy -c -f %s
+                  notify: Reload HAProxy
+
+                - name: Make every proxy log through the global targets
+                  ansible.builtin.lineinfile:
+                    path: /etc/haproxy/haproxy.cfg
+                    regexp: '^\s*log\s+global\s*$'
+                    line: '    log global'
+                    insertafter: '^defaults'
+                    validate: haproxy -c -f %s
+                  notify: Reload HAProxy
+
+              handlers:
+                - name: Reload HAProxy
+                  ansible.builtin.service:
+                    name: haproxy
+                    state: reloaded
+            ```
+        # No bash remediation: the fix is one directive each in the global and defaults sections, which the CLI and Ansible methods already set without a script.
+    refs:
+      - url: https://docs.haproxy.org/2.8/configuration.html#4.2-log
+        title: HAProxy log
+  - uid: mondoo-haproxy-security-config-loads-cleanly
+    filters: asset.family.contains("unix") && haproxy.config.file.exists
+    title: Ensure the HAProxy configuration reads without errors
+    impact: 40
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: false
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-9
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-pr-ip-1
+      compliance/nist-csf-2: nist-csf-2-pr-ps-01
+      compliance/nist-sp-800-171: nist-sp-800-171--3-4-2
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cm-6
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: pcidss-requirement-2-2-1
+      compliance/soc2-2017: soc2-control-cc8-1-6
+      compliance/vda-isa-5: false
+    mql: |
+      haproxy.config.errors == empty
+    docs:
+      desc: |
+        This check verifies that every HAProxy configuration file can be read and parsed completely.
+
+        The check reports a problem when a file that HAProxy loads cannot be read, a quoted string is not closed, a `.if` block is not closed with `.endif`, an `.alert` line stops HAProxy, or a `.if` condition depends on something that cannot be determined from the files. A configuration with such problems may load differently than it reads, or not load at all.
+
+        **Why this matters**
+
+        The other checks for HAProxy assess the configuration as written. When part of it cannot be read, they assess an incomplete picture: a frontend in an unreadable file, or in a branch of a `.if` block that the scan cannot decide, is neither checked nor reported. A configuration that fails to parse also fails at the next reload, which turns a routine change into an outage.
+
+        Keeping the configuration free of errors makes what HAProxy runs match what administrators review.
+      audit: |
+        Validate the configuration with HAProxy itself:
+
+        ```bash
+        haproxy -c -f /etc/haproxy/haproxy.cfg
+        ```
+
+        A passing result ends with `Configuration file is valid`. A failing result prints `[ALERT]` lines with the file and line of each problem. Pass every `-f` argument from the `ExecStart` line of `systemctl cat haproxy` to check the same set of files the service loads.
+      remediation:
+        - id: cli
+          desc: |
+            **Using the CLI**
+
+            To fix the configuration errors using the CLI:
+
+            1. List the problems with the file and line of each:
+
+            ```bash
+            haproxy -c -f /etc/haproxy/haproxy.cfg
+            ```
+
+            2. Fix each one: make included files readable by root, close quoted strings, and pair every `.if` with an `.endif`.
+
+            3. Validate again and reload HAProxy:
+
+            ```bash
+            haproxy -c -f /etc/haproxy/haproxy.cfg
+            systemctl reload haproxy
+            ```
+        # No Ansible remediation: each error is specific to the file and line it occurs in, so there is no generic task that fixes it.
+        # No bash remediation: each error is specific to the file and line it occurs in, so there is no generic script that fixes it.
+    refs:
+      - url: https://docs.haproxy.org/2.8/configuration.html#2.4
+        title: HAProxy conditional blocks

@@ -12,6 +12,7 @@ import (
 	"github.com/cockroachdb/errors"
 	"github.com/rs/zerolog/log"
 	"go.mondoo.com/cnspec/policy"
+	"go.mondoo.com/mql/mqlc/format"
 	"gopkg.in/yaml.v3"
 )
 
@@ -155,11 +156,78 @@ func FormatBundle(b *Bundle, sort bool) ([]byte, error) {
 		}
 	}
 
+	formatBundleMql(b)
+
 	if sort {
 		b.SortContents()
 	}
 
 	return FormatYAML(b)
+}
+
+// formatBundleMql formats the MQL of every query and property in the bundle.
+func formatBundleMql(b *Bundle) {
+	formatProps(b.Props)
+	formatQueries(b.Queries)
+
+	for _, p := range b.Policies {
+		formatProps(p.Props)
+		for _, g := range p.Groups {
+			formatQueries(g.Checks)
+			formatQueries(g.Queries)
+		}
+		for _, rf := range p.RiskFactors {
+			formatQueries(rf.Checks)
+			formatQueries(rf.Queries)
+		}
+	}
+
+	for _, pack := range b.Packs {
+		formatProps(pack.Props)
+		formatQueries(pack.Queries)
+		for _, g := range pack.Groups {
+			formatQueries(g.Queries)
+		}
+	}
+}
+
+func formatQueries(queries []*Mquery) {
+	for _, q := range queries {
+		if q == nil {
+			continue
+		}
+		q.Mql = formatMql(q.Mql, q.Uid)
+		formatProps(q.Props)
+	}
+}
+
+func formatProps(props []*Property) {
+	for _, p := range props {
+		if p == nil {
+			continue
+		}
+		p.Mql = formatMql(p.Mql, p.Uid)
+	}
+}
+
+// formatMql applies the MQL formatter to src. The formatter only changes
+// whitespace, so code IDs are unchanged. It drops the trailing newline, which
+// is restored so that YAML keeps encoding the query as a `|` block scalar.
+// A query the formatter refuses, such as one that does not parse, is returned
+// unchanged.
+func formatMql(src string, uid string) string {
+	if strings.TrimSpace(src) == "" {
+		return src
+	}
+	out, err := format.Format(src)
+	if err != nil {
+		log.Warn().Err(err).Str("uid", uid).Msg("could not format mql, leaving it unchanged")
+		return src
+	}
+	if strings.HasSuffix(src, "\n") {
+		out += "\n"
+	}
+	return out
 }
 
 // FormatYAML indents and formats the bundle as human-readable yaml

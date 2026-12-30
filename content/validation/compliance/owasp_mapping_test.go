@@ -77,7 +77,7 @@ func scanOwaspFile(t *testing.T, path string) (map[string]*owaspCheck, bool) {
 	checks := map[string]*owaspCheck{}
 	var cur string
 	participates := false
-	for _, line := range strings.Split(string(data), "\n") {
+	for line := range strings.SplitSeq(string(data), "\n") {
 		if m := reOwaspBaseUID.FindStringSubmatch(line); m != nil {
 			cur = m[1]
 			if _, ok := checks[cur]; !ok {
@@ -108,7 +108,6 @@ func TestOwaspTop10Mapping(t *testing.T) {
 	globalCatCount := map[string]int{}
 
 	for _, f := range files {
-		f := f
 		t.Run(filepath.Base(f), func(t *testing.T) {
 			checks, participates := scanOwaspFile(t, f)
 
@@ -170,13 +169,12 @@ var llmAnchoredPolicies = []string{
 // configuration to assess:
 //   - LLM07 (System Prompt Leakage) and LLM09 (Misinformation) are properties
 //     of prompts and model behavior, not scannable infrastructure posture.
-//   - LLM10 (Unbounded Consumption) has no posture surface today: request
-//     rate-limiting and quotas live at an API gateway, not in the self-hosted
-//     inference servers we model. vLLM's consumption bounds (max-num-seqs,
-//     max-num-batched-tokens) are launch flags that its OpenAI-compatible API
-//     does not expose, so mql cannot read them. Revisit if a connected
-//     provider (e.g. an OpenAI/Anthropic admin API, or a modeled gateway)
-//     starts exposing rate-limit configuration.
+//   - LLM10 (Unbounded Consumption) is assessed where a gateway sits in front
+//     of the model: Cloudflare AI Gateway exposes request rate limits and
+//     spend limits, and mondoo-cloudflare-security checks both. Self-hosted
+//     inference servers remain uncovered: vLLM's consumption bounds
+//     (max-num-seqs, max-num-batched-tokens) are launch flags that its
+//     OpenAI-compatible API does not expose, so mql cannot read them.
 //   - LLM03 (Supply Chain) for Hugging Face is blocked on API surface: the
 //     huggingface.organization resource is token-scoped inventory, and HF
 //     Enterprise org security settings (SSO enforcement, token policy) must be
@@ -206,7 +204,7 @@ func TestOwaspLlmTop10Mapping(t *testing.T) {
 		var cur string
 		hasApp := map[string]bool{}
 		llmVal := map[string]string{}
-		for _, line := range strings.Split(string(data), "\n") {
+		for line := range strings.SplitSeq(string(data), "\n") {
 			if m := reOwaspBaseUID.FindStringSubmatch(line); m != nil {
 				cur = m[1]
 				continue

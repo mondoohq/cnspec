@@ -229,6 +229,8 @@ If you're interested in writing your own policies or contributing policies back 
 | Block devices                  | `device`                   | `cnspec scan device --lun LOGICAL_UNIT_NUMBER`                                                                                                        |
 | Check Point management servers | `checkpoint`               | `cnspec scan checkpoint --hostname HOSTNAME --api-key API_KEY`                                                                                        |
 | Cisco Catalyst devices         | `ciscocatalyst`            | `cnspec scan ciscocatalyst HOSTNAME --user USER --ask-pass`                                                                                           |
+| Cisco IOS XE, IOS XR, NX-OS    | `cisco`                    | `cnspec scan cisco user@host --ask-pass`                                                                                                              |
+| Cisco Meraki organizations     | `meraki`                   | `cnspec scan meraki --api-key API_KEY`                                                                                                                |
 | Claude AI platform accounts    | `claude`                   | `cnspec scan claude --admin-token ADMIN_API_KEY`                                                                                                      |
 | ClickHouse Cloud organizations | `clickhousecloud`          | `cnspec scan clickhousecloud --organization-id ORG_ID --api-key KEY_ID --ask-secret`                                                                  |
 | ClickHouse servers             | `clickhousedb`             | `cnspec scan clickhousedb HOST --user USER --ask-pass`                                                                                                |
@@ -262,6 +264,7 @@ If you're interested in writing your own policies or contributing policies back 
 | IPMI interfaces                | `ipmi`                     | `cnspec scan ipmi user@host`                                                                                                                          |
 | Iru tenants                    | `iru`                      | `cnspec scan iru --subdomain SUBDOMAIN --token API_TOKEN`                                                                                             |
 | Jamf Pro accounts              | `jamf`                     | `cnspec scan jamf --client-id CLIENT_ID --client-secret CLIENT_SECRET --instance-domain INSTANCE_URL`                                                 |
+| Jenkins controllers            | `jenkins`                  | `cnspec scan jenkins --url JENKINS_URL --user USER --token API_TOKEN`                                                                                 |
 | JFrog Artifactory instances    | `artifactory`              | `cnspec scan artifactory --url ARTIFACTORY_URL --token ACCESS_TOKEN`                                                                                  |
 | Jira projects                  | `atlassian jira`           | `cnspec shell atlassian jira --host YOUR_HOST_URL --user USER --user-token YOUR_TOKEN`                                                                |
 | JumpCloud organizations        | `jumpcloud`                | `cnspec scan jumpcloud --api-key API_KEY`                                                                                                             |
@@ -287,7 +290,7 @@ If you're interested in writing your own policies or contributing policies back 
 | MySQL and MariaDB servers      | `mysqldb`                  | `cnspec scan mysqldb HOST --user USER --ask-pass`                                                                                                     |
 | Neon organizations             | `neon`                     | `cnspec scan neon --token API_KEY`                                                                                                                    |
 | Netlify accounts               | `netlify`                  | `cnspec scan netlify --token ACCESS_TOKEN`                                                                                                            |
-| Network devices over SSH       | `nd-ssh`                   | `cnspec scan nd-ssh user@host --ask-pass`                                                                                                             |
+| NetScaler ADC and Gateway      | `netscaler`                | `cnspec scan netscaler --hostname HOSTNAME --username USER --ask-pass`                                                                                |
 | NextDNS accounts               | `nextdns`                  | `cnspec scan nextdns --api-key API_KEY`                                                                                                               |
 | Nmap network scans             | `nmap`                     | `cnspec shell nmap host IP_ADDRESS`                                                                                                                   |
 | Nutanix Prism Central          | `nutanix`                  | `cnspec scan nutanix --endpoint ENDPOINT --user USER --ask-pass`                                                                                      |
@@ -305,6 +308,8 @@ If you're interested in writing your own policies or contributing policies back 
 | Redfish management controllers | `redfish`                  | `cnspec scan redfish user@host --ask-pass`                                                                                                            |
 | Redis and Valkey servers       | `redisdb`                  | `cnspec scan redisdb HOST --ask-pass`                                                                                                                 |
 | Running containers             | `docker`                   | `cnspec scan docker CONTAINER_ID`                                                                                                                     |
+| Salesforce orgs                | `salesforce`               | `cnspec scan salesforce --instance-url MY_DOMAIN_URL --client-id CLIENT_ID --client-secret CLIENT_SECRET`                                             |
+| SAP BTP global accounts        | `sapbtp`                   | `cnspec scan sapbtp --service-key SERVICE_KEY_FILE`                                                                                                   |
 | Shodan search engine           | `shodan`                   | `cnspec shell shodan`                                                                                                                                 |
 | Slack team                     | `slack`                    | `cnspec scan slack --token TOKEN`                                                                                                                     |
 | Snowflake accounts             | `snowflake`                | `cnspec scan snowflake --account ACCOUNT_ID --region REGION --user USER --role ROLE --token TOKEN`                                                    |
@@ -349,7 +354,7 @@ Explore our:
 - [MQL](https://github.com/mondoohq/mql), our open source, cloud-native asset inventory framework
 - [MQL introduction](https://mondoohq.github.io/mql-intro/index.html)
 - [MQL resource packs](https://mondoo.com/docs/mql/resources)
-- [HashiCorp Packer plugin](https://github.com/mondoohq/packer-plugin-mondoo) to integrate cnspec with HashiCorp Packer!
+- [HashiCorp Packer plugin](https://github.com/mondoohq/packer-plugin-cnspec) to integrate cnspec with HashiCorp Packer!
 
 ## Join the community!
 
@@ -357,7 +362,7 @@ Our goal is to secure all layers of your infrastructure. If you need support or 
 
 ## Development
 
-See our [development documentation](docs/development.md) for information on building and contributing to cnspec.
+See [AGENTS.md](AGENTS.md) for information on building, testing, and contributing to cnspec.
 
 ## Legal
 

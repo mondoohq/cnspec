@@ -15,6 +15,19 @@ import (
 	"go.mondoo.com/mql/utils/multierr"
 )
 
+// propertyCompileError marks a property whose MQL does not compile.
+type propertyCompileError struct {
+	err error
+}
+
+func (e propertyCompileError) Error() string { return e.err.Error() }
+func (e propertyCompileError) Unwrap() error { return e.err }
+
+func isPropertyCompileError(err error) bool {
+	var target propertyCompileError
+	return errors.As(err, &target)
+}
+
 type PropertyRef struct {
 	*Property
 	Name string
@@ -62,7 +75,9 @@ func (p *Property) RefreshChecksumAndType(conf mqlc.CompilerConfig) (*llx.CodeBu
 		var err error
 		bundle, err = p.Compile(nil, conf)
 		if err != nil {
-			return bundle, multierr.Wrap(err, "failed to compile property '"+p.id()+"', mql: '"+p.Mql+"'")
+			return bundle, multierr.Wrap(
+				propertyCompileError{err: err},
+				"failed to compile property '"+p.id()+"', mql: '"+p.Mql+"'")
 		}
 
 		if bundle.GetCodeV2().GetId() == "" {
@@ -70,18 +85,36 @@ func (p *Property) RefreshChecksumAndType(conf mqlc.CompilerConfig) (*llx.CodeBu
 		}
 
 		p.CodeId = bundle.CodeV2.Id
+		p.Providers = providersOfCompiledMql(bundle.ProviderSchemas, bundle.MinProviderVersions)
 		p.Mql = bundle.Source
 
 		if entrypoints := bundle.CodeV2.Entrypoints(); len(entrypoints) == 1 {
 			ep := entrypoints[0]
 			chunk := bundle.CodeV2.Chunk(ep)
 			typ := chunk.Type()
+			// An empty array literal has no element type. A prompted list
+			// property holds strings, so `return []` (the empty value that
+			// means "not decided") is typed as such and a check can work on
+			// its items.
+			if typ == types.Array(types.Unset) && p.Prompt != nil && p.Prompt.Kind.IsList() {
+				typ = types.Array(types.String)
+			}
 			p.Type = string(typ)
 		} else {
 			p.Type = string(types.Any)
 		}
 	}
 
+	// The prompt is not part of this checksum. It is the one that reaches a
+	// policy's execution checksum, and a prompt never changes what a scan
+	// runs. The prompt is added to the content checksum of the query or
+	// policy that holds the property instead.
+	p.Checksum = p.contentChecksum().String()
+
+	return bundle, nil
+}
+
+func (p *Property) contentChecksum() checksums.Fast {
 	c := checksums.New.
 		Add(p.Mql).
 		Add(p.CodeId).
@@ -95,10 +128,13 @@ func (p *Property) RefreshChecksumAndType(conf mqlc.CompilerConfig) (*llx.CodeBu
 		f := p.For[i]
 		c = c.Add(f.Mrn)
 	}
+	return c
+}
 
-	p.Checksum = c.String()
-
-	return bundle, nil
+// The checksum differs from the compiled one, so the policy is rebuilt once
+// the property compiles again.
+func (p *Property) refreshUncompilableChecksum() {
+	p.Checksum = p.contentChecksum().Add("uncompilable").String()
 }
 
 func (p *Property) Merge(base *Property) {
@@ -121,6 +157,9 @@ func (p *Property) Merge(base *Property) {
 	if len(p.For) == 0 {
 		p.For = base.For
 	}
+	if p.Prompt == nil && base.Prompt != nil {
+		p.Prompt = base.Prompt.CloneVT()
+	}
 }
 
 func (p *Property) Clone() *Property {
@@ -134,6 +173,7 @@ func (p *Property) Clone() *Property {
 		Context:  p.Context,
 		Title:    p.Title,
 		Desc:     p.Desc,
+		Prompt:   p.Prompt.CloneVT(),
 	}
 
 	if p.For != nil {
@@ -160,6 +200,21 @@ func NewPropsCache() PropsCache {
 		cache:        map[string]*Property{},
 		uidOnlyProps: map[string]*Property{},
 	}
+}
+
+// clone returns a copy of the cache that Add on the original does not change.
+func (c PropsCache) clone() PropsCache {
+	res := PropsCache{
+		cache:        make(map[string]*Property, len(c.cache)),
+		uidOnlyProps: make(map[string]*Property, len(c.uidOnlyProps)),
+	}
+	for k, v := range c.cache {
+		res.cache[k] = v.CloneVT()
+	}
+	for k, v := range c.uidOnlyProps {
+		res.uidOnlyProps[k] = v.CloneVT()
+	}
+	return res
 }
 
 // Add properties, NOT overwriting existing ones (instead we add them as base)

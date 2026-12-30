@@ -1,0 +1,65 @@
+http:
+  routers:
+    dashboard:
+      rule: Host(`traefik.example.com`)
+      service: dashboard@internal
+    app:
+      entryPoints:
+        - web
+      rule: Host(`app.example.com`)
+      service: app
+      middlewares:
+        - legacy-auth
+        - allow-all
+        - sso
+    app-secure:
+      entryPoints:
+        - websecure
+      rule: Host(`app.example.com`)
+      service: app
+      tls: {}
+
+  middlewares:
+    legacy-auth:
+      basicAuth:
+        users:
+          - "admin:$apr1$uVjOjY5q$Xn.WBzz.o7ztYAIjlD5r5/"
+    allow-all:
+      ipAllowList:
+        sourceRange:
+          - 0.0.0.0/0
+    sso:
+      forwardAuth:
+        address: https://auth.example.com/verify
+        trustForwardHeader: true
+
+  services:
+    app:
+      loadBalancer:
+        servers:
+          - url: https://10.0.0.11:8443
+        serversTransport: skip-verify
+        sticky:
+          cookie:
+            name: app_session
+
+  serversTransports:
+    skip-verify:
+      insecureSkipVerify: true
+      minVersion: VersionTLS10
+
+tls:
+  options:
+    default:
+      minVersion: VersionTLS10
+      cipherSuites:
+        - TLS_RSA_WITH_AES_128_CBC_SHA
+        - TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
+    client-certs:
+      clientAuth:
+        clientAuthType: RequireAnyClientCert
+  certificates:
+    - certFile: /etc/traefik/certs/legacy.example.com.crt
+      keyFile: /etc/traefik/certs/legacy.example.com.key
+    - certFile: /etc/traefik/certs/app.example.com.crt
+      keyFile: /etc/traefik/certs/app.example.com.key

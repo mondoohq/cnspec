@@ -6,6 +6,8 @@ package policy
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"sort"
 	"strings"
 	"time"
@@ -102,9 +104,7 @@ func gatherLocalAssetFilters(ctx context.Context, policy *Policy, lookupQueryByM
 	for _, group := range groups {
 		filters.AddFilters(group.Filters)
 
-		for k, m := range group.Filters.GetItems() {
-			filters.Items[k] = m
-		}
+		maps.Copy(filters.Items, group.Filters.GetItems())
 
 		for _, check := range group.Checks {
 			base, _ := lookupQueryByMrn(ctx, check.Mrn) //nolint: errcheck
@@ -161,9 +161,7 @@ func (p *Policy) ComputeAssetFilters(ctx context.Context,
 	if err != nil {
 		return nil, err
 	}
-	for k, m := range localFilters.GetItems() {
-		filters[k] = m
-	}
+	maps.Copy(filters, localFilters.GetItems())
 
 	for i := range p.Groups {
 		group := p.Groups[i]
@@ -255,7 +253,7 @@ func getPolicyNoop(ctx context.Context, mrn string) (*Policy, error) {
 }
 
 func getQueryNoop(ctx context.Context, mrn string) (*Mquery, error) {
-	return nil, errors.New("query not found: " + mrn)
+	return nil, fmt.Errorf("%w: %s", ErrQueryNotFound, mrn)
 }
 
 func (p *Policy) UpdateChecksums(ctx context.Context,
@@ -439,12 +437,28 @@ func (p *Policy) updateAllChecksums(ctx context.Context,
 	}
 	executionChecksum = executionChecksum.AddUint(uint64(p.ScoringSystem))
 
+	// Strict mode changes what this policy's queries mean, so it has to reach
+	// the execution checksum: otherwise the same policy compiled strict and
+	// non-strict resolves to the same plan and the cache serves whichever ran
+	// first.
+	//
+	// The *effective* mode, not the declaration. An undeclared policy inherits
+	// the operator's default, so two runs of it with different defaults produce
+	// genuinely different plans and must not share a checksum. Mixed in only
+	// when strict, so everything compiled the way it is today keeps its existing
+	// checksum.
+	if p.EffectiveStrict(conf.Strict) {
+		executionChecksum = executionChecksum.Add("strict")
+	}
+
 	// PROPS (must be sorted)
 	sort.Slice(p.Props, func(i, j int) bool {
 		return p.Props[i].Mrn < p.Props[j].Mrn
 	})
 	for i := range p.Props {
 		executionChecksum = executionChecksum.Add(p.Props[i].Checksum)
+		// A prompt is content: it never changes what a scan runs.
+		contentChecksum = p.Props[i].Prompt.addChecksum(contentChecksum)
 	}
 
 	recalculateAt := p.recalculateAt(now)
@@ -513,11 +527,18 @@ func (p *Policy) updateAllChecksums(ctx context.Context,
 				if check.Mrn == "" {
 					return recalculateAt, errors.New("failed to get checksum for check " + check.Uid + ", MRN is empty")
 				}
-				if x, err := getQuery(ctx, check.Mrn); err == nil {
+				x, err := getQuery(ctx, check.Mrn)
+				if err == nil {
 					check = check.Merge(x)
 					if err := check.RefreshChecksum(ctx, conf, getQuery); err != nil {
 						return recalculateAt, err
 					}
+				} else if isMissingOverrideRef(err, check, group) {
+					log.Warn().Str("policy", p.Mrn).Str("check", check.Mrn).
+						Msg("group adjusts a check that no longer exists, ignoring the entry")
+					contentChecksum = contentChecksum.Add(check.Mrn).Add("missing")
+					executionChecksum = executionChecksum.Add(check.Mrn).Add("missing")
+					continue
 				}
 			}
 
@@ -558,11 +579,18 @@ func (p *Policy) updateAllChecksums(ctx context.Context,
 				if query.Mrn == "" {
 					return recalculateAt, errors.New("failed to get checksum for query " + query.Uid + ", MRN is empty")
 				}
-				if x, err := getQuery(ctx, query.Mrn); err == nil {
+				x, err := getQuery(ctx, query.Mrn)
+				if err == nil {
 					query = query.Merge(x)
 					if err := query.RefreshChecksum(ctx, conf, getQuery); err != nil {
 						return recalculateAt, err
 					}
+				} else if isMissingOverrideRef(err, query, group) {
+					log.Warn().Str("policy", p.Mrn).Str("query", query.Mrn).
+						Msg("group adjusts a query that no longer exists, ignoring the entry")
+					contentChecksum = contentChecksum.Add(query.Mrn).Add("missing")
+					executionChecksum = executionChecksum.Add(query.Mrn).Add("missing")
+					continue
 				}
 			}
 
@@ -670,6 +698,27 @@ func (p *Policy) InvalidateLocalChecksums() {
 func (p *Policy) InvalidateExecutionChecksums() {
 	p.LocalExecutionChecksum = ""
 	p.GraphExecutionChecksum = ""
+}
+
+// EffectiveStrict resolves this policy's strict-mode declaration against the
+// operator's default (mql ADR 043).
+//
+// The declaration is a tri-state: a policy that says nothing inherits the
+// default, while one that explicitly says false keeps its own semantics no
+// matter how the operator is configured. That distinction is the point - a
+// policy's outcome should not depend on whose machine it runs on, so v14 lints
+// for an explicit declaration rather than relying on this fallback.
+func (p *Policy) EffectiveStrict(defaultStrict bool) bool {
+	if p == nil || p.Strict == nil {
+		return defaultStrict
+	}
+	return *p.Strict
+}
+
+// DeclaresStrict reports whether the policy states a strict mode of its own,
+// as opposed to inheriting the operator's default.
+func (p *Policy) DeclaresStrict() bool {
+	return p != nil && p.Strict != nil
 }
 
 func (p *Policy) InvalidateAllChecksums() {
@@ -792,12 +841,98 @@ func (a *Migration_Action) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// ParseMigrationReason returns the reason for a name, case-insensitively.
+// Both the short name ("renumbered") and the full enum name
+// ("REASON_RENUMBERED") are accepted.
+func ParseMigrationReason(name string) (Migration_Reason, bool) {
+	v := strings.ToUpper(strings.TrimSpace(name))
+	if x, ok := Migration_Reason_value[v]; ok {
+		return Migration_Reason(x), true
+	}
+	if x, ok := Migration_Reason_value["REASON_"+v]; ok {
+		return Migration_Reason(x), true
+	}
+	return Migration_REASON_UNSPECIFIED, false
+}
+
+// MigrationReasonName returns the short, lower-case name of a reason as it is
+// written in policy bundles, e.g. "renumbered". It returns an empty string for
+// an unspecified or unknown reason.
+func MigrationReasonName(r Migration_Reason) string {
+	if r == Migration_REASON_UNSPECIFIED {
+		return ""
+	}
+	name, ok := Migration_Reason_name[int32(r)]
+	if !ok {
+		return ""
+	}
+	return strings.ToLower(strings.TrimPrefix(name, "REASON_"))
+}
+
+// UnmarshalJSON accepts a reason by name, case-insensitively and with or
+// without the REASON_ prefix, or by its number.
+func (r *Migration_Reason) UnmarshalJSON(data []byte) error {
+	if len(data) == 0 || string(data) == "null" {
+		*r = Migration_REASON_UNSPECIFIED
+		return nil
+	}
+
+	var str string
+	if err := json.Unmarshal(data, &str); err == nil {
+		if str == "" {
+			*r = Migration_REASON_UNSPECIFIED
+			return nil
+		}
+		if x, ok := ParseMigrationReason(str); ok {
+			*r = x
+			return nil
+		}
+		return errors.New("failed to unmarshal '" + str + "' into migration reason")
+	}
+
+	var num int32
+	if err := json.Unmarshal(data, &num); err != nil {
+		return errors.New("failed to unmarshal '" + string(data) + "' into migration reason")
+	}
+	if _, ok := Migration_Reason_name[num]; !ok {
+		return errors.New("failed to unmarshal '" + string(data) + "' into migration reason: unknown value")
+	}
+	*r = Migration_Reason(num)
+	return nil
+}
+
+// isMissingOverrideRef reports whether a group entry only adjusts a query
+// (an exception, an override) and that query is no longer stored.
+func isMissingOverrideRef(err error, ref *Mquery, group *PolicyGroup) bool {
+	return errors.Is(err, ErrQueryNotFound) && IsOverrideEntry(ref.Action, group.Type)
+}
+
 func variantsExecutionChecksum(q *Mquery, c checksums.Fast, includeImpact bool, getQuery func(ctx context.Context, mrn string) (*Mquery, error)) (checksums.Fast, error) {
 	// This code assumes there are no cycles in the variant graph.
 	c = c.
 		Add(q.CodeId)
 	if includeImpact {
 		c = c.AddUint(q.Impact.Checksum())
+	}
+
+	// Filters decide which assets run the query, so a filter-only change must
+	// move the execution checksum like a code change does (#4051). Same shape
+	// as the group filters in updateAllChecksums, but sorted by code ID rather
+	// than by map key: a query reference's filters can still be keyed by list
+	// position here, and the order they are listed in must not matter.
+	if q.Filters != nil {
+		codeIDs := make([]string, 0, len(q.Filters.Items))
+		for _, filter := range q.Filters.Items {
+			if filter.CodeId == "" {
+				return 0, errors.New("failed to get code ID for filter " + filter.Mrn)
+			}
+			codeIDs = append(codeIDs, filter.CodeId)
+		}
+		sort.Strings(codeIDs)
+
+		for _, codeID := range codeIDs {
+			c = c.Add(codeID)
+		}
 	}
 
 	for _, ref := range q.Variants {

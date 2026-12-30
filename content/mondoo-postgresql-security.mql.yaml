@@ -3,11 +3,12 @@
 policies:
   - uid: mondoo-postgresql-security
     name: Mondoo PostgreSQL Security
-    version: 1.1.0
+    version: 1.1.4
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
-      mondoo.com/platform: linux,postgresdb
+      mondoo.com/platform: postgresdb,database
+      mondoo.com/icon: postgresql
     require:
       - provider: os
       - provider: postgresdb
@@ -515,13 +516,18 @@ queries:
       compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: |
       postgresql.conf.sslCiphers != empty
-      postgresql.conf.sslCiphers == /HIGH/
-      postgresql.conf.sslCiphers == /!aNULL/
+      // No entry enables a weak group or suite. Entries starting with ! or -
+      // remove suites, so they don't count.
+      postgresql.conf.sslCiphers != /(^|[:, ;])([^!:, ;-][^:, ;]*)?(MEDIUM|LOW|EXP|NULL|RC4|3DES|DES-CBC|MD5)/
+      postgresql.conf.sslCiphers != /(^|[:, ;])(ALL|DEFAULT|COMPLEMENTOFALL|COMPLEMENTOFDEFAULT)([:, ;]|$)/
+      // HIGH also admits the unauthenticated suites unless !aNULL removes them.
+      postgresql.conf.sslCiphers != /(^|[:, ;])HIGH([:, ;]|$)/ ||
+      postgresql.conf.sslCiphers == /(^|[:, ;])!aNULL([:, ;]|$)/
     docs:
       desc: |
         This check verifies that the server offers only cipher suites that authenticate it and provide adequate key strength.
 
-        `ssl_ciphers` in `postgresql.conf` is handed straight to the TLS library. The check requires the value to be set, to be built on the `HIGH` grouping, and to exclude the unauthenticated `aNULL` suites explicitly. A reload applies the list to subsequent handshakes.
+        `ssl_ciphers` in `postgresql.conf` is handed straight to the TLS library. The check requires the value to be set and to enable no weak grouping or suite (`ALL`, `DEFAULT`, `MEDIUM`, `LOW`, export, `NULL`, RC4, 3DES, single DES or MD5). A value built on the `HIGH` grouping must also exclude the unauthenticated `aNULL` suites explicitly, while an explicit list of strong suites needs no exclusions. A reload applies the list to subsequent handshakes.
 
         **Why this matters**
 
@@ -547,7 +553,7 @@ queries:
         openssl ciphers -v "$(sudo -u postgres psql -tAc 'SHOW ssl_ciphers;')"
         ```
 
-        A passing result is built on `HIGH` and contains `!aNULL`, and the expansion lists no suite whose authentication column reads `Au=None`. A failing result uses `ALL`, omits `!aNULL`, or is unset.
+        A passing result is either an explicit list of strong suites or built on `HIGH` with `!aNULL`, and the expansion lists no suite whose authentication column reads `Au=None`. A failing result is unset, uses `ALL`, `DEFAULT`, `MEDIUM` or `LOW`, enables a weak suite such as RC4 or 3DES, or is built on `HIGH` without `!aNULL`.
       remediation:
         - id: cli
           desc: |
@@ -635,7 +641,8 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: |
-      postgresql.conf.params["ssl_prefer_server_ciphers"] == empty || postgresql.conf.params["ssl_prefer_server_ciphers"].downcase == "on"
+      postgresql.conf.params["ssl_prefer_server_ciphers"] == empty ||
+      postgresql.conf.params["ssl_prefer_server_ciphers"].downcase == "on"
     docs:
       desc: |
         This check verifies that the server's cipher ordering, not the client's, decides which suite a session uses.
@@ -888,7 +895,7 @@ queries:
       compliance/nist-csf-1: nist-csf-1-pr-ac-1
       compliance/nist-csf-2: nist-csf-2-pr-aa-01
       compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-5
-      compliance/nist-sp-800-171: nist-sp-800-171--3-5-10
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-7
       compliance/owasp-top-10-2025: owasp-top-10-2025-a07
       compliance/pci-dss-4: pcidss-requirement-8-3-2
       compliance/soc2-2017: false
@@ -1162,7 +1169,7 @@ queries:
       compliance/nist-csf-1: nist-csf-1-pr-ac-1
       compliance/nist-csf-2: nist-csf-2-pr-aa-01
       compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-5
-      compliance/nist-sp-800-171: nist-sp-800-171--3-5-10
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-7
       compliance/owasp-top-10-2025: owasp-top-10-2025-a07
       compliance/pci-dss-4: pcidss-requirement-8-3-2
       compliance/soc2-2017: false
@@ -1281,7 +1288,7 @@ queries:
       compliance/nist-csf-1: nist-csf-1-pr-ac-1
       compliance/nist-csf-2: nist-csf-2-pr-aa-01
       compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-5
-      compliance/nist-sp-800-171: nist-sp-800-171--3-5-10
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-7
       compliance/owasp-top-10-2025: owasp-top-10-2025-a07
       compliance/pci-dss-4: pcidss-requirement-8-3-2
       compliance/soc2-2017: false
@@ -1565,7 +1572,9 @@ queries:
       compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: |
       postgresql.hba.rules != empty
-      postgresql.hba.rules.where(address != "" && address.downcase != "samehost").none(type.downcase == "host" || type.downcase == "hostnossl")
+      postgresql.hba.rules
+        .where(address != "" && address.downcase != "samehost")
+        .none(type.downcase == "host" || type.downcase == "hostnossl")
     docs:
       desc: |
         This check verifies that every rule carrying a remote client address demands an encrypted connection.
@@ -1698,7 +1707,9 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-6-1
       compliance/vda-isa-5: vda-isa-5-5-2-7
     mql: |
-      postgresql.hba.rules.where(database.downcase == "replication").none(address == "0.0.0.0/0" || address == "::/0" || user.downcase == "all")
+      postgresql.hba.rules
+        .where(database.downcase == "replication")
+        .none(address == "0.0.0.0/0" || address == "::/0" || user.downcase == "all")
     docs:
       desc: |
         This check verifies that rules granting the special `replication` connection name a specific role and a specific client address.
@@ -1840,7 +1851,9 @@ queries:
       compliance/soc2-2017: false
       compliance/vda-isa-5: vda-isa-5-4-1-2
     mql: |
-      postgresql.hba.rules.where(authMethod.downcase == "cert").all(options["clientcert"] == "verify-full")
+      postgresql.hba.rules
+        .where(authMethod.downcase == "cert")
+        .all(options["clientcert"] == "verify-full")
     docs:
       desc: |
         This check verifies that certificate authentication ties each certificate to the specific role it may connect as.
@@ -2233,7 +2246,8 @@ queries:
       compliance/soc2-2017: false
       compliance/vda-isa-5: false
     mql: |
-      postgresql.conf.params["db_user_namespace"] == empty || postgresql.conf.params["db_user_namespace"].downcase == "off"
+      postgresql.conf.params["db_user_namespace"] == empty ||
+      postgresql.conf.params["db_user_namespace"].downcase == "off"
     docs:
       desc: |
         This check verifies that role names mean the same thing regardless of which database a client selects.
@@ -2827,7 +2841,9 @@ queries:
       compliance/soc2-2017: soc2-control-cc7-2-1
       compliance/vda-isa-5: vda-isa-5-5-2-4
     mql: |
-      postgresql.conf.logStatement.downcase == "ddl" || postgresql.conf.logStatement.downcase == "mod" || postgresql.conf.logStatement.downcase == "all"
+      postgresql.conf.logStatement.downcase == "ddl" ||
+      postgresql.conf.logStatement.downcase == "mod" ||
+      postgresql.conf.logStatement.downcase == "all"
     docs:
       desc: |
         This check verifies that statements which change the schema or the privilege structure are recorded with their text.
@@ -3068,7 +3084,8 @@ queries:
       compliance/soc2-2017: soc2-control-cc7-2-1
       compliance/vda-isa-5: vda-isa-5-5-2-4
     mql: |
-      postgresql.conf.params["log_error_verbosity"] == empty || postgresql.conf.params["log_error_verbosity"].downcase != "terse"
+      postgresql.conf.params["log_error_verbosity"] == empty ||
+      postgresql.conf.params["log_error_verbosity"].downcase != "terse"
     docs:
       desc: |
         This check verifies that logged errors keep the fields that explain them.
@@ -3184,7 +3201,8 @@ queries:
       compliance/soc2-2017: false
       compliance/vda-isa-5: vda-isa-5-5-2-4
     mql: |
-      postgresql.conf.params["log_file_mode"] == empty || postgresql.conf.params["log_file_mode"] == /^0?600$/
+      postgresql.conf.params["log_file_mode"] == empty ||
+      postgresql.conf.params["log_file_mode"] == /^0?600$/
     docs:
       desc: |
         This check verifies that log files the server writes are readable only by the account that runs it.
@@ -3482,7 +3500,7 @@ queries:
       compliance/vda-isa-5: false
     mql: |
       postgresql.conf.files != empty
-      postgresql.conf.files.all(permissions.group_writeable == false && permissions.other_readable == false && permissions.other_writeable == false)
+      postgresql.conf.files.all(permissions.atMost(0751))
     docs:
       desc: |
         This check verifies that the server's configuration files are not readable or writable by other accounts on the host.
@@ -3616,9 +3634,7 @@ queries:
       compliance/soc2-2017: false
       compliance/vda-isa-5: false
     mql: |
-      postgresql.hba.file.permissions.group_writeable == false
-      postgresql.hba.file.permissions.other_readable == false
-      postgresql.hba.file.permissions.other_writeable == false
+      postgresql.hba.file.permissions.atMost(0751)
     docs:
       desc: |
         This check verifies that the host-based authentication file is readable only by the account that runs the server.
@@ -3863,7 +3879,7 @@ queries:
       compliance/owasp-top-10-2025: owasp-top-10-2025-a04
       compliance/pci-dss-4: pcidss-requirement-4-2-1
       compliance/soc2-2017: soc2-control-cc6-7-2
-      compliance/vda-isa-5: vda-isa-5-5-2-6
+      compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: |
       postgresdb.instance.ssl == true
     docs:
@@ -3919,19 +3935,19 @@ queries:
     impact: 70
     tags:
       compliance/bsi-sys-1-5: false
-      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ekm-03
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
       compliance/dora: dora-art-9
-      compliance/hipaa: hipaa-security-ss164-312-a-2-iv-encryption
+      compliance/hipaa: hipaa-security-ss164-312-a-2-iv-access-control-encryption-and-decryption
       compliance/iso-27001-2022: iso-27001-2022-a-8-24
       compliance/nis-2: nis-2-21-2-h
       compliance/nist-csf-1: nist-csf-1-pr-ac-1
       compliance/nist-csf-2: nist-csf-2-pr-aa-01
       compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-5
-      compliance/nist-sp-800-171: nist-sp-800-171--3-5-10
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-7
       compliance/owasp-top-10-2025: owasp-top-10-2025-a04
       compliance/pci-dss-4: pcidss-requirement-8-3-1
       compliance/soc2-2017: soc2-control-cc6-1-4
-      compliance/vda-isa-5: vda-isa-5-5-2-6
+      compliance/vda-isa-5: vda-isa-5-5-1-1
     mql: |
       postgresdb.instance.passwordEncryption == "scram-sha-256"
     docs:
@@ -3991,7 +4007,7 @@ queries:
       compliance/bsi-sys-1-5: false
       compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-02
       compliance/dora: dora-art-9
-      compliance/hipaa: hipaa-security-ss164-312-d-person-entity-authentication
+      compliance/hipaa: hipaa-security-ss164-312-d-person-or-entity-authentication
       compliance/iso-27001-2022: iso-27001-2022-a-8-5
       compliance/nis-2: nis-2-21-2-i
       compliance/nist-csf-1: nist-csf-1-pr-ac-7
@@ -4003,10 +4019,15 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-4
       compliance/vda-isa-5: vda-isa-5-4-1-1
     mql: |
+      // PostgreSQL does not load a pg_hba.conf without rules, so a running server
+      // has at least one. No rules means the scan account could not read them.
+      postgresdb.instance.hbaRules != empty
       postgresdb.instance.hbaRules.all(authMethod != "trust")
     docs:
       desc: |-
         This check ensures that no host-based authentication rule in `pg_hba.conf` uses the `trust` method. The `trust` method lets any client that can reach the server connect as the requested role without presenting a password.
+
+        By default only a superuser can read the rules of a running server. The check fails when no rules can be read, because the absence of `trust` cannot be confirmed.
 
         **Why this matters**
 
@@ -4027,7 +4048,14 @@ queries:
            SELECT type, database, user_name, address, auth_method FROM pg_hba_file_rules;
            ```
 
-        If no rule uses `trust` as its `auth_method`, the check passes. If any rule uses `trust`, the check fails.
+        2. If the query is refused, let the scanning role read the rules. Run this as a superuser in the database that the role connects to, and replace `scan_role` with its name:
+
+           ```sql
+           GRANT SELECT ON pg_hba_file_rules TO scan_role;
+           GRANT EXECUTE ON FUNCTION pg_hba_file_rules() TO scan_role;
+           ```
+
+        If rules are listed and none uses `trust` as its `auth_method`, the check passes. If any rule uses `trust`, or the role cannot read the rules, the check fails.
       remediation:
         - id: config
           desc: |-
@@ -4069,7 +4097,9 @@ queries:
       compliance/soc2-2017: soc2-control-cc7-2-1
       compliance/vda-isa-5: vda-isa-5-5-2-4
     mql: |
-      postgresdb.instance.settings.where(name == "log_connections").all(setting == "on")
+      // PostgreSQL 18 made log_connections a list of aspects: "all" or
+      // "authentication,authorization" are enabled, and "" is off.
+      postgresdb.instance.settings.where(name == "log_connections").all(setting != "" && setting != "off")
       postgresdb.instance.settings.where(name == "log_disconnections").all(setting == "on")
     docs:
       desc: |-

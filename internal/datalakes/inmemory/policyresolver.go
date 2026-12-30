@@ -7,9 +7,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"time"
 
-	"github.com/hashicorp/go-multierror"
 	"github.com/rs/zerolog/log"
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/mql/llx"
@@ -336,9 +336,7 @@ func (db *Db) refreshAssetFilters(ctx context.Context, policyw *wrapPolicy) erro
 			continue
 		}
 
-		for k, v := range dep.ComputedFilters.Items {
-			policyObj.ComputedFilters.Items[k] = v
-		}
+		maps.Copy(policyObj.ComputedFilters.Items, dep.ComputedFilters.Items)
 	}
 
 	ok := db.cache.Set(dbIDPolicy+policyObj.Mrn, *policyw, 2)
@@ -690,6 +688,17 @@ func (db *Db) SetAssetResolvedPolicy(ctx context.Context, assetMrn string, resol
 	assetw.ResolvedPolicy = resolvedPolicy
 	assetw.resolvedPolicyVersion = string(version)
 
+	// Best effort: the scan database names the resolved policy it ran, but a
+	// scan never fails because that note could not be written.
+	if db.writer != nil {
+		if err := db.writer.SetResolvedPolicy(ctx, assetMrn, resolvedPolicy); err != nil {
+			log.Warn().
+				Err(err).
+				Str("asset", assetMrn).
+				Msg("resolver.db> failed to record the resolved policy checksums in the scan data store")
+		}
+	}
+
 	var err error
 	collectorJob := resolvedPolicy.CollectorJob
 	for checksum, info := range collectorJob.Datapoints {
@@ -783,7 +792,7 @@ func (db *Db) UpdateData(ctx context.Context, assetMrn string, data map[string]*
 	}
 
 	res := make(map[string]types.Type, len(data))
-	var errList error
+	var errs []error
 	for dpChecksum, val := range data {
 		info, ok := collectorJob.Datapoints[dpChecksum]
 		if !ok {
@@ -800,7 +809,7 @@ func (db *Db) UpdateData(ctx context.Context, assetMrn string, data map[string]*
 				Str("received", types.Type(val.Data.Type).Label()).
 				Msg("resolver.db> failed to store data, types don't match")
 
-			errList = multierror.Append(errList, fmt.Errorf("failed to store data for %q, %w: expected %s, got %s",
+			errs = append(errs, fmt.Errorf("failed to store data for %q, %w: expected %s, got %s",
 				dpChecksum, errTypesDontMatch, types.Type(info.Type).Label(), types.Type(val.Data.Type).Label()))
 
 			continue
@@ -808,7 +817,7 @@ func (db *Db) UpdateData(ctx context.Context, assetMrn string, data map[string]*
 
 		err := db.setDatum(ctx, assetMrn, dpChecksum, val)
 		if err != nil {
-			errList = multierror.Append(errList, err)
+			errs = append(errs, err)
 			continue
 		}
 
@@ -817,8 +826,8 @@ func (db *Db) UpdateData(ctx context.Context, assetMrn string, data map[string]*
 		res[dpChecksum] = types.Type(info.Type)
 	}
 
-	if errList != nil {
-		return nil, errList
+	if len(errs) > 0 {
+		return nil, errors.Join(errs...)
 	}
 
 	return res, nil

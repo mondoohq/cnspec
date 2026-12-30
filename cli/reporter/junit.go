@@ -94,7 +94,7 @@ func ConvertToJunit(r *policy.ReportCollection, out iox.OutputHelper, detailed b
 }
 
 // assetPolicyTests converts asset scoring queries to Junit test cases
-func assetPolicyTests(r *policy.ReportCollection, assetMrn string, assetObj *inventory.Asset, queries map[string]*policy.Mquery, detailed bool) junit.Testsuite {
+func assetPolicyTests(r *policy.ReportCollection, assetMrn string, assetObj *inventory.Asset, queries map[string][]*policy.Mquery, detailed bool) junit.Testsuite {
 	ts := junit.Testsuite{
 		Time:      "",
 		Testcases: []junit.Testcase{},
@@ -115,66 +115,76 @@ func assetPolicyTests(r *policy.ReportCollection, assetMrn string, assetObj *inv
 
 	// Data queries have no score and are not represented here. When detailed is set,
 	// failed/errored checks carry their meta information (description, query, assessment,
-	// remediation, references) in the failure body below.
+	// remediation, references) in the failure body below. One code id can stand
+	// for several checks, and each of them is a test case of its own.
 	platformKeys := reportdoc.PlatformRemediationKeys(assetObj.Platform)
+	checks := reportdoc.AssetChecks(queries, resolved)
+	excepted := reportdoc.AssetExceptions(r, assetMrn)
 	for _, id := range sortedKeys(report.Scores) {
 		score := report.Scores[id]
-		_, ok := resolved.CollectorJob.ReportingQueries[id]
-		if !ok {
-			continue
-		}
-
-		query, ok := queries[id]
-		if !ok {
-			continue
-		}
-
-		ts.Tests++
-		testCase := junit.Testcase{
-			Classname: "score",
-			Name:      query.Title,
-			Time:      "",
-			Failure:   nil,
-		}
-
-		if score != nil {
-			if score.Type == policy.ScoreType_Skip {
-				testCase.Skipped = &junit.Result{
-					Message: "skipped",
-				}
+		for _, query := range checks[id] {
+			ts.Tests++
+			testCase := junit.Testcase{
+				Classname: "score",
+				Name:      query.Title,
+				Time:      "",
+				Failure:   nil,
 			}
 
-			if score.Type == policy.ScoreType_Unknown {
-				testCase.Skipped = &junit.Result{
-					Message: "unknown",
-				}
-			}
-
-			if score.Type == policy.ScoreType_Error {
-				testCase.Failure = &junit.Result{
-					Type: "error",
-				}
-				if detailed {
-					testCase.Failure.Data = detailedCheckBody(resolved, report, query, score, platformKeys)
-				}
-				ts.Failures++
-			}
-
-			if score.Type == policy.ScoreType_Result && score.Value != 100 {
-				testCase.Failure = &junit.Result{
-					Message: "results do not match",
-					Type:    "fail",
-				}
-				if detailed {
-					if line := score.MessageLine(); line != "" {
-						testCase.Failure.Message = line
+			if score != nil {
+				if score.Type == policy.ScoreType_Skip {
+					testCase.Skipped = &junit.Result{
+						Message: "skipped",
 					}
-					testCase.Failure.Data = detailedCheckBody(resolved, report, query, score, platformKeys)
 				}
-				ts.Failures++
+
+				if score.Type == policy.ScoreType_Unknown {
+					testCase.Skipped = &junit.Result{
+						Message: "unknown",
+					}
+				}
+
+				if score.Type == policy.ScoreType_Error {
+					testCase.Failure = &junit.Result{
+						Type: "error",
+					}
+					if detailed {
+						testCase.Failure.Data = detailedCheckBody(resolved, report, query, score, platformKeys)
+					}
+					ts.Failures++
+				}
+
+				if score.Type == policy.ScoreType_Result && score.Value != 100 {
+					testCase.Failure = &junit.Result{
+						Message: "results do not match",
+						Type:    "fail",
+					}
+					if detailed {
+						if line := score.MessageLine(); line != "" {
+							testCase.Failure.Message = line
+						}
+						testCase.Failure.Data = detailedCheckBody(resolved, report, query, score, platformKeys)
+					}
+					ts.Failures++
+				}
+
+				// A check excepted from scoring, such as one in preview, does
+				// not fail the suite, the same way it does not trip
+				// --risk-threshold. It is reported as skipped, so a CI system
+				// counting failures leaves it out and still lists it, with
+				// why it is excepted, such as "excepted: preview".
+				if exception, ok := excepted[query.Mrn]; ok && testCase.Failure != nil {
+					message := "excepted"
+					if exception != reportdoc.ExceptionUnknown {
+						message += ": " + string(exception)
+					}
+					testCase.Skipped = &junit.Result{Message: message, Data: testCase.Failure.Data}
+					testCase.Failure = nil
+					ts.Failures--
+				}
 			}
+			ts.Testcases = append(ts.Testcases, testCase)
 		}
-		ts.Testcases = append(ts.Testcases, testCase)
 	}
 
 	return ts
@@ -185,7 +195,22 @@ func assetMvdTests(r *policy.ReportCollection, assetMrn string, assetObj *invent
 	// check if we have a vulnerability report
 	vulnReport, ok := r.VulnReports[assetMrn]
 	if !ok {
-		return nil
+		// No report but an assessment: the scan has no vulnerability data
+		// for the asset. Say so as a skipped test, never as a pass.
+		assessment, ok := r.VulnAssessments[assetMrn]
+		if !ok {
+			return nil
+		}
+		return &junit.Testsuite{
+			Name:    "Vulnerability Report for " + assetObj.Name,
+			Tests:   1,
+			Skipped: 1,
+			Testcases: []junit.Testcase{{
+				Classname: "vulnerability-report",
+				Name:      "Vulnerabilities not assessed",
+				Skipped:   &junit.Result{Message: vulnNotAssessedReason(assessment)},
+			}},
+		}
 	}
 
 	ts := &junit.Testsuite{

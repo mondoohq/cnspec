@@ -121,6 +121,28 @@ func TestLinter_Fail(t *testing.T) {
 		assert.Equal(t, "warning", results.Entries[1].Level)
 	})
 
+	// A policy made only of risk factors has no groups by design; the rule must
+	// not report it. Any other finding in this fixture would also be a regression.
+	t.Run("pass-policy-risk-factors-only", func(t *testing.T) {
+		file := "./testdata/pass-policy-risk-factors-only.mql.yaml"
+		results, err := Lint(schema, testLintOptions, file)
+		require.NoError(t, err)
+		for _, e := range results.Entries {
+			assert.NotEqual(t, "policy-missing-checks", e.RuleID, e.Message)
+		}
+		assert.Empty(t, results.Entries)
+	})
+
+	t.Run("fail-policy-no-groups-or-risk-factors", func(t *testing.T) {
+		file := "./testdata/fail-policy-no-groups-or-risk-factors.mql.yaml"
+		results, err := Lint(schema, testLintOptions, file)
+		require.NoError(t, err)
+		require.Equal(t, 1, len(results.Entries))
+		assert.Equal(t, "policy 'example-empty' has no groups or risk factors defined", results.Entries[0].Message)
+		assert.Equal(t, "policy-missing-checks", results.Entries[0].RuleID)
+		assert.Equal(t, "error", results.Entries[0].Level)
+	})
+
 	t.Run("fail-policy-missing-version", func(t *testing.T) {
 		file := "./testdata/fail-policy-missing-version.mql.yaml"
 		results, err := Lint(schema, testLintOptions, file)
@@ -312,4 +334,79 @@ func TestLinter_Fail(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestLinter_StrictDeclaration covers the v14 requirement that a policy states
+// its MQL strict mode rather than inheriting the operator's config. The rule is
+// opt-in for now, so this also pins that it stays quiet by default while
+// first-party content is migrated.
+func TestLinter_StrictDeclaration(t *testing.T) {
+	hasStrictEntry := func(entries []*Entry) bool {
+		for _, entry := range entries {
+			if entry.RuleID == PolicyMissingStrictRuleID {
+				return true
+			}
+		}
+		return false
+	}
+
+	file := "./testdata/pass-rules.mql.yaml"
+
+	t.Run("off by default", func(t *testing.T) {
+		results, err := Lint(schema, testLintOptions, file)
+		require.NoError(t, err)
+		assert.False(t, hasStrictEntry(results.Entries),
+			"the rule must not fire unless it is asked for")
+	})
+
+	t.Run("opt-in flags an undeclared policy", func(t *testing.T) {
+		opts := testLintOptions
+		opts.RequireStrictDeclaration = true
+		results, err := Lint(schema, opts, file)
+		require.NoError(t, err)
+		assert.True(t, hasStrictEntry(results.Entries),
+			"a policy that declares no strict mode must be reported")
+		// a warning, not an error: it becomes an error in v14
+		assert.False(t, results.HasError())
+	})
+
+	t.Run("an explicit declaration satisfies it", func(t *testing.T) {
+		for _, decl := range []string{"true", "false"} {
+			data := []byte(`
+policies:
+- uid: strict-declared
+  name: Strict declared
+  version: "1.0.0"
+  strict: ` + decl + `
+  groups:
+  - filters: "true"
+    checks:
+    - uid: a-check
+      mql: 'asset.name != ""'
+`)
+			opts := testLintOptions
+			opts.RequireStrictDeclaration = true
+			entries := LintPolicyBundle(schema, "inline.mql.yaml", data, opts)
+			assert.False(t, hasStrictEntry(entries),
+				"strict: %s is a declaration and must satisfy the rule", decl)
+		}
+	})
+}
+
+// An overlay bundle imports a policy it does not carry and adjusts that
+// policy's checks. Neither the imported policy nor the checks are visible to
+// the linter, which has no Library and no cross-file context, so none of them
+// may be reported as missing or incomplete. Before mondoohq/server#20175 this
+// shape produced a bundle-compile-error for the import, a query-name error for
+// the override that supplies MQL, and a policy-missing-assigned-query error for
+// the one that does not - burying the one thing the author needed to know.
+func TestLinter_PassOverlayImport(t *testing.T) {
+	file := "./testdata/pass-overlay-import.mql.yaml"
+	results, err := Lint(schema, testLintOptions, file)
+	require.NoError(t, err)
+	for _, entry := range results.Entries {
+		t.Logf("[%s] %s: %s", entry.Level, entry.RuleID, entry.Message)
+	}
+	assert.Equal(t, 0, len(results.Entries))
+	assert.False(t, results.HasError())
 }

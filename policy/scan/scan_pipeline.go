@@ -6,6 +6,7 @@ package scan
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	goruntime "runtime"
 	"runtime/debug"
@@ -19,6 +20,7 @@ import (
 	"go.mondoo.com/cnspec/cli/progress"
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/cnspec/policy/scanstats"
+	"go.mondoo.com/cnspec/policy/scanwarnings"
 	"go.mondoo.com/mql/cli/config"
 	"go.mondoo.com/mql/discovery"
 	"go.mondoo.com/mql/llx"
@@ -58,15 +60,18 @@ type syncBatcher struct {
 	multiprogress progress.MultiProgress
 
 	buf []*discovery.TrackedAsset
+
+	trigger policy.AssetActivityTrigger
 }
 
-func newSyncBatcher(dispatcher *scanDispatcher, services *policy.Services, spaceMrn string, rec llx.Recording, mp progress.MultiProgress) *syncBatcher {
+func newSyncBatcher(dispatcher *scanDispatcher, services *policy.Services, spaceMrn string, rec llx.Recording, mp progress.MultiProgress, trigger policy.AssetActivityTrigger) *syncBatcher {
 	return &syncBatcher{
 		dispatcher:    dispatcher,
 		services:      services,
 		spaceMrn:      spaceMrn,
 		recording:     rec,
 		multiprogress: mp,
+		trigger:       trigger,
 	}
 }
 
@@ -104,7 +109,11 @@ func (sb *syncBatcher) Flush(ctx context.Context) error {
 	}
 
 	if len(readyToSync) > 0 {
-		if err := syncBatchWithUpstream(ctx, readyToSync, sb.services, sb.spaceMrn, sb.recording); err != nil {
+		var hints *vulnResultHints
+		if sb.dispatcher != nil {
+			hints = &sb.dispatcher.vulnHints
+		}
+		if err := syncBatchWithUpstream(ctx, readyToSync, sb.services, sb.spaceMrn, sb.recording, sb.trigger, hints); err != nil {
 			for _, tracked := range batch {
 				assetName := ""
 				if tracked.Asset != nil {
@@ -151,6 +160,90 @@ type scanDispatcher struct {
 	spaceMrn        string
 	scannedAssets   *atomic.Int64
 	resourceTracker *scanstats.ResourceTracker
+	// providers installs providers for the job, each one once
+	// (policy_providers.go).
+	providers *jobProviders
+	// vulnHints is what SynchronizeAssets said about each asset's
+	// vulnerability result; RunAssetJob gets it on the AssetJob.
+	vulnHints vulnResultHints
+
+	// held are the assets whose runtime stays open after their scan, until
+	// release: a node scanned before its children, which connect through it.
+	heldMu sync.Mutex
+	held   map[*discovery.TrackedAsset]*heldAsset
+}
+
+// heldAsset is the state of a held asset's scan.
+type heldAsset struct {
+	// scanned is set when the scan has finished and left the closing to
+	// release
+	scanned bool
+	// done is closed when the scan's goroutine returns
+	done chan struct{}
+}
+
+// hold keeps tracked open after its scan, until release, and runs its scan
+// outside Wait: Wait drains the children of a subtree before the walk
+// recurses, and a node scanned before its children must not hold that up.
+// The returned channel is closed when the scan is over. hold must be called
+// before tracked is submitted.
+func (d *scanDispatcher) hold(tracked *discovery.TrackedAsset) <-chan struct{} {
+	d.heldMu.Lock()
+	defer d.heldMu.Unlock()
+	if d.held == nil {
+		d.held = map[*discovery.TrackedAsset]*heldAsset{}
+	}
+	h := &heldAsset{done: make(chan struct{})}
+	d.held[tracked] = h
+	return h.done
+}
+
+// heldDone returns the done channel of a held asset, nil for any other.
+func (d *scanDispatcher) heldDone(tracked *discovery.TrackedAsset) chan struct{} {
+	d.heldMu.Lock()
+	defer d.heldMu.Unlock()
+	if h, ok := d.held[tracked]; ok {
+		return h.done
+	}
+	return nil
+}
+
+// release ends a hold. An asset whose scan has finished is closed now; one
+// still scanning is closed when its scan finishes.
+func (d *scanDispatcher) release(tracked *discovery.TrackedAsset) {
+	d.heldMu.Lock()
+	h, ok := d.held[tracked]
+	delete(d.held, tracked)
+	d.heldMu.Unlock()
+	if ok && h.scanned {
+		d.closeAsset(tracked)
+	}
+}
+
+// closeScanned closes tracked once its scan is over, unless it is held, in
+// which case release closes it.
+func (d *scanDispatcher) closeScanned(tracked *discovery.TrackedAsset) {
+	d.heldMu.Lock()
+	if h, ok := d.held[tracked]; ok {
+		h.scanned = true
+		d.heldMu.Unlock()
+		return
+	}
+	d.heldMu.Unlock()
+	d.closeAsset(tracked)
+}
+
+// closeAsset closes tracked and drops its asset, so the proto data
+// (connections, platform, labels, etc.) becomes GC-eligible.
+func (d *scanDispatcher) closeAsset(tracked *discovery.TrackedAsset) {
+	assetName := ""
+	if tracked.Asset != nil {
+		assetName = tracked.Asset.Name
+	}
+	if err := d.explorer.CloseAsset(tracked); err != nil {
+		log.Error().Err(err).Str("asset", assetName).Msg("failed to close asset")
+	}
+	tracked.Asset = nil
 }
 
 func newScanDispatcher(
@@ -180,6 +273,7 @@ func newScanDispatcher(
 		spaceMrn:        spaceMrn,
 		scannedAssets:   scannedAssets,
 		resourceTracker: resourceTracker,
+		providers:       newJobProviders(job, up, scanner.autoUpdate),
 	}
 }
 
@@ -189,9 +283,7 @@ func newScanDispatcher(
 // availability. The asset's connSem slot is released after the scan
 // completes and the asset is closed.
 func (d *scanDispatcher) Submit(ctx context.Context, tracked *discovery.TrackedAsset) {
-	d.wg.Add(1)
-	go func() {
-		defer d.wg.Done()
+	run := func() {
 		defer func() { <-d.connSem }()
 		defer d.reportPanic(tracked)
 
@@ -200,14 +292,7 @@ func (d *scanDispatcher) Submit(ctx context.Context, tracked *discovery.TrackedA
 		case d.scanSem <- struct{}{}:
 			defer func() { <-d.scanSem }()
 		case <-ctx.Done():
-			assetName := ""
-			if tracked.Asset != nil {
-				assetName = tracked.Asset.Name
-			}
-			if err := d.explorer.CloseAsset(tracked); err != nil {
-				log.Error().Err(err).Str("asset", assetName).Msg("failed to close asset")
-			}
-			tracked.Asset = nil
+			d.closeScanned(tracked)
 			return
 		}
 
@@ -218,7 +303,15 @@ func (d *scanDispatcher) Submit(ctx context.Context, tracked *discovery.TrackedA
 		}
 
 		d.scanSingleAsset(ctx, tracked)
-	}()
+	}
+	if done := d.heldDone(tracked); done != nil {
+		go func() {
+			defer close(done)
+			run()
+		}()
+		return
+	}
+	d.wg.Go(run)
 }
 
 // Wait blocks until all submitted scans have completed.
@@ -232,6 +325,13 @@ func (d *scanDispatcher) scanSingleAsset(ctx context.Context, tracked *discovery
 	asset := tracked.Asset
 	runtime := tracked.Runtime
 
+	// The findings sink goes on the runtime before the asset's queries run.
+	// mql's runtime tells every provider it connects that it implements
+	// finding streams and checks for a sink when a stream is opened, so the
+	// main provider the explorer connected before this point streams into it
+	// as well as the providers connected later (see ADR 0024).
+	findings := installFindingsSink(ctx, runtime)
+
 	if err := runtime.EnsureProvidersConnected(); err != nil {
 		log.Error().Err(err).Msg("could not connect to providers")
 	}
@@ -243,10 +343,7 @@ func (d *scanDispatcher) scanSingleAsset(ctx context.Context, tracked *discovery
 		updatedAsset, err := discovery.HandleDelayedDiscovery(ctx, asset, runtime)
 		if err != nil {
 			d.reporter.AddScanError(asset, err)
-			if err := d.explorer.CloseAsset(tracked); err != nil {
-				log.Error().Err(err).Str("asset", asset.Name).Msg("failed to close asset")
-			}
-			tracked.Asset = nil
+			d.closeScanned(tracked)
 			return
 		}
 		asset = updatedAsset
@@ -255,25 +352,19 @@ func (d *scanDispatcher) scanSingleAsset(ctx context.Context, tracked *discovery
 		if len(asset.PlatformIds) > 0 {
 			d.multiprogress.AddTask(asset.PlatformIds[0], asset)
 		}
-		if syncErr := syncBatchWithUpstream(ctx, []*discovery.TrackedAsset{tracked}, d.services, d.spaceMrn, d.scanner.recording); syncErr != nil {
+		if syncErr := syncBatchWithUpstream(ctx, []*discovery.TrackedAsset{tracked}, d.services, d.spaceMrn, d.scanner.recording, d.scanner.activityTrigger, &d.vulnHints); syncErr != nil {
 			d.reporter.AddScanError(asset, syncErr)
 			if len(asset.PlatformIds) > 0 {
 				d.multiprogress.Errored(asset.PlatformIds[0])
 			}
-			if err := d.explorer.CloseAsset(tracked); err != nil {
-				log.Error().Err(err).Str("asset", asset.Name).Msg("failed to close asset")
-			}
-			tracked.Asset = nil
+			d.closeScanned(tracked)
 			return
 		}
 	}
 
 	if len(asset.PlatformIds) == 0 {
 		log.Warn().Str("name", asset.Name).Msg("asset has no platform IDs after discovery, skipping")
-		if err := d.explorer.CloseAsset(tracked); err != nil {
-			log.Error().Err(err).Str("asset", asset.Name).Msg("failed to close asset")
-		}
-		tracked.Asset = nil
+		d.closeScanned(tracked)
 		return
 	}
 
@@ -290,38 +381,89 @@ func (d *scanDispatcher) scanSingleAsset(ctx context.Context, tracked *discovery
 		Reporter:         d.reporter,
 		ProgressReporter: p,
 		runtime:          runtime,
+		providers:        d.providers,
+		vulnResult:       d.vulnHints.take(asset.Mrn),
+		findings:         findings,
 	})
 
-	// Report any recovered provider panics to the Mondoo Platform.
-	for _, critErr := range runtime.CriticalErrors() {
-		tags := map[string]string{
-			"assetMrn":  asset.Mrn,
-			"assetName": asset.Name,
-		}
-		if asset.Platform != nil {
-			tags["platformIDs"] = strings.Join(asset.PlatformIds, ",")
-			tags["assetPlatform"] = asset.Platform.Name
-			tags["assetPlatformVersion"] = asset.Platform.Version
-		}
-		health.ReportError("cnspec", cnspec.Version, cnspec.Build, critErr.Error(), health.WithTags(tags))
-	}
+	// Surface any recovered provider panics/crashes without treating the
+	// asset as failed.
+	reportCriticalErrors(asset, runtime.CriticalErrors())
 
-	// Close asset after scanning to free the gRPC connection.
-	if err := d.explorer.CloseAsset(tracked); err != nil {
-		log.Error().Err(err).Str("asset", asset.Name).Msg("failed to close asset")
-	}
-
-	// Break the allAssets → Asset reference so the proto data (connections,
-	// platform, labels, etc.) becomes GC-eligible immediately. The local
-	// `asset` variable still holds a reference for logResourceStats below;
-	// reporters that need the data (AggregateReporter) already captured
-	// their own reference via AddReport.
-	tracked.Asset = nil
+	// Close asset after scanning to free the gRPC connection, and break the
+	// allAssets → Asset reference. The local `asset` variable still holds a
+	// reference for logResourceStats below; reporters that need the data
+	// (AggregateReporter) already captured their own reference via AddReport.
+	d.closeScanned(tracked)
 
 	debug.FreeOSMemory()
 
 	if os.Getenv("DEBUG_PROVIDER_MEMORY") != "" {
 		d.logResourceStats(asset)
+	}
+}
+
+// reportErrorFn is a seam over health.ReportError so tests can observe what
+// this package reports to the Mondoo Platform without a configured service
+// account or a live network call. health.ReportError is a package-level
+// function, not a method, so it cannot be swapped via an interface; this
+// package-level func var is the minimal seam. It takes tags as a plain map
+// rather than a health.ReportOption, since health.ReportOption closes over
+// an unexported type that a test in another package can neither construct
+// nor inspect.
+var reportErrorFn = func(product, version, build, errMsg string, tags map[string]string) {
+	health.ReportError(product, version, build, errMsg, health.WithTags(tags))
+}
+
+// reportCriticalErrors surfaces recovered provider panics/crashes (mql's
+// runtime.CriticalErrors(), e.g. a provider subprocess dying mid-scan) for
+// one asset: it reports each distinct error to the Mondoo Platform via
+// health.ReportError (the ErrorReporting.SendError RPC; the platform turns a
+// message of the form "the '<provider>' provider crashed (resource=...,
+// field=...)" into a dedicated provider.crashed record) and logs one warning
+// line per distinct message, all without treating the asset as failed. CriticalErrors()
+// fires while execution continued, so the asset commonly still has a real
+// (if incomplete) report from AddReport.
+//
+// AddScanError is deliberately not used here: AggregateReporter keeps
+// assetReports and assetErrors in separate maps, so the report is not
+// dropped, but Reports().Result.Full.Errors would gain an entry for this
+// asset and apps/cnspec/cmd/scan.go exits non-zero whenever that map is
+// non-empty (`if len(report.Errors) > 0 { os.Exit(1) }`) -- flipping the
+// run's exit code for what is otherwise a successful scan.
+//
+// Deduped and capped via the shared policy/scanwarnings package (Max 20,
+// MaxLen 1 KiB): mql already collapses repeated failures on one crashed
+// provider into a single CriticalErrors() entry, but a scan can hit more
+// than one crashed provider, and an older mql build may not dedup at all
+// (cnspec pins mql versions independently, so this cannot assume the dedup
+// landed). Without this cap, one crash storm on a single asset could send
+// one health.ReportError call per field instead of one per distinct crash
+// message.
+func reportCriticalErrors(asset *inventory.Asset, errs []error) {
+	if len(errs) == 0 {
+		return
+	}
+
+	warnings := scanwarnings.DedupeAndCap(errs)
+	if len(warnings) == 0 {
+		return
+	}
+
+	tags := map[string]string{
+		"assetMrn":  asset.Mrn,
+		"assetName": asset.Name,
+	}
+	if asset.Platform != nil {
+		tags["platformIDs"] = strings.Join(asset.PlatformIds, ",")
+		tags["assetPlatform"] = asset.Platform.Name
+		tags["assetPlatformVersion"] = asset.Platform.Version
+	}
+	for _, msg := range warnings {
+		// Each report gets its own copy, so a reporter that keeps or mutates
+		// the map can't affect the next one.
+		reportErrorFn("cnspec", cnspec.Version, cnspec.Build, msg, maps.Clone(tags))
+		log.Warn().Str("asset", asset.Name).Str("assetMrn", asset.Mrn).Msg(msg)
 	}
 }
 

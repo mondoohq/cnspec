@@ -1,10 +1,9 @@
 // Copyright Mondoo, Inc. 2024, 2026
 // SPDX-License-Identifier: BUSL-1.1
 
-// Package textrank provides a small, dependency-free BM25 text ranker used to
-// find relevant policy checks by meaning (as opposed to the identifier/substring
-// matching in the policy graph's NodeIndex). It backs both `cnspec policy-graph
-// search --similar` and the grounding search inside `cnspec policy generate`.
+// Package textrank is a small BM25 text ranker without dependencies. It finds
+// policy checks by the words of a question, best match first; the check search
+// of `cnspec agent` uses it.
 package textrank
 
 import (
@@ -101,18 +100,8 @@ func Build(docs []Document) *Index {
 	return ix
 }
 
-// Len reports the number of indexed documents.
-func (ix *Index) Len() int { return len(ix.ids) }
-
 // Search returns up to limit documents ranked by BM25 relevance to query.
 func (ix *Index) Search(query string, limit int) []Scored {
-	return ix.SearchBonus(query, limit, nil)
-}
-
-// SearchBonus ranks documents by BM25 plus an optional per-document bonus (e.g.
-// a provider match), applied before sorting. The bonus reorders matches; it never
-// admits a document with no query term in it. A nil bonus is a plain BM25 search.
-func (ix *Index) SearchBonus(query string, limit int, bonus func(id string) float64) []Scored {
 	if limit <= 0 {
 		limit = 10
 	}
@@ -124,15 +113,8 @@ func (ix *Index) SearchBonus(query string, limit int, bonus func(id string) floa
 	scored := make([]Scored, 0, len(ix.ids))
 	for i, id := range ix.ids {
 		score := ix.bm25(terms, i)
-		// The relevance cut comes before the bonus. A bonus only reorders
-		// documents that match the query; applied first, it lets a document
-		// sharing no term with the query in on the bonus alone, where it
-		// outranks every real match scoring under the bonus.
 		if score <= 0 {
 			continue
-		}
-		if bonus != nil {
-			score += bonus(id)
 		}
 		scored = append(scored, Scored{ID: id, Score: score})
 	}

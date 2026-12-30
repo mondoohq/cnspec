@@ -51,6 +51,26 @@ type Opts struct {
 	// enforces findingsUploadTimeout: if the supplied client has no timeout, a
 	// shallow copy is used for the PUT so the caller's client is left untouched.
 	HTTPClient *http.Client
+
+	// CompleteKinds lists the finding kinds the upload is complete for. The
+	// platform then closes findings by absence only for those kinds, so a
+	// producer that sends its FEX and VEX findings as separate uploads under
+	// one source does not have each upload close the other's findings. Empty
+	// means every kind.
+	CompleteKinds []fex.FindingKind
+	// Delta marks an upload that is not complete for any kind, e.g. one capped
+	// below the scan's full result: it carries no import start time, so the
+	// platform closes nothing by absence.
+	Delta bool
+	// ScannedComponents names what a full pull scanned, the way its findings
+	// name their component (for a code scanner, the repository). When the pull
+	// found nothing, there is no finding to name the asset, so the platform
+	// would never learn that the asset's earlier findings are gone. With
+	// ScannedComponents set, UploadFindings uploads such an empty pull anyway,
+	// carrying the components, and the platform closes the findings of the
+	// source those assets no longer report. It is sent only with no findings
+	// and never for a Delta, which closes nothing.
+	ScannedComponents []*fex.Component
 }
 
 // UploadFindings uploads FEX/VEX documents to Mondoo Platform as third-party
@@ -61,7 +81,7 @@ type Opts struct {
 // tool (e.g. "xgrep"). Returns ErrNoCredentials when no config is found (check
 // with IsNoCredentials).
 func UploadFindings(ctx context.Context, opts Opts, docs []*fex.FindingDocument, source string) error {
-	if len(docs) == 0 {
+	if !hasUploadContent(opts, docs) {
 		log.Debug().Msg("no findings to upload")
 		return nil
 	}
@@ -81,14 +101,7 @@ func UploadFindings(ctx context.Context, opts Opts, docs []*fex.FindingDocument,
 		return fmt.Errorf("create policy resolver client: %w", err)
 	}
 
-	data, err := protojson.Marshal(&fex.FindingsUploadRequest{
-		Findings:         docs,
-		Source:           source,
-		MondooEnrichment: true,
-		SpaceMrn:         spaceMrn,
-		CreateAssets:     true,
-		ImportStartedAt:  timestamppb.Now(),
-	})
+	data, err := protojson.Marshal(findingsUploadRequest(opts, docs, source, spaceMrn))
 	if err != nil {
 		return fmt.Errorf("marshal findings: %w", err)
 	}
@@ -98,12 +111,90 @@ func UploadFindings(ctx context.Context, opts Opts, docs []*fex.FindingDocument,
 		return fmt.Errorf("create http client: %w", err)
 	}
 
-	if err := doUpload(ctx, resolver, httpClient, data, spaceMrn); err != nil {
+	if err := doUpload(ctx, resolver, httpClient, policy.UploadURLKind_UPLOAD_URL_KIND_THIRD_PARTY_FINDINGS, "application/json", data, spaceMrn); err != nil {
 		return err
 	}
 
-	log.Info().Int("findings", len(docs)).Str("source", source).Msg("uploaded findings to Mondoo Platform")
+	log.Info().Int("findings", len(docs)).Int("scannedComponents", len(scannedComponents(opts, docs))).Str("source", source).Msg("uploaded findings to Mondoo Platform")
 	return nil
+}
+
+// hasUploadContent reports whether an upload has anything for the platform:
+// findings, or a full pull that found nothing but names what it scanned, so
+// the platform can close the findings those assets no longer report.
+func hasUploadContent(opts Opts, docs []*fex.FindingDocument) bool {
+	return len(docs) > 0 || len(scannedComponents(opts, docs)) > 0
+}
+
+// scannedComponents is what the request carries as scanned_components: the
+// caller's components for a full pull without findings, else nothing.
+// Findings already name their assets, and a delta closes nothing by absence.
+func scannedComponents(opts Opts, docs []*fex.FindingDocument) []*fex.Component {
+	if len(docs) > 0 || opts.Delta {
+		return nil
+	}
+	return opts.ScannedComponents
+}
+
+// UploadArtifact uploads an opaque artifact of the given upload kind to Mondoo
+// Platform using the same signed-URL handshake as findings: request a signed
+// object-storage URL for `kind`, PUT `data` with `contentType`, then signal
+// completion. It is the kind-generic core that findings upload builds on, and
+// the entry point for other artifact kinds (e.g. a code-intelligence snapshot,
+// UPLOAD_URL_KIND_CODE_INTELLIGENCE_V0). Returns ErrNoCredentials when no config
+// is found (check with IsNoCredentials).
+func UploadArtifact(ctx context.Context, opts Opts, kind policy.UploadURLKind, data []byte, contentType string) error {
+	if len(data) == 0 {
+		log.Debug().Str("kind", kind.String()).Msg("no artifact to upload")
+		return nil
+	}
+
+	creds, spaceMrn, err := LoadCredentials(opts)
+	if err != nil {
+		return err
+	}
+
+	plugin, err := upstream.NewServiceAccountRangerPlugin(creds)
+	if err != nil {
+		return fmt.Errorf("create auth plugin: %w", err)
+	}
+
+	resolver, err := policy.NewPolicyResolverClient(creds.ApiEndpoint, resolverHTTPClient(opts.HTTPClient), plugin)
+	if err != nil {
+		return fmt.Errorf("create policy resolver client: %w", err)
+	}
+
+	httpClient, err := putHTTPClient(opts.HTTPClient)
+	if err != nil {
+		return fmt.Errorf("create http client: %w", err)
+	}
+
+	if err := doUpload(ctx, resolver, httpClient, kind, contentType, data, spaceMrn); err != nil {
+		return err
+	}
+
+	log.Info().Int("bytes", len(data)).Str("kind", kind.String()).Msg("uploaded artifact to Mondoo Platform")
+	return nil
+}
+
+// findingsUploadRequest builds the uploaded file. A full pull (not opts.Delta)
+// carries the import start time the platform closes stale findings against,
+// for opts.CompleteKinds, and, when it found nothing, the components it
+// scanned.
+func findingsUploadRequest(opts Opts, docs []*fex.FindingDocument, source, spaceMrn string) *fex.FindingsUploadRequest {
+	req := &fex.FindingsUploadRequest{
+		Findings:          docs,
+		Source:            source,
+		MondooEnrichment:  true,
+		SpaceMrn:          spaceMrn,
+		CreateAssets:      true,
+		CompleteKinds:     opts.CompleteKinds,
+		ScannedComponents: scannedComponents(opts, docs),
+	}
+	if !opts.Delta {
+		req.ImportStartedAt = timestamppb.Now()
+	}
+	return req
 }
 
 // resolverHTTPClient returns the client used for the resolver RPCs: the
@@ -146,7 +237,7 @@ type uploadResolver interface {
 // doUpload runs the signed-URL upload handshake: request a URL, PUT the payload,
 // then report completion. Split out from UploadFindings so it can be tested
 // against a fake resolver and an httptest server without real credentials.
-func doUpload(ctx context.Context, resolver uploadResolver, httpClient *http.Client, data []byte, spaceMrn string) error {
+func doUpload(ctx context.Context, resolver uploadResolver, httpClient *http.Client, kind policy.UploadURLKind, contentType string, data []byte, spaceMrn string) error {
 	// A fresh signed URL is fetched per attempt (signed URLs expire quickly, so
 	// reusing one across a backoff window would PUT against an expired URL and
 	// 403), so GetUploadURL and the PUT live in the same retry block. The PUT to
@@ -156,7 +247,7 @@ func doUpload(ctx context.Context, resolver uploadResolver, httpClient *http.Cli
 	var uploadSessionID string
 	if err := upstream.WithRetry(ctx, "upload findings", func() (bool, time.Duration, error) {
 		resp, err := resolver.GetUploadURL(ctx, &policy.GetUploadURLReq{
-			Kind:     policy.UploadURLKind_UPLOAD_URL_KIND_THIRD_PARTY_FINDINGS,
+			Kind:     kind,
 			ScopeMrn: spaceMrn,
 		})
 		if err != nil {
@@ -169,7 +260,7 @@ func doUpload(ctx context.Context, resolver uploadResolver, httpClient *http.Cli
 			return false, 0, err
 		}
 		req.ContentLength = int64(len(data))
-		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Content-Type", contentType)
 		for k, v := range uploadURL.GetHeaders() {
 			req.Header.Set(k, v)
 		}

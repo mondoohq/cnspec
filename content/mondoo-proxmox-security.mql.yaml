@@ -3,17 +3,19 @@
 policies:
   - uid: mondoo-proxmox-security
     name: Mondoo Proxmox VE Security
-    version: 1.1.5
+    version: 1.1.9
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
-      mondoo.com/platform: linux,debian,proxmox
+      mondoo.com/platform: proxmox,cloud
+      mondoo.com/icon: proxmox
     authors:
       - name: Nico Pfeifer
         email: 99395643+langen1x@users.noreply.github.com
     require:
       - provider: os
       - provider: proxmox
+      - provider: network
     summary: Secure Proxmox Virtual Environment hypervisor, VM, and container configurations
     docs:
       desc: |
@@ -40,8 +42,8 @@ policies:
         ## References
 
         - [CIS Debian Linux Benchmark](https://www.cisecurity.org/benchmark/debian_linux)
-        - [ANSSI-BP-028 Linux Hardening Guide](https://cyber.gouv.fr/sites/default/files/document/linux_configuration-en-v2.0.pdf)
-        - [BSI SYS.1.5 Virtualisation](https://www.bsi.bund.de/)
+        - [ANSSI-BP-028 Linux Hardening Guide](https://messervices.cyber.gouv.fr/guides/recommandations-de-securite-relatives-un-systeme-gnulinux)
+        - [BSI SYS.1.5 Virtualisation](https://www.bsi.bund.de/DE/Home/home_node.html)
         - [Proxmox VE Administration Guide](https://pve.proxmox.com/pve-docs/pve-admin-guide.html)
         - [Proxmox VE Firewall Documentation](https://pve.proxmox.com/wiki/Firewall)
 
@@ -63,6 +65,7 @@ policies:
 
       - title: "Account Security"
         filters: |
+          file("/etc/pve/datacenter.cfg").exists
           file("/etc/shadow").exists
         checks:
           - uid: mondoo-proxmox-security-no-uid-zero-aside-from-root
@@ -156,6 +159,7 @@ policies:
 
       - title: "Password Policy"
         filters: |
+          file("/etc/pve/datacenter.cfg").exists
           file("/etc/login.defs").exists
         checks:
           - uid: mondoo-proxmox-security-login-defs-pass-max-days
@@ -164,6 +168,7 @@ policies:
 
       - title: "Cron Security"
         filters: |
+          file("/etc/pve/datacenter.cfg").exists
           file("/etc/crontab").exists
         checks:
           - uid: mondoo-proxmox-security-crontab-permissions
@@ -240,78 +245,121 @@ queries:
           desc: |
             **Using the CLI**
 
-            Require a time-based one-time password factor on each authentication
-            realm so every user must enrol a token at their next login.
+            Enroll a TOTP second factor for each administrator. Enrolling a factor adds an entry for that user to `/etc/pve/priv/tfa.cfg`, which is what the finding looks for. This is the same API call the web interface makes under Datacenter, then Permissions, then Two Factor, then Add, then TOTP.
 
-            **Verify the command surface for your PVE 8.x version first.** The
-            realm-level `--tfa type=oath` form and the per-user TFA verbs have
-            changed across Proxmox VE releases. Before applying, confirm the
-            exact flags and subcommands for your version with
-            `pveum realm modify --help` and `pveum user --help` (and check the
-            `/access/tfa` API path with `pvesh ls /access/tfa`). Substitute the
-            verified commands for the examples below if they differ:
+            Run these steps as root on a cluster node, which needs no password confirmation:
+
+            1. Generate a random Base32 secret with `oathkeygen`, which ships with Proxmox VE.
+            2. Load the secret into the administrator's authenticator app, either by typing it in or by turning the `otpauth://` URI into a QR code.
+            3. Add the factor, passing the six-digit code the app currently shows as `--value`. The API rejects the entry if the code does not match the secret.
+            4. Confirm the entry is listed.
 
             ```bash
-            pveum realm modify pam --tfa type=oath
-            pveum realm modify pve --tfa type=oath
+            secret=$(oathkeygen)
+            echo "otpauth://totp/Proxmox:<userid>?secret=${secret}&period=30&digits=6&algorithm=SHA1&issuer=Proxmox"
+
+            pvesh create /access/tfa/<userid> --type totp --description "Authenticator app" \
+              --totp "otpauth://totp/Proxmox:<userid>?secret=${secret}&period=30&digits=6&algorithm=SHA1&issuer=Proxmox" \
+              --value <current-code>
+
+            pvesh get /access/tfa/<userid> --output-format json
             ```
 
-            Realm enforcement alone does not create any token. Each user must
-            enrol a factor, which writes an entry to `/etc/pve/priv/tfa.cfg`.
-            Enrolment is done in the web interface: open Datacenter, then
-            Permissions, then Two Factor, select Add, then TOTP, and scan the
-            QR code with an authenticator app. To list enrolled factors, use the
-            verb confirmed for your PVE 8.x version (for example query the TFA
-            API with `pvesh get /access/tfa`):
+            Replace `<userid>` with the full user ID in `name@realm` form, such as `root@pam` or `alice@pve`, and `<current-code>` with the code the authenticator app displays at the moment you run the command.
 
-            ```bash
-            pvesh get /access/tfa
-            ```
+            **Create recovery keys before relying on the factor.** Eight failed TOTP attempts lock the user's TOTP factors, and a user with no other factor then needs an administrator to unlock them with `pveum user tfa unlock <userid>`. Run `pvesh create /access/tfa/<userid> --type recovery` and store the single-use keys it prints somewhere outside the cluster.
+
+            **Requiring TFA on a realm is a separate step, and it can lock users out.** A realm with TFA enabled rejects every login from a user of that realm who has no factor enrolled, including `root@pam` when the realm is `pam`. Enroll every user first, then set the requirement under Datacenter, then Permissions, then Realms. The realm setting does not add anything to `tfa.cfg` on its own.
         - id: bash
           desc: |
             **Using a Bash Script**
 
-            Enforce TOTP enrolment on every authentication realm and verify the
-            resulting `tfa.cfg`:
+            Enroll a TOTP second factor for one administrator, which adds an entry for that user to `/etc/pve/priv/tfa.cfg`. Run it as root on a cluster node and pass the full user ID, such as `alice@pve`, as the first argument:
+
+            1. The script generates a secret with `oathkeygen` and prints it with an `otpauth://` URI.
+            2. Load the secret into the administrator's authenticator app.
+            3. Type the code the app shows when prompted. The API only accepts the factor when that code matches the secret.
 
             ```bash
             #!/bin/bash
-            set -e
+            set -euo pipefail
 
-            while IFS= read -r realm; do
-              echo "Requiring TOTP enrolment on realm $realm"
-              pveum realm modify "$realm" --tfa type=oath
-            done < <(pveum realm list --output-format json | jq -r '.[].realm')
+            userid="${1:?usage: $0 <name@realm>}"
+            issuer="Proxmox"
+            secret=$(oathkeygen)
+            uri="otpauth://totp/${issuer}:${userid/@/%40}?secret=${secret}&period=30&digits=6&algorithm=SHA1&issuer=${issuer}"
 
-            if [ ! -s /etc/pve/priv/tfa.cfg ]; then
-              echo "WARNING: /etc/pve/priv/tfa.cfg is empty - users must still enrol TFA tokens in the web interface" >&2
-            fi
+            echo "Add this secret to the authenticator app for $userid:"
+            echo "  secret: $secret"
+            echo "  uri:    $uri"
+            read -r -p "Code currently shown by the app: " code
+
+            pvesh create "/access/tfa/$userid" --type totp --description "Authenticator app" --totp "$uri" --value "$code"
+            pvesh get "/access/tfa/$userid" --output-format json | jq -r '.[] | "\(.type) \(.description // "")"'
             ```
+
+            **Create recovery keys for the same user.** Eight failed TOTP attempts lock the user's TOTP factors. Run `pvesh create /access/tfa/<userid> --type recovery` and store the keys outside the cluster. Only require TFA on a realm after every user of that realm has a factor, because the realm requirement rejects logins from users without one.
         - id: ansible
           desc: |
             **Using Ansible**
 
-            Use this Ansible playbook to require TOTP enrolment on every realm.
-            Users must still enrol their individual tokens in the web interface:
+            Use this Ansible playbook to enroll a TOTP second factor for one administrator when that user has none, which adds the user's entry to `/etc/pve/priv/tfa.cfg`. Set these variables:
+
+            - `pve_tfa_user` is the full user ID in `name@realm` form.
+            - `vault_pve_totp_secret` is a Base32 secret generated with `oathkeygen`, stored in Ansible Vault and already loaded into the administrator's authenticator app.
+
+            The play installs `oathtool` to compute the current code from that secret, because the API only accepts a TOTP factor together with a code that matches it.
 
             ```yaml
             ---
-            - name: Enforce two-factor authentication on Proxmox realms
+            - name: Enroll a TOTP second factor for a Proxmox administrator
               hosts: proxmox
               become: true
+              run_once: true
+              vars:
+                pve_tfa_user: "alice@pve"
+                pve_totp_secret: "{{ vault_pve_totp_secret }}"
+                pve_totp_uri: >-
+                  otpauth://totp/Proxmox:{{ pve_tfa_user | urlencode }}?secret={{ pve_totp_secret }}&period=30&digits=6&algorithm=SHA1&issuer=Proxmox
 
               tasks:
-                - name: List Proxmox realms
-                  ansible.builtin.command: pveum realm list --output-format json
-                  register: pve_realms
+                - name: Install oathtool
+                  ansible.builtin.apt:
+                    name: oathtool
+                    state: present
+
+                - name: Read the user's existing TFA entries
+                  ansible.builtin.command: "pvesh get /access/tfa/{{ pve_tfa_user }} --output-format json"
+                  register: tfa_entries
                   changed_when: false
 
-                - name: Require TOTP enrolment on each realm
-                  ansible.builtin.command: "pveum realm modify {{ item.realm }} --tfa type=oath"
-                  loop: "{{ pve_realms.stdout | from_json }}"
-                  loop_control:
-                    label: "{{ item.realm }}"
+                - name: Compute the current TOTP code
+                  ansible.builtin.command: "oathtool --totp -b {{ pve_totp_secret }}"
+                  register: totp_code
+                  changed_when: false
+                  no_log: true
+                  when: tfa_entries.stdout | from_json | selectattr('type', 'equalto', 'totp') | list | length == 0
+
+                - name: Enroll the TOTP factor
+                  ansible.builtin.command:
+                    argv:
+                      - pvesh
+                      - create
+                      - "/access/tfa/{{ pve_tfa_user }}"
+                      - --type
+                      - totp
+                      - --description
+                      - Authenticator app
+                      - --totp
+                      - "{{ pve_totp_uri }}"
+                      - --value
+                      - "{{ totp_code.stdout }}"
+                  no_log: true
+                  changed_when: true
+                  when: tfa_entries.stdout | from_json | selectattr('type', 'equalto', 'totp') | list | length == 0
             ```
+
+            **Create recovery keys and enroll every user before requiring TFA on a realm.** Eight failed TOTP attempts lock the user's TOTP factors, and a realm with TFA enabled rejects logins from every user of that realm who has no factor.
 
   - uid: mondoo-proxmox-security-admin-role-is-not-overused
     title: Ensure the Administrator role is assigned sparingly
@@ -374,21 +422,25 @@ queries:
           desc: |
             **Using the CLI**
 
-            List existing ACL entries and the principals that hold the
-            `Administrator` role:
+            Reduce the number of `Administrator` entries in `/etc/pve/user.cfg` to three or fewer. The finding counts lines, not people. Proxmox VE writes one `acl:` line per path, propagation flag and role list, and that line names every user, `@group` and API token holding that combination. Removing one subject from a line that still lists others leaves the count unchanged. `root@pam` always holds `Administrator` and is never written to the file, so it does not use one of the three entries.
 
-            ```bash
-            pveum acl list
-            grep -E '[:,]Administrator[,:]' /etc/pve/user.cfg
-            ```
+            1. List the entries that grant the role:
 
-            Replace `Administrator` with a least-privilege role for a given
-            subject by deleting the over-broad ACL and re-adding a scoped role:
+               ```bash
+               pveum acl list
+               grep -E '[:,]Administrator[,:]' /etc/pve/user.cfg
+               ```
 
-            ```bash
-            pveum acl delete / --users <user>@<realm> --roles Administrator
-            pveum acl modify /vms --users <user>@<realm> --roles PVEVMAdmin
-            ```
+            2. For each subject that does not need full control, delete the grant and add a scoped role instead. `PVEVMAdmin` on a pool or `/vms` path runs guests, `PVEDatastoreAdmin` covers storage and backups, and `PVEAuditor` is read only:
+
+               ```bash
+               pveum acl delete <path> --users <user>@<realm> --roles Administrator
+               pveum acl modify /vms --users <user>@<realm> --roles PVEVMAdmin
+               ```
+
+               Use `--groups <group>` or `--tokens <user>@<realm>!<token>` in place of `--users` when the grant is to a group or an API token.
+
+            3. For the administrators who keep the role, put them in one group and grant `Administrator` to that group at `/`, so they share a single entry.
         - id: bash
           desc: |
             **Using a Bash Script**
@@ -417,8 +469,13 @@ queries:
           desc: |
             **Using Ansible**
 
-            Use this Ansible playbook to revoke the `Administrator` role from a
-            specific user and grant a scoped replacement:
+            Use this Ansible playbook to revoke the `Administrator` role from a specific user and grant a scoped replacement. Set these variables:
+
+            - `pve_user` is the full user ID that loses the role.
+            - `pve_scope` is the ACL path for the replacement grant, such as `/vms` or `/pool/<pool>`.
+            - `pve_scoped_role` is the narrower role, such as `PVEVMAdmin`, `PVEDatastoreAdmin` or `PVEAuditor`.
+
+            The finding counts `acl:` lines that name the role, and one line lists every subject granted the same roles at the same path. Revoking a user who shares a line with other subjects does not lower the count, so review the remaining lines with `grep -E '[:,]Administrator[,:]' /etc/pve/user.cfg` afterward.
 
             ```yaml
             ---
@@ -576,12 +633,22 @@ queries:
       - title: Proxmox VE Cluster SSH Requirements
         url: https://pve.proxmox.com/wiki/Cluster_Manager#_preparation
     mql: |
-      sshd.config.params["PermitRootLogin"].in(["prohibit-password", "without-password", "forced-commands-only"])
+      sshd.config.params["PermitRootLogin"].in(
+        ["prohibit-password", "without-password", "forced-commands-only"]
+      )
+      sshd.config.blocks.all(
+        params["PermitRootLogin"] == empty ||
+        params["PermitRootLogin"].in(
+          ["no", "prohibit-password", "without-password", "forced-commands-only"]
+        )
+      )
     docs:
       desc: |
         This check verifies that root can log in over SSH with a key but never with a password.
 
         Proxmox VE uses root SSH between nodes for cluster operations and live migration, so the Linux baseline value of `PermitRootLogin no` would break the cluster. The Proxmox-adapted requirement is `PermitRootLogin prohibit-password` in `/etc/ssh/sshd_config`, and the check also accepts the older synonym `without-password` and the stricter `forced-commands-only`. Set the value, validate with `sshd -t`, and reload the service; confirm a working root key first or you will lock yourself out.
+
+        Every `Match` block that sets `PermitRootLogin` must also use one of these values or `no`. A `Match` block that sets `no` is stricter than the global requirement, for example to refuse root from addresses outside the cluster network, and passes. A `Match` block overrides the global value for the connections it matches, so `Match Address 10.0.0.0/8` followed by `PermitRootLogin yes` allows root password logins from that range whatever the global setting is.
 
         **Why this matters**
 
@@ -593,45 +660,97 @@ queries:
       audit: |
         ### Audit via CLI
 
-        Run the command on a cluster node:
+        1. Run the command on a cluster node to print every `Match` and `PermitRootLogin` line of `/etc/ssh/sshd_config` and its drop-in files:
 
-        ```bash
-        sshd -T | grep -i permitrootlogin
-        ```
+           ```bash
+           grep -rniE '^[[:space:]]*(Match|PermitRootLogin)[[:space:]]' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/
+           ```
 
-        A passing result shows permitrootlogin set to prohibit-password, without-password, or forced-commands-only; a failing result shows yes, which allows password-based root login.
+        2. A `PermitRootLogin` line that follows a `Match` line in the same file belongs to that `Match` block. It counts too, and `PermitRootLogin yes` there allows root password logins for the connections the block matches.
+
+        A passing node shows `prohibit-password`, `without-password`, or `forced-commands-only` on every `PermitRootLogin` line above the first `Match` line of each file, with at least one such line present. Inside a `Match` block those values pass, and so does `no`. A failing node shows `yes` on any line, `no` on a line outside a `Match` block, or no `PermitRootLogin` line outside a `Match` block.
+
+        Do not audit this with `sshd -T`. It prints the OpenSSH built-in default `prohibit-password` when the directive is absent from the files, and the check requires the directive to be written.
       remediation:
         - id: cli
           desc: |
             **Using the CLI**
 
-            Set `PermitRootLogin prohibit-password` and reload sshd. Make sure
-            you have a working SSH key for root before reloading or you will
-            lock yourself out:
+            Set `PermitRootLogin prohibit-password` and reload sshd.
 
-            ```bash
-            sed -i -E 's|^[#[:space:]]*PermitRootLogin[[:space:]].*|PermitRootLogin prohibit-password|' /etc/ssh/sshd_config
-            grep -q '^PermitRootLogin' /etc/ssh/sshd_config || echo 'PermitRootLogin prohibit-password' >> /etc/ssh/sshd_config
-            sshd -t
-            systemctl reload ssh
-            ```
+            **Confirm a working SSH key for root before reloading.** Once the reload applies, root can no longer log in with a password, and a node without an authorized key for root is reachable only from its console.
+
+            sshd uses the first value it reads for a directive, and the `Include /etc/ssh/sshd_config.d/*.conf` line at the top of the Debian `sshd_config` is read before the rest of the file. A drop-in file there that sets `PermitRootLogin` overrides the main file, so change the directive in both places:
+
+            1. List every `Match` and `PermitRootLogin` line with its file and line number:
+
+               ```bash
+               grep -rniE '^[[:space:]]*(Match|PermitRootLogin)[[:space:]]' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/
+               ```
+
+            2. In each file under `/etc/ssh/sshd_config.d/`, change every `PermitRootLogin` line above the first `Match` line whose value is `yes` or `no` to `PermitRootLogin prohibit-password`.
+            3. In `/etc/ssh/sshd_config`, set `PermitRootLogin prohibit-password` above the first `Match` line. Every line after a `Match` line belongs to that `Match` block.
+            4. A `Match` block overrides the global value for the connections it matches. In every file, change each `PermitRootLogin yes` that comes after a `Match` line to `PermitRootLogin prohibit-password`. Leave `PermitRootLogin no` inside a `Match` block as it is, because it refuses root for those connections.
+            5. Validate the configuration and reload sshd:
+
+               ```bash
+               sshd -t && systemctl reload ssh
+               ```
         - id: bash
           desc: |
             **Using a Bash Script**
 
-            Enforce `PermitRootLogin prohibit-password`, validate the resulting
-            config, and reload sshd:
+            Enforce `PermitRootLogin prohibit-password` in `sshd_config` and in any drop-in under `/etc/ssh/sshd_config.d/` that sets it, since sshd uses the first value it reads and the drop-ins are included first. The script also changes every `Match` block that permits root password logins, and validates the result before reloading sshd.
+
+            **Confirm a working SSH key for root before running it.** After the reload, root can no longer log in with a password.
 
             ```bash
             #!/bin/bash
             set -e
 
-            config=/etc/ssh/sshd_config
-            if grep -qE '^[#[:space:]]*PermitRootLogin' "$config"; then
-              sed -i -E 's|^[#[:space:]]*PermitRootLogin[[:space:]].*|PermitRootLogin prohibit-password|' "$config"
-            else
-              echo 'PermitRootLogin prohibit-password' >> "$config"
-            fi
+            # fix_root_login FILE MAIN
+            # Lines after a Match line belong to that Match block. Above the first Match line,
+            # any PermitRootLogin that allows password logins, or that is "no" and would break
+            # cluster operations, becomes "prohibit-password". Inside a Match block only values
+            # that allow password logins change, and "no" stays. In the main file (MAIN=1) the
+            # function writes the global value in place of the first line above the first Match
+            # line, drops later global duplicates, and adds the line above the first Match line
+            # when it is missing.
+            fix_root_login() {
+              tmp=$(mktemp)
+              awk -v main="$2" '
+                {
+                  split($0, w, /[ \t=]+/)
+                  i = (w[1] == "") ? 2 : 1
+                  key = tolower(w[i])
+                }
+                main && key == "match" && !done { print "PermitRootLogin prohibit-password"; done = 1 }
+                key == "match" { in_match = 1 }
+                main && !in_match && key == "permitrootlogin" {
+                  if (!done) { print "PermitRootLogin prohibit-password"; done = 1 }
+                  next
+                }
+                !in_match && key == "permitrootlogin" && w[i + 1] !~ /^(prohibit-password|without-password|forced-commands-only)$/ {
+                  sub(/[^ \t].*/, "PermitRootLogin prohibit-password")
+                }
+                in_match && key == "permitrootlogin" && w[i + 1] !~ /^(no|prohibit-password|without-password|forced-commands-only)$/ {
+                  sub(/[^ \t].*/, "PermitRootLogin prohibit-password")
+                }
+                { print }
+                END { if (main && !done) print "PermitRootLogin prohibit-password" }
+              ' "$1" > "$tmp"
+              if ! cmp -s "$tmp" "$1"; then
+                cat "$tmp" > "$1"
+              fi
+              rm -f "$tmp"
+            }
+
+            for f in /etc/ssh/sshd_config.d/*.conf; do
+              if [ -f "$f" ]; then
+                fix_root_login "$f" 0
+              fi
+            done
+            fix_root_login /etc/ssh/sshd_config 1
 
             sshd -t
             systemctl reload ssh
@@ -640,8 +759,9 @@ queries:
           desc: |
             **Using Ansible**
 
-            Use this Ansible playbook to set `PermitRootLogin prohibit-password`
-            and reload sshd:
+            Use this Ansible playbook to set `PermitRootLogin prohibit-password` in `sshd_config`, in any drop-in under `/etc/ssh/sshd_config.d/` that sets it, and in every `Match` block that permits root password logins, then reload sshd. The drop-ins are included before the rest of `sshd_config`, and sshd uses the first value it reads.
+
+            **Confirm a working SSH key for root before running it.** After the reload, root can no longer log in with a password.
 
             ```yaml
             ---
@@ -650,12 +770,64 @@ queries:
               become: true
 
               tasks:
+                - name: Find sshd drop-in files that set PermitRootLogin
+                  ansible.builtin.find:
+                    paths: /etc/ssh/sshd_config.d
+                    patterns: "*.conf"
+                    contains: '(?i)^\s*PermitRootLogin[\s=]'
+                  register: sshd_dropins
+
+                # The first global line of a drop-in that is not prohibit-password,
+                # without-password, or forced-commands-only. Lines inside Match blocks are
+                # handled further down, where "no" is kept.
+                - name: Set the global PermitRootLogin to prohibit-password in drop-in files
+                  ansible.builtin.replace:
+                    path: "{{ item.path }}"
+                    regexp: '\A((?:(?![ \t]*(?i:Match)[ \t]).*\n)*?[ \t]*)(?i:PermitRootLogin)[ \t=]+(?!(?:(?:prohibit|without)-password|forced-commands-only)[ \t]*$).*$'
+                    replace: '\g<1>PermitRootLogin prohibit-password'
+                    validate: '/usr/sbin/sshd -t -f %s'
+                  loop: "{{ sshd_dropins.files }}"
+                  loop_control:
+                    label: "{{ item.path }}"
+                  notify: Reload sshd
+
+                # A line after a Match line belongs to that Match block, so the global
+                # directive has to sit above the first Match line. This adds it at the top
+                # of the file when no PermitRootLogin line comes before the first Match line.
+                - name: Add a global PermitRootLogin when none exists
+                  ansible.builtin.replace:
+                    path: /etc/ssh/sshd_config
+                    regexp: '(?i)\A(?!(?:(?![ \t]*Match[ \t]).*\n)*[ \t]*PermitRootLogin[ \t=])'
+                    replace: 'PermitRootLogin prohibit-password\n'
+                    validate: '/usr/sbin/sshd -t -f %s'
+                  notify: Reload sshd
+
                 - name: Set PermitRootLogin to prohibit-password
                   ansible.builtin.lineinfile:
                     path: /etc/ssh/sshd_config
-                    regexp: '^[#\s]*PermitRootLogin\s+'
+                    regexp: '(?i)^[ \t]*PermitRootLogin[ \t=]'
                     line: 'PermitRootLogin prohibit-password'
+                    firstmatch: true
                     validate: '/usr/sbin/sshd -t -f %s'
+                  notify: Reload sshd
+
+                - name: Find the drop-in configuration files
+                  ansible.builtin.find:
+                    paths: /etc/ssh/sshd_config.d
+                    patterns: "*.conf"
+                  register: sshd_dropin_files
+
+                # A Match block overrides the global value for the connections it matches.
+                # Values that allow password logins become prohibit-password. "no" refuses
+                # root for the matched connections and is kept.
+                - name: Set PermitRootLogin to prohibit-password inside Match blocks
+                  ansible.builtin.replace:
+                    path: "{{ item }}"
+                    after: '(?im)^[ \t]*Match[ \t]'
+                    regexp: '^([ \t]*)(?i:PermitRootLogin)[ \t=]+(?!(?:no|prohibit-password|without-password|forced-commands-only)[ \t]*$).*$'
+                    replace: '\g<1>PermitRootLogin prohibit-password'
+                    validate: '/usr/sbin/sshd -t -f %s'
+                  loop: "{{ ['/etc/ssh/sshd_config'] + (sshd_dropin_files.files | map(attribute='path') | list) }}"
                   notify: Reload sshd
 
               handlers:
@@ -716,10 +888,15 @@ queries:
           desc: |
             **Using the CLI**
 
-            Disable password authentication and reload sshd. Verify SSH key
-            login works for every administrator before reloading:
+            Set `PasswordAuthentication no` and reload sshd.
+
+            **Verify SSH key login works for every administrator before reloading.** After the reload, accounts without an authorized key can reach the node only from its console or out-of-band management.
+
+            sshd uses the first value it reads for a directive, and the `Include /etc/ssh/sshd_config.d/*.conf` line at the top of the Debian `sshd_config` is read before the rest of the file. A drop-in such as a cloud-init `50-cloud-init.conf` that sets `PasswordAuthentication yes` overrides the main file, so the commands change the directive in both places:
 
             ```bash
+            grep -riE '^[[:space:]]*PasswordAuthentication' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/
+            find /etc/ssh/sshd_config.d -name '*.conf' -exec sed -i -E 's|^[[:space:]]*PasswordAuthentication[[:space:]].*|PasswordAuthentication no|' {} +
             sed -i -E 's|^[#[:space:]]*PasswordAuthentication[[:space:]].*|PasswordAuthentication no|' /etc/ssh/sshd_config
             grep -q '^PasswordAuthentication' /etc/ssh/sshd_config || echo 'PasswordAuthentication no' >> /etc/ssh/sshd_config
             sshd -t
@@ -729,13 +906,19 @@ queries:
           desc: |
             **Using a Bash Script**
 
-            Set `PasswordAuthentication no` and reload sshd after validating the config:
+            Set `PasswordAuthentication no` in `sshd_config` and in any drop-in under `/etc/ssh/sshd_config.d/` that sets it, since sshd uses the first value it reads and the drop-ins are included first. The script validates the result before reloading sshd.
+
+            **Verify SSH key login works for every administrator before running it.** After the reload, password logins are refused for every account.
 
             ```bash
             #!/bin/bash
             set -e
 
             config=/etc/ssh/sshd_config
+            if [ -d /etc/ssh/sshd_config.d ]; then
+              find /etc/ssh/sshd_config.d -name '*.conf' -exec sed -i -E 's|^[[:space:]]*PasswordAuthentication[[:space:]].*|PasswordAuthentication no|' {} +
+            fi
+
             if grep -qE '^[#[:space:]]*PasswordAuthentication' "$config"; then
               sed -i -E 's|^[#[:space:]]*PasswordAuthentication[[:space:]].*|PasswordAuthentication no|' "$config"
             else
@@ -749,7 +932,9 @@ queries:
           desc: |
             **Using Ansible**
 
-            Use this Ansible playbook to disable SSH password authentication:
+            Use this Ansible playbook to set `PasswordAuthentication no` in `sshd_config` and in any drop-in under `/etc/ssh/sshd_config.d/` that sets it, then reload sshd. The drop-ins are included before the rest of `sshd_config`, and sshd uses the first value it reads.
+
+            **Verify SSH key login works for every administrator before running it.** After the reload, password logins are refused for every account.
 
             ```yaml
             ---
@@ -758,6 +943,21 @@ queries:
               become: true
 
               tasks:
+                - name: Find sshd drop-in files that set PasswordAuthentication
+                  ansible.builtin.find:
+                    paths: /etc/ssh/sshd_config.d
+                    patterns: "*.conf"
+                    contains: '^\s*PasswordAuthentication\s'
+                  register: sshd_dropins
+
+                - name: Set PasswordAuthentication to no in drop-in files
+                  ansible.builtin.replace:
+                    path: "{{ item.path }}"
+                    regexp: '^\s*PasswordAuthentication\s+.*$'
+                    replace: 'PasswordAuthentication no'
+                  loop: "{{ sshd_dropins.files }}"
+                  notify: Reload sshd
+
                 - name: Set PasswordAuthentication to no
                   ansible.builtin.lineinfile:
                     path: /etc/ssh/sshd_config
@@ -830,18 +1030,25 @@ queries:
           desc: |
             **Using the CLI**
 
-            Identify offending accounts and reassign or delete them:
+            Remove the second UID 0 entry from `/etc/passwd`, or give it an unprivileged UID, so that `root` is the only account with UID 0.
 
-            ```bash
-            awk -F: '($3 == 0 && $1 != "root") {print $1}' /etc/passwd
+            `usermod -u` and plain `userdel` refuse to change an account while any process runs with its UID, and every root process runs with UID 0, so both stop with `user <username> is currently used by process 1`. Use these steps instead:
 
-            # Reassign to an unused UID:
-            usermod -u <new-uid> <username>
-            chown -R <new-uid> /home/<username>
+            1. List the offending accounts and check each one's home directory, which is often `/root` for an alias of root:
 
-            # Or remove the account entirely if it is unused:
-            userdel <username>
-            ```
+               ```bash
+               awk -F: '($3 == 0 && $1 != "root") {print $1, $6}' /etc/passwd
+               ```
+
+            2. To remove an account that should not exist, delete it with `-f`, which skips the process check. Do not add `-r`, because that deletes the home directory, and for an alias of root that is `/root`:
+
+               ```bash
+               userdel -f <username>
+               ```
+
+            3. To keep an account as an ordinary user, run `vipw`, change its third field from `0` to an unused UID of 1000 or higher, save the file, and run `pwck -r` to confirm the account files are consistent. Files the account created are owned by UID 0 and stay owned by root.
+
+            **Confirm what the account is used for before removing it.** A service or automation job that logs in as that name stops working once the entry is gone.
         - id: bash
           desc: |
             **Using a Bash Script**
@@ -862,7 +1069,8 @@ queries:
             echo "Non-root UID 0 accounts detected:"
             printf '  - %s\n' "${offenders[@]}"
             echo
-            echo "Run 'usermod -u <new-uid> <name>' to reassign or 'userdel <name>' to remove."
+            echo "Remove an unneeded account with 'userdel -f <name>', never with -r, because its home is often /root."
+            echo "To keep one as an ordinary user, change its UID field with vipw, then run 'pwck -r'."
             ```
         - id: ansible
           desc: |
@@ -1097,17 +1305,15 @@ queries:
           desc: |
             **Using a Bash Script**
 
-            Seed enabled management allow rules, then enable the cluster
-            firewall and verify it is active. Pass your real management CIDR as
-            the first argument; the `10.0.0.0/24` default is only a placeholder
-            and will lock out administrators on other networks if left
-            unchanged:
+            Seed enabled management allow rules, then enable the cluster firewall and verify it is active. Pass the CIDR of the network you administer the cluster from as the first argument, such as `192.0.2.0/24`. The script stops when no CIDR is given rather than guessing one.
+
+            **Enabling the firewall with the wrong source network locks administrators out.** Keep an existing session open until you confirm web UI and SSH access still work, and have console or IPMI access ready.
 
             ```bash
             #!/bin/bash
             set -e
 
-            mgmt_net="${1:-10.0.0.0/24}"
+            mgmt_net="${1:?usage: $0 <management-cidr>}"
 
             pvesh create /cluster/firewall/rules \
               --type in --action ACCEPT --proto tcp --dport 22 \
@@ -1123,8 +1329,11 @@ queries:
           desc: |
             **Using Ansible**
 
-            Use this Ansible playbook to create enabled management allow rules
-            and then enable the cluster firewall:
+            Use this Ansible playbook to create enabled management allow rules and then enable the cluster firewall. Set `management_cidr` to the CIDR of the network you administer the cluster from; the `10.0.0.0/24` value is only an example.
+
+            `pvesh create /cluster/firewall/rules` never looks for an existing identical rule. It prepends whatever you pass, so a second run of an unguarded playbook adds a second copy of every rule. The playbook below reads the current rules and options first and acts only when the cluster does not already have the rule or the setting, which makes a repeat run a no-op.
+
+            **Enabling the firewall with the wrong source network locks administrators out.** Keep an existing session open until you confirm web UI and SSH access still work.
 
             ```yaml
             ---
@@ -1134,30 +1343,46 @@ queries:
               run_once: true
               vars:
                 management_cidr: "10.0.0.0/24"
+                management_rules:
+                  - dport: "22"
+                    comment: Allow SSH from management
+                  - dport: "8006"
+                    comment: Allow PVE Web UI from management
 
               tasks:
-                - name: Allow SSH from management network
+                - name: Read the existing cluster firewall rules
+                  ansible.builtin.command: pvesh get /cluster/firewall/rules --output-format json
+                  register: cluster_rules
+                  changed_when: false
+
+                - name: Read the current cluster firewall options
+                  ansible.builtin.command: pvesh get /cluster/firewall/options --output-format json
+                  register: cluster_options
+                  changed_when: false
+
+                - name: Allow management traffic from the management network
                   ansible.builtin.command: >-
                     pvesh create /cluster/firewall/rules
-                    --type in --action ACCEPT --proto tcp --dport 22
+                    --type in --action ACCEPT --proto tcp --dport {{ item.dport }}
                     --source {{ management_cidr }} --enable 1
-                    --comment "Allow SSH from management"
-                  register: ssh_rule
-                  changed_when: ssh_rule.rc == 0
-                  failed_when: ssh_rule.rc not in [0, 2]
+                    --comment "{{ item.comment }}"
+                  loop: "{{ management_rules }}"
+                  when: >-
+                    cluster_rules.stdout | from_json
+                    | selectattr('enable', 'defined') | selectattr('enable', 'equalto', 1)
+                    | selectattr('type', 'equalto', 'in')
+                    | selectattr('action', 'equalto', 'ACCEPT')
+                    | selectattr('proto', 'defined') | selectattr('proto', 'equalto', 'tcp')
+                    | selectattr('source', 'defined')
+                    | selectattr('source', 'equalto', management_cidr)
+                    | selectattr('dport', 'defined')
+                    | selectattr('dport', 'equalto', item.dport)
+                    | list | length == 0
+                  changed_when: true
 
-                - name: Allow PVE Web UI from management network
-                  ansible.builtin.command: >-
-                    pvesh create /cluster/firewall/rules
-                    --type in --action ACCEPT --proto tcp --dport 8006
-                    --source {{ management_cidr }} --enable 1
-                    --comment "Allow PVE Web UI from management"
-                  register: gui_rule
-                  changed_when: gui_rule.rc == 0
-                  failed_when: gui_rule.rc not in [0, 2]
-
-                - name: Enable cluster firewall via pvesh
+                - name: Enable the cluster firewall
                   ansible.builtin.command: pvesh set /cluster/firewall/options --enable 1
+                  when: (cluster_options.stdout | from_json).enable | default(0) | int != 1
                   changed_when: true
             ```
 
@@ -1254,17 +1479,15 @@ queries:
           desc: |
             **Using a Bash Script**
 
-            Add explicit, enabled allow rules for management traffic, then flip
-            the default policy to `DROP`. Pass your real management CIDR as the
-            first argument; the `10.0.0.0/24` default is only a placeholder and
-            will lock out administrators on other networks once the policy is
-            `DROP`:
+            Add explicit, enabled allow rules for management traffic, then flip the default policy to `DROP`. Pass the CIDR of the network you administer the cluster from as the first argument, such as `192.0.2.0/24`. The script stops when no CIDR is given rather than guessing one.
+
+            **A `DROP` policy with the wrong source network locks administrators out.** Anything not covered by an enabled allow rule is dropped, including your own session. Keep an existing session open until you confirm access still works, and have console or IPMI access ready.
 
             ```bash
             #!/bin/bash
             set -e
 
-            mgmt_net="${1:-10.0.0.0/24}"
+            mgmt_net="${1:?usage: $0 <management-cidr>}"
 
             pvesh create /cluster/firewall/rules \
               --type in --action ACCEPT --proto tcp --dport 22 \
@@ -1279,8 +1502,11 @@ queries:
           desc: |
             **Using Ansible**
 
-            Use this Ansible playbook to set the default input policy to `DROP`
-            after creating enabled management allow rules:
+            Use this Ansible playbook to set the default input policy to `DROP` after creating enabled management allow rules. Set `management_cidr` to the CIDR of the network you administer the cluster from; the `10.0.0.0/24` value is only an example.
+
+            `pvesh create /cluster/firewall/rules` never looks for an existing identical rule. It prepends whatever you pass, so a second run of an unguarded playbook adds a second copy of every rule. The playbook below reads the current rules and options first and acts only when the cluster does not already have the rule or the setting, which makes a repeat run a no-op.
+
+            **A `DROP` policy with the wrong source network locks administrators out.** Keep an existing session open until you confirm access still works, and have console or IPMI access ready.
 
             ```yaml
             ---
@@ -1290,30 +1516,46 @@ queries:
               run_once: true
               vars:
                 management_cidr: "10.0.0.0/24"
+                management_rules:
+                  - dport: "22"
+                    comment: Allow SSH from management
+                  - dport: "8006"
+                    comment: Allow PVE Web UI from management
 
               tasks:
-                - name: Allow SSH from management network
+                - name: Read the existing cluster firewall rules
+                  ansible.builtin.command: pvesh get /cluster/firewall/rules --output-format json
+                  register: cluster_rules
+                  changed_when: false
+
+                - name: Read the current cluster firewall options
+                  ansible.builtin.command: pvesh get /cluster/firewall/options --output-format json
+                  register: cluster_options
+                  changed_when: false
+
+                - name: Allow management traffic from the management network
                   ansible.builtin.command: >-
                     pvesh create /cluster/firewall/rules
-                    --type in --action ACCEPT --proto tcp --dport 22
+                    --type in --action ACCEPT --proto tcp --dport {{ item.dport }}
                     --source {{ management_cidr }} --enable 1
-                    --comment "Allow SSH from management"
-                  register: ssh_rule
-                  changed_when: ssh_rule.rc == 0
-                  failed_when: ssh_rule.rc not in [0, 2]
+                    --comment "{{ item.comment }}"
+                  loop: "{{ management_rules }}"
+                  when: >-
+                    cluster_rules.stdout | from_json
+                    | selectattr('enable', 'defined') | selectattr('enable', 'equalto', 1)
+                    | selectattr('type', 'equalto', 'in')
+                    | selectattr('action', 'equalto', 'ACCEPT')
+                    | selectattr('proto', 'defined') | selectattr('proto', 'equalto', 'tcp')
+                    | selectattr('source', 'defined')
+                    | selectattr('source', 'equalto', management_cidr)
+                    | selectattr('dport', 'defined')
+                    | selectattr('dport', 'equalto', item.dport)
+                    | list | length == 0
+                  changed_when: true
 
-                - name: Allow PVE Web UI from management network
-                  ansible.builtin.command: >-
-                    pvesh create /cluster/firewall/rules
-                    --type in --action ACCEPT --proto tcp --dport 8006
-                    --source {{ management_cidr }} --enable 1
-                    --comment "Allow PVE Web UI from management"
-                  register: gui_rule
-                  changed_when: gui_rule.rc == 0
-                  failed_when: gui_rule.rc not in [0, 2]
-
-                - name: Set default input policy to DROP
+                - name: Set the default input policy to DROP
                   ansible.builtin.command: pvesh set /cluster/firewall/options --policy_in DROP
+                  when: (cluster_options.stdout | from_json).policy_in | default('') != 'DROP'
                   changed_when: true
             ```
 
@@ -1336,22 +1578,22 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-6-4
       compliance/vda-isa-5: vda-isa-5-5-2-7
     mql: |
-      files.find(from: "/etc/pve/nodes", regex: "host.fw$", type: "file").list.all(
-        file(_.path).content.lines.any(_ == /^enable:\s*1/)
+      files.find(from: "/etc/pve/nodes", regex: ".*/host[.]fw$", type: "file").list.all(
+        file(_.path).content.lines.none(_ == /^enable:\s*0\s*$/i)
       )
     docs:
       desc: |
         This check verifies that every node in the cluster has its own host firewall switched on.
 
-        Each node keeps its firewall options in `/etc/pve/nodes/<node>/host.fw`, and the switch is the line `enable: 1`. It is set per node under the node's Firewall, then Options panel, or with `pvesh set /nodes/<node>/firewall/options --enable 1`. This check reads every `host.fw` in the cluster and requires the setting on all of them, because enabling it on one node says nothing about the others.
+        Each node keeps its firewall options in `/etc/pve/nodes/<node>/host.fw`, and the switch is the `enable` line. It is set per node under the node's Firewall, then Options panel, or with `pvesh set /nodes/<node>/firewall/options --enable 1`. The option defaults to `1`, so the host firewall is on for a node with no `host.fw` file and for a node whose `host.fw` carries no `enable` line. This check reads every `host.fw` in the cluster and fails a node only when the file turns the host firewall off with `enable: 0`, because one opted-out node undoes the protection the rest of the cluster has.
 
         **Why this matters**
 
-        A cluster is only as reachable as its most open member. Nodes are added at different times, sometimes by different people, and the one that joined during an incident or a capacity crunch is the one whose firewall was never turned on. It accepts inbound traffic that its peers drop, which means an attacker probing the management network finds one host answering on ports the rest refuse.
+        A cluster is only as reachable as its most open member. The host firewall arrives switched on, so a node loses it only when somebody turns it off, and that usually happens under pressure while chasing a connectivity problem. The node then accepts inbound traffic that its peers drop, which means an attacker probing the management network finds one host answering on ports the rest refuse.
 
         That host is a full entry point, not a partial one. Its web interface and SSH front the same cluster as every other node, its local storage holds real guest disks, and the cluster filesystem replicates whatever configuration change is made there to everyone else. A guest compromised on the unprotected node also reaches further, since the traffic it emits is unfiltered at the host level.
 
-        Uneven firewall state is hard to notice from the interface, because each node's setting is displayed on its own page rather than side by side. Check it across the cluster in one pass and enable it everywhere, and re-check after adding a node, since a new member starts with the firewall off.
+        Uneven firewall state is hard to notice from the interface, because each node's setting is displayed on its own page rather than side by side. Check it across the cluster in one pass, and re-check after anyone troubleshoots networking on a single node, since switching the host firewall off is a common first step and a rarely undone one.
       audit: |
         ### Audit via Web UI
 
@@ -1369,7 +1611,7 @@ queries:
         for node in $(pvesh get /nodes --output-format json | jq -r '.[].node'); do echo -n "$node: "; pvesh get /nodes/$node/firewall/options --output-format json | jq '.enable'; done
         ```
 
-        A passing result shows enable set to 1 for every node; a failing result shows 0 or null for any node.
+        A passing result shows enable set to 1 on every node, or reported as null where the option was never written and the default of 1 applies; a failing result shows 0 on any node.
       remediation:
         - id: cli
           desc: |
@@ -1467,18 +1709,18 @@ queries:
         Run the command on a cluster node:
 
         ```bash
-        pvesh get /cluster/firewall/rules --output-format json | jq 'length'
+        pvesh get /cluster/firewall/rules --output-format json | jq '[.[] | select(.enable == 1)] | length'
         ```
 
-        A passing result shows a count greater than 0; a failing result shows 0.
+        A passing result shows a count of enabled rules greater than 0; a failing result shows 0.
       remediation:
         - id: cli
           desc: |
             **Using the CLI**
 
-            Create at least one explicit, enabled rule. Rules created without
-            `--enable 1` are stored disabled and do not filter traffic. Adjust
-            to match your environment:
+            Create at least one explicit, enabled rule. Rules created without `--enable 1` are stored disabled, written with a leading `|` in `/etc/pve/firewall/cluster.fw`, and neither filter traffic nor close the finding.
+
+            Replace `10.0.0.0/24` with the CIDR of the network you administer the cluster from, and adjust the ports to the services that network must reach:
 
             ```bash
             pvesh create /cluster/firewall/rules \
@@ -1493,17 +1735,19 @@ queries:
           desc: |
             **Using a Bash Script**
 
-            Seed a baseline of enabled rules if none exists:
+            Seed a baseline of enabled rules when the cluster firewall has no enabled rule. Pass the CIDR of the network you administer the cluster from as the first argument, such as `192.0.2.0/24`.
+
+            Rules created without `--enable 1` are stored with a leading `|` in `/etc/pve/firewall/cluster.fw` and do not count, so the script counts only enabled rules before deciding there is nothing to do.
 
             ```bash
             #!/bin/bash
             set -e
 
-            mgmt_net="${1:-10.0.0.0/24}"
+            mgmt_net="${1:?usage: $0 <management-cidr>}"
 
-            existing=$(pvesh get /cluster/firewall/rules --output-format json | jq 'length')
+            existing=$(pvesh get /cluster/firewall/rules --output-format json | jq '[.[] | select(.enable == 1)] | length')
             if [ "$existing" -gt 0 ]; then
-              echo "Cluster firewall already has $existing rule(s); leaving alone."
+              echo "Cluster firewall already has $existing enabled rule(s); leaving alone."
               exit 0
             fi
 
@@ -1519,8 +1763,9 @@ queries:
           desc: |
             **Using Ansible**
 
-            Use this Ansible playbook to create enabled baseline cluster
-            firewall rules:
+            Use this Ansible playbook to create enabled baseline cluster firewall rules. Set `management_cidr` to the CIDR of the network you administer the cluster from; the `10.0.0.0/24` value is only an example.
+
+            `pvesh create /cluster/firewall/rules` never looks for an existing identical rule. It prepends whatever you pass, so a second run of an unguarded playbook adds a second copy of every rule. The playbook below reads the current rules first and creates one only when no enabled rule already matches it, which makes a repeat run a no-op.
 
             ```yaml
             ---
@@ -1530,27 +1775,37 @@ queries:
               run_once: true
               vars:
                 management_cidr: "10.0.0.0/24"
+                management_rules:
+                  - dport: "22"
+                    comment: Allow SSH from management
+                  - dport: "8006"
+                    comment: Allow PVE Web UI from management
 
               tasks:
-                - name: Allow SSH from management network
-                  ansible.builtin.command: >-
-                    pvesh create /cluster/firewall/rules
-                    --type in --action ACCEPT --proto tcp --dport 22
-                    --source {{ management_cidr }} --enable 1
-                    --comment "Allow SSH from management"
-                  register: ssh_rule
-                  changed_when: ssh_rule.rc == 0
-                  failed_when: ssh_rule.rc not in [0, 2]
+                - name: Read the existing cluster firewall rules
+                  ansible.builtin.command: pvesh get /cluster/firewall/rules --output-format json
+                  register: cluster_rules
+                  changed_when: false
 
-                - name: Allow PVE Web UI from management network
+                - name: Allow management traffic from the management network
                   ansible.builtin.command: >-
                     pvesh create /cluster/firewall/rules
-                    --type in --action ACCEPT --proto tcp --dport 8006
+                    --type in --action ACCEPT --proto tcp --dport {{ item.dport }}
                     --source {{ management_cidr }} --enable 1
-                    --comment "Allow PVE Web UI from management"
-                  register: gui_rule
-                  changed_when: gui_rule.rc == 0
-                  failed_when: gui_rule.rc not in [0, 2]
+                    --comment "{{ item.comment }}"
+                  loop: "{{ management_rules }}"
+                  when: >-
+                    cluster_rules.stdout | from_json
+                    | selectattr('enable', 'defined') | selectattr('enable', 'equalto', 1)
+                    | selectattr('type', 'equalto', 'in')
+                    | selectattr('action', 'equalto', 'ACCEPT')
+                    | selectattr('proto', 'defined') | selectattr('proto', 'equalto', 'tcp')
+                    | selectattr('source', 'defined')
+                    | selectattr('source', 'equalto', management_cidr)
+                    | selectattr('dport', 'defined')
+                    | selectattr('dport', 'equalto', item.dport)
+                    | list | length == 0
+                  changed_when: true
             ```
 
   # =================================================================
@@ -1581,8 +1836,10 @@ queries:
       - title: Proxmox VE Certificate Management
         url: https://pve.proxmox.com/wiki/Certificate_Management
     mql: |
-      file("/etc/pve/local/pveproxy-ssl.pem").exists
-      command("openssl x509 -in /etc/pve/local/pveproxy-ssl.pem -noout -issuer").stdout.contains("Proxmox Virtual Environment") == false
+      file("/etc/pve/local/pveproxy-ssl.pem").exists &&
+      parse.certificates(
+        "/etc/pve/local/pveproxy-ssl.pem"
+      ).list[0].issuer.dn.contains("Proxmox Virtual Environment") == false
     docs:
       desc: |
         This check verifies that the web interface presents a certificate issued by a trusted authority rather than by the cluster's own internal CA.
@@ -1610,18 +1867,21 @@ queries:
         Run the command on a cluster node:
 
         ```bash
-        openssl x509 -in /etc/pve/local/pve-ssl.pem -noout -issuer
+        openssl x509 -in /etc/pve/local/pveproxy-ssl.pem -noout -issuer
         ```
 
-        A passing result shows an issuer that does not contain Proxmox Virtual Environment; a failing result shows that string in the issuer.
+        A passing result shows an issuer that does not contain Proxmox Virtual Environment; a failing result shows that string in the issuer, or reports that the file does not exist because no custom certificate is installed.
       remediation:
         - id: cli
           desc: |
             **Using the CLI**
 
-            Register an ACME account and order a Let's Encrypt certificate for
-            this node, then restart the API proxy so it serves the new
-            certificate:
+            Register an ACME account and order a Let's Encrypt certificate for this node. The order installs the certificate as `/etc/pve/local/pveproxy-ssl.pem`, which replaces the internal CA certificate the web interface serves. Set these values:
+
+            - `<email>` is the contact address for the ACME account, where expiry notices are sent. `pvenode acme account register` also asks you to pick the ACME directory and accept its terms of service.
+            - `<fqdn>` is the node's fully qualified domain name. Without a validation plugin, Let's Encrypt validates it over HTTP, so the name must resolve publicly to the node and port 80 must be reachable from the internet. For a node that is not, configure a DNS plugin with `pvenode acme plugin add` and reference it from the domain entry.
+
+            Then register the account, set the domain, order the certificate, and restart the API proxy so it serves the new certificate:
 
             ```bash
             pvenode acme account register default <email>
@@ -1639,7 +1899,7 @@ queries:
           desc: |
             **Using a Bash Script**
 
-            Drive the ACME workflow end to end:
+            Drive the ACME workflow end to end. Pass the ACME contact address as the first argument and the node's fully qualified domain name as the second. With the default HTTP validation the name must resolve publicly to the node and port 80 must be reachable from the internet. Registration asks interactively for the ACME directory and terms of service the first time it runs.
 
             ```bash
             #!/bin/bash
@@ -1659,8 +1919,9 @@ queries:
           desc: |
             **Using Ansible**
 
-            Use this Ansible playbook to register an ACME account and order a
-            certificate per node:
+            Use this Ansible playbook to register an ACME account and order a certificate per node. Set `acme_email` to the contact address for the account and `acme_fqdn` to a name that resolves publicly to each node, since the default HTTP validation connects to port 80 on that name.
+
+            The account is registered through the API rather than `pvenode acme account register`, because that command reads the directory choice and the terms of service answer from an interactive prompt that an Ansible task cannot answer. Passing `--tos_url` records agreement to the Let's Encrypt terms of service.
 
             ```yaml
             ---
@@ -1672,14 +1933,35 @@ queries:
                 acme_fqdn: "{{ ansible_fqdn }}"
 
               tasks:
-                - name: Register the default ACME account (idempotent)
-                  ansible.builtin.shell: |
-                    set -e
-                    if ! pvenode acme account info default >/dev/null 2>&1; then
-                      pvenode acme account register default "{{ acme_email }}"
-                    fi
-                  register: register_acct
-                  changed_when: "'registered' in register_acct.stdout"
+                - name: Check for the default ACME account
+                  ansible.builtin.command: pvesh get /cluster/acme/account/default --output-format json
+                  register: acme_account
+                  failed_when: false
+                  changed_when: false
+                  run_once: true
+
+                - name: Read the Let's Encrypt terms of service URL
+                  ansible.builtin.command: pvesh get /cluster/acme/meta --output-format json
+                  register: acme_meta
+                  changed_when: false
+                  run_once: true
+                  when: acme_account.rc != 0
+
+                - name: Register the default ACME account and accept the terms of service
+                  ansible.builtin.command:
+                    argv:
+                      - pvesh
+                      - create
+                      - /cluster/acme/account
+                      - --name
+                      - default
+                      - --contact
+                      - "{{ acme_email }}"
+                      - --tos_url
+                      - "{{ (acme_meta.stdout | from_json).termsOfService }}"
+                  changed_when: true
+                  run_once: true
+                  when: acme_account.rc != 0
 
                 - name: Configure ACME domains for this node
                   ansible.builtin.command: "pvenode config set --acme domains={{ acme_fqdn }}"
@@ -1711,12 +1993,15 @@ queries:
       - title: CWE-298 Improper Validation of Certificate Expiration
         url: https://cwe.mitre.org/data/definitions/298.html
     mql: |
-      command("openssl x509 -in /etc/pve/local/pve-ssl.pem -checkend 2592000 -noout >/dev/null 2>&1 && echo valid || echo expiring").stdout.trim == "valid"
+      file("/etc/pve/local/pveproxy-ssl.pem").exists &&
+      parse.certificates("/etc/pve/local/pveproxy-ssl.pem").list[0].notAfter > time.now + 30 * time.day ||
+      file("/etc/pve/local/pveproxy-ssl.pem").exists == false &&
+      parse.certificates("/etc/pve/local/pve-ssl.pem").list[0].notAfter > time.now + 30 * time.day
     docs:
       desc: |
-        This check verifies that the node TLS certificate has more than 30 days of validity remaining.
+        This check verifies that the TLS certificate the API and web interface present has more than 30 days of validity remaining.
 
-        The certificate the API and web interface present is `/etc/pve/local/pve-ssl.pem`, and its remaining life is tested with `openssl x509 -checkend 2592000`, which is 30 days expressed in seconds. The cluster-CA-issued node certificate is regenerated with `pvecm updatecerts --force` followed by a restart of pveproxy; an ACME certificate is renewed with `pvenode acme cert renew --force`.
+        The API proxy serves a custom or ACME certificate from `/etc/pve/local/pveproxy-ssl.pem` when that file exists, and otherwise the node certificate `/etc/pve/local/pve-ssl.pem` issued by the cluster CA. The check reads whichever of the two is served and requires its expiry date to be more than 30 days away. The cluster-CA-issued node certificate is regenerated with `pvecm updatecerts --force` followed by a restart of pveproxy; an ACME certificate is renewed with `pvenode acme cert renew --force`.
 
         **Why this matters**
 
@@ -1738,10 +2023,12 @@ queries:
 
         ### Audit via CLI
 
-        Run the command on a cluster node:
+        Run the commands on a cluster node. They test the custom certificate when one is installed and the node certificate otherwise, matching the certificate the API proxy serves:
 
         ```bash
-        openssl x509 -in /etc/pve/local/pve-ssl.pem -checkend 2592000 -noout && echo valid || echo expiring
+        cert=/etc/pve/local/pveproxy-ssl.pem
+        [ -f "$cert" ] || cert=/etc/pve/local/pve-ssl.pem
+        openssl x509 -in "$cert" -checkend 2592000 -noout && echo valid || echo expiring
         ```
 
         A passing result prints valid; a failing result prints expiring.
@@ -1750,20 +2037,25 @@ queries:
           desc: |
             **Using the CLI**
 
-            Regenerate the cluster-CA-issued node certificate, which is the
-            certificate this check inspects, and restart the API proxy:
+            If the node serves a custom certificate from
+            `/etc/pve/local/pveproxy-ssl.pem` that was ordered through ACME,
+            renew it. `--force` renews even when expiry is more than 30 days
+            away:
+
+            ```bash
+            pvenode acme cert renew --force
+            ```
+
+            A custom certificate from another authority is replaced by
+            uploading the renewed certificate under the node's System, then
+            Certificates panel.
+
+            If the node serves the cluster-CA-issued node certificate,
+            regenerate it and restart the API proxy:
 
             ```bash
             pvecm updatecerts --force
             systemctl restart pveproxy
-            ```
-
-            If the node also serves an ACME certificate that is close to
-            expiry, renew it as well. `--force` renews even when expiry is more
-            than 30 days away:
-
-            ```bash
-            pvenode acme cert renew --force
             ```
         - id: bash
           desc: |
@@ -1796,8 +2088,10 @@ queries:
           desc: |
             **Using Ansible**
 
-            Use this Ansible playbook to regenerate the node certificate when
-            it is within 30 days of expiry:
+            Use this Ansible playbook to renew the served certificate when it
+            is within 30 days of expiry. It renews an ACME certificate when a
+            custom certificate is installed and regenerates the node
+            certificate otherwise:
 
             ```yaml
             ---
@@ -1806,22 +2100,34 @@ queries:
               become: true
 
               tasks:
-                - name: Check whether pve-ssl.pem is within 30 days of expiry
-                  ansible.builtin.command: openssl x509 -in /etc/pve/local/pve-ssl.pem -checkend 2592000 -noout
+                - name: Check for a custom certificate
+                  ansible.builtin.stat:
+                    path: /etc/pve/local/pveproxy-ssl.pem
+                  register: custom_cert
+
+                - name: Check whether the served certificate is within 30 days of expiry
+                  ansible.builtin.command: >-
+                    openssl x509 -checkend 2592000 -noout -in
+                    {{ '/etc/pve/local/pveproxy-ssl.pem' if custom_cert.stat.exists else '/etc/pve/local/pve-ssl.pem' }}
                   register: cert_check
                   failed_when: false
                   changed_when: false
 
+                - name: Renew the ACME certificate
+                  ansible.builtin.command: pvenode acme cert renew --force
+                  when: custom_cert.stat.exists and cert_check.rc != 0
+                  changed_when: true
+
                 - name: Regenerate the node certificate via the cluster CA
                   ansible.builtin.command: pvecm updatecerts --force
-                  when: cert_check.rc != 0
+                  when: not custom_cert.stat.exists and cert_check.rc != 0
                   changed_when: true
 
                 - name: Restart pveproxy to pick up the new certificate
                   ansible.builtin.systemd:
                     name: pveproxy
                     state: restarted
-                  when: cert_check.rc != 0
+                  when: not custom_cert.stat.exists and cert_check.rc != 0
             ```
 
   # =================================================================
@@ -1852,9 +2158,10 @@ queries:
       - title: Proxmox VE Linux Container Security
         url: https://pve.proxmox.com/wiki/Linux_Container#_security_considerations
       - title: NIST SP 800-190 Container Security
-        url: https://csrc.nist.gov/publications/detail/sp/800-190/final
+        url: https://csrc.nist.gov/pubs/sp/800/190/final
     mql: |
-      files.find(from: "/etc/pve/lxc", regex: "[0-9]+.conf$", type: "file").list.all(
+      # The trailing slash follows the pmxcfs symlink; find matches the regex against the whole path.
+      files.find(from: "/etc/pve/lxc/", regex: ".*/[0-9]+[.]conf$", type: "file").list.all(
         file(_.path).content.contains("unprivileged: 1")
       )
     docs:
@@ -1895,15 +2202,31 @@ queries:
           desc: |
             **Using the CLI**
 
-            Recreate any privileged container as unprivileged. There is no
-            in-place conversion - back up, then restore with `--unprivileged 1`:
+            Recreate each privileged container as unprivileged. There is no in-place conversion, so back the container up and restore the backup over the same container ID with `--unprivileged 1`, which writes `unprivileged: 1` into its configuration. Restoring to a different ID leaves the original privileged configuration in `/etc/pve/lxc`, and the finding stays open until that container is destroyed.
 
-            ```bash
-            vzdump <ctid> --storage local --compress zstd
-            pct restore <new-ctid> /var/lib/vz/dump/vzdump-lxc-<ctid>-*.tar.zst \
-              --unprivileged 1 --storage local-lvm
-            pct start <new-ctid>
-            ```
+            **The container is down from the backup until the restore finishes, and `--force 1` destroys the existing container.** Confirm the backup completed and is readable before running the restore, and schedule the change in a maintenance window.
+
+            1. Stop the container and take a backup to a storage that holds backups:
+
+               ```bash
+               pct shutdown <ctid>
+               vzdump <ctid> --mode stop --storage <backup-storage> --compress zstd
+               ```
+
+            2. Find the archive the backup just wrote:
+
+               ```bash
+               pvesm list <backup-storage> --vmid <ctid> --content backup
+               ```
+
+            3. Restore it over the same ID as an unprivileged container and start it:
+
+               ```bash
+               pct restore <ctid> <backup-volid> --unprivileged 1 --storage <rootfs-storage> --force 1
+               pct start <ctid>
+               ```
+
+            Replace `<ctid>` with the container ID, `<backup-storage>` with a storage that accepts backups such as `local`, `<backup-volid>` with the volume ID from step 2 such as `local:backup/vzdump-lxc-<ctid>-<timestamp>.tar.zst`, and `<rootfs-storage>` with the storage for the container's disks such as `local-lvm`. Test the workload after the restore, because file ownership inside the container is remapped to the unprivileged ID range and services that depend on device access or specific host UIDs can fail.
         - id: bash
           desc: |
             **Using a Bash Script**
@@ -1920,8 +2243,8 @@ queries:
               ctid=$(basename "$conf" .conf)
               if ! grep -q '^unprivileged: 1' "$conf"; then
                 echo "Container $ctid is privileged. Recreate it with:"
-                echo "  vzdump $ctid --storage local --compress zstd"
-                echo "  pct restore <new-ctid> <backup> --unprivileged 1 --storage <storage>"
+                echo "  vzdump $ctid --mode stop --storage <backup-storage> --compress zstd"
+                echo "  pct restore $ctid <backup-volid> --unprivileged 1 --storage <rootfs-storage> --force 1"
               fi
             done
             ```
@@ -1984,7 +2307,8 @@ queries:
       - title: CWE-653 Improper Isolation or Compartmentalization
         url: https://cwe.mitre.org/data/definitions/653.html
     mql: |
-      files.find(from: "/etc/pve/lxc", regex: "[0-9]+.conf$", type: "file").list.all(
+      # The trailing slash follows the pmxcfs symlink; find matches the regex against the whole path.
+      files.find(from: "/etc/pve/lxc/", regex: ".*/[0-9]+[.]conf$", type: "file").list.all(
         file(_.path).content.contains("nesting=1") == false
       )
     docs:
@@ -2023,9 +2347,9 @@ queries:
           desc: |
             **Using the CLI**
 
-            Inspect the current feature list, then remove the option entirely
-            when nesting was the only feature, or re-set the list without
-            `nesting=1`. Restart the container to apply the change:
+            Inspect the current feature list, then remove the option entirely when nesting was the only feature, or re-set the list without `nesting=1`. `--features` replaces the whole list, so repeat every other feature the container already has, such as `keyctl=1` in the example. Restart the container to apply the change.
+
+            **Removing nesting can break the workload.** Proxmox VE documents that systemd inside the container uses nesting to isolate services, and anything running containers inside the container stops working. The restart also interrupts the container's services.
 
             ```bash
             pct config <ctid> | grep '^features:'
@@ -2042,8 +2366,9 @@ queries:
           desc: |
             **Using a Bash Script**
 
-            Rebuild the feature list of every container without `nesting=1`,
-            using the supported `pct` interface:
+            Rebuild the feature list of every container without `nesting=1`, using the supported `pct` interface. The change takes effect when each container is restarted with `pct reboot <ctid>`, which the script leaves to you.
+
+            **Removing nesting can break the workload.** systemd inside the container uses nesting to isolate services, and anything running containers inside the container stops working, so test each container after its restart.
 
             ```bash
             #!/bin/bash
@@ -2070,8 +2395,9 @@ queries:
           desc: |
             **Using Ansible**
 
-            Use this Ansible playbook to find every LXC config that enables
-            nesting and rewrite the `features:` line without it:
+            Use this Ansible playbook to find every LXC config that enables nesting and rewrite the `features:` line without it. A running container keeps nesting until it restarts, so restart each changed container with `pct reboot <ctid>`.
+
+            **Removing nesting can break the workload.** systemd inside the container uses nesting to isolate services, and anything running containers inside the container stops working.
 
             ```yaml
             ---
@@ -2131,7 +2457,8 @@ queries:
       - title: CWE-653 Improper Isolation or Compartmentalization
         url: https://cwe.mitre.org/data/definitions/653.html
     mql: |
-      files.find(from: "/etc/pve/lxc", regex: "[0-9]+.conf$", type: "file").list.all(
+      # The trailing slash follows the pmxcfs symlink; find matches the regex against the whole path.
+      files.find(from: "/etc/pve/lxc/", regex: ".*/[0-9]+[.]conf$", type: "file").list.all(
         file(_.path).content.contains("apparmor.profile: unconfined") == false
       )
     docs:
@@ -2175,8 +2502,9 @@ queries:
           desc: |
             **Using a Bash Script**
 
-            Strip the unconfined profile directive from every container config
-            and restart the affected containers:
+            Strip the unconfined profile directive from every container config and restart the affected containers so the default AppArmor profile applies.
+
+            **The script reboots every affected container immediately.** Run it in a maintenance window, and test each container afterward, since a workload that needed the unconfined profile fails under the default one.
 
             ```bash
             #!/bin/bash
@@ -2196,8 +2524,7 @@ queries:
           desc: |
             **Using Ansible**
 
-            Use this Ansible playbook to remove `lxc.apparmor.profile:
-            unconfined` from any container config:
+            Use this Ansible playbook to remove `lxc.apparmor.profile: unconfined` from any container config. A running container stays unconfined until it restarts, so restart each changed container with `pct reboot <ctid>`.
 
             ```yaml
             ---
@@ -2241,7 +2568,8 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-6-4
       compliance/vda-isa-5: vda-isa-5-5-2-7
     mql: |
-      files.find(from: "/etc/pve/lxc", regex: "[0-9]+.conf$", type: "file").list.all(
+      # The trailing slash follows the pmxcfs symlink; find matches the regex against the whole path.
+      files.find(from: "/etc/pve/lxc/", regex: ".*/[0-9]+[.]conf$", type: "file").list.all(
         file(_.path).content.lines.where(_ == /^net[0-9]+:/).all(_.contains("firewall=1"))
       )
     docs:
@@ -2282,20 +2610,30 @@ queries:
           desc: |
             **Using the CLI**
 
-            Re-set every interface with `firewall=1`. Replace `<ctid>` and
-            `<netN>` with real values, and keep all of the other parameters
-            (bridge, hwaddr, name, ip, vlan tag) intact:
+            Re-set every container interface with `firewall=1` added. `pct set` replaces the whole interface definition, so copy the current value from `pct config` and append the flag rather than typing a new one. Leaving out `hwaddr` gives the interface a new MAC address, and leaving out `ip` or `tag` changes its addressing or VLAN.
 
-            ```bash
-            pct config <ctid> | grep '^net'
-            pct set <ctid> -<netN> name=eth0,bridge=vmbr0,hwaddr=...,firewall=1
-            ```
+            1. Print the interface lines:
+
+               ```bash
+               pct config <ctid> | grep '^net'
+               ```
+
+            2. Set each interface to its existing value plus `firewall=1`. For a line such as `net0: name=eth0,bridge=vmbr0,hwaddr=BC:24:11:2A:3B:4C,ip=dhcp,type=veth`, run:
+
+               ```bash
+               pct set <ctid> --net0 name=eth0,bridge=vmbr0,hwaddr=BC:24:11:2A:3B:4C,ip=dhcp,type=veth,firewall=1
+               ```
+
+            Replace `<ctid>` with the container ID and `net0` with each interface name. If the line already contains `firewall=0`, change it to `firewall=1` instead of appending.
+
+            **Changing the flag on a running container briefly drops its connections.** Proxmox VE unplugs the interface from the bridge and plugs it back in to attach the firewall.
         - id: bash
           desc: |
             **Using a Bash Script**
 
-            Iterate over every container interface and re-issue `pct set` with
-            `firewall=1` appended:
+            Iterate over every container interface and re-issue `pct set` with `firewall=1` set, keeping the rest of each interface definition unchanged.
+
+            **Running containers briefly lose connectivity.** Each changed interface is unplugged from its bridge and plugged back in.
 
             ```bash
             #!/bin/bash
@@ -2323,8 +2661,7 @@ queries:
           desc: |
             **Using Ansible**
 
-            Use this Ansible playbook to add `firewall=1` to every LXC `netN`
-            line that is missing it:
+            Use this Ansible playbook to add `firewall=1` to every LXC `netN` line that is missing it. The playbook edits the configuration files, and a running container's interfaces are not attached to the firewall until the container restarts, so restart each changed container with `pct reboot <ctid>`.
 
             ```yaml
             ---
@@ -2373,7 +2710,8 @@ queries:
       compliance/soc2-2017: soc2-control-cc7-1-1
       compliance/vda-isa-5: vda-isa-5-5-2-3
     mql: |
-      files.find(from: "/etc/pve/lxc", regex: "[0-9]+.conf$", type: "file").list.all(
+      # The trailing slash follows the pmxcfs symlink; find matches the regex against the whole path.
+      files.find(from: "/etc/pve/lxc/", regex: ".*/[0-9]+[.]conf$", type: "file").list.all(
         file(_.path).content.contains("mknod=1") == false
       )
     docs:
@@ -2412,9 +2750,7 @@ queries:
           desc: |
             **Using the CLI**
 
-            Inspect the current feature list, then remove the option entirely
-            when mknod was the only feature, or re-set the list without
-            `mknod=1`. Restart the container to apply the change:
+            Inspect the current feature list, then remove the option entirely when mknod was the only feature, or re-set the list without `mknod=1`. `--features` replaces the whole list, so repeat every other feature the container already has, such as `keyctl=1` in the example. Restart the container to apply the change, which interrupts its services:
 
             ```bash
             pct config <ctid> | grep '^features:'
@@ -2459,8 +2795,7 @@ queries:
           desc: |
             **Using Ansible**
 
-            Use this Ansible playbook to remove `mknod=1` from container
-            feature lists:
+            Use this Ansible playbook to remove `mknod=1` from container feature lists. A running container keeps the feature until it restarts, so restart each changed container with `pct reboot <ctid>`.
 
             ```yaml
             ---
@@ -2517,7 +2852,8 @@ queries:
       compliance/soc2-2017: soc2-control-cc7-1-1
       compliance/vda-isa-5: vda-isa-5-5-2-3
     mql: |
-      files.find(from: "/etc/pve/lxc", regex: "[0-9]+.conf$", type: "file").list.all(
+      # The trailing slash follows the pmxcfs symlink; find matches the regex against the whole path.
+      files.find(from: "/etc/pve/lxc/", regex: ".*/[0-9]+[.]conf$", type: "file").list.all(
         file(_.path).content.contains("fuse=1") == false
       )
     docs:
@@ -2556,9 +2892,7 @@ queries:
           desc: |
             **Using the CLI**
 
-            Inspect the current feature list, then remove the option entirely
-            when fuse was the only feature, or re-set the list without
-            `fuse=1`. Restart the container to apply the change:
+            Inspect the current feature list, then remove the option entirely when fuse was the only feature, or re-set the list without `fuse=1`. `--features` replaces the whole list, so repeat every other feature the container already has, such as `keyctl=1` in the example. Restart the container to apply the change, which interrupts its services and unmounts any FUSE filesystem it uses:
 
             ```bash
             pct config <ctid> | grep '^features:'
@@ -2603,8 +2937,7 @@ queries:
           desc: |
             **Using Ansible**
 
-            Use this Ansible playbook to remove `fuse=1` from container
-            feature lists:
+            Use this Ansible playbook to remove `fuse=1` from container feature lists. A running container keeps the feature until it restarts, so restart each changed container with `pct reboot <ctid>`.
 
             ```yaml
             ---
@@ -2643,7 +2976,7 @@ queries:
             ```
 
   - uid: mondoo-proxmox-security-ct-memory-limit-is-set
-    title: Ensure all containers have a memory limit
+    title: Ensure all containers have an explicitly sized memory limit
     impact: 60
     tags:
       compliance/bsi-sys-1-5: false
@@ -2663,23 +2996,24 @@ queries:
     refs:
       - title: CWE-400 Uncontrolled Resource Consumption
         url: https://cwe.mitre.org/data/definitions/400.html
+      - title: pct.conf(5)
+        url: https://pve.proxmox.com/pve-docs/pct.conf.5.html
     mql: |
-      files.find(from: "/etc/pve/lxc", regex: "[0-9]+.conf$", type: "file").list.all(
+      # The trailing slash follows the pmxcfs symlink; find matches the regex against the whole path.
+      files.find(from: "/etc/pve/lxc/", regex: ".*/[0-9]+[.]conf$", type: "file").list.all(
         file(_.path).content.lines.any(_ == /^memory:/)
       )
     docs:
       desc: |
-        This check verifies that every LXC container has an explicit memory cap.
+        This check verifies that every LXC container config under `/etc/pve/lxc` carries a `memory:` line, the memory ceiling in MiB. It is set from the container's Resources panel or with `pct set <ctid> --memory 1024`.
 
-        The cap is the `memory:` line, expressed in MiB, in the container's configuration under `/etc/pve/lxc`. It is set from the container's Resources panel or with `pct set <ctid> --memory 1024`. A container whose config carries no such line has no limit of its own and can allocate until the host runs out.
+        A container whose config carries no `memory:` line is not uncapped. Proxmox VE substitutes the schema default of 512 MiB and writes it into the container's cgroup as `memory.max`, so such a container is limited, at a value nobody chose for it. This check fails that container because the ceiling was never a decision, not because the ceiling is missing.
 
         **Why this matters**
 
-        Memory on a hypervisor is a shared, finite resource with no natural backstop. An uncapped container that leaks or is deliberately driven to allocate consumes the node's free memory, and once it is exhausted the kernel out-of-memory killer starts choosing victims. It does not choose the container that caused the problem; it chooses by a score that frequently lands on large, well-behaved neighbors. A single misbehaving guest can therefore take down the QEMU process of an unrelated VM, or a cluster service on the node, without ever escaping its own container.
+        Memory on a hypervisor is a shared, finite resource, and each guest's share of it is a capacity decision. A container running on the implicit default is one whose share was never decided. Nothing in its config records what the workload needs, the value holds only for as long as the Proxmox VE default does, and a reviewer reading the config cannot tell a deliberate 512 MiB allocation from an omission.
 
-        That is availability damage that a guest can inflict from inside its own boundary. When the workloads on a node belong to different teams or tenants, it is also a denial of service that one of them can aim at the others, deliberately or not, with nothing more than a memory allocation loop.
-
-        The node's own management path degrades in the same event. When memory pressure reaches the host, the tools you need to diagnose and stop the offender are competing for the memory it is consuming.
+        The damage is to availability, and it runs in both directions. 512 MiB is far below what most workloads need, so a container left on the default meets the out-of-memory killer inside its own cgroup as soon as it carries real load, and the operator diagnosing that outage has no configured value to reason about. In the other direction, raising a limit without measuring the workload hands one guest headroom that its neighbors and the node's own cluster services were relying on. When memory pressure reaches the host, the tools you need to diagnose and stop the offender compete for the memory it is consuming.
 
         Size the limit from the workload's real usage with headroom, not from what is available, and set a swap value deliberately as well. A cap that is too tight relocates the out-of-memory kill inside the container, which is the correct place for it but still an outage for that workload.
       audit: |
@@ -2687,25 +3021,26 @@ queries:
 
         1. Sign in to the Proxmox VE web interface.
         2. Select a container in the resource tree, then open its **Resources** panel.
-        3. Confirm the **Memory** entry shows a defined value rather than being unset.
+        3. Confirm the **Memory** entry shows a value that was sized for this workload.
 
-        A passing result shows a configured memory value for every container; a failing result shows a container with no memory limit assigned.
+        The panel reports an effective ceiling either way, because a container with no `memory:` line still runs under the Proxmox VE default of 512 MiB. Read the config file itself to tell a deliberate setting from an omission.
 
         ### Audit via CLI
 
         Run the command on a cluster node:
 
         ```bash
-        for c in /etc/pve/lxc/[0-9]*.conf; do grep -q '^memory:' "$c" || echo "no memory limit: $c"; done
+        for c in /etc/pve/lxc/[0-9]*.conf; do grep -q '^memory:' "$c" || echo "no explicit memory limit: $c"; done
         ```
 
-        A passing result returns no output; a failing result lists container config files that lack a `memory:` directive.
+        A passing result returns no output; a failing result lists container config files that lack a `memory:` directive and therefore run under the 512 MiB default.
       remediation:
         - id: cli
           desc: |
             **Using the CLI**
 
-            Set an appropriate memory limit per container (in MiB):
+            Set a memory ceiling in MiB, sized from the container's measured
+            usage plus headroom:
 
             ```bash
             pct set <ctid> --memory 1024
@@ -2714,8 +3049,10 @@ queries:
           desc: |
             **Using a Bash Script**
 
-            Apply a default memory cap of 1 GiB to every container that has no
-            limit configured:
+            Write an explicit 1 GiB ceiling into every container that has no
+            `memory:` line of its own, replacing the Proxmox VE default of
+            512 MiB. Pass a different value as the first argument, or revisit
+            each container afterwards and size it from its real usage:
 
             ```bash
             #!/bin/bash
@@ -2736,8 +3073,8 @@ queries:
           desc: |
             **Using Ansible**
 
-            Use this Ansible playbook to apply a default memory limit to any
-            container that does not have one:
+            Use this Ansible playbook to write an explicit memory ceiling into
+            any container whose config has no `memory:` line:
 
             ```yaml
             ---
@@ -2796,17 +3133,38 @@ queries:
         url: https://nvd.nist.gov/vuln/detail/CVE-2017-5715
       - title: CVE-2018-3639 Speculative Store Bypass
         url: https://nvd.nist.gov/vuln/detail/CVE-2018-3639
+      - title: Proxmox VE Meltdown / Spectre related CPU flags
+        url: https://pve.proxmox.com/pve-docs/chapter-qm.html#qm_meltdown_spectre
     mql: |
-      files.find(from: "/etc/pve/qemu-server", regex: "[0-9]+.conf$", type: "file").list.all(
-        file(_.path).content.lines.where(_ == /^cpu:/).all(
-          _ == /[,=;]\+?spec-ctrl\b/ || _ == /[,=;]\+?ssbd\b/
+      # The trailing slash follows the pmxcfs symlink; find matches the regex against the whole path.
+      files.find(from: "/etc/pve/qemu-server/", regex: ".*/[0-9]+[.]conf$", type: "file").list.all(
+        file(_.path).content.lines.any(
+          _ == /^cpu:\s*(cputype=)?(host|Cascadelake-Server|Cooperlake|Icelake-Client|Icelake-Server|SapphireRapids|GraniteRapids|SierraForest|ClearwaterForest|Denverton|Snowridge|Dhyana|EPYC-Rome|EPYC-Milan|EPYC-Genoa|EPYC-Turin|YongFeng|[A-Za-z0-9-]+-IBRS|[A-Za-z0-9-]+-IBPB)\b/ ||
+          _ == /^cpu:.*[,=;]\+?(spec-ctrl|ssbd|ibpb|virt-ssbd|amd-ssbd|amd-no-ssb)\b/
         )
       )
     docs:
       desc: |
         This check verifies that each VM's CPU configuration exposes the speculative-execution mitigation features the guest needs to defend itself.
 
-        The `cpu:` line of a VM configuration under `/etc/pve/qemu-server` carries the CPU model and any extra flags. This check requires `+spec-ctrl` or `+ssbd` to be present, which is set from the VM's Hardware, then Processors entry, or with `qm set <vmid> --cpu '<existing-cpu-type>,flags=+spec-ctrl;+ssbd'`. Read the VM's current CPU type first and keep it; the flags are additions, not a replacement, and the VM needs a clean shutdown and start rather than a reset to pick them up.
+        The `cpu:` line of a VM configuration under `/etc/pve/qemu-server` carries the CPU model and any extra flags. Proxmox VE documents that these flags need to be set manually unless the selected CPU type of the VM already enables them by default, so this check passes a VM that satisfies either condition.
+
+        A VM passes when its `cpu:` line names at least one of the mitigation flags Proxmox VE documents:
+
+        - Intel processors: `spec-ctrl` and `ssbd`
+        - AMD processors: `ibpb`, `virt-ssbd`, `amd-ssbd` and `amd-no-ssb`
+
+        A VM also passes when its CPU model already enables one of those features without an explicit flag:
+
+        - `host`, which gives the guest exactly the CPU flags of the node it runs on
+        - any model with an `-IBRS` or `-IBPB` suffix, such as `Broadwell-IBRS` or `EPYC-IBPB`
+        - the newer models QEMU defines with the features already on, such as `Cascadelake-Server`, `Icelake-Server`, `SapphireRapids`, `Denverton`, `EPYC-Rome` and `EPYC-Milan`
+
+        A VM fails when its model enables none of the features and its `cpu:` line names none, which covers `kvm64`, `qemu64`, the `x86-64-v2` through `x86-64-v4` models, the older Intel models without an `-IBRS` suffix such as `Broadwell` and `Skylake-Server`, and plain `EPYC`. A VM with no `cpu:` line at all fails as well, because Proxmox VE then starts it on the `kvm64` backend default, which enables none of these features.
+
+        A passing CPU model is necessary but not sufficient on its own. The node still has to run microcode that provides the feature, since the guest only ever sees what the host CPU offers. Keep the node's `intel-microcode` or `amd64-microcode` package current alongside this check.
+
+        Set the flags from the VM's Hardware, then Processors entry, or with `qm set <vmid> --cpu '<existing-cpu-type>,flags=+spec-ctrl;+ssbd'` on an Intel host and `qm set <vmid> --cpu '<existing-cpu-type>,flags=+ibpb;+amd-ssbd'` on an AMD host. Read the VM's current CPU type first and keep it; the flags are additions, not a replacement, and the VM needs a clean shutdown and start rather than a reset to pick them up.
 
         **Why this matters**
 
@@ -2814,7 +3172,7 @@ queries:
 
         Omit them and the guest kernel concludes the processor has no mitigation support and disables its own defenses. The workload then runs unprotected on hardware that is perfectly capable of protecting it, and neither the guest's administrator nor the platform's shows anything wrong. On a node hosting workloads from different teams or customers, the memory that can leak includes theirs.
 
-        `+spec-ctrl` exposes the indirect branch controls and `+ssbd` the speculative store bypass disable; a CPU model of `host` passes them through implicitly, but an explicit model such as `x86-64-v2-AES` or `kvm64` does not.
+        On Intel hosts `+spec-ctrl` exposes the indirect branch controls and `+ssbd` the speculative store bypass disable. On AMD hosts the equivalents are `+ibpb` for Spectre v1 and v2, and `+virt-ssbd` or `+amd-ssbd` for Spectre v4, where `+amd-ssbd` is the faster of the two and `+virt-ssbd` the one that works on hosts whose CPU does not expose the native bit. `+amd-no-ssb` is the AMD flag that tells the guest the host is not vulnerable to Spectre v4 at all, so the guest can skip that mitigation. A CPU model of `host` passes the host's features through implicitly, and so do the models QEMU ships with the feature bits already set, but a legacy model such as `x86-64-v2-AES` or `kvm64` does not.
 
         Enabling mitigations costs measurable performance, which is exactly why they get left off. Take that trade-off deliberately, and where a workload cannot afford it, keep that VM off nodes that host anything it does not already trust.
       audit: |
@@ -2822,9 +3180,9 @@ queries:
 
         1. Sign in to the Proxmox VE web interface.
         2. Select a VM in the resource tree, then open its **Hardware** panel.
-        3. Open the **Processors** entry and review the configured CPU type and extra flags for `+spec-ctrl` or `+ssbd`.
+        3. Open the **Processors** entry and review the configured CPU type and extra flags for `+spec-ctrl` or `+ssbd` on an Intel host, or `+ibpb`, `+virt-ssbd`, `+amd-ssbd` or `+amd-no-ssb` on an AMD host.
 
-        A passing result shows the CPU configuration including `+spec-ctrl` or `+ssbd`; a failing result shows a CPU configuration without either mitigation flag.
+        A passing result shows either one of those mitigation flags or a CPU type that already enables one, such as `host`, a type with an `-IBRS` or `-IBPB` suffix, or a newer type such as `Cascadelake-Server` or `EPYC-Rome`. A failing result shows a legacy type such as `kvm64`, `qemu64`, `x86-64-v2-AES` or `Skylake-Server` with none of those flags set.
 
         ### Audit via CLI
 
@@ -2834,7 +3192,7 @@ queries:
         for c in /etc/pve/qemu-server/[0-9]*.conf; do echo "== $c =="; grep '^cpu:' "$c"; done
         ```
 
-        A passing result shows every `cpu:` line containing `+spec-ctrl` or `+ssbd`; a failing result shows a `cpu:` line missing both flags.
+        A passing result shows every VM printing a `cpu:` line that either enables `+spec-ctrl`, `+ssbd`, `+ibpb`, `+virt-ssbd`, `+amd-ssbd` or `+amd-no-ssb`, or names a CPU type that carries one of those features already. A failing result shows a `cpu:` line with a legacy type and none of those flags, or a VM that prints no `cpu:` line at all and therefore runs on the `kvm64` backend default.
       remediation:
         - id: cli
           desc: |
@@ -2848,44 +3206,76 @@ queries:
             `<existing-cpu-type>` below. Do not paste `kvm64` blindly; that would
             overwrite a `host` or custom CPU type the VM already uses. If the
             VM has no `cpu:` line it defaults to `kvm64`, so use `kvm64` only in
-            that case:
+            that case. A VM already on `host`, on a type with an `-IBRS` or
+            `-IBPB` suffix, or on a newer type such as `Cascadelake-Server`,
+            `Icelake-Server`, `SapphireRapids`, `EPYC-Rome` or `EPYC-Milan`
+            carries the features already and needs no change. Pick the flag set
+            that matches the node's CPU vendor, which `lscpu` reports:
 
             ```bash
             # Read the VM's current CPU type and copy the value after "cpu:".
             qm config <vmid> | grep '^cpu:'
 
+            # Read the node's CPU vendor.
+            lscpu | grep '^Vendor ID:'
+
             # Replace <existing-cpu-type> with that value (for example host, x86-64-v2-AES, or kvm64).
+            # On an Intel node:
             qm set <vmid> --cpu '<existing-cpu-type>,flags=+spec-ctrl;+ssbd'
+
+            # On an AMD node:
+            qm set <vmid> --cpu '<existing-cpu-type>,flags=+ibpb;+amd-ssbd'
+
             qm shutdown <vmid>
             qm start <vmid>
             ```
 
             Keep the CPU type the VM already uses and only add the flags. Use
             `host` only when all cluster nodes share the same CPU model.
+
+            **A VM with a named CPU type does not start when the host lacks a flag it requests.** Proxmox VE starts those VMs with QEMU's `enforce` option. Proxmox VE documents `spec-ctrl` and `ssbd` for Intel processors and `ibpb`, `virt-ssbd` and `amd-ssbd` for AMD processors, and the host needs microcode that provides them, so apply the change to one VM and start it on every node it can migrate to before rolling it out. On an AMD node that rejects `+amd-ssbd`, use `+virt-ssbd` instead, which QEMU emulates. If the value already contains `flags=`, add the new flags to that list instead of adding a second `flags=` key.
         - id: bash
           desc: |
             **Using a Bash Script**
 
-            Append the mitigation flags to every VM while preserving the
-            configured CPU type:
+            Append the mitigation flags to every VM that needs them while preserving the configured CPU type. The script reads the node's CPU vendor and picks the Intel or the AMD flag set accordingly. It skips a VM that already names a mitigation flag and a VM on a CPU type that enables one by default, such as `host`, a type with an `-IBRS` or `-IBPB` suffix, or a newer type such as `Cascadelake-Server` or `EPYC-Rome`. A VM without a `cpu:` line runs as `kvm64`, so the script writes `kvm64` with the flags for those. The flags apply after each VM is shut down and started again.
+
+            **A VM with a named CPU type does not start when the host lacks a flag it requests.** Proxmox VE documents `spec-ctrl` and `ssbd` for Intel processors and `ibpb`, `virt-ssbd` and `amd-ssbd` for AMD processors, and the host needs microcode that provides them, so test one VM on every node it can migrate to before running the script across the fleet.
 
             ```bash
             #!/bin/bash
             set -e
+
+            if grep -q 'AuthenticAMD' /proc/cpuinfo; then
+              mitigations="+ibpb;+amd-ssbd"
+            else
+              mitigations="+spec-ctrl;+ssbd"
+            fi
+
+            # CPU types that already carry a mitigation feature without an explicit
+            # flag. Keep this list in sync with the check query and the Ansible task.
+            covered='host|.*-IBRS|.*-IBPB|Cascadelake-Server|Cooperlake|Icelake-Client'
+            covered="$covered|Icelake-Server|SapphireRapids|GraniteRapids|SierraForest"
+            covered="$covered|ClearwaterForest|Denverton|Snowridge|Dhyana|EPYC-Rome"
+            covered="$covered|EPYC-Milan|EPYC-Genoa|EPYC-Turin|YongFeng"
 
             shopt -s nullglob
             for conf in /etc/pve/qemu-server/[0-9]*.conf; do
               vmid=$(basename "$conf" .conf)
               cpu_spec=$(awk -F': ' '/^cpu:/ {print $2}' "$conf")
               case "$cpu_spec" in
-                *spec-ctrl*|*ssbd*) continue ;;
+                *spec-ctrl*|*ssbd*|*ibpb*|*amd-no-ssb*) continue ;;
               esac
+              cpu_type=${cpu_spec%%,*}
+              if printf '%s\n' "${cpu_type#cputype=}" | grep -qE "^($covered)(-.*)?$"; then
+                continue
+              fi
               if [ -z "$cpu_spec" ]; then
-                new="kvm64,flags=+spec-ctrl;+ssbd"
+                new="kvm64,flags=$mitigations"
               elif [ "${cpu_spec#*flags=}" != "$cpu_spec" ]; then
-                new=${cpu_spec/flags=/flags=+spec-ctrl;+ssbd;}
+                new=${cpu_spec/flags=/flags=$mitigations;}
               else
-                new="$cpu_spec,flags=+spec-ctrl;+ssbd"
+                new="$cpu_spec,flags=$mitigations"
               fi
               echo "Setting CPU mitigations on VM $vmid"
               qm set "$vmid" --cpu "$new"
@@ -2896,8 +3286,9 @@ queries:
           desc: |
             **Using Ansible**
 
-            Use this Ansible playbook to add the mitigation flags while keeping
-            each VM's configured CPU type:
+            Use this Ansible playbook to add the mitigation flags while keeping each VM's configured CPU type. The task reads the node's CPU vendor and picks the Intel or the AMD flag set accordingly, and it skips a VM that already names a mitigation flag or runs on a CPU type that enables one by default. A running VM keeps its current CPU flags until it is shut down and started again with `qm shutdown <vmid>` and `qm start <vmid>`; a reboot from inside the guest is not enough.
+
+            **A VM with a named CPU type does not start when the host lacks a flag it requests.** Proxmox VE documents `spec-ctrl` and `ssbd` for Intel processors and `ibpb`, `virt-ssbd` and `amd-ssbd` for AMD processors, and the host needs microcode that provides them, so test one VM on every node it can migrate to first.
 
             ```yaml
             ---
@@ -2915,17 +3306,32 @@ queries:
                 - name: Add mitigation flags while keeping the configured CPU type
                   ansible.builtin.shell: |
                     set -e
+                    if grep -q 'AuthenticAMD' /proc/cpuinfo; then
+                      mitigations="+ibpb;+amd-ssbd"
+                    else
+                      mitigations="+spec-ctrl;+ssbd"
+                    fi
+                    # Keep this list in sync with the check query and the Bash script.
+                    covered='host|.*-IBRS|.*-IBPB|Cascadelake-Server|Cooperlake'
+                    covered="$covered|Icelake-Client|Icelake-Server|SapphireRapids"
+                    covered="$covered|GraniteRapids|SierraForest|ClearwaterForest|Denverton"
+                    covered="$covered|Snowridge|Dhyana|EPYC-Rome|EPYC-Milan|EPYC-Genoa"
+                    covered="$covered|EPYC-Turin|YongFeng"
                     vmid=$(basename "{{ item.path }}" .conf)
                     cpu_spec=$(awk -F': ' '/^cpu:/ {print $2}' "{{ item.path }}")
                     case "$cpu_spec" in
-                      *spec-ctrl*|*ssbd*) exit 0 ;;
+                      *spec-ctrl*|*ssbd*|*ibpb*|*amd-no-ssb*) exit 0 ;;
                     esac
+                    cpu_type=${cpu_spec%%,*}
+                    if printf '%s\n' "${cpu_type#cputype=}" | grep -qE "^($covered)(-.*)?$"; then
+                      exit 0
+                    fi
                     if [ -z "$cpu_spec" ]; then
-                      new="kvm64,flags=+spec-ctrl;+ssbd"
+                      new="kvm64,flags=$mitigations"
                     elif [ "${cpu_spec#*flags=}" != "$cpu_spec" ]; then
-                      new=$(printf '%s' "$cpu_spec" | sed 's/flags=/flags=+spec-ctrl;+ssbd;/')
+                      new=$(printf '%s' "$cpu_spec" | sed "s/flags=/flags=$mitigations;/")
                     else
-                      new="$cpu_spec,flags=+spec-ctrl;+ssbd"
+                      new="$cpu_spec,flags=$mitigations"
                     fi
                     qm set "$vmid" --cpu "$new"
                   loop: "{{ vm_confs.files }}"
@@ -2951,7 +3357,8 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-6-4
       compliance/vda-isa-5: vda-isa-5-5-2-7
     mql: |
-      files.find(from: "/etc/pve/qemu-server", regex: "[0-9]+.conf$", type: "file").list.all(
+      # The trailing slash follows the pmxcfs symlink; find matches the regex against the whole path.
+      files.find(from: "/etc/pve/qemu-server/", regex: ".*/[0-9]+[.]conf$", type: "file").list.all(
         file(_.path).content.lines.where(_ == /^net[0-9]+:/).all(_.contains("firewall=1"))
       )
     docs:
@@ -2992,18 +3399,30 @@ queries:
           desc: |
             **Using the CLI**
 
-            Re-set each VM interface with `firewall=1`. Keep all of the other
-            parameters (model, bridge, MAC, VLAN tag) intact:
+            Re-set each VM interface with `firewall=1` added. `qm set` replaces the whole interface definition, so copy the current value from `qm config` and append the flag. The MAC address is the value after the model name, such as `virtio=BC:24:11:2A:3B:4C`; leaving it out generates a new MAC, which the guest sees as a new network card.
 
-            ```bash
-            qm config <vmid> | grep '^net'
-            qm set <vmid> -<netN> virtio=...,bridge=vmbr0,firewall=1
-            ```
+            1. Print the interface lines:
+
+               ```bash
+               qm config <vmid> | grep '^net'
+               ```
+
+            2. Set each interface to its existing value plus `firewall=1`. For a line such as `net0: virtio=BC:24:11:2A:3B:4C,bridge=vmbr0,tag=20`, run:
+
+               ```bash
+               qm set <vmid> --net0 virtio=BC:24:11:2A:3B:4C,bridge=vmbr0,tag=20,firewall=1
+               ```
+
+            Replace `<vmid>` with the VM ID and `net0` with each interface name. If the line already contains `firewall=0`, change it to `firewall=1` instead of appending.
+
+            **Changing the flag on a running VM briefly drops the guest's connections.** Proxmox VE unplugs the tap device from the bridge and plugs it back in to attach the firewall.
         - id: bash
           desc: |
             **Using a Bash Script**
 
-            Add `firewall=1` to every VM interface that is missing it:
+            Add `firewall=1` to every VM interface that is missing it, keeping the rest of each interface definition unchanged.
+
+            **Running VMs briefly lose connectivity.** Each changed tap device is unplugged from its bridge and plugged back in.
 
             ```bash
             #!/bin/bash
@@ -3031,8 +3450,7 @@ queries:
           desc: |
             **Using Ansible**
 
-            Use this Ansible playbook to enforce `firewall=1` on every VM
-            `netN` line:
+            Use this Ansible playbook to enforce `firewall=1` on every VM `netN` line. The playbook edits the configuration files, and a running VM's tap devices are not attached to the firewall until the VM is shut down and started again with `qm shutdown <vmid>` and `qm start <vmid>`.
 
             ```yaml
             ---
@@ -3084,7 +3502,8 @@ queries:
       - title: CWE-94 Improper Control of Generation of Code
         url: https://cwe.mitre.org/data/definitions/94.html
     mql: |
-      files.find(from: "/etc/pve/qemu-server", regex: "[0-9]+.conf$", type: "file").list.all(
+      # The trailing slash follows the pmxcfs symlink; find matches the regex against the whole path.
+      files.find(from: "/etc/pve/qemu-server/", regex: ".*/[0-9]+[.]conf$", type: "file").list.all(
         file(_.path).content.lines.none(_ == /^args:/)
       )
     docs:
@@ -3135,9 +3554,9 @@ queries:
           desc: |
             **Using a Bash Script**
 
-            Print every VM that uses raw QEMU arguments and remove the
-            `args:` directive from each. Run on a host where you have already
-            audited the existing `args:` lines:
+            Print every VM that uses raw QEMU arguments and remove the `args:` directive from each. The script prints each line before deleting it, and the change applies when the VM is shut down and started again.
+
+            **Removing `args:` can stop a VM from working.** Devices, firmware options or passthrough set up only through raw arguments disappear at the next start. Review every existing `args:` line and record the ones you remove before running the script.
 
             ```bash
             #!/bin/bash
@@ -3159,7 +3578,9 @@ queries:
           desc: |
             **Using Ansible**
 
-            Use this Ansible playbook to remove `args:` from every VM config:
+            Use this Ansible playbook to remove `args:` from every VM config. The running QEMU process keeps its arguments until each VM is shut down and started again with `qm shutdown <vmid>` and `qm start <vmid>`.
+
+            **Removing `args:` can stop a VM from working.** Devices, firmware options or passthrough set up only through raw arguments disappear at the next start, so review every existing `args:` line first.
 
             ```yaml
             ---
@@ -3207,14 +3628,20 @@ queries:
     refs:
       - title: CWE-319 Cleartext Transmission of Sensitive Information
         url: https://cwe.mitre.org/data/definitions/319.html
+      - title: corosync.conf(5) manual page
+        url: https://manpages.debian.org/bookworm/corosync/corosync.conf.5.en.html
     mql: |
-      file("/etc/pve/corosync.conf").content.contains("transport: knet") ||
-      file("/etc/pve/corosync.conf").content.contains("secauth: on")
+      file("/etc/pve/corosync.conf").content.lines.none(_ == /^\s*crypto_cipher:\s*none\b/)
+      file("/etc/pve/corosync.conf").content.lines.none(_ == /^\s*crypto_hash:\s*none\b/)
+      file("/etc/pve/corosync.conf").content.lines.any(_ == /^\s*secauth:\s*on\b/) ||
+      file("/etc/pve/corosync.conf").content.lines.any(_ == /^\s*crypto_cipher:\s*aes(128|192|256)\b/)
     docs:
       desc: |
         This check verifies that cluster membership traffic runs over an authenticated, encrypted transport.
 
-        Corosync configuration lives in `/etc/pve/corosync.conf`. The check passes when the `totem` block declares `transport: knet`, the default since Proxmox VE 6, or the legacy `secauth: on`. The knet transport takes its protection from the `crypto_cipher` and `crypto_hash` settings alongside it, which Proxmox writes as aes256 and sha256 when it creates a cluster.
+        Corosync configuration lives in `/etc/pve/corosync.conf`. The check passes when the `totem` block either sets `secauth: on`, which `pvecm create` writes for a new cluster and which corosync reads as `crypto_cipher: aes256` with `crypto_hash: sha256`, or names a cipher explicitly with `crypto_cipher: aes128`, `aes192` or `aes256`. An explicit `crypto_cipher: none` or `crypto_hash: none` fails the check even when `secauth: on` is also present, because corosync honors the explicit setting over the one `secauth` implies.
+
+        The transport itself carries no protection. `knet` has been the default transport since Proxmox VE 6 and corosync ships both `crypto_cipher` and `crypto_hash` defaulted to `none`, so a cluster can run knet and still put every membership message on the wire in the clear.
 
         **Why this matters**
 
@@ -3234,110 +3661,93 @@ queries:
         grep -E 'transport:|secauth:|crypto_' /etc/pve/corosync.conf
         ```
 
-        A passing result shows `transport: knet` or `secauth: on` within the `totem` block; a failing result shows neither, indicating unencrypted cluster communication.
+        A passing result shows `secauth: on` or a `crypto_cipher` of `aes128`, `aes192` or `aes256` within the `totem` block, and no `crypto_cipher: none` or `crypto_hash: none`; a failing result shows neither setting, or shows the crypto settings explicitly turned off, both of which mean cluster traffic is unencrypted. A `transport: knet` line on its own says nothing about encryption.
       remediation:
         - id: cli
           desc: |
             **Using the CLI**
 
-            Edit a working copy outside `/etc/pve`, then activate it in a
-            single step so the cluster never sees a partial configuration.
+            Set `crypto_cipher: aes256` and `crypto_hash: sha256` in the `totem` block of `/etc/pve/corosync.conf`, alongside `transport: knet`. The cluster filesystem copies a new `corosync.conf` to every node and tells corosync to reload it, but only when `config_version` is higher than the version the node already runs.
 
-            **Quorum-loss warning:** Overwriting the live
-            `/etc/pve/corosync.conf` is the riskiest operation in this policy.
-            A bad edit, a stale `config_version`, or a node that fails to reload
-            can drop quorum and freeze the cluster. Only do this while the
-            cluster is healthy and quorate. Confirm quorum first with
-            `pvecm status` (or `corosync-cfgtool -s`), make the change, then
-            re-run `corosync-cfgtool -s` on each node to confirm every link is
-            connected and corosync reloaded cleanly. If quorum drops, restore
-            the backup with `cp /root/corosync.conf.bak /etc/pve/corosync.conf`.
+            **Editing `corosync.conf` on a live cluster can drop quorum and freeze the cluster.** Make the change only while `pvecm status` reports the cluster as quorate, and keep console access to every node.
 
-            ```bash
-            cp /etc/pve/corosync.conf /root/corosync.conf.bak
-            cp /etc/pve/corosync.conf /root/corosync.conf.new
+            Follow the Proxmox VE procedure for editing the file:
 
-            # Confirm the cluster is quorate before changing anything.
-            corosync-cfgtool -s
+            1. Keep a backup outside the cluster filesystem and confirm the cluster is quorate:
 
-            # Edit /root/corosync.conf.new. Inside the totem { } block ensure:
-            #   transport: knet
-            #   crypto_cipher: aes256
-            #   crypto_hash: sha256
-            # and increment config_version by 1.
+               ```bash
+               cp /etc/pve/corosync.conf /root/corosync.conf.bak
+               pvecm status
+               ```
 
-            cp /root/corosync.conf.new /etc/pve/corosync.conf
+            2. Copy the live file to a working copy inside `/etc/pve`. Every write to `corosync.conf` itself is propagated immediately, so never edit it in place:
 
-            # Verify every node reloaded and links are connected.
-            corosync-cfgtool -s
-            ```
+               ```bash
+               cp /etc/pve/corosync.conf /etc/pve/corosync.conf.new
+               ```
 
-            The file replicates automatically across the cluster and corosync
-            reloads when it sees the higher config_version. If a node does not
-            come back, roll back from `/root/corosync.conf.bak`.
+            3. Edit `/etc/pve/corosync.conf.new`. Inside the `totem` block, set `transport: knet`, `crypto_cipher: aes256` and `crypto_hash: sha256`, and increase `config_version` by 1.
+
+            4. Activate the new file with a rename, which replaces it in one operation, then confirm corosync applied it on each node and every link is connected:
+
+               ```bash
+               mv /etc/pve/corosync.conf.new /etc/pve/corosync.conf
+               systemctl status corosync
+               journalctl -b -u corosync
+               corosync-cfgtool -s
+               ```
+
+            If a node did not apply the change, restart corosync on that node with `systemctl restart corosync`. To roll back, copy `/root/corosync.conf.bak` to `/etc/pve/corosync.conf.new`, set its `config_version` one higher than the version now in use, and move it into place with `mv`. Restoring the backup with its original, lower `config_version` is ignored, because nodes refuse a configuration older than the one they run.
         - id: bash
           desc: |
             **Using a Bash Script**
 
-            Patch a working copy of `corosync.conf`, bump `config_version`,
-            and activate the result with one copy. Run on a single node.
+            Patch a working copy of `corosync.conf` so the `totem` block sets `transport: knet`, `crypto_cipher: aes256` and `crypto_hash: sha256`, increase `config_version` so every node applies it, and activate the result with a rename inside `/etc/pve`. Run it on a single node.
 
-            **Quorum-loss warning:** This rewrites the live
-            `/etc/pve/corosync.conf` and can drop cluster quorum if the result
-            is wrong. Run it only on a healthy, quorate cluster. The script
-            keeps a backup at `/root/corosync.conf.bak`; if quorum drops after
-            the change, restore it with
-            `cp /root/corosync.conf.bak /etc/pve/corosync.conf`. After it runs,
-            confirm every node with `corosync-cfgtool -s`:
+            **Editing `corosync.conf` on a live cluster can drop quorum and freeze the cluster.** Run the script only while `pvecm status` reports the cluster as quorate, and keep console access to every node. The script keeps a backup at `/root/corosync.conf.bak`. To roll back, copy that backup to `/etc/pve/corosync.conf.new`, set its `config_version` one higher than the version now in use, and move it into place with `mv`, because a configuration with a lower `config_version` is ignored.
 
             ```bash
             #!/bin/bash
             set -e
 
             src=/etc/pve/corosync.conf
-            work=/root/corosync.conf.new
+            work=/etc/pve/corosync.conf.new
+
+            pvecm status | grep -q '^Quorate:[[:space:]]*Yes' || { echo "Cluster is not quorate; aborting." >&2; exit 1; }
 
             cp "$src" /root/corosync.conf.bak
-            cp "$src" "$work"
+            cp "$src" /root/corosync.conf.work
 
-            current=$(awk '/^[[:space:]]*config_version:/ {print $2}' "$work")
+            current=$(awk '/^[[:space:]]*config_version:/ {print $2}' /root/corosync.conf.work)
             next=$((current + 1))
 
-            python3 - "$work" "$next" <<'PY'
+            python3 - /root/corosync.conf.work "$next" <<'PY'
             import re, sys
             path, next_ver = sys.argv[1], sys.argv[2]
             with open(path) as fh:
                 text = fh.read()
             for key, value in (('transport', 'knet'), ('crypto_cipher', 'aes256'), ('crypto_hash', 'sha256')):
-                if re.search(rf'^\s*{key}:', text, re.M):
-                    text = re.sub(rf'^\s*{key}:.*$', f'  {key}: {value}', text, flags=re.M)
+                if re.search(rf'^[ \t]*{key}:', text, re.M):
+                    text = re.sub(rf'^[ \t]*{key}:.*$', f'  {key}: {value}', text, flags=re.M)
                 else:
                     text = re.sub(r'(totem\s*\{)', rf'\1\n  {key}: {value}', text, count=1)
-            text = re.sub(r'^(\s*)config_version:.*$', rf'\g<1>config_version: {next_ver}', text, flags=re.M)
+            text = re.sub(r'^([ \t]*)config_version:.*$', rf'\g<1>config_version: {next_ver}', text, flags=re.M)
             with open(path, 'w') as fh:
                 fh.write(text)
             PY
 
-            cp "$work" "$src"
-            echo "Updated config_version to $next; corosync reloads and replicates the change."
-            echo "Verify every node reloaded and links are connected:"
+            cp /root/corosync.conf.work "$work"
+            mv "$work" "$src"
+            echo "Activated config_version $next. Check each node with: systemctl status corosync && corosync-cfgtool -s"
             corosync-cfgtool -s
             ```
         - id: ansible
           desc: |
             **Using Ansible**
 
-            Use this Ansible playbook to stage the change in a working copy and
-            activate it in one step (run once against any node).
+            Use this Ansible playbook to stage the change in a working copy, increase `config_version` so every node applies it, and activate it with a rename inside `/etc/pve`. Run it once against any node.
 
-            **Quorum-loss warning:** This task overwrites the live
-            `/etc/pve/corosync.conf` on a running cluster, which can drop quorum
-            if the result is invalid. Run it only against a healthy, quorate
-            cluster, and after the run confirm each node with
-            `corosync-cfgtool -s`. The playbook saves a backup at
-            `/root/corosync.conf.bak` so you can roll back with
-            `cp /root/corosync.conf.bak /etc/pve/corosync.conf` if a node fails
-            to rejoin:
+            **Editing `corosync.conf` on a live cluster can drop quorum and freeze the cluster.** Run it only while `pvecm status` reports the cluster as quorate, and confirm each node with `corosync-cfgtool -s` afterward. The playbook saves a backup at `/root/corosync.conf.bak`. To roll back, copy that backup to `/etc/pve/corosync.conf.new`, set its `config_version` one higher than the version now in use, and move it into place with `mv`, because a configuration with a lower `config_version` is ignored.
 
             ```yaml
             ---
@@ -3351,6 +3761,12 @@ queries:
                     src: /etc/pve/corosync.conf
                     dest: /root/corosync.conf.bak
                     remote_src: true
+
+                - name: Confirm the cluster is quorate
+                  ansible.builtin.command: pvecm status
+                  register: pvecm_status
+                  changed_when: false
+                  failed_when: pvecm_status.stdout is not search('Quorate:\s+Yes')
 
                 - name: Stage a working copy of corosync.conf
                   ansible.builtin.copy:
@@ -3390,8 +3806,12 @@ queries:
                     regexp: '^(\s*config_version:\s*).*$'
                     replace: '\g<1>{{ (config_version.stdout | int) + 1 }}'
 
-                - name: Activate the new configuration in one step
-                  ansible.builtin.command: cp /root/corosync.conf.new /etc/pve/corosync.conf
+                - name: Copy the working copy into the cluster filesystem
+                  ansible.builtin.command: cp /root/corosync.conf.new /etc/pve/corosync.conf.new
+                  changed_when: true
+
+                - name: Activate the new configuration with a rename
+                  ansible.builtin.command: mv /etc/pve/corosync.conf.new /etc/pve/corosync.conf
                   changed_when: true
             ```
 
@@ -3457,29 +3877,50 @@ queries:
           desc: |
             **Using the CLI**
 
-            Force secure migration cluster-wide:
+            Set the migration type to `secure`, which tunnels migration traffic through SSH and writes `migration: type=secure` to `/etc/pve/datacenter.cfg`.
 
-            ```bash
-            pvesh set /cluster/options --migration type=secure
-            ```
+            The `migration` option holds both the type and an optional dedicated migration network, and setting it replaces the whole value. Check the current line first:
+
+            1. Print the existing setting:
+
+               ```bash
+               grep '^migration:' /etc/pve/datacenter.cfg
+               ```
+
+            2. If no `network=` is shown, set the type alone:
+
+               ```bash
+               pvesh set /cluster/options --migration type=secure
+               ```
+
+            3. If a migration network is configured, keep it in the new value. Replace `<migration-cidr>` with the `network=` value from step 1, such as `10.1.2.0/24`:
+
+               ```bash
+               pvesh set /cluster/options --migration type=secure,network=<migration-cidr>
+               ```
         - id: bash
           desc: |
             **Using a Bash Script**
 
-            Set the option and verify the resulting datacenter configuration:
+            Set the migration type to `secure` while keeping any dedicated migration network already configured, since setting the `migration` option replaces its whole value. Then verify the resulting datacenter configuration:
 
             ```bash
             #!/bin/bash
             set -e
 
-            pvesh set /cluster/options --migration type=secure
+            network=$(sed -n 's/^migration:.*network=\([^,[:space:]]*\).*/\1/p' /etc/pve/datacenter.cfg)
+            if [ -n "$network" ]; then
+              pvesh set /cluster/options --migration "type=secure,network=$network"
+            else
+              pvesh set /cluster/options --migration type=secure
+            fi
             grep -E '^migration:' /etc/pve/datacenter.cfg
             ```
         - id: ansible
           desc: |
             **Using Ansible**
 
-            Use this Ansible playbook to enforce secure migration:
+            Use this Ansible playbook to enforce secure migration. Setting the `migration` option replaces its whole value, so the playbook reads any dedicated migration network from `/etc/pve/datacenter.cfg` and sets it again with the new type:
 
             ```yaml
             ---
@@ -3489,8 +3930,15 @@ queries:
               run_once: true
 
               tasks:
-                - name: Set migration type to secure
-                  ansible.builtin.command: pvesh set /cluster/options --migration type=secure
+                - name: Set migration type to secure and keep the migration network
+                  ansible.builtin.shell: |
+                    set -e
+                    network=$(sed -n 's/^migration:.*network=\([^,[:space:]]*\).*/\1/p' /etc/pve/datacenter.cfg)
+                    if [ -n "$network" ]; then
+                      pvesh set /cluster/options --migration "type=secure,network=$network"
+                    else
+                      pvesh set /cluster/options --migration type=secure
+                    fi
                   changed_when: true
             ```
 
@@ -3522,10 +3970,13 @@ queries:
       - title: BSI SYS.1.5 Virtualisation
         url: https://www.bsi.bund.de/SharedDocs/Downloads/DE/BSI/Grundschutz/IT-GS-Kompendium/IT_Grundschutz_Kompendium_Edition2023.pdf
     mql: |
-      files.find(from: "/etc/pve/qemu-server", regex: "[0-9]+.conf$", type: "file").list.any(
+      # The trailing slash follows the pmxcfs symlink; find matches the regex against the whole path.
+      files.find(from: "/etc/pve/qemu-server/", regex: ".*/[0-9]+[.]conf$", type: "file").list == empty &&
+      files.find(from: "/etc/pve/lxc/", regex: ".*/[0-9]+[.]conf$", type: "file").list == empty ||
+      files.find(from: "/etc/pve/qemu-server/", regex: ".*/[0-9]+[.]conf$", type: "file").list.any(
         file(_.path).content.contains("tag=")
       ) ||
-      files.find(from: "/etc/pve/lxc", regex: "[0-9]+.conf$", type: "file").list.any(
+      files.find(from: "/etc/pve/lxc/", regex: ".*/[0-9]+[.]conf$", type: "file").list.any(
         file(_.path).content.contains("tag=")
       )
     docs:
@@ -3533,6 +3984,8 @@ queries:
         This check verifies that guest network interfaces are placed on tagged VLANs rather than all sharing one flat segment.
 
         A VLAN tag appears as `tag=<vlan>` on a `netN:` line in a guest configuration under `/etc/pve/qemu-server` or `/etc/pve/lxc`, and as the VLAN Tag field on the network device in the guest's Hardware or Network panel. It is set with `qm set` or `pct set` while keeping the existing bridge, MAC address, and firewall flag intact, and it requires the underlying bridge to be VLAN-aware in `/etc/network/interfaces`.
+
+        A node that runs no VMs and no containers passes, because there is no guest traffic to segment.
 
         **Why this matters**
 
@@ -3579,8 +4032,9 @@ queries:
             pct set <ctid> --net0 name=eth0,bridge=vmbr0,hwaddr=<current-mac>,firewall=1,tag=<vlan>
             ```
 
-            Make sure the underlying bridge is configured as VLAN-aware in
-            `/etc/network/interfaces`.
+            Replace `<vmid>` or `<ctid>` with the guest ID, `<current-mac>` with the MAC address from the `config` output, and `<vlan>` with the VLAN ID assigned to that workload, from 1 to 4094. Make sure the underlying bridge is configured as VLAN-aware in `/etc/network/interfaces`.
+
+            **Tagging a running guest's interface moves it to a different network immediately.** The guest loses connectivity until the VLAN is trunked to the node on the physical switch and the guest has an address valid in that VLAN, so schedule the change with the network team.
         - id: bash
           desc: |
             **Using a Bash Script**
@@ -3620,7 +4074,9 @@ queries:
             Use this Ansible playbook to append a VLAN tag to a specific guest
             interface while keeping every existing setting, including the MAC
             address. Apply it per workload with the VLAN ID that matches your
-            network design:
+            network design. Set `vmid` to the VM ID, `interface` to the interface to tag such as `net0`, and `vlan_tag` to the VLAN ID from 1 to 4094. The playbook uses `qm`, so it applies to VMs; use `pct` for containers.
+
+            **Tagging a running guest's interface moves it to a different network immediately.** The guest loses connectivity until the VLAN is trunked to the node on the physical switch and the guest has an address valid in that VLAN.
 
             ```yaml
             ---
@@ -3672,7 +4128,7 @@ queries:
       - title: Proxmox Backup Server Encryption
         url: https://pbs.proxmox.com/docs/backup-client.html#encryption
     mql: |
-      proxmox.storages.all( backups == empty || backups.all( encrypted == true ) )
+      proxmox.storages.all(backups == empty || backups.all(encrypted == true))
     docs:
       desc: |
         This check verifies that the backup archives actually present on each storage were written encrypted.
@@ -3715,23 +4171,37 @@ queries:
           desc: |
             **Using the CLI**
 
-            Let Proxmox generate and attach a client-side encryption key for
-            the PBS storage. The key is created without a passphrase, which is
-            required for unattended backups, and stored at
-            `/etc/pve/priv/storage/<storage>.enc`:
+            Every backup archive on every storage must be encrypted. An encryption key only affects backups written after it is attached, so archives that already exist keep the finding open until they are replaced and removed. Only Proxmox Backup Server storages support client-side encryption; archives on directory, NFS or CIFS backup storage are never encrypted and have to move to an encrypted PBS storage.
 
-            ```bash
-            pvesm set <storage> --encryption-key autogen
-            ```
+            **Deleting a backup is permanent.** Remove unencrypted archives only after an encrypted backup of the same guest has completed and a test restore from it works.
 
-            Back up the generated key file somewhere safe. Without the key,
-            existing backups are unrecoverable.
+            1. Let Proxmox VE generate and attach a client-side encryption key for the PBS storage. The key is created without a passphrase, which unattended backup jobs need, and stored at `/etc/pve/priv/storage/<storage>.enc`:
+
+               ```bash
+               pvesm set <storage> --encryption-key autogen
+               ```
+
+            2. Copy `/etc/pve/priv/storage/<storage>.enc` somewhere outside the cluster. Every backup written from now on can only be restored with that key.
+
+            3. Write a new, encrypted backup of each guest:
+
+               ```bash
+               vzdump <vmid> --storage <storage>
+               ```
+
+            4. List the archives and remove each one that is not encrypted. An unencrypted archive has no `encrypted` field:
+
+               ```bash
+               pvesh get /nodes/<node>/storage/<storage>/content --content backup --output-format json | jq -r '.[] | select((.encrypted // "") == "") | .volid'
+               pvesm free <volid>
+               ```
+
+            Replace `<storage>` with the storage ID, `<vmid>` with each guest ID, `<node>` with the node name, and `<volid>` with each volume ID the listing prints. Repeat step 4 for any other storage holding backups. A protected archive cannot be freed until its protection is removed in the storage's Backups panel in the web interface.
         - id: bash
           desc: |
             **Using a Bash Script**
 
-            Generate and attach an encryption key for every PBS storage that
-            does not have one:
+            Generate and attach an encryption key for every PBS storage that does not have one. The key only applies to backups written afterward, so the archives that already exist stay unencrypted and keep the finding open until new backups replace them and the old archives are removed, as described in the CLI steps.
 
             ```bash
             #!/bin/bash
@@ -3747,14 +4217,14 @@ queries:
               pvesm set "$storage" --encryption-key autogen
             done < <(awk '/^pbs:/ {print $2}' /etc/pve/storage.cfg)
 
-            echo "Back up every key under /etc/pve/priv/storage/ offline; without a key its backups are unrecoverable."
+            echo "Back up every key under /etc/pve/priv/storage/ offline; backups written from now on cannot be restored without it."
+            echo "Existing archives are still unencrypted: run new backups, then remove the old archives with 'pvesm free <volid>'."
             ```
         - id: ansible
           desc: |
             **Using Ansible**
 
-            Use this Ansible playbook to ensure every PBS storage has an
-            encryption key generated by Proxmox itself:
+            Use this Ansible playbook to ensure every PBS storage has an encryption key generated by Proxmox VE itself. The key only applies to backups written afterward, so run new backups and remove the older unencrypted archives, as described in the CLI steps, before the finding closes. Copy each generated key under `/etc/pve/priv/storage/` outside the cluster, since the new backups cannot be restored without it.
 
             ```yaml
             ---
@@ -3798,7 +4268,7 @@ queries:
       compliance/vda-isa-5: vda-isa-5-5-1-1
     mql: |
       file("/etc/pve/storage.cfg").content.contains("pbs:") == false ||
-      files.find(from: "/etc/pve/priv/storage", regex: ".master.pem$", type: "file").list.length > 0
+      files.find(from: "/etc/pve/priv/storage", regex: ".*[.]master[.]pem$", type: "file").list.length > 0
     docs:
       desc: |
         This check verifies that every attached Proxmox Backup Server datastore has a master key registered.
@@ -3837,14 +4307,9 @@ queries:
           desc: |
             **Using the CLI**
 
-            Create a master key pair and attach the public half. The key files
-            are written to the current directory.
+            Create a master key pair and attach the public half to each PBS storage, which stores it as `/etc/pve/priv/storage/<storage>.master.pem`. Replace `<storage>` with the ID of each `pbs:` entry in `/etc/pve/storage.cfg`. The master key protects a copy of the storage's encryption key inside each backup, so it only takes effect on a storage that also has an encryption key.
 
-            The `proxmox-backup-client` command is not installed on a base PVE
-            node. Install it first with
-            `apt-get update && apt-get install -y proxmox-backup-client`, or
-            create the master key on the PBS host and copy only the public half
-            to the PVE node:
+            `proxmox-backup-client` is installed on every Proxmox VE node as a dependency of the storage library. `key create-master-key` writes `master-public.pem` and `master-private.pem` to the current directory and prompts for a password that protects the private key:
 
             ```bash
             cd /root || exit
@@ -3944,7 +4409,7 @@ queries:
       - title: CWE-200 Exposure of Sensitive Information
         url: https://cwe.mitre.org/data/definitions/200.html
       - title: Side-channel attacks on KSM
-        url: https://www.usenix.org/system/files/conference/usenixsecurity15/sec15-paper-razavi.pdf
+        url: https://www.usenix.org/system/files/conference/usenixsecurity16/sec16_paper_razavi.pdf
     mql: |
       file("/sys/kernel/mm/ksm/run").content.trim == "0"
     docs:
@@ -3983,7 +4448,9 @@ queries:
             `ksm.service` may be absent, so the `systemctl` calls below tolerate
             a missing unit with `2>/dev/null || true`. The authoritative control
             is writing to `/sys/kernel/mm/ksm/run`: writing `2` unmerges already
-            shared pages, and `0` leaves KSM stopped:
+            shared pages, and `0` leaves KSM stopped.
+
+            **Unmerging raises the node's memory use by the amount KSM was saving.** Check `/sys/kernel/mm/ksm/pages_sharing` first; multiplied by the 4 KiB page size, it approximates the memory that comes back into use. A node without that much free memory starts reclaiming or killing processes, so migrate guests off it first.
 
             ```bash
             systemctl stop ksmtuned ksm 2>/dev/null || true
@@ -3995,8 +4462,9 @@ queries:
           desc: |
             **Using a Bash Script**
 
-            Disable KSM at runtime and on boot, including unmerging pages that
-            are already shared. The script is idempotent:
+            Disable KSM at runtime and on boot, including unmerging pages that are already shared, and leave `/sys/kernel/mm/ksm/run` at `0`. The script is idempotent.
+
+            **Unmerging raises the node's memory use by the amount KSM was saving.** Check `/sys/kernel/mm/ksm/pages_sharing` times the 4 KiB page size against the node's free memory before running it, and migrate guests off first when it does not fit.
 
             ```bash
             #!/bin/bash
@@ -4018,8 +4486,9 @@ queries:
           desc: |
             **Using Ansible**
 
-            Use this Ansible playbook to stop and disable KSM and unmerge
-            already-shared pages:
+            Use this Ansible playbook to stop and disable KSM, unmerge already-shared pages, and leave `/sys/kernel/mm/ksm/run` at `0`.
+
+            **Unmerging raises the node's memory use by the amount KSM was saving.** Confirm each node has free memory for `/sys/kernel/mm/ksm/pages_sharing` times the 4 KiB page size before running it.
 
             ```yaml
             ---
@@ -4101,8 +4570,9 @@ queries:
           desc: |
             **Using the CLI**
 
-            Remove `pcie_acs_override=...` from the kernel command line, then
-            rebuild the bootloader and reboot:
+            Remove `pcie_acs_override=...` from the kernel command line in both `/etc/default/grub` and `/etc/kernel/cmdline`, rebuild the boot configuration, and reboot. The finding reads the running command line in `/proc/cmdline`, so it stays open until the node boots without the parameter.
+
+            **The reboot stops every guest on the node, and passthrough can stop working.** Migrate guests off first. A VM whose passed-through device shares an IOMMU group with other devices once the override is gone fails to start until those devices are passed through together or the device moves to a slot with its own group.
 
             ```bash
             sed -i -E 's/[[:space:]]*pcie_acs_override=[^[:space:]"]+//g' /etc/default/grub
@@ -4115,8 +4585,9 @@ queries:
           desc: |
             **Using a Bash Script**
 
-            Strip the override from every place Proxmox might persist kernel
-            arguments and refresh the boot loader:
+            Strip the override from every place Proxmox VE persists kernel arguments and refresh the boot loader. The change takes effect at the next reboot, which the script leaves to you.
+
+            **A VM using PCI passthrough can fail to start after the reboot.** Once the override is gone, a passed-through device that shares an IOMMU group with other devices can no longer be assigned on its own. Migrate guests off the node before rebooting.
 
             ```bash
             #!/bin/bash
@@ -4147,8 +4618,9 @@ queries:
           desc: |
             **Using Ansible**
 
-            Use this Ansible playbook to strip the override from grub and the
-            Proxmox kernel cmdline file:
+            Use this Ansible playbook to strip the override from grub and the Proxmox VE kernel cmdline file. The running kernel keeps the parameter until the node reboots, so reboot each node after migrating its guests off.
+
+            **A VM using PCI passthrough can fail to start after the reboot.** Once the override is gone, a passed-through device that shares an IOMMU group with other devices can no longer be assigned on its own.
 
             ```yaml
             ---
@@ -4198,15 +4670,25 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-2-2-3
       compliance/soc2-2017: soc2-control-cc7-1-1
       compliance/vda-isa-5: vda-isa-5-5-2-1
+    refs:
+      - title: Proxmox VE PCI(e) Passthrough
+        url: https://pve.proxmox.com/pve-docs/chapter-qm.html#qm_pci_passthrough
+      - title: The kernel's command-line parameters
+        url: https://www.kernel.org/doc/html/latest/admin-guide/kernel-parameters.html
     mql: |
-      file("/proc/cmdline").content.contains("intel_iommu=on") ||
-      file("/proc/cmdline").content.contains("amd_iommu=on") ||
-      file("/proc/cmdline").content.contains("iommu=pt")
+      file("/proc/cmdline").content.contains("iommu=off") == false
+      file("/proc/cmdline").content.contains("iommu=pt") == false
+      file("/proc/cmdline").content.contains("iommu.passthrough=1") == false
+      files.find(
+        from: "/sys/kernel/iommu_groups", type: "directory", regex: "/sys/kernel/iommu_groups/[0-9][0-9]*"
+      ).length > 0
     docs:
       desc: |
-        This check verifies that the kernel is booted with the IOMMU turned on.
+        This check verifies that the IOMMU is active on the running kernel and that no boot parameter disables it or puts it in passthrough mode.
 
-        The check looks for `intel_iommu=on`, `amd_iommu=on`, or `iommu=pt` on the running kernel command line in `/proc/cmdline`. The parameter is added to `/etc/default/grub` for a GRUB boot or `/etc/kernel/cmdline` for the systemd-boot layout Proxmox uses with ZFS on UEFI, then applied with `update-grub` or `proxmox-boot-tool refresh` and a reboot. It must also be enabled in the system firmware, where it is usually labeled VT-d or AMD-Vi.
+        The IOMMU is turned on in the system firmware, where it is labeled VT-d on Intel and AMD-Vi on AMD. Once it initializes, the kernel creates one numbered directory under `/sys/kernel/iommu_groups` for every isolation group it manages, so a node with no numbered group there has no working IOMMU whatever its boot parameters say. The check reads that directory, then reads the running kernel command line in `/proc/cmdline`, which must not carry `iommu=off`, `intel_iommu=off`, or `amd_iommu=off`, which stop the driver, nor `iommu=pt` or `iommu.passthrough=1`, which switch DMA to passthrough mode.
+
+        Proxmox VE enables the IOMMU by default on AMD CPUs, and on Intel CPUs from kernel 6.8 onward, so a current node needs no `intel_iommu=on` at all. On an older kernel with an Intel CPU that parameter is still required. It is added to `/etc/default/grub` for a GRUB boot or `/etc/kernel/cmdline` for the systemd-boot layout Proxmox uses with ZFS on UEFI, then applied with `update-grub` or `proxmox-boot-tool refresh` and a reboot. There is no matching parameter on AMD: `amd_iommu=on` is not a value the driver recognizes, so the kernel logs it as an unknown option and ignores it.
 
         **Why this matters**
 
@@ -4214,71 +4696,111 @@ queries:
 
         That matters most where a device is under guest control. A VM with a passed-through GPU or NIC programs that device's descriptors and can therefore aim its DMA anywhere, reading another tenant's memory or writing into the host kernel to take it over. Malicious or compromised device firmware on any add-in card does the same thing without a guest being involved.
 
+        Passthrough mode is a separate weakening, usually added for throughput. It keeps translation for devices handed to a guest, but gives every device the host itself owns an identity mapping, so a compromised storage controller or NIC writes anywhere in host memory with nothing in the path checking.
+
         The IOMMU is also what makes the group boundaries meaningful that a companion check in this policy protects from being faked.
 
         Enabling it can expose firmware bugs on older hardware and change device behavior, so test on one node before rolling it out. Where no passthrough is in use the exposure is smaller, but the setting is still the difference between an add-in card being confined and having the run of system memory.
       audit: |
         ### Audit via CLI
 
-        Run the command on a cluster node:
+        Run both commands on a cluster node.
+
+        First, list the IOMMU groups the kernel created:
 
         ```bash
-        grep -oE '(intel_iommu=on|amd_iommu=on|iommu=pt)' /proc/cmdline
+        find /sys/kernel/iommu_groups -type d -regex '/sys/kernel/iommu_groups/[0-9][0-9]*'
         ```
 
-        A passing result shows at least one IOMMU flag on the running kernel command line; a failing result returns no output, indicating IOMMU is not enabled.
+        A passing node prints one directory per group. No output means the IOMMU never initialized, which is almost always VT-d or AMD-Vi left disabled in the system firmware.
+
+        Then confirm that nothing on the running kernel command line disables the IOMMU or asks for passthrough mode:
+
+        ```bash
+        grep -oE 'intel_iommu=off|amd_iommu=off|iommu=off|iommu=pt|iommu\.passthrough=1' /proc/cmdline
+        ```
+
+        A passing node prints no output. Any match fails the check.
       remediation:
         - id: cli
           desc: |
             **Using the CLI**
 
-            Add the appropriate IOMMU flag to the kernel command line. For an
-            Intel system booting with GRUB:
+            Enable the IOMMU in the system firmware, where it is labeled VT-d on Intel and AMD-Vi on AMD, then clear any kernel parameter that turns it off or asks for passthrough mode, and reboot. The finding reads the IOMMU groups the kernel created and the running command line in `/proc/cmdline`, so it stays open until the node has booted with the IOMMU active.
+
+            - Remove `iommu=off`, `intel_iommu=off`, and `amd_iommu=off`. Each one stops the IOMMU driver from initializing, and no group is created.
+            - Remove `iommu=pt` and `iommu.passthrough=1`. They put devices the host itself uses into passthrough mode, where their DMA bypasses IOMMU translation, which is the protection this setting exists to provide.
+            - On an Intel CPU running a kernel older than 6.8, add `intel_iommu=on`. AMD CPUs, and Intel CPUs on kernel 6.8 and newer, need no parameter. Do not add `amd_iommu=on`: it is not a value the AMD driver recognizes, so the kernel ignores it.
+
+            **Test on one node first, and migrate guests off before the reboot.** Enabling the IOMMU can expose firmware bugs and change device behavior on older hardware.
+
+            For a node booting with GRUB, the arguments live in `GRUB_CMDLINE_LINUX_DEFAULT` in `/etc/default/grub`:
 
             ```bash
-            sed -i -E 's|^(GRUB_CMDLINE_LINUX_DEFAULT=")(.*)"$|\1\2 intel_iommu=on iommu=pt"|' /etc/default/grub
+            sed -i -E 's/ *(intel_iommu=off|amd_iommu=off|iommu=off|iommu=pt|iommu\.passthrough=1)//g' /etc/default/grub
             update-grub
             echo 'Reboot required for the change to take effect.'
             ```
 
-            For an Intel system booting with systemd-boot, which Proxmox uses
-            for ZFS root on UEFI, the arguments live in `/etc/kernel/cmdline`:
+            For a node booting with systemd-boot, which Proxmox VE uses for ZFS root on UEFI, they live in `/etc/kernel/cmdline`:
 
             ```bash
-            sed -i 's|$| intel_iommu=on iommu=pt|' /etc/kernel/cmdline
+            sed -i -E 's/ *(intel_iommu=off|amd_iommu=off|iommu=off|iommu=pt|iommu\.passthrough=1)//g' /etc/kernel/cmdline
             proxmox-boot-tool refresh
             echo 'Reboot required for the change to take effect.'
             ```
 
-            For AMD, replace `intel_iommu=on` with `amd_iommu=on`.
+            On an Intel node running a kernel older than 6.8, append ` intel_iommu=on` to the same line before refreshing the boot loader.
         - id: bash
           desc: |
             **Using a Bash Script**
 
-            Detect the CPU vendor, append the right flag to both possible boot
-            configurations, and refresh the boot loader:
+            Strip the parameters that disable the IOMMU or request passthrough mode from whichever boot configurations exist, add `intel_iommu=on` where the CPU and kernel still need it, and refresh the boot loader. The IOMMU must also be enabled in firmware as VT-d or AMD-Vi, and the change takes effect at the next reboot, which the script leaves to you.
+
+            **Test on one node first, and migrate guests off before rebooting.** Enabling the IOMMU can expose firmware bugs on older hardware.
 
             ```bash
             #!/bin/bash
             set -e
 
-            vendor=$(awk -F: '/vendor_id/ {print $2; exit}' /proc/cpuinfo | tr -d ' ')
-            case "$vendor" in
-              GenuineIntel) flag="intel_iommu=on iommu=pt";;
-              AuthenticAMD) flag="amd_iommu=on iommu=pt";;
-              *) echo "Unknown CPU vendor: $vendor" >&2; exit 1;;
-            esac
-
+            bad='intel_iommu=off|amd_iommu=off|iommu=off|iommu=pt|iommu\.passthrough=1'
             changed=0
 
-            if [ -f /etc/default/grub ] && ! grep -qE 'intel_iommu=on|amd_iommu=on' /etc/default/grub; then
-              sed -i -E "s|^(GRUB_CMDLINE_LINUX_DEFAULT=\")(.*)\"$|\\1\\2 ${flag}\"|" /etc/default/grub
-              changed=1
+            for conf in /etc/default/grub /etc/kernel/cmdline; do
+              [ -f "$conf" ] || continue
+              if grep -qE "$bad" "$conf"; then
+                sed -i -E "s/ *($bad)//g" "$conf"
+                changed=1
+              fi
+            done
+
+            # Only Intel CPUs on kernels older than 6.8 still need a parameter.
+            # AMD CPUs, and Intel CPUs from 6.8 on, enable the IOMMU by default.
+            vendor=$(awk -F: '/vendor_id/ {print $2; exit}' /proc/cpuinfo | tr -d ' ')
+            release=$(uname -r)
+            major=${release%%.*}
+            rest=${release#*.}
+            minor=${rest%%.*}
+            minor=${minor%%[!0-9]*}
+
+            needs_flag=0
+            if [ "$vendor" = "GenuineIntel" ]; then
+              if [ "$major" -lt 6 ]; then
+                needs_flag=1
+              elif [ "$major" -eq 6 ] && [ "$minor" -lt 8 ]; then
+                needs_flag=1
+              fi
             fi
 
-            if [ -f /etc/kernel/cmdline ] && ! grep -qE 'intel_iommu=on|amd_iommu=on' /etc/kernel/cmdline; then
-              sed -i "s|\$| ${flag}|" /etc/kernel/cmdline
-              changed=1
+            if [ "$needs_flag" -eq 1 ]; then
+              if [ -f /etc/default/grub ] && ! grep -q 'intel_iommu=on' /etc/default/grub; then
+                sed -i -E 's|^(GRUB_CMDLINE_LINUX_DEFAULT=")(.*)"$|\1\2 intel_iommu=on"|' /etc/default/grub
+                changed=1
+              fi
+              if [ -f /etc/kernel/cmdline ] && ! grep -q 'intel_iommu=on' /etc/kernel/cmdline; then
+                sed -i 's|$| intel_iommu=on|' /etc/kernel/cmdline
+                changed=1
+              fi
             fi
 
             if [ "$changed" -eq 1 ]; then
@@ -4291,8 +4813,7 @@ queries:
           desc: |
             **Using Ansible**
 
-            Use this Ansible playbook to add the right IOMMU flag to both GRUB
-            and systemd-boot configurations based on CPU vendor:
+            Use this Ansible playbook to strip the parameters that disable the IOMMU or request passthrough mode from the GRUB and systemd-boot configurations that exist, and to add `intel_iommu=on` on Intel nodes still running a kernel older than 6.8. The IOMMU must also be enabled in firmware as VT-d or AMD-Vi, and the change takes effect when each node reboots, so reboot the nodes one at a time after migrating their guests off.
 
             ```yaml
             ---
@@ -4300,32 +4821,40 @@ queries:
               hosts: proxmox
               become: true
 
+              vars:
+                iommu_disabling_params: 'intel_iommu=off|amd_iommu=off|iommu=off|iommu=pt|iommu\.passthrough=1'
+
               tasks:
-                - name: Determine CPU vendor
-                  ansible.builtin.shell: |
-                    awk -F: '/vendor_id/ {print $2; exit}' /proc/cpuinfo | tr -d ' '
-                  register: cpu_vendor
-                  changed_when: false
+                - name: Remove parameters that disable the IOMMU or request passthrough mode
+                  ansible.builtin.replace:
+                    path: "{{ item }}"
+                    regexp: ' *({{ iommu_disabling_params }})'
+                    replace: ''
+                  loop:
+                    - /etc/default/grub
+                    - /etc/kernel/cmdline
+                  register: strip_change
+                  failed_when: false
 
-                - name: Set IOMMU flag fact
-                  ansible.builtin.set_fact:
-                    iommu_flag: >-
-                      {{ 'intel_iommu=on iommu=pt' if cpu_vendor.stdout == 'GenuineIntel'
-                         else 'amd_iommu=on iommu=pt' }}
-
-                - name: Add IOMMU flag to GRUB_CMDLINE_LINUX_DEFAULT
+                - name: Add intel_iommu=on to GRUB_CMDLINE_LINUX_DEFAULT
                   ansible.builtin.replace:
                     path: /etc/default/grub
-                    regexp: '^(GRUB_CMDLINE_LINUX_DEFAULT="(?:(?!{{ iommu_flag }}).)*)"$'
-                    replace: '\1 {{ iommu_flag }}"'
+                    regexp: '^(GRUB_CMDLINE_LINUX_DEFAULT="(?:(?!intel_iommu=on).)*)"$'
+                    replace: '\1 intel_iommu=on"'
+                  when:
+                    - "'GenuineIntel' in ansible_facts['processor']"
+                    - ansible_facts['kernel'] is version('6.8', '<')
                   register: grub_change
                   failed_when: false
 
-                - name: Add IOMMU flag to /etc/kernel/cmdline for systemd-boot
+                - name: Add intel_iommu=on to /etc/kernel/cmdline for systemd-boot
                   ansible.builtin.replace:
                     path: /etc/kernel/cmdline
-                    regexp: '^((?:(?!{{ iommu_flag }}).)*)$'
-                    replace: '\1 {{ iommu_flag }}'
+                    regexp: '^(?!.*intel_iommu=on)(.+)$'
+                    replace: '\1 intel_iommu=on'
+                  when:
+                    - "'GenuineIntel' in ansible_facts['processor']"
+                    - ansible_facts['kernel'] is version('6.8', '<')
                   register: cmdline_change
                   failed_when: false
 
@@ -4334,7 +4863,10 @@ queries:
                     set -e
                     if command -v update-grub >/dev/null; then update-grub; fi
                     if command -v proxmox-boot-tool >/dev/null; then proxmox-boot-tool refresh; fi
-                  when: (grub_change.changed | default(false)) or (cmdline_change.changed | default(false))
+                  when: >
+                    (strip_change.changed | default(false)) or
+                    (grub_change.changed | default(false)) or
+                    (cmdline_change.changed | default(false))
             ```
 
   - uid: mondoo-proxmox-security-auditd-watches-pve-directory
@@ -4355,14 +4887,8 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-10-2-1
       compliance/soc2-2017: soc2-control-cc7-1-3
       compliance/vda-isa-5: vda-isa-5-5-2-4
-    props:
-      - uid: mondooProxmoxSecurityAuditFiles
-        title: Return the content from all /etc/audit/rules.d and /etc/audit/audit.rules
-        mql: |
-          mondooProxmoxSecurityAuditFiles = files.find(from: "/etc/audit/rules.d", regex: '.*\.rules$', type: "file").list.map(path) + ["/etc/audit/audit.rules"]
-          return mondooProxmoxSecurityAuditFiles.where(file(_).exists).map(file(_).content.lines.where(_ == /^[^#]/))
     mql: |
-      props.mondooProxmoxSecurityAuditFiles.any(_.any(_ == /^\s*-w\s+\/etc\/pve/))
+      auditd.rules.watches.contains(path == "/etc/pve" && permissions.containsAll(["w", "a"]))
     docs:
       desc: |
         This check verifies that the audit subsystem records changes to the cluster configuration tree.
@@ -4402,6 +4928,10 @@ queries:
             augenrules --load
             systemctl restart auditd
             ```
+
+            If `augenrules --load` reports `Error sending add rule data request (Rule exists)`, the rule on the line it names in `/etc/audit/audit.rules` is already loaded, and every rule after that line was skipped. Print that line with `sed -n '<line>p' /etc/audit/audit.rules`, find the file in `/etc/audit/rules.d/` that holds a second copy with `grep -rnxF -- '<rule>' /etc/audit/rules.d/`, delete one copy, and run `augenrules --load` again.
+
+            If no file in `/etc/audit/rules.d/` contains a line that is only `-D`, add one to the file you created. `augenrules` moves it to the top of `/etc/audit/audit.rules`, so each load first clears the rules already in the kernel and a second load does not collide with the first.
         - id: bash
           desc: |
             **Using a Bash Script**
@@ -4410,7 +4940,8 @@ queries:
 
             ```bash
             #!/bin/bash
-            set -e
+
+            RULES_FILE="/etc/audit/rules.d/pve.rules"
 
             if ! command -v auditctl >/dev/null; then
               apt-get update
@@ -4418,9 +4949,29 @@ queries:
             fi
 
             install -d -m 0750 /etc/audit/rules.d
-            cat > /etc/audit/rules.d/pve.rules <<'EOF'
+            cat > "$RULES_FILE" <<'EOF'
             -w /etc/pve/ -p wa -k pve-config
             EOF
+
+            # auditctl stops at the first rule the kernel already has ("Rule exists") and
+            # skips every rule after it. Leave out lines another rules.d file already holds.
+            for other in /etc/audit/rules.d/*.rules; do
+              if [ "$other" != "$RULES_FILE" ]; then
+                grep -vxF -f "$other" "$RULES_FILE" > "$RULES_FILE.tmp"
+                # Exit 1 means every line is already in $other. Exit 2 is a read error,
+                # and its empty output would wipe rules no other file holds.
+                if [ $? -lt 2 ]; then
+                  cat "$RULES_FILE.tmp" > "$RULES_FILE"
+                fi
+              fi
+            done
+            rm -f "$RULES_FILE.tmp"
+
+            # augenrules moves a bare -D to the top of audit.rules, so each load clears the
+            # loaded rules first. Without one, a rule from an earlier load collides again.
+            if ! grep -qE '^[[:space:]]*-D[[:space:]]*$' /etc/audit/rules.d/*.rules; then
+              echo "-D" >> "$RULES_FILE"
+            fi
 
             augenrules --load
             systemctl restart auditd
@@ -4551,9 +5102,9 @@ queries:
           desc: |
             **Using a Bash Script**
 
-            Add a repository if none is present, choosing the format that
-            matches the installed release. Pass `enterprise` or
-            `no-subscription` as the first argument:
+            Add a repository if none is present, choosing the format that matches the installed release. Pass `enterprise` or `no-subscription` as the first argument; the enterprise repository needs an active subscription.
+
+            The finding recognizes only `pve-enterprise.list`, `pve-no-subscription.list`, `pve-enterprise.sources` and `proxmox.sources` in `/etc/apt/sources.list.d/`, so the script tests for those names. A repository in a file with another name, such as the `pve-install-repo.list` used when installing Proxmox VE on top of Debian, still gets one of these files added.
 
             ```bash
             #!/bin/bash
@@ -4562,10 +5113,12 @@ queries:
             mode=${1:-no-subscription}
             codename=$(awk -F= '$1 == "VERSION_CODENAME" {print $2}' /etc/os-release)
 
-            if compgen -G '/etc/apt/sources.list.d/pve-*' >/dev/null || [ -f /etc/apt/sources.list.d/proxmox.sources ]; then
-              echo "A PVE repository is already configured."
-              exit 0
-            fi
+            for f in pve-enterprise.list pve-no-subscription.list pve-enterprise.sources proxmox.sources; do
+              if [ -f "/etc/apt/sources.list.d/$f" ]; then
+                echo "A PVE repository is already configured in $f."
+                exit 0
+              fi
+            done
 
             if [ "$codename" = bookworm ]; then
               if [ "$mode" = enterprise ]; then
@@ -4603,9 +5156,7 @@ queries:
           desc: |
             **Using Ansible**
 
-            Use this Ansible playbook to install the no-subscription repository
-            when no PVE repository is present, in the format matching the
-            installed release:
+            Use this Ansible playbook to install the no-subscription repository when none of the repository files the finding recognizes is present, in the format matching the installed release. Those files are `pve-enterprise.list`, `pve-no-subscription.list`, `pve-enterprise.sources` and `proxmox.sources` in `/etc/apt/sources.list.d/`.
 
             ```yaml
             ---
@@ -4623,8 +5174,9 @@ queries:
                   ansible.builtin.find:
                     paths: /etc/apt/sources.list.d
                     patterns:
-                      - "pve-*.list"
-                      - "pve-*.sources"
+                      - "pve-enterprise.list"
+                      - "pve-no-subscription.list"
+                      - "pve-enterprise.sources"
                       - "proxmox.sources"
                   register: repo_files
 
@@ -4658,7 +5210,7 @@ queries:
             ```
 
   - uid: mondoo-proxmox-security-automatic-updates-are-enabled
-    title: Ensure unattended-upgrades is installed
+    title: Ensure unattended-upgrades covers Proxmox VE packages
     impact: 60
     tags:
       compliance/bsi-sys-1-5: false
@@ -4677,35 +5229,49 @@ queries:
       compliance/vda-isa-5: vda-isa-5-5-2-5
     mql: |
       package("unattended-upgrades").installed
+      files.find(from: "/etc/apt/apt.conf.d", type: "file").any(
+        content == /(?m)^\s*"[^"]*(o|origin)=Proxmox/
+      )
     docs:
       desc: |
-        This check verifies that the `unattended-upgrades` package is installed so security updates apply without waiting for a person.
+        This check verifies that unattended upgrades are installed and that the Proxmox VE repository is on their allow list, so hypervisor packages are patched automatically instead of only the Debian base.
 
-        The package is installed with apt and configured through `/etc/apt/apt.conf.d/20auto-upgrades`, where `APT::Periodic::Update-Package-Lists` and `APT::Periodic::Unattended-Upgrade` are both set to `1`. Confirm it is running with `systemctl is-enabled unattended-upgrades` as well, since installing the package without enabling the periodic settings changes nothing.
+        Which packages `unattended-upgrades` may install is decided by `Unattended-Upgrade::Origins-Pattern`, a list of repository metadata patterns assembled from the files under `/etc/apt/apt.conf.d/`. The stock list shipped in `50unattended-upgrades` allows only entries whose origin is `Debian`. The Proxmox VE repository publishes `Origin: Proxmox` and `Label: Proxmox Debian Repository` in its `Release` file, so with the stock list every `pve-manager`, `qemu-server`, `pve-kernel`, and `proxmox-ve` update is passed over. This check requires the package to be installed and an active pattern naming `origin=Proxmox`, written either into `50unattended-upgrades` or into a drop-in file alongside it.
 
         **Why this matters**
 
-        The interval between a fix being published and being installed is the window an attacker works in, and for a hypervisor that window is measured against exploits that already exist. Advisories describe the flaw precisely enough for working exploit code to appear within days, and the components on this host that receive those advisories include QEMU, the kernel, and the API proxy that fronts the web interface.
+        The interval between a fix being published and being installed is the window an attacker works in, and for a hypervisor that window is measured against exploits that already exist. Advisories describe the flaw precisely enough for working exploit code to appear within days, and the components on this host that receive those advisories include QEMU, the kernel, and the API proxy that fronts the web interface. Those components are shipped by Proxmox, not by Debian, so an allow list that names only `origin=Debian` leaves exactly the software the hypervisor is built on unpatched while the automation reports success.
 
         Manual patching does not keep that window short in practice. It depends on someone reading the advisory, deciding it applies, and finding a maintenance slot, and hypervisor nodes are exactly the machines people postpone touching because rebooting them moves guests around. The node that is most disruptive to patch is the one whose compromise reaches the most workloads.
 
         Automatic updates take the routine security fixes off that critical path so the backlog is limited to changes that genuinely need coordination.
 
-        Unattended upgrades restart services, which briefly interrupts the API and can disturb a guest if a component it depends on is replaced, and a kernel update needs a reboot that the mechanism will not perform on its own. Configure the reboot window deliberately, exclude packages you must stage by hand, and stagger nodes so the whole cluster does not update at the same moment. This check confirms the package is present, not that a reboot policy exists, so verify the kernel is actually current afterward.
+        Unattended upgrades restart services, which briefly interrupts the API and can disturb a guest if a component it depends on is replaced, and a kernel update needs a reboot that the mechanism will not perform on its own. Configure the reboot window deliberately, exclude packages you must stage by hand, and stagger nodes so the whole cluster does not update at the same moment.
+
+        **Two limits of the mechanism on a Proxmox node.** `unattended-upgrades` installs upgrades only; it never adds or removes packages, so a Proxmox VE point release whose dependencies changed stays held back until someone runs `apt full-upgrade` by hand. And this check confirms the allow list, not that a reboot policy exists, so verify the running kernel is actually current afterward.
       audit: |
         ### Audit via CLI
 
-        Run the command on a cluster node:
+        Run these commands on a cluster node:
+
+        1. Confirm the package is installed:
+
+           ```bash
+           dpkg-query -W -f='${Status}\n' unattended-upgrades
+           ```
+
+        2. Print the allow list that apt assembles from `/etc/apt/apt.conf.d/`:
+
+           ```bash
+           apt-config dump --no-empty --format '%v%n' Unattended-Upgrade::Origins-Pattern
+           ```
+
+        The check passes when the status reports `install ok installed` and the allow list contains an entry whose origin is `Proxmox`, written as `origin=Proxmox` or `o=Proxmox`. It fails when the package is missing, or when every pattern names `origin=Debian`, which is the stock Debian list. Commented-out patterns do not count, since apt never reads them.
+
+        To see which upgrades the current allow list would actually select, and to confirm the service is active, also run:
 
         ```bash
-        dpkg-query -W -f='${Status}\n' unattended-upgrades
-        ```
-
-        The check passes when the status reports `install ok installed`; it fails when the package is not installed.
-
-        To confirm the service is active, also run:
-
-        ```bash
+        unattended-upgrade --dry-run --debug
         systemctl is-enabled unattended-upgrades
         ```
       remediation:
@@ -4713,18 +5279,26 @@ queries:
           desc: |
             **Using the CLI**
 
-            Install and enable unattended-upgrades:
+            Install unattended-upgrades, enable the periodic jobs, and add the Proxmox VE repository to the allow list. Apt appends list entries across files in `/etc/apt/apt.conf.d/`, so a drop-in adds the Proxmox origin without editing the stock `50unattended-upgrades`:
 
             ```bash
             apt-get update
             apt-get install -y unattended-upgrades
             dpkg-reconfigure -f noninteractive unattended-upgrades
+
+            cat > /etc/apt/apt.conf.d/52unattended-upgrades-proxmox <<'EOF'
+            Unattended-Upgrade::Origins-Pattern {
+                    "origin=Proxmox,codename=${distro_codename},label=Proxmox Debian Repository";
+            };
+            EOF
+
+            unattended-upgrade --dry-run --debug
             ```
         - id: bash
           desc: |
             **Using a Bash Script**
 
-            Idempotently install and enable unattended-upgrades:
+            Idempotently install unattended-upgrades, enable the periodic jobs, and allow the Proxmox VE origin:
 
             ```bash
             #!/bin/bash
@@ -4740,13 +5314,21 @@ queries:
             APT::Periodic::Unattended-Upgrade "1";
             EOF
 
+            cat > /etc/apt/apt.conf.d/52unattended-upgrades-proxmox <<'EOF'
+            Unattended-Upgrade::Origins-Pattern {
+                    "origin=Proxmox,codename=${distro_codename},label=Proxmox Debian Repository";
+            };
+            EOF
+
             systemctl enable --now unattended-upgrades
+
+            apt-config dump --no-empty --format '%v%n' Unattended-Upgrade::Origins-Pattern
             ```
         - id: ansible
           desc: |
             **Using Ansible**
 
-            Use this Ansible playbook to install and enable unattended-upgrades:
+            Use this Ansible playbook to install unattended-upgrades, enable the periodic jobs, and allow the Proxmox VE origin:
 
             ```yaml
             ---
@@ -4770,6 +5352,17 @@ queries:
                     content: |
                       APT::Periodic::Update-Package-Lists "1";
                       APT::Periodic::Unattended-Upgrade "1";
+
+                - name: Allow the Proxmox VE repository origin
+                  ansible.builtin.copy:
+                    dest: /etc/apt/apt.conf.d/52unattended-upgrades-proxmox
+                    owner: root
+                    group: root
+                    mode: '0644'
+                    content: |
+                      Unattended-Upgrade::Origins-Pattern {
+                              "origin=Proxmox,codename=${distro_codename},label=Proxmox Debian Repository";
+                      };
 
                 - name: Ensure unattended-upgrades service is running
                   ansible.builtin.systemd:
@@ -4802,7 +5395,7 @@ queries:
       compliance/vda-isa-5: vda-isa-5-5-2-1
     refs:
       - title: ANSSI-BP-028 R9 Linux Hardening
-        url: https://cyber.gouv.fr/sites/default/files/document/linux_configuration-en-v2.0.pdf
+        url: https://messervices.cyber.gouv.fr/guides/recommandations-de-securite-relatives-un-systeme-gnulinux
       - title: CVE-2021-4204 eBPF privilege escalation
         url: https://nvd.nist.gov/vuln/detail/CVE-2021-4204
       - title: CVE-2022-23222 eBPF privilege escalation
@@ -4905,7 +5498,7 @@ queries:
       compliance/vda-isa-5: vda-isa-5-5-2-1
     refs:
       - title: ANSSI-BP-028 R5 Linux Hardening
-        url: https://cyber.gouv.fr/sites/default/files/document/linux_configuration-en-v2.0.pdf
+        url: https://messervices.cyber.gouv.fr/guides/recommandations-de-securite-relatives-un-systeme-gnulinux
     mql: |
       kernel.parameters["kernel.kexec_load_disabled"] == 1
     docs:
@@ -5004,7 +5597,7 @@ queries:
       compliance/vda-isa-5: vda-isa-5-5-2-1
     refs:
       - title: ANSSI-BP-028 R10 Linux Hardening
-        url: https://cyber.gouv.fr/sites/default/files/document/linux_configuration-en-v2.0.pdf
+        url: https://messervices.cyber.gouv.fr/guides/recommandations-de-securite-relatives-un-systeme-gnulinux
     mql: |
       kernel.parameters["kernel.perf_event_paranoid"] >= 2
     docs:
@@ -5103,7 +5696,7 @@ queries:
       compliance/vda-isa-5: vda-isa-5-5-2-1
     refs:
       - title: ANSSI-BP-028 R12 Linux Hardening
-        url: https://cyber.gouv.fr/sites/default/files/document/linux_configuration-en-v2.0.pdf
+        url: https://messervices.cyber.gouv.fr/guides/recommandations-de-securite-relatives-un-systeme-gnulinux
     mql: |
       kernel.parameters["dev.tty.ldisc_autoload"] == 0
     docs:
@@ -5297,7 +5890,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc7-1-1
       compliance/vda-isa-5: vda-isa-5-5-2-1
     mql: |
-      files.find(from: "/etc/sysctl.d", regex: ".conf$", type: "file").list.any(
+      files.find(from: "/etc/sysctl.d", regex: ".*[.]conf$", type: "file").list.any(
         file(_.path).content.lines.any(_ == /^\s*kernel\.unprivileged_userns_clone\s*=/)
       ) ||
       file("/etc/sysctl.conf").content.lines.any(_ == /^\s*kernel\.unprivileged_userns_clone\s*=/)
@@ -5456,6 +6049,8 @@ queries:
             `login.defs` only affects accounts created or aged after the
             change. Apply to existing accounts:
 
+            **An account whose password was last changed more than 365 days ago expires as soon as the new maximum applies.** Its user must set a new password at the next login, and a service account that authenticates through PAM can be refused, so exclude automation accounts from the loop or rotate their passwords first.
+
             ```bash
             for user in $(awk -F: '$3 >= 1000 && $1 != "nobody" {print $1}' /etc/passwd); do
               chage --maxdays 365 "$user"
@@ -5465,8 +6060,9 @@ queries:
           desc: |
             **Using a Bash Script**
 
-            Update `login.defs` and apply the new max-age to every existing
-            human account:
+            Update `login.defs` and apply the new max-age to every existing account with a UID of 1000 or higher. Pass a different maximum as the first argument; the finding accepts 1 to 365 days.
+
+            **Accounts whose password is older than the new maximum expire immediately.** Their users must set a new password at the next login, so exclude automation accounts or rotate their passwords before running it.
 
             ```bash
             #!/bin/bash
@@ -5490,7 +6086,9 @@ queries:
           desc: |
             **Using Ansible**
 
-            Use this Ansible playbook to enforce `PASS_MAX_DAYS=365`:
+            Use this Ansible playbook to enforce `PASS_MAX_DAYS=365`. `pass_max_days` accepts 1 to 365.
+
+            **Accounts whose password is older than the new maximum expire immediately.** Their users must set a new password at the next login, so exclude automation accounts or rotate their passwords before running it.
 
             ```yaml
             ---
@@ -5641,7 +6239,7 @@ queries:
       compliance/nis-2: nis-2-21-2-h
       compliance/nist-csf-1: nist-csf-1-pr-ac-1
       compliance/nist-csf-2: nist-csf-2-pr-aa-03
-      compliance/nist-sp-800-171: nist-sp-800-171--3-5-10
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-7
       compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-5
       compliance/owasp-top-10-2025: owasp-top-10-2025-a04
       compliance/pci-dss-4: pcidss-requirement-8-3-2
@@ -5689,8 +6287,9 @@ queries:
             grep -q '^ENCRYPT_METHOD' /etc/login.defs || echo 'ENCRYPT_METHOD SHA512' >> /etc/login.defs
             ```
 
-            To rotate every existing user to the new algorithm, force them to
-            change their password on next login:
+            To replace existing hashes, force every account with a UID of 1000 or higher to change its password at the next login.
+
+            **Forcing a password change blocks non-interactive logins.** Accounts used by automation cannot answer the change prompt, so exclude them from the loop and rotate their passwords directly.
 
             ```bash
             for user in $(awk -F: '$3 >= 1000 && $1 != "nobody" {print $1}' /etc/passwd); do
@@ -5769,12 +6368,7 @@ queries:
       file("/etc/crontab") {
         user.name == "root"
         group.name == "root"
-        permissions.group_readable == false
-        permissions.group_writeable == false
-        permissions.group_executable == false
-        permissions.other_readable == false
-        permissions.other_writeable == false
-        permissions.other_executable == false
+        permissions.atMost(0700)
       }
     docs:
       desc: |

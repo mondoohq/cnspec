@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 
@@ -29,6 +30,15 @@ func (m *Mquery) Compile(props mqlc.PropsHandler, conf mqlc.CompilerConfig) (*ll
 		log.Warn().Str("mql", m.Query).Msg("deprecated: old use of `query` keyword, please rename the field to `mql`. This keyword will be removed in the next major version.")
 		m.Mql = m.Query
 		m.Query = ""
+	}
+
+	// A query that has already been compiled under a policy's strict mode keeps
+	// compiling under it. Later recompiles (the resolver building executable
+	// code, the datalake refreshing checksums) are handed a config that knows
+	// nothing about the owning policy, and disagreeing with the published code
+	// id leaves the check unscored rather than merely mis-scored.
+	if m.Strict != nil {
+		conf.Strict = *m.Strict
 	}
 
 	v2Code, err := mqlc.Compile(m.Mql, props, conf)
@@ -71,10 +81,23 @@ func (m *ObjectRef) RefreshMRN(ownerMRN string) error {
 // RefreshChecksum of a query without re-compiling anything.
 // Note: this will use whatever type and codeID we have in the query and
 // just compute a checksum from the rest.
+//
+// A stored property that no longer compiles does not fail the checksum; the
+// query that uses it is reported as an error at resolve time.
 func (m *Mquery) RefreshChecksum(
 	ctx context.Context,
 	conf mqlc.CompilerConfig,
 	getQuery func(ctx context.Context, mrn string) (*Mquery, error),
+) error {
+	return m.refreshChecksum(ctx, conf, getQuery, false)
+}
+
+// strictProps fails on a property that does not compile (new content).
+func (m *Mquery) refreshChecksum(
+	ctx context.Context,
+	conf mqlc.CompilerConfig,
+	getQuery func(ctx context.Context, mrn string) (*Mquery, error),
+	strictProps bool,
 ) error {
 	c := checksums.New.
 		Add(m.Mql).
@@ -85,21 +108,38 @@ func (m *Mquery) RefreshChecksum(
 		Add(m.Title).Add("v2").
 		AddUint(m.Impact.Checksum())
 
+	// The strict mode this query was compiled under. CodeId already differs
+	// between the two compilations, so this is belt-and-braces - but a variant
+	// query has no CodeId of its own, and nothing should have to know that the
+	// mode reaches the checksum only by way of another field. Mixed in only when
+	// strict, so non-strict content keeps the checksums it has today.
+	if m.GetStrict() {
+		c = c.Add("strict")
+	}
+
 	for i := range m.Props {
 		prop := m.Props[i]
 		if _, err := prop.RefreshChecksumAndType(conf); err != nil {
-			return err
+			if strictProps || !isPropertyCompileError(err) {
+				return err
+			}
+			log.Warn().Err(err).
+				Str("query", m.Mrn).
+				Str("property", prop.Mrn).
+				Msg("property failed to compile, the query that uses it will be reported as an error")
+			prop.refreshUncompilableChecksum()
 		}
 		if prop.Checksum == "" {
 			return errors.New("referenced property '" + prop.Mrn + "' checksum is empty")
 		}
 		c = c.Add(prop.Checksum)
+		c = prop.Prompt.addChecksum(c)
 	}
 
 	for i := range m.Variants {
 		ref := m.Variants[i]
 		if q, err := getQuery(context.Background(), ref.Mrn); err == nil {
-			if err := q.RefreshChecksum(ctx, conf, getQuery); err != nil {
+			if err := q.refreshChecksum(ctx, conf, getQuery, strictProps); err != nil {
 				return err
 			}
 			if q.Checksum == "" {
@@ -132,6 +172,7 @@ func (m *Mquery) RefreshChecksum(
 				doc := m.Docs.Remediation.Items[i]
 				c = c.Add(doc.Id).Add(doc.Desc)
 			}
+			c = m.Docs.Remediation.addSecretsChecksum(c)
 		}
 
 		for i := range m.Docs.Refs {
@@ -161,12 +202,12 @@ type QueryMap map[string]*Mquery
 
 func (m QueryMap) GetQuery(ctx context.Context, mrn string) (*Mquery, error) {
 	if m == nil {
-		return nil, errors.New("query not found: " + mrn)
+		return nil, fmt.Errorf("%w: %s", ErrQueryNotFound, mrn)
 	}
 
 	res, ok := m[mrn]
 	if !ok {
-		return nil, errors.New("query not found: " + mrn)
+		return nil, fmt.Errorf("%w: %s", ErrQueryNotFound, mrn)
 	}
 	return res, nil
 }
@@ -177,7 +218,7 @@ func (m *Mquery) refreshChecksumAndType(queries map[string]*Mquery, props mqlc.P
 		if m.Mql != "" {
 			log.Warn().Str("msn", m.Mrn).Msg("a composed query is trying to define an mql snippet, which will be ignored")
 		}
-		return nil, m.RefreshChecksum(context.Background(), conf, QueryMap(queries).GetQuery)
+		return nil, m.refreshChecksum(context.Background(), conf, QueryMap(queries).GetQuery, true)
 	}
 
 	bundle, err := m.Compile(props, conf)
@@ -191,6 +232,7 @@ func (m *Mquery) refreshChecksumAndType(queries map[string]*Mquery, props mqlc.P
 
 	// We think its ok to always use the new code id
 	m.CodeId = bundle.CodeV2.Id
+	m.Providers = providersOfCompiledMql(bundle.ProviderSchemas, bundle.MinProviderVersions)
 
 	// the compile step also dedents the code
 	m.Mql = bundle.Source
@@ -205,7 +247,7 @@ func (m *Mquery) refreshChecksumAndType(queries map[string]*Mquery, props mqlc.P
 		m.Type = string(types.Any)
 	}
 
-	return bundle, m.RefreshChecksum(context.Background(), conf, QueryMap(queries).GetQuery)
+	return bundle, m.refreshChecksum(context.Background(), conf, QueryMap(queries).GetQuery, true)
 }
 
 // RefreshAsFilter treats this query as an asset filter and sets its Mrn, Title, and Checksum
@@ -283,6 +325,7 @@ func (m *Mquery) AddBase(base *Mquery) {
 		m.Mql = base.Mql
 		m.CodeId = base.CodeId
 		m.Type = base.Type
+		m.Providers = base.Providers
 	}
 	if m.Type == "" {
 		m.Type = base.Type
@@ -387,6 +430,12 @@ func (r *Remediation) UnmarshalJSON(data []byte) error {
 func (r *Remediation) MarshalJSON() ([]byte, error) {
 	if r == nil {
 		return []byte{}, nil
+	}
+	// The list form keeps every remediation without secrets as it is. Only
+	// secrets need the object form.
+	if len(r.Secrets) != 0 {
+		type tmp Remediation
+		return json.Marshal((*tmp)(r))
 	}
 	return json.Marshal(r.Items)
 }

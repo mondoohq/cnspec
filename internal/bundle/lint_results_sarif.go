@@ -31,23 +31,12 @@ type Rule struct {
 func sarifLinterRules() []Rule {
 	var rules []Rule
 
-	// Add rules from registered policy checks
-	for _, check := range GetPolicyLintRules() {
-		rules = append(rules, Rule{
-			ID:          check.ID,
-			Name:        check.Name,
-			Description: check.Description,
-		})
-	}
-
-	// Add rules from registered query checks
-	for _, check := range GetQueryLintRules() {
-		rules = append(rules, Rule{
-			ID:          check.ID,
-			Name:        check.Name,
-			Description: check.Description,
-		})
-	}
+	// Add rules from registered checks
+	rules = appendLintRules(rules, GetPolicyLintRules())
+	rules = appendLintRules(rules, []LintRule{StrictDeclarationLintRule()})
+	rules = appendLintRules(rules, GetQueryPackLintRules())
+	rules = appendLintRules(rules, GetQueryLintRules())
+	rules = appendLintRules(rules, GetBundleMigrationsLintRules())
 
 	// Add bundle-level static rules (those not tied to a specific policy/query item)
 	// These were previously in LinterRules and are typically checked outside the item-loop.
@@ -97,7 +86,51 @@ func sarifLinterRules() []Rule {
 		Name:        "Filter uses deprecated MQL symbol",
 		Description: "A filter on a query, policy group, query pack or pack group references a resource or field annotated with @maturity('deprecated')",
 	})
+	rules = append(rules, Rule{
+		ID:          QueryStandaloneWhereRuleID,
+		Name:        "Query filters a list by a condition that ignores its element",
+		Description: "A query's MQL filters a resource list with a condition that never references the list element, so the filter keeps or drops the whole list",
+	})
+	rules = append(rules, Rule{
+		ID:          FilterStandaloneWhereRuleID,
+		Name:        "Filter filters a list by a condition that ignores its element",
+		Description: "A filter on a query, policy group, query pack or pack group filters a resource list with a condition that never references the list element",
+	})
+	rules = append(rules, Rule{
+		ID:          RequireMissingProviderRuleID,
+		Name:        "Policy or query pack reads a provider it does not require",
+		Description: "The MQL of a policy or query pack reads resources of a provider that is not in its `require` list",
+	})
+	rules = append(rules, Rule{
+		ID:          RequireUnusedProviderRuleID,
+		Name:        "Policy or query pack requires a provider it does not read",
+		Description: "The `require` list of a policy or query pack has a provider whose resources its MQL does not read",
+	})
+	rules = append(rules, Rule{
+		ID:          FilterMatchesNoPlatformRuleID,
+		Name:        "Filter selects no platform of the required providers",
+		Description: "A filter selects none of the platforms that the providers of the bundle can set on an asset, so it never applies",
+	})
+	rules = append(rules, Rule{
+		ID:          GroupFilterNonCoreResourceRuleID,
+		Name:        "Group filter reads a resource outside the core provider",
+		Description: "A filter on a policy group, query pack or pack group reads a resource other than asset and the resources of the core provider, so each client must install a provider to run it",
+	})
+	rules = append(rules, propertyPromptRules...)
+	rules = append(rules, lintIgnoreRules...)
 
+	return rules
+}
+
+// appendLintRules adds the registered checks to the rules.
+func appendLintRules(rules []Rule, checks []LintRule) []Rule {
+	for _, check := range checks {
+		rules = append(rules, Rule{
+			ID:          check.ID,
+			Name:        check.Name,
+			Description: check.Description,
+		})
+	}
 	return rules
 }
 

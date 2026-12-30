@@ -31,17 +31,139 @@ on:
         required: false
         default: true
         type: boolean
+      skip-test-gate:
+        description: "Release even if the tagged commit has no successful test run (emergencies only)"
+        required: false
+        default: false
+        type: boolean
 
 env:
   REGISTRY: docker.io
+  # C07QZDJFF89 == #release-coordination
+  SLACK_BOT_CHANNEL_ID: "C07QZDJFF89"
 
 permissions:
   contents: read
 
 jobs:
+  # A tag can be created on any commit, including one whose tests never passed,
+  # and nothing downstream re-checks. goreleaser builds whatever the tag points
+  # at, publishes it, and the installer chain copies it to the release bucket.
+  #
+  # cnspec's tags are created by automation -- auto-tag-after-mql-bump.yml tags
+  # the merge commit of a "Bump mql to <version>" pull request -- so no person
+  # is looking at the commit's checks at the moment it becomes a release.
+  #
+  # The mql side of this is mondoohq/mql#10856; the failure that prompted both is
+  # described there.
+  verify-tested:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    steps:
+      - name: Require a successful test run for this commit
+        if: ${{ !inputs.goreleaser-snapshot && !inputs.skip-test-gate }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          # Keyed on workflow file rather than check-run name: a renamed check
+          # would silently drop out of a required-names list.
+          workflows=(pr-test-lint.yml pr-test-generated-files.yaml)
+
+          # A run may still be going when the tag lands. Wait, but not forever.
+          deadline=$(( $(date +%s) + 45 * 60 ))
+          failed=0
+
+          for wf in "${workflows[@]}"; do
+            # Poll interval, doubled up to a cap: a suite that takes the full 45
+            # minutes should not cost 45 API calls to watch.
+            delay=30
+
+            while :; do
+              # A failed call and an absent run both used to arrive as "none
+              # none", so a rate limit or a network blip was reported as "this
+              # commit was never tested" -- true only of the second, and it sends
+              # whoever is releasing to look at the wrong thing. Keep them apart:
+              # the API failing is transient until the deadline says otherwise.
+              if ! api_out=$(
+                gh api "repos/${REPO}/actions/workflows/${wf}/runs?head_sha=${SHA}&per_page=1" \
+                  --jq '.workflow_runs[0] | "\(.status // "none") \(.conclusion // "none")"' 2>&1
+              ); then
+                if [ "$(date +%s)" -ge "$deadline" ]; then
+                  echo "::error::Could not reach the GitHub API for ${wf} on ${SHA} within 45 minutes: ${api_out}"
+                  failed=1
+                  break
+                fi
+                echo "GitHub API call for ${wf} failed (${api_out}); retrying in ${delay}s"
+                sleep "${delay}"
+                [ "${delay}" -lt 120 ] && delay=$(( delay * 2 ))
+                continue
+              fi
+
+              read -r status conclusion <<<"${api_out}"
+
+              if [ "$status" = "none" ]; then
+                # Unlike mql, these workflows are filtered by paths rather than
+                # by branch, so a commit touching nothing they watch has no run
+                # and is not untested -- it is untestable by them. A release
+                # commit always changes go.mod, go.sum and VERSION, so the real
+                # release path never lands here; say what to do rather than
+                # asserting the commit is broken.
+                echo "::error::No ${wf} run for ${SHA}. A release commit normally changes go.mod and go.sum, which triggers it, so this tag is probably not on one. Check the commit, then dispatch with skip-test-gate if releasing it is intended."
+                failed=1
+                break
+              fi
+
+              if [ "$status" = "completed" ]; then
+                if [ "$conclusion" = "success" ]; then
+                  echo "::notice::${wf} succeeded for ${SHA}"
+                else
+                  # `cancelled` is not a milder failure: it means the suite
+                  # never produced a verdict at all.
+                  echo "::error::${wf} for ${SHA} concluded '${conclusion}', not success. Re-run it and re-tag, or dispatch with skip-test-gate if this is an emergency."
+                  failed=1
+                fi
+                break
+              fi
+
+              if [ "$(date +%s)" -ge "$deadline" ]; then
+                echo "::error::${wf} for ${SHA} is still '${status}' after 45 minutes. Refusing to release on an unfinished test run."
+                failed=1
+                break
+              fi
+
+              echo "${wf} is ${status} for ${SHA}; waiting ${delay}s"
+              sleep "${delay}"
+              [ "${delay}" -lt 120 ] && delay=$(( delay * 2 ))
+            done
+          done
+
+          [ "$failed" -eq 0 ] || exit 1
+
+      # Only an explicit skip is worth warning about. A snapshot build does not
+      # publish a release, so the gate not running is the design rather than a
+      # bypass -- warning on it every time is what teaches people to ignore the
+      # warning that matters.
+      - name: Report a bypassed gate
+        if: ${{ inputs.skip-test-gate }}
+        run: |
+          echo "::warning::Test gate bypassed with skip-test-gate. This release has not been checked against its commit's test results."
+
+      - name: Note the gate does not apply to snapshots
+        if: ${{ inputs.goreleaser-snapshot && !inputs.skip-test-gate }}
+        run: |
+          echo "::notice::Snapshot build; the release test gate does not apply."
+
   goreleaser:
+    needs: [verify-tested]
     outputs:
       skip-publish: ${{ steps.skip-publish.outputs.skip-publish }}
+      channel: ${{ steps.channel.outputs.channel }}
+      promote-latest: ${{ steps.channel.outputs.promote-latest }}
     permissions:
       # Add "contents" to write release
       contents: "write"
@@ -66,23 +188,96 @@ jobs:
       - name: Import environment variables from file
         run: cat ".github/env" >> $GITHUB_ENV
 
-      - name: Skip Publish for non-release tags
-        id: skip-publish
-        if: contains(github.ref, 'alpha') || contains(github.ref, 'beta') || contains(github.ref, 'pre') || contains(github.ref, 'rc') || inputs.skip-publish == true
+      # A tag's release channel is derived from its semver pre-release segment,
+      # never declared: `14.0.0-rc.2` is preview, `13.38.1` is stable, and build
+      # metadata (`8.4.0+41`) is not a pre-release so it stays stable. This
+      # replaces a substring test for alpha/beta/pre/rc that disagreed with the
+      # equivalent lists in the publishing tools.
+      #
+      # A pre-release is published, just not promoted: it gets a GitHub release
+      # flagged as a pre-release, it reaches the release bucket, and it appears
+      # in the preview channel. What it must not do is become `latest`, or be
+      # packaged for apt/yum/msi/pkg/chocolatey.
+      - name: Determine release channel
+        id: channel
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
         run: |
-          echo "Skipping publish for non-release tags"
+          if [ "$REF_TYPE" != "tag" ]; then
+            # Snapshot runs off a branch never publish, so there is no channel
+            # to derive and no tag to validate.
+            echo "not a tag ($REF_NAME), treating as stable and non-promoting"
+            echo "channel=stable" >> $GITHUB_OUTPUT
+            echo "promote-latest=false" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+
+          # Build metadata is everything after a `+`, and SemVer 10 says it MUST
+          # be ignored when determining precedence. So `v14.0.0+rc.1` does not
+          # mean "release candidate": it compares EQUAL to `14.0.0`, outranks
+          # every real `14.0.0-rc.N`, derives the stable channel, and ships to
+          # every user on their next update check. A pre-release is introduced
+          # with `-`, never `+`.
+          #
+          # This is worth failing on rather than warning about, because
+          # everything downstream would accept it happily.
+          #
+          # The boundaries on both sides keep the marker list from firing on
+          # real words that merely contain one of them. Verified:
+          #   rejects: +rc.1 +alpha3 +pre-2 +preview +edge.7 +test +next.1
+          #   allows:  +3508 +build.7 +attestation +contest +greatest +latest
+          #            +protest +nextcloud +edgecase
+          META="${REF_NAME#*+}"
+          if [ "$META" != "$REF_NAME" ]; then
+            if printf '%s' "$META" | grep -Eiq '(^|[.-])(pre|rc|alpha|beta|dev|canary|nightly|snapshot|preview|edge|test|next)([.-]|[0-9]|$)'; then
+              echo "::error::tag $REF_NAME puts a pre-release marker in build metadata. Build metadata is ignored for precedence, so this tag means the FINAL ${REF_NAME%%+*} and would publish to the stable channel. Use a hyphen: ${REF_NAME%%+*}-${META}"
+              exit 1
+            fi
+            echo "::warning::tag $REF_NAME carries build metadata (+${META}), which is ignored when comparing versions"
+          fi
+
+          CORE="${REF_NAME#v}"
+          CORE="${CORE%%+*}"
+          if ! printf '%s' "$CORE" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "::error::tag $REF_NAME is not a semver version, so its release channel cannot be derived"
+            exit 1
+          fi
+
+          case "$CORE" in
+            *-*) CHANNEL=preview ;;
+            *)   CHANNEL=stable ;;
+          esac
+
+          PROMOTE=false
+          if [ "$CHANNEL" = "stable" ]; then
+            PROMOTE=true
+          fi
+
+          echo "$REF_NAME -> channel=$CHANNEL promote-latest=$PROMOTE"
+          echo "channel=$CHANNEL" >> $GITHUB_OUTPUT
+          echo "promote-latest=$PROMOTE" >> $GITHUB_OUTPUT
+
+      # skip-publish is now only the manual dry-run switch. It used to also mean
+      # "this is a pre-release", which is what stopped pre-releases from ever
+      # reaching the release bucket: the dispatch below was gated on it.
+      - name: Skip publish (manual dry run)
+        id: skip-publish
+        if: inputs.skip-publish == true
+        run: |
+          echo "Skipping publish: requested by workflow input"
           echo "skip-publish=true" >> $GITHUB_OUTPUT
           echo "skip-publish=true" >> $GITHUB_ENV
 
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "${{ env.golang-version }}"
           check-latest: true
           cache: false
 
       - name: "Authenticate to Google Cloud"
-        uses: "google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093" # v3.0.0
+        uses: "google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77" # v3.1.0
         with:
           workload_identity_provider: ${{ secrets.GCP_WIP }}
           service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
@@ -99,7 +294,7 @@ jobs:
       # These packages have been installed on the self-hosted runner using ansible from the private repo
 
       - name: Azure login
-        uses: azure/login@f5d393ae46f8fde4be8b75f32e3fc50e654ad0ca # v3.0.1
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
           client-id: ${{ secrets.TSIGN_AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.TSIGN_AZURE_TENANT_ID}}
@@ -117,18 +312,53 @@ jobs:
           fi
           echo "TSIGN_ACCESS_TOKEN=$TSIGN_ACCESS_TOKEN" >> $GITHUB_OUTPUT
 
+      # Pinned by version and checksum (quill_<version>_checksums.txt of the
+      # release), like k3d in integration-tests.yaml. quill's install.sh installs
+      # the latest release unless it gets a tag.
       - name: Install Quill for Mac Signing and Notarization
+        env:
+          QUILL_VERSION: v0.7.1
+          QUILL_SHA256: e58c6f86378a22507c1123e24412afd4ee2d3bb32ebd94d6059827dc0c1b3fbf
         run: |
-          # anchore/quill v0.5.1
-          curl -sSfL https://raw.githubusercontent.com/anchore/quill/026e6f927f9b7ddfc764f205fd681cdc2be9380e/install.sh | sh -s -- -b /tmp
-          /tmp/quill help
+          curl --fail --silent --show-error --location --retry 3 \
+            --output "${RUNNER_TEMP}/quill.tar.gz" \
+            "https://github.com/anchore/quill/releases/download/${QUILL_VERSION}/quill_${QUILL_VERSION#v}_linux_amd64.tar.gz"
+          echo "${QUILL_SHA256}  ${RUNNER_TEMP}/quill.tar.gz" | sha256sum --check --strict
+          tar -xzf "${RUNNER_TEMP}/quill.tar.gz" -C /tmp quill
+          /tmp/quill --version
 
       - name: Log in to the Container registry
-        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_PASSWORD }}
+
+      # goreleaser builds container images for eight architectures that are not
+      # the runner's own -- arm64, arm/v6, arm/v7, 386, ppc64le, s390x and the
+      # rest -- and every one of them runs `apk add` inside the image while it
+      # builds. Running a foreign binary needs binfmt handlers registered on the
+      # host, and this workflow never registered them: it inherited whatever the
+      # runner image happened to provide.
+      #
+      # That is a dependency, not a coincidence, and it broke v14.0.0-rc.8 when
+      # the runner image changed underneath it:
+      #
+      #   #7 [root 2/3] RUN apk update && apk add ca-certificates wget tar
+      #   #7 0.637 exec /bin/sh: exec format error
+      #
+      # Nothing in the repository had changed -- no Dockerfile, no goreleaser
+      # config, and the alpine pin had not moved since June. Declaring the
+      # dependency here means the release no longer depends on which runner it
+      # lands on.
+      - name: Set up QEMU for the non-native container images
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          # The default is the `latest` tag, which moves with each binfmt release.
+          image: docker.io/tonistiigi/binfmt:qemu-v10.2.3-68
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       # Run GoReleaser
       # This will build the binaries, create the docker images, and publish the release to Git
@@ -137,11 +367,11 @@ jobs:
       # if you upgrade then when validating the signatures 'rpm -qpi dist/*.rpm' it will error with
       # Header RSA signature: BAD (package tag 268: invalid OpenPGP signature)
       # This is because a goreleaser dep was changed to https://github.com/goreleaser/nfpm/releases/tag/v2.41.2
-      # created a discussion on the issue here https://github.com/orgs/goreleaser/discussions/5943
+      # created a discussion on the issue here https://github.com/goreleaser/goreleaser/discussions/5943
 
       - name: Run GoReleaser and promote latest
-        if: ${{ inputs.skip-publish != true && steps.skip-publish.outputs.skip-publish != 'true' }}
-        uses: goreleaser/goreleaser-action@f06c13b6b1a9625abc9e6e439d9c05a8f2190e94 # v7.2.3
+        if: ${{ inputs.skip-publish != true && steps.channel.outputs.promote-latest == 'true' }}
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           distribution: goreleaser
           version: v2.5.1
@@ -166,8 +396,8 @@ jobs:
           MAKE_LATEST: ${{ inputs.make-latest == false && 'false' || 'true' }}
 
       - name: Run GoReleaser without promoting 'latest'
-        if: ${{ inputs.skip-publish == true || steps.skip-publish.outputs.skip-publish == 'true' }}
-        uses: goreleaser/goreleaser-action@f06c13b6b1a9625abc9e6e439d9c05a8f2190e94 # v7.2.3
+        if: ${{ inputs.skip-publish == true || steps.channel.outputs.promote-latest != 'true' }}
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           distribution: goreleaser
           version: v2.5.1
@@ -200,7 +430,7 @@ jobs:
 
       - name: Upload artifacts
         if: ${{ inputs.upload-artifacts == true }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-artifacts
           path: dist/*.zip
@@ -208,6 +438,10 @@ jobs:
 
   trigger-installer-release:
     name: Trigger Installer Release
+    # Runs for every channel. Gating this on "is a pre-release" is what kept
+    # pre-releases out of the release bucket entirely and made the publish a
+    # manual runbook step. installer decides what a preview release is allowed
+    # to trigger; packaging stays stable-only there.
     if: ${{ inputs.skip-publish != true && needs.goreleaser.outputs.skip-publish != 'true' }}
     runs-on: ubuntu-latest
     needs: goreleaser
@@ -231,7 +465,7 @@ jobs:
       # fetch a token for the mondoo-mergebot app
       - name: Generate token
         id: generate-token
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.MONDOO_MERGEBOT_APP_ID }}
           private-key: ${{ secrets.MONDOO_MERGEBOT_APP_PRIVATE_KEY }}
@@ -240,24 +474,32 @@ jobs:
             mondoohq/installer
             mondoohq/cnspec
 
-      - name: Check if pre-release
-        id: is_prerelease
-        run: echo "is_pre=${IS_PRE}" >> $GITHUB_OUTPUT
-        env:
-          IS_PRE: ${{ contains(github.ref_name, '-alpha') || contains(github.ref_name, '-beta') || contains(github.ref_name, '-pre') || contains(github.ref_name, '-rc') }}
-
       - name: Trigger installer release
         uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697 # v4.0.1
         with:
           token: ${{ steps.generate-token.outputs.token }}
           repository: "mondoohq/installer"
           event-type: trigger-release
+          # channel is an assertion, not an instruction: installer derives the
+          # same answer from the version itself, so an older installer that does
+          # not read this field still behaves correctly. skip-publish keeps its
+          # old meaning for consumers that read it.
+          #
+          # format() keeps skip-publish a JSON *string*, as it has always been.
+          # It used to come from a step output, which is always a string, so
+          # toJSON produced "true"; comparing the channel directly yields a
+          # boolean, and toJSON would emit an unquoted true. The one consumer
+          # normalizes in bash and handles both, but this is a cross-repo wire
+          # contract and its type should not change as a side effect of
+          # refactoring how the value is computed.
           client-payload: >-
-            {"version": ${{ toJSON(github.ref_name) }}, "skip-publish": ${{ toJSON(steps.is_prerelease.outputs.is_pre) }}}
+            {"version": ${{ toJSON(github.ref_name) }}, "channel": ${{ toJSON(needs.goreleaser.outputs.channel) }}, "skip-publish": ${{ toJSON(format('{0}', needs.goreleaser.outputs.channel != 'stable')) }}}
 
   mondoo-operator-cnspec:
     name: Trigger Mondoo Operator cnspec image release
-    if: ${{ inputs.skip-publish != true && needs.goreleaser.outputs.skip-publish != 'true' }}
+    # Stable only: the operator ships cnspec to customer clusters, which is not
+    # somewhere a release candidate belongs.
+    if: ${{ inputs.skip-publish != true && needs.goreleaser.outputs.skip-publish != 'true' && needs.goreleaser.outputs.channel == 'stable' }}
     runs-on: ubuntu-latest
     needs: goreleaser
     steps:
@@ -266,7 +508,7 @@ jobs:
       # REPO_DISPATCH_TOKEN PAT.
       - name: Generate mergebot token
         id: generate-token
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.MONDOO_MERGEBOT_APP_ID }}
           private-key: ${{ secrets.MONDOO_MERGEBOT_APP_PRIVATE_KEY }}
@@ -280,3 +522,169 @@ jobs:
           event-type: update
           client-payload: >-
             {"version": ${{ toJSON(github.ref_name) }}}
+
+  packer-plugin-cnspec:
+    name: Trigger Packer plugin cnspec bump
+    # Dispatched from here rather than from a `release: published` workflow:
+    # goreleaser creates the release with GITHUB_TOKEN, and GitHub does not
+    # fire workflow triggers for events created that way, so a workflow
+    # listening for the release never runs.
+    #
+    # Stable only: the receiver rejects pre-release versions anyway.
+    if: ${{ inputs.skip-publish != true && needs.goreleaser.outputs.skip-publish != 'true' && needs.goreleaser.outputs.channel == 'stable' }}
+    runs-on: ubuntu-latest
+    needs: goreleaser
+    steps:
+      # Mint a short-lived installation token from the mondoo-mergebot
+      # GitHub App, scoped to packer-plugin-cnspec only.
+      - name: Generate mergebot token
+        id: generate-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ secrets.MONDOO_MERGEBOT_APP_ID }}
+          private-key: ${{ secrets.MONDOO_MERGEBOT_APP_PRIVATE_KEY }}
+          owner: mondoohq
+          repositories: packer-plugin-cnspec
+      - name: Repository Dispatch
+        uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697 # v4.0.1
+        with:
+          token: ${{ steps.generate-token.outputs.token }}
+          repository: mondoohq/packer-plugin-cnspec
+          event-type: update-cnspec
+          client-payload: >-
+            {"version": ${{ toJSON(github.ref_name) }}}
+
+  # Reports the release outcome to #release-coordination.
+  #
+  # Nothing depends on this job, and it never gates the release: a Slack outage,
+  # a rotated token or a renamed channel must not turn a good release red. It
+  # runs on failure too, because a release that did not happen is the case most
+  # worth announcing.
+  notify:
+    name: Report the release to Slack
+    if: ${{ always() && github.ref_type == 'tag' }}
+    needs: [goreleaser, trigger-installer-release, mondoo-operator-cnspec, packer-plugin-cnspec]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Compose the message
+        id: meta
+        env:
+          CHANNEL: ${{ needs.goreleaser.outputs.channel }}
+          BUILD: ${{ needs.goreleaser.result }}
+          DISPATCH: ${{ needs.trigger-installer-release.result }}
+          OPERATOR: ${{ needs.mondoo-operator-cnspec.result }}
+          PACKER: ${{ needs.packer-plugin-cnspec.result }}
+          # Through env rather than `${{ }}` inline: an expression is pasted into
+          # the script before bash parses it, so a tag carrying a quote or `$(…)`
+          # would be read as shell rather than as text.
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          # The tag reaches Slack through two different parsers, and it is not
+          # validated anywhere upstream -- git allows `"`, `&`, `<` and `>` in a
+          # ref name. `ref_safe` is escaped for both: backslash and quote so the
+          # value cannot terminate the double-quoted YAML scalar it is pasted
+          # into (that one fails the whole step, not just the rendering), then
+          # the three characters Slack reads as markup. `ref_url` is for the
+          # link target, where percent-encoding rather than escaping is correct.
+          ref_safe=$REF_NAME
+          ref_safe=${ref_safe//\\/\\\\}
+          ref_safe=${ref_safe//\"/\\\"}
+          ref_safe=${ref_safe//&/&amp;}
+          ref_safe=${ref_safe//</&lt;}
+          ref_safe=${ref_safe//>/&gt;}
+          ref_url=$(jq -rn --arg v "$REF_NAME" '$v|@uri')
+          {
+            echo "version=$ref_safe"
+            echo "version_url=$ref_url"
+          } >> "$GITHUB_OUTPUT"
+
+          # Skipped is not failed: on a pre-release the operator image trigger
+          # is skipped by design, and reporting that red would train everyone to
+          # ignore the colour.
+          ok=true
+          for result in "$BUILD" "$DISPATCH" "$OPERATOR" "$PACKER"; do
+            case "$result" in
+              success|skipped) ;;
+              *) ok=false ;;
+            esac
+          done
+
+          if [ "$ok" = "true" ]; then
+            echo "header=:rocket: cnspec $ref_safe released" >> "$GITHUB_OUTPUT"
+            echo "colour=good" >> "$GITHUB_OUTPUT"
+            echo "mention=" >> "$GITHUB_OUTPUT"
+          else
+            echo "header=:x: cnspec $ref_safe failed to release" >> "$GITHUB_OUTPUT"
+            echo "colour=danger" >> "$GITHUB_OUTPUT"
+            echo "mention=<!here> " >> "$GITHUB_OUTPUT"
+          fi
+
+          case "$CHANNEL" in
+            preview) echo "channel_line=:test_tube: *preview* — install with \`--channel preview\`, not promoted to latest" >> "$GITHUB_OUTPUT" ;;
+            *)       echo "channel_line=:package: *stable* — this is what a default install gets" >> "$GITHUB_OUTPUT" ;;
+          esac
+
+          # Emits the value only. The label and the newline stay in the Slack payload,
+          # where `\n` inside a double-quoted YAML scalar is a real escape. A `\n` that
+          # arrives by substitution only renders because of when GitHub interpolates,
+          # which is not a property worth depending on.
+          status() {
+            case "$1" in
+              success) echo ":white_check_mark: Done" ;;
+              skipped) echo ":double_vertical_bar: Skipped" ;;
+              "")      echo ":grey_question: Not run" ;;
+              *)       echo ":x: $1" ;;
+            esac
+          }
+          {
+            echo "build_status=$(status "$BUILD")"
+            echo "dispatch_status=$(status "$DISPATCH")"
+            echo "operator_status=$(status "$OPERATOR")"
+            echo "packer_status=$(status "$PACKER")"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Post to Slack
+        continue-on-error: true
+        uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa # v4.1.0
+        with:
+          method: chat.postMessage
+          token: ${{ secrets.SLACK_BOT_TOKEN }}
+          payload: |
+            channel: "${{ env.SLACK_BOT_CHANNEL_ID }}"
+            text: "${{ steps.meta.outputs.mention }}${{ steps.meta.outputs.header }}"
+            blocks:
+              - type: "header"
+                text:
+                  type: "plain_text"
+                  text: "${{ steps.meta.outputs.header }}"
+                  emoji: true
+              - type: "section"
+                text:
+                  type: "mrkdwn"
+                  text: "${{ steps.meta.outputs.channel_line }}"
+              - type: "section"
+                fields:
+                  - type: "mrkdwn"
+                    text: "*Repository:*\n`${{ github.repository }}`"
+                  - type: "mrkdwn"
+                    text: "*Version:*\n`${{ steps.meta.outputs.version }}`"
+                  - type: "mrkdwn"
+                    text: "*Triggered by:*\n${{ github.actor }}"
+                  - type: "mrkdwn"
+                    text: "*Workflow run:*\n<https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}|Open run>"
+              - type: "section"
+                fields:
+                  - type: "mrkdwn"
+                    text: "*Build:*\n${{ steps.meta.outputs.build_status }}"
+                  - type: "mrkdwn"
+                    text: "*Publish trigger:*\n${{ steps.meta.outputs.dispatch_status }}"
+                  - type: "mrkdwn"
+                    text: "*Operator image:*\n${{ steps.meta.outputs.operator_status }}"
+                  - type: "mrkdwn"
+                    text: "*Packer plugin:*\n${{ steps.meta.outputs.packer_status }}"
+              - type: "section"
+                text:
+                  type: "mrkdwn"
+                  text: "*Release notes:*\n<https://github.com/${{ github.repository }}/releases/tag/${{ steps.meta.outputs.version_url }}|${{ steps.meta.outputs.version }}>"

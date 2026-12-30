@@ -4,6 +4,7 @@
 package reporter
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -45,14 +46,23 @@ const sarifFingerprintKey = "https://cnspec.io/fingerprint/v1"
 //	rule.helpUri            first reference of the check
 //	rule.properties         severity, impact, security-severity, tags, policies,
 //	                        compliance mappings, MQL
-//	result.message          title, status, score, assessment (expected vs actual)
+//	result.message          title, status, score, assessment (expected vs actual),
+//	                        link to the finding in the Mondoo console
 //	result.locations        source location of each failing resource, plus the
 //	                        asset as a logical location
-//	result.properties       score, risk, severity, status, asset
+//	result.hostedViewerUri  the finding's page in the Mondoo console
+//	result.properties       score, risk, severity, status, asset, findingUrl
+//	run.properties          asset identity, assetUrl, check and package counts
 //
 // Vulnerabilities from the scan's vulnerability report are emitted alongside the
 // policy findings, one result per affected package (per advisory when the report
 // carries advisories), which mirrors the JUnit vulnerability test suite.
+//
+// The console links are derived from the asset's console page, which the
+// platform hands back when the scan synchronizes the asset (see
+// reportdoc.AssetPlatformURL), so an incognito or offline scan has none to write.
+// hostedViewerUri is the field SARIF defines for the link; the message and the
+// findingUrl property carry it too, for viewers that do not read that field.
 
 // sarifRunContext carries everything a single asset's run needs while its rules
 // and results are built.
@@ -62,6 +72,12 @@ type sarifRunContext struct {
 	logicalLoc   *sarif.LogicalLocation
 	platformKeys map[string]bool
 	policyTitles map[string][]string
+	// checks are the checks the asset has a result for, by the code id they
+	// ran under (see reportdoc.AssetChecks).
+	checks map[string][]*policy.Mquery
+	// excepted are the checks excepted from scoring and from --risk-threshold,
+	// by MRN, with why (see reportdoc.AssetExceptions).
+	excepted map[string]reportdoc.Exception
 }
 
 // ConvertToSarif converts a ReportCollection into a SARIF 2.1.0 report.
@@ -94,6 +110,8 @@ func ConvertToSarif(r *policy.ReportCollection, out iox.OutputHelper) error {
 			logicalLoc:   assetLogicalLocation(assetObj),
 			platformKeys: reportdoc.PlatformRemediationKeys(assetObj.Platform),
 			policyTitles: policyTitles,
+			checks:       reportdoc.AssetChecks(queries, r.ResolvedPolicies[assetMrn]),
+			excepted:     reportdoc.AssetExceptions(r, assetMrn),
 		}
 		run := newAssetRun(r, ctx)
 
@@ -111,11 +129,11 @@ func ConvertToSarif(r *policy.ReportCollection, out iox.OutputHelper) error {
 		}
 
 		// Register reporting queries applicable to this asset as SARIF rules
-		registerAssetRules(run, r, ctx, queries)
+		registerAssetRules(run, ctx)
 
 		// Emit results for this asset
 		addAssetErrors(run, r, ctx)
-		addAssetResults(run, r, ctx, queries)
+		addAssetResults(run, r, ctx)
 		addAssetVulnerabilities(run, r.VulnReports[assetMrn], ctx)
 
 		report.AddRun(run)
@@ -132,7 +150,7 @@ func newAssetRun(r *policy.ReportCollection, ctx *sarifRunContext) *sarif.Run {
 		WithFullName("cnspec " + cnspec.GetVersion()).
 		WithShortDescription(sarif.NewMultiformatMessageString(
 			"cnspec is an open source, cloud-native security and policy scanner"))
-	run.Tool.Driver.Organization = strPtr("Mondoo")
+	run.Tool.Driver.Organization = new("Mondoo")
 	// cnspec reports 1-based line and column numbers on source locations.
 	run.ColumnKind = "utf16CodeUnits"
 
@@ -146,6 +164,9 @@ func newAssetRun(r *policy.ReportCollection, ctx *sarifRunContext) *sarif.Run {
 	if ctx.assetMrn != "" {
 		props["assetMrn"] = ctx.assetMrn
 	}
+	if assetURL := reportdoc.AssetPlatformURL(ctx.asset); assetURL != "" {
+		props["assetUrl"] = assetURL
+	}
 	if ctx.asset.Platform != nil {
 		if platformName := reportdoc.PlatformName(ctx.asset); platformName != "" {
 			props["platform"] = platformName
@@ -157,8 +178,15 @@ func newAssetRun(r *policy.ReportCollection, ctx *sarifRunContext) *sarif.Run {
 			props["platformArch"] = ctx.asset.Platform.Arch
 		}
 	}
-	addRunScoreProperties(props, r, ctx.assetMrn)
+	addRunScoreProperties(props, r, ctx)
 	addRunVulnProperties(props, r.VulnReports[ctx.assetMrn])
+	// Without a report the run has no vulnerability results at all; say why,
+	// so a consumer can tell that from "no vulnerabilities".
+	if _, ok := r.VulnReports[ctx.assetMrn]; !ok {
+		if assessment, ok := r.VulnAssessments[ctx.assetMrn]; ok {
+			props["vulnerabilitiesNotAssessed"] = vulnNotAssessedReason(assessment)
+		}
+	}
 	run.Properties = props
 
 	return run
@@ -166,8 +194,13 @@ func newAssetRun(r *policy.ReportCollection, ctx *sarifRunContext) *sarif.Run {
 
 // addRunScoreProperties summarizes the asset's policy results (overall score and
 // per-status counts) into the run's property bag.
-func addRunScoreProperties(props sarif.Properties, r *policy.ReportCollection, assetMrn string) {
-	report, ok := r.Reports[assetMrn]
+//
+// checksExcepted counts the excepted checks that failed or errored. They are
+// not in checksFailed or checksErrored, the same way the compact output lists
+// them under Exceptions and not under Failing, and --risk-threshold does not
+// count them.
+func addRunScoreProperties(props sarif.Properties, r *policy.ReportCollection, ctx *sarifRunContext) {
+	report, ok := r.Reports[ctx.assetMrn]
 	if !ok || report == nil {
 		return
 	}
@@ -177,31 +210,35 @@ func addRunScoreProperties(props sarif.Properties, r *policy.ReportCollection, a
 		props["grade"] = report.Score.Rating().Letter()
 	}
 
-	resolved, ok := r.ResolvedPolicies[assetMrn]
-	if !ok || resolved == nil || resolved.CollectorJob == nil {
+	if ctx.checks == nil {
 		return
 	}
 
-	var total, passed, failed, errored, skipped int
+	var total, passed, failed, errored, skipped, excepted int
 	for id, score := range report.Scores {
-		if _, ok := resolved.CollectorJob.ReportingQueries[id]; !ok {
-			continue
-		}
-		total++
-		// The counts switch on the outcome, not on the SARIF kind. SARIF has no
-		// error kind, so scoreToSarifKind folds Error into "fail"; counting off it
-		// meant reaching back into policy.ScoreType to undo that fold right after
-		// the helper had discarded it. reportdoc.Outcome is the shared collapse
-		// that keeps the error case distinct, which is the whole reason it exists.
-		switch reportdoc.OutcomeOf(score) {
-		case reportdoc.OutcomePass:
-			passed++
-		case reportdoc.OutcomeFail:
-			failed++
-		case reportdoc.OutcomeError:
-			errored++
-		case reportdoc.OutcomeSkipped:
-			skipped++
+		// Every check behind the code id has this outcome.
+		for _, query := range ctx.checks[id] {
+			total++
+			// The counts switch on the outcome, not on the SARIF kind. SARIF has no
+			// error kind, so scoreToSarifKind folds Error into "fail"; counting off it
+			// meant reaching back into policy.ScoreType to undo that fold right after
+			// the helper had discarded it. reportdoc.Outcome is the shared collapse
+			// that keeps the error case distinct, which is the whole reason it exists.
+			outcome := reportdoc.OutcomeOf(score)
+			if _, ok := ctx.excepted[query.Mrn]; ok && (outcome == reportdoc.OutcomeFail || outcome == reportdoc.OutcomeError) {
+				excepted++
+				continue
+			}
+			switch outcome {
+			case reportdoc.OutcomePass:
+				passed++
+			case reportdoc.OutcomeFail:
+				failed++
+			case reportdoc.OutcomeError:
+				errored++
+			case reportdoc.OutcomeSkipped:
+				skipped++
+			}
 		}
 	}
 
@@ -210,6 +247,7 @@ func addRunScoreProperties(props sarif.Properties, r *policy.ReportCollection, a
 	props["checksFailed"] = failed
 	props["checksErrored"] = errored
 	props["checksSkipped"] = skipped
+	props["checksExcepted"] = excepted
 }
 
 // addRunVulnProperties summarizes the asset's vulnerability report into the run's
@@ -238,19 +276,12 @@ func addRunVulnProperties(props sarif.Properties, vulnReport *mvd.VulnReport) {
 	}
 }
 
-// registerAssetRules registers the reporting queries for a single asset as SARIF rules on the run
-func registerAssetRules(run *sarif.Run, r *policy.ReportCollection, ctx *sarifRunContext, queries map[string]*policy.Mquery) {
-	resolved, ok := r.ResolvedPolicies[ctx.assetMrn]
-	if !ok || resolved.CollectorJob == nil {
-		return
-	}
-	queryIDs := sortedKeys(resolved.CollectorJob.ReportingQueries)
-	for _, id := range queryIDs {
-		query, ok := queries[id]
-		if !ok {
-			continue
+// registerAssetRules registers the checks of a single asset as SARIF rules on the run
+func registerAssetRules(run *sarif.Run, ctx *sarifRunContext) {
+	for _, id := range sortedKeys(ctx.checks) {
+		for _, query := range ctx.checks[id] {
+			registerCheckRule(run, query, ctx)
 		}
-		registerCheckRule(run, query, ctx)
 	}
 }
 
@@ -383,13 +414,24 @@ func addAssetErrors(run *sarif.Run, r *policy.ReportCollection, ctx *sarifRunCon
 		WithLocations([]*sarif.Location{
 			sarif.NewLocation().WithLogicalLocations([]*sarif.LogicalLocation{ctx.logicalLoc}),
 		}).
-		WithPartialFingerPrints(map[string]interface{}{
+		WithPartialFingerPrints(map[string]any{
 			sarifFingerprintKey: sarifFingerprint(sarifAssetErrorRuleID, ctx.assetMrn),
 		})
+	// An asset that failed after it was synchronized still has a console page;
+	// one that failed before has no URL, and gets no link.
+	if assetURL := reportdoc.AssetPlatformURL(ctx.asset); assetURL != "" {
+		result.WithHostedViewerUri(assetURL)
+	}
+	// The classification, in the spelling of the JSON output's errorDetails,
+	// so a consumer can tell a refused credential from input that does not
+	// parse without matching the message.
+	if d := r.ErrorDetails[ctx.assetMrn]; d != nil {
+		result.Properties = sarif.Properties{"errorDetail": toErrorDetailJSON(d)}
+	}
 	run.AddResult(result)
 }
 
-func addAssetResults(run *sarif.Run, r *policy.ReportCollection, ctx *sarifRunContext, queries map[string]*policy.Mquery) {
+func addAssetResults(run *sarif.Run, r *policy.ReportCollection, ctx *sarifRunContext) {
 	report, ok := r.Reports[ctx.assetMrn]
 	if !ok {
 		return
@@ -400,105 +442,114 @@ func addAssetResults(run *sarif.Run, r *policy.ReportCollection, ctx *sarifRunCo
 		return
 	}
 
-	// Sort score IDs for deterministic output
+	// Sort score IDs for deterministic output. One code id can stand for
+	// several checks, and each of them is a result of its own.
 	scoreIDs := sortedKeys(report.Scores)
 	for _, id := range scoreIDs {
-		score := report.Scores[id]
+		for _, query := range ctx.checks[id] {
+			score := reportdoc.CheckRating(report.Scores, query.Mrn, report.Scores[id])
 
-		if _, ok := resolved.CollectorJob.ReportingQueries[id]; !ok {
-			continue
-		}
+			ruleID := reportdoc.QueryRuleID(query)
+			level := scoreToSarifLevel(score)
+			kind := scoreToSarifKind(score)
 
-		query, ok := queries[id]
-		if !ok {
-			continue
-		}
-
-		ruleID := reportdoc.QueryRuleID(query)
-		level := scoreToSarifLevel(score)
-		kind := scoreToSarifKind(score)
-
-		// Build the assessment once and reuse it for both the human-readable
-		// detail and the structured source locations.
-		var assessment *llx.Assessment
-		var codeBundle *llx.CodeBundle
-		if resolved.ExecutionJob != nil {
-			codeBundle = resolved.GetCodeBundle(query)
-			if codeBundle != nil {
-				assessment = policy.Query2Assessment(codeBundle, report)
-			}
-		}
-
-		var detail string
-		if assessment != nil && codeBundle != nil {
-			detail = strings.TrimSpace(printer.PlainNoColorPrinter.Assessment(codeBundle, assessment))
-		}
-		props := checkResultProperties(query, score, ctx)
-
-		// Source locations of the failing resources. This covers terraform and
-		// any resource that carries @context data; it is empty for scalar checks
-		// or resources without context.
-		var locations []llx.SourceContext
-		if assessment != nil && codeBundle != nil {
-			for _, sc := range codeBundle.FailingResourceContexts(assessment) {
-				if sc.Path != "" {
-					locations = append(locations, sc)
+			// Build the assessment once and reuse it for both the human-readable
+			// detail and the structured source locations.
+			var assessment *llx.Assessment
+			var codeBundle *llx.CodeBundle
+			if resolved.ExecutionJob != nil {
+				codeBundle = resolved.GetCodeBundle(query)
+				if codeBundle != nil {
+					assessment = policy.Query2Assessment(codeBundle, report)
 				}
 			}
-		}
 
-		// The assessment covers all failing resources at once, so repeating it on
-		// every location of a check that fails on many resources would grow the
-		// report quadratically. Those results carry the offending source snippet in
-		// their own region instead.
-		if len(locations) > 1 {
-			detail = ""
-		}
-		text, markdown := checkResultMessage(query, score, detail)
+			var detail string
+			if assessment != nil && codeBundle != nil {
+				detail = strings.TrimSpace(printer.PlainNoColorPrinter.Assessment(codeBundle, assessment))
+			}
+			props := checkResultProperties(query, score, ctx)
+			exception, isExcepted := ctx.excepted[query.Mrn]
+			if isExcepted {
+				props["excepted"] = true
+				if exception != reportdoc.ExceptionUnknown {
+					props["exception"] = string(exception)
+				}
+			}
+			findingURL := reportdoc.CheckPlatformURL(ctx.asset, query)
+			if findingURL != "" {
+				props["findingUrl"] = findingURL
+			}
 
-		if len(locations) == 0 {
-			// No source context: anchor a single result to the asset. The full
-			// assessment detail (expected vs actual) travels in the message.
-			result := sarif.NewRuleResult(ruleID).
-				WithLevel(level).
-				WithKind(kind).
-				WithMessage(sarif.NewTextMessage(text).WithMarkdown(markdown)).
-				WithLocations([]*sarif.Location{
-					sarif.NewLocation().WithLogicalLocations([]*sarif.LogicalLocation{ctx.logicalLoc}),
-				}).
-				WithPartialFingerPrints(map[string]interface{}{
-					sarifFingerprintKey: sarifFingerprint(ruleID, ctx.assetMrn),
-				})
-			result.Properties = props
-			withRiskRank(result, score)
-			run.AddResult(result)
-			continue
-		}
+			// Source locations of the failing resources. This covers terraform and
+			// any resource that carries @context data; it is empty for scalar checks
+			// or resources without context.
+			var locations []llx.SourceContext
+			if assessment != nil && codeBundle != nil {
+				for _, sc := range codeBundle.FailingResourceContexts(assessment) {
+					if sc.Path != "" {
+						locations = append(locations, sc)
+					}
+				}
+			}
 
-		// One result per failing resource, each pointing at its exact source.
-		// The code snippet travels in the region.
-		for i := range locations {
-			loc := sarif.NewLocationWithPhysicalLocation(physicalLocationFromContext(locations[i])).
-				WithLogicalLocations([]*sarif.LogicalLocation{ctx.logicalLoc})
-			result := sarif.NewRuleResult(ruleID).
-				WithLevel(level).
-				WithKind(kind).
-				WithMessage(sarif.NewTextMessage(text).WithMarkdown(markdown)).
-				WithLocations([]*sarif.Location{loc}).
-				WithPartialFingerPrints(map[string]interface{}{
-					sarifFingerprintKey: sarifLocationFingerprint(ruleID, locations[i]),
-				})
-			result.Properties = props
-			withRiskRank(result, score)
-			run.AddResult(result)
+			// The assessment covers all failing resources at once, so repeating it on
+			// every location of a check that fails on many resources would grow the
+			// report quadratically. Those results carry the offending source snippet in
+			// their own region instead.
+			if len(locations) > 1 {
+				detail = ""
+			}
+			text, markdown := checkResultMessage(query, score, detail, findingURL)
+
+			if len(locations) == 0 {
+				// No source context: anchor a single result to the asset. The full
+				// assessment detail (expected vs actual) travels in the message.
+				result := sarif.NewRuleResult(ruleID).
+					WithLevel(level).
+					WithKind(kind).
+					WithMessage(sarif.NewTextMessage(text).WithMarkdown(markdown)).
+					WithLocations([]*sarif.Location{
+						sarif.NewLocation().WithLogicalLocations([]*sarif.LogicalLocation{ctx.logicalLoc}),
+					}).
+					WithPartialFingerPrints(map[string]any{
+						sarifFingerprintKey: sarifFingerprint(ruleID, ctx.assetMrn),
+					})
+				result.Properties = props
+				withRiskRank(result, score)
+				withFindingURL(result, findingURL)
+				withExceptedSuppression(result, isExcepted, exception)
+				run.AddResult(result)
+				continue
+			}
+
+			// One result per failing resource, each pointing at its exact source.
+			// The code snippet travels in the region.
+			for i := range locations {
+				loc := sarif.NewLocationWithPhysicalLocation(physicalLocationFromContext(locations[i])).
+					WithLogicalLocations([]*sarif.LogicalLocation{ctx.logicalLoc})
+				result := sarif.NewRuleResult(ruleID).
+					WithLevel(level).
+					WithKind(kind).
+					WithMessage(sarif.NewTextMessage(text).WithMarkdown(markdown)).
+					WithLocations([]*sarif.Location{loc}).
+					WithPartialFingerPrints(map[string]any{
+						sarifFingerprintKey: sarifLocationFingerprint(ruleID, locations[i]),
+					})
+				result.Properties = props
+				withRiskRank(result, score)
+				withFindingURL(result, findingURL)
+				withExceptedSuppression(result, isExcepted, exception)
+				run.AddResult(result)
+			}
 		}
 	}
 }
 
 // checkResultMessage renders the dynamic part of a finding — what the check is,
-// whether it passed, and how the actual state differed from the expected one — as
-// plain text and as markdown.
-func checkResultMessage(query *policy.Mquery, score *policy.Score, detail string) (string, string) {
+// whether it passed, where to see it in the Mondoo console, and how the actual
+// state differed from the expected one — as plain text and as markdown.
+func checkResultMessage(query *policy.Mquery, score *policy.Score, detail, findingURL string) (string, string) {
 	title := query.Title
 	if title == "" {
 		title = reportdoc.QueryRuleID(query)
@@ -516,6 +567,9 @@ func checkResultMessage(query *policy.Mquery, score *policy.Score, detail string
 
 	text := title + ": " + status + details
 	markdown := "**" + title + "**\n\n" + scoreStatusIcon(score) + " **" + status + "**" + details
+
+	// The link goes ahead of the assessment, which can run to many lines.
+	text, markdown = appendFindingLink(text, markdown, findingURL)
 
 	if detail != "" {
 		text += "\n\n" + detail
@@ -547,7 +601,68 @@ func checkResultProperties(query *policy.Mquery, score *policy.Score, ctx *sarif
 	if titles := ctx.policyTitles[query.Mrn]; len(titles) > 0 {
 		props["policies"] = titles
 	}
+	if score != nil && len(score.ErrorDetails) != 0 {
+		details := make([]errorDetailJSON, len(score.ErrorDetails))
+		for i, d := range score.ErrorDetails {
+			details[i] = toErrorDetailJSON(d)
+		}
+		props["errorDetails"] = details
+	}
 	return props
+}
+
+// sarifFindingLinkLabel names the link from a result to its page in the console.
+const sarifFindingLinkLabel = "View in Mondoo"
+
+// appendFindingLink adds the link to the finding's page in the Mondoo console to
+// a result message, as a bare URL in the text and a link in the markdown, so a
+// viewer that ignores hostedViewerUri, or renders only the text, still shows it.
+func appendFindingLink(text, markdown, findingURL string) (string, string) {
+	if findingURL == "" {
+		return text, markdown
+	}
+	return text + "\n\n" + sarifFindingLinkLabel + ": " + findingURL,
+		markdown + "\n\n[" + sarifFindingLinkLabel + "](" + findingURL + ")"
+}
+
+// withFindingURL points the result at its page in the Mondoo console, the
+// hosted viewer in SARIF's terms.
+func withFindingURL(result *sarif.Result, findingURL string) {
+	if findingURL != "" {
+		result.WithHostedViewerUri(findingURL)
+	}
+}
+
+// sarifExceptedJustification says why an excepted result is suppressed, by
+// the reason it is excepted for.
+func sarifExceptedJustification(exception reportdoc.Exception) string {
+	const excepted = "cnspec excepts this check from scoring and from --risk-threshold"
+	switch exception {
+	case reportdoc.ExceptionPreview:
+		return excepted + ": it is in preview."
+	case reportdoc.ExceptionIgnored:
+		return excepted + ": it is in a policy group of type ignored."
+	case reportdoc.ExceptionDisabled:
+		return excepted + ": it is disabled."
+	case reportdoc.ExceptionUnknown:
+		return excepted + "."
+	default:
+		return excepted + ": an exception from a config file marks it " + string(exception) + "."
+	}
+}
+
+// withExceptedSuppression marks the result of an excepted check as suppressed,
+// the field SARIF defines for a finding that is reported but not acted on.
+// The suppression is external because it comes from the policy or the
+// platform, not from the scanned source. kind and level stay the outcome, so
+// the result still says the check failed.
+func withExceptedSuppression(result *sarif.Result, excepted bool, exception reportdoc.Exception) {
+	if !excepted {
+		return
+	}
+	result.AddSuppression(sarif.NewSuppression("external").
+		WithStatus("accepted").
+		WithJustifcation(sarifExceptedJustification(exception)))
 }
 
 // withRiskRank sets the SARIF rank (0-100, higher is more important) of failing
@@ -745,6 +860,14 @@ func vulnResult(ruleID string, advisory *mvd.Advisory, pkg *mvd.Package, ctx *sa
 	markdown += "\n\n" + scoreIcon(score) + " **" + reportdoc.RiskSeverityLabel(score) + "**" +
 		" · score " + securitySeverity(score) + " · " + update
 
+	// The console addresses an advisory on an asset by its plain ID. A package
+	// that no advisory accounts for has no ID the console knows, so no link.
+	var findingURL string
+	if advisory != nil {
+		findingURL = reportdoc.AdvisoryPlatformURL(ctx.asset, advisory.ID)
+	}
+	text, markdown = appendFindingLink(text, markdown, findingURL)
+
 	logicalLocs := []*sarif.LogicalLocation{
 		ctx.logicalLoc,
 		sarif.NewLogicalLocation().WithName(pkg.Name).WithKind("package").
@@ -777,6 +900,9 @@ func vulnResult(ruleID string, advisory *mvd.Advisory, pkg *mvd.Package, ctx *sa
 	if advisory != nil {
 		props["advisory"] = advisory.ID
 	}
+	if findingURL != "" {
+		props["findingUrl"] = findingURL
+	}
 
 	result := sarif.NewRuleResult(ruleID).
 		WithLevel(riskSarifLevel(score)).
@@ -785,11 +911,12 @@ func vulnResult(ruleID string, advisory *mvd.Advisory, pkg *mvd.Package, ctx *sa
 		WithLocations([]*sarif.Location{
 			sarif.NewLocation().WithLogicalLocations(logicalLocs),
 		}).
-		WithPartialFingerPrints(map[string]interface{}{
+		WithPartialFingerPrints(map[string]any{
 			sarifFingerprintKey: sarifFingerprint(ruleID, ctx.assetMrn, reportdoc.VulnPackageKey(pkg)),
 		}).
 		WithRank(float32(score))
 	result.Properties = props
+	withFindingURL(result, findingURL)
 	return result
 }
 
@@ -996,12 +1123,21 @@ func markdownReferences(query *policy.Mquery) string {
 	return markdownList(items)
 }
 
-func strPtr(s string) *string {
-	return &s
-}
+// sarifSuppressionNulls is what go-sarif writes for the location and guid of
+// a suppression when they are unset: its Suppression type has no omitempty on
+// them. The SARIF schema types location as an object and guid as a string, so
+// null is invalid and a validating consumer rejects the file. cnspec sets
+// neither, and the two fields are adjacent in that type and in no other, so
+// the sequence occurs only in suppressions.
+var sarifSuppressionNulls = []byte(`"location":null,"guid":null,`)
 
 func writeSarif(report *sarif.Report, out iox.OutputHelper) error {
-	return report.Write(out)
+	buf := bytes.Buffer{}
+	if err := report.Write(&buf); err != nil {
+		return err
+	}
+	_, err := out.Write(bytes.ReplaceAll(buf.Bytes(), sarifSuppressionNulls, nil))
+	return err
 }
 
 func sortedKeys[V any](m map[string]V) []string {

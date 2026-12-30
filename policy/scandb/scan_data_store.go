@@ -24,6 +24,7 @@ import (
 	"go.mondoo.com/mql/llx"
 	llxchecksum "go.mondoo.com/mql/llx/checksum"
 	"go.mondoo.com/mql/providers-sdk/v1/inventory"
+	"go.mondoo.com/mql/providers-sdk/v1/upstream/fex"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -38,6 +39,12 @@ type UploadFileMetadata struct {
 	CreatedAt       string `json:"created_at"`
 	ClientVersion   string `json:"client_version"`
 	ClientBuild     string `json:"client_build"`
+	// The resolved policy the scan ran (Meta* keys above); empty when the
+	// file predates them.
+	ResolvedPolicyGraphExecutionChecksum string `json:"resolved_policy_graph_execution_checksum"`
+	ResolvedPolicyFiltersChecksum        string `json:"resolved_policy_filters_checksum"`
+	ResolvedPolicyExecutionJobChecksum   string `json:"resolved_policy_execution_job_checksum"`
+	ResolvedPolicyCollectorJobChecksum   string `json:"resolved_policy_collector_job_checksum"`
 }
 
 type ScanDataStoreReader interface {
@@ -45,6 +52,14 @@ type ScanDataStoreReader interface {
 	StreamData(ctx context.Context, callback func(string, *llx.Result) error) error
 	StreamRisks(ctx context.Context, callback func(*policy.ScoredRiskFactor) error) error
 	StreamResources(ctx context.Context, callback func(*llx.ResourceRecording) error) error
+	// StreamFindings reads the findings and vulnerabilities the scan
+	// stated, one document at a time, ordered by source, kind and id. A
+	// file without the findings table has none.
+	StreamFindings(ctx context.Context, callback func(*fex.FindingDocument) error) error
+	// GetFindingSources returns the finding sources the scan observed, per
+	// kind, ordered by source and kind. A file without the finding_sources
+	// table observed none: an importer must then close nothing by absence.
+	GetFindingSources(ctx context.Context) ([]policy.FindingSource, error)
 
 	// Reader methods for specific items
 	GetScore(ctx context.Context, qrId string) (*policy.Score, error)
@@ -59,6 +74,8 @@ type ScanDataStoreWriter interface {
 	WriteData(ctx context.Context, data []*llx.Result) error
 	WriteRisk(ctx context.Context, risk *policy.ScoredRiskFactor) error
 	WriteResource(ctx context.Context, resource *llx.ResourceRecording) error
+	WriteFindings(ctx context.Context, findings []*fex.FindingDocument) error
+	WriteFindingSources(ctx context.Context, sources []policy.FindingSource) error
 	Finalize() (string, error)
 	Close() error
 }
@@ -78,6 +95,32 @@ type ScanDataStore interface {
 // checksum support. Checksum presence is announced by the
 // checksum_algo_version metadata key instead.
 const SchemaVersion = "1.0"
+
+// Metadata keys every scan database carries (insertMetadata), read back by
+// GetMetadata into UploadFileMetadata. MetaChecksumAlgoVersion (checksum.go)
+// joins them once the rows are checksummed.
+const (
+	MetaSchemaVersion   = "schema_version"
+	MetaAssetMrn        = checksum.ManifestMetaAssetMrn // "asset_mrn", the same key the manifest carries
+	MetaUploadSessionID = "upload_session_id"
+	MetaCreatedAt       = "created_at"
+	MetaClientVersion   = "client_version"
+	MetaClientBuild     = "client_build"
+)
+
+// Metadata keys naming the resolved policy the scan actually ran: the values
+// come straight from the ResolvedPolicy that ResolveAndUpdateJobs returned
+// for the asset. A resolved policy can be replaced server-side after the
+// scan resolved it (a policy change that reached the asset late); with these
+// keys the server can tell a scan that ran a since-replaced policy from one
+// that ran the current one, instead of guessing from the rows. Files from
+// older clients do not carry them; readers treat absence as unknown.
+const (
+	MetaResolvedPolicyGraphExecutionChecksum = "resolved_policy_graph_execution_checksum"
+	MetaResolvedPolicyFiltersChecksum        = "resolved_policy_filters_checksum"
+	MetaResolvedPolicyExecutionJobChecksum   = "resolved_policy_execution_job_checksum"
+	MetaResolvedPolicyCollectorJobChecksum   = "resolved_policy_collector_job_checksum"
+)
 
 // readOnlyDSN builds a DSN that SQLite itself enforces as read-only. The
 // file: URI form is required: with a plain-path DSN the driver ignores the
@@ -108,6 +151,7 @@ type SqliteScanDataStore struct {
 // writes may arrive from concurrent executor callbacks.
 type writeChecksumCounters struct {
 	data, scores, risks, resources atomic.Int64
+	findings, findingSources       atomic.Int64
 	errors                         atomic.Int64
 	nanos                          atomic.Int64
 }
@@ -129,6 +173,9 @@ func (s *SqliteScanDataStore) WriteChecksumStats() WriteChecksumStats {
 			Scores:    int(s.checksumStats.scores.Load()),
 			Risks:     int(s.checksumStats.risks.Load()),
 			Resources: int(s.checksumStats.resources.Load()),
+
+			Findings:       int(s.checksumStats.findings.Load()),
+			FindingSources: int(s.checksumStats.findingSources.Load()),
 		},
 		Errors:   s.checksumStats.errors.Load(),
 		Duration: time.Duration(s.checksumStats.nanos.Load()),
@@ -214,6 +261,17 @@ func NewSqliteScanDataStore(filePath string, assetMrn string, opts ...StoreOptio
 	if err != nil {
 		return nil, fmt.Errorf("failed to open sqlite file: %w", err)
 	}
+	// One connection, shared by every writer. The schema sets
+	// locking_mode=EXCLUSIVE, so the first connection that writes keeps the
+	// file locked until it closes, and a second pooled connection opened for a
+	// concurrent caller waits on that lock until it reports the database
+	// busy. The writers of one scan run concurrently (the policy executor's
+	// results, findings a provider streams while queries run), so they share
+	// the one connection and database/sql queues them. The PRAGMAs of the
+	// schema are per connection, so they also hold for every write only this
+	// way. A caller must not use the store from inside StreamFindings'
+	// callback: the cursor holds the connection.
+	sqlDB.SetMaxOpenConns(1)
 
 	queries, err := sqlc.Prepare(context.Background(), sqlDB)
 	if err != nil {
@@ -280,11 +338,11 @@ func (s *SqliteScanDataStore) initializeDatabase() error {
 func (s *SqliteScanDataStore) insertMetadata() error {
 	ctx := context.Background()
 	metadata := map[string]string{
-		"schema_version": SchemaVersion,
-		"asset_mrn":      s.assetMrn,
-		"created_at":     time.Now().Format(time.RFC3339),
-		"client_version": cnspec.GetVersion(),
-		"client_build":   cnspec.GetBuild(),
+		MetaSchemaVersion: SchemaVersion,
+		MetaAssetMrn:      s.assetMrn,
+		MetaCreatedAt:     time.Now().Format(time.RFC3339),
+		MetaClientVersion: cnspec.GetVersion(),
+		MetaClientBuild:   cnspec.GetBuild(),
 	}
 
 	for key, value := range metadata {
@@ -363,6 +421,197 @@ func (s *SqliteScanDataStore) WriteResource(ctx context.Context, resource *llx.R
 	return nil
 }
 
+// WriteFindings stores a batch of findings, one row per document, in one
+// transaction. Every document must carry a FindingExchange or a
+// VulnerabilityExchange with a source name and an id: those and the kind
+// are the row key. A key that is already in the file is left as it is
+// (INSERT OR IGNORE), so a document the scan stated twice is stored once,
+// and the first one wins. The document is marshaled
+// deterministically, so the same finding gives the same bytes and the same
+// row checksum on every scan by this build.
+//
+// The caller passes findings in batches it bounds itself; nothing here
+// holds more than the batch, so a scan's findings never have to be in
+// memory at once.
+func (s *SqliteScanDataStore) WriteFindings(ctx context.Context, findings []*fex.FindingDocument) error {
+	if s.readOnly {
+		return fmt.Errorf("cannot write findings in read-only mode")
+	}
+	if len(findings) == 0 {
+		return nil
+	}
+
+	tx, err := s.sqlDB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("failed to begin findings write: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	q := s.queries.WithTx(tx)
+
+	for _, doc := range findings {
+		docKind, source, id, ok := policy.FindingDocumentKey(doc)
+		if !ok {
+			return fmt.Errorf("cannot write a finding document that holds neither a finding nor a vulnerability")
+		}
+		kind := docKind.String()
+		if source == "" || id == "" {
+			return fmt.Errorf("cannot write finding %q of source %q: source and id are required", id, source)
+		}
+		data, err := proto.MarshalOptions{Deterministic: true}.Marshal(doc)
+		if err != nil {
+			return fmt.Errorf("failed to marshal finding %s/%s: %w", source, id, err)
+		}
+		if err := q.InsertFinding(ctx, sqlc.InsertFindingParams{
+			Source: source,
+			Kind:   kind,
+			ID:     id,
+			Data:   data,
+			Checksum: s.rowChecksum("finding", source+"/"+kind+"/"+id, &s.checksumStats.findings, func() (uint64, error) {
+				return checksum.HashFindingRow(source, kind, id, data)
+			}),
+		}); err != nil {
+			return fmt.Errorf("failed to write finding %s/%s: %w", source, id, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("failed to commit findings: %w", err)
+	}
+	return nil
+}
+
+// WriteFindingSources records the finding sources the scan observed, in one
+// transaction. It may be called many times per scan, by several writers: a
+// source stays complete only if every write for it said complete, so a
+// later "complete" never overwrites an earlier "incomplete".
+func (s *SqliteScanDataStore) WriteFindingSources(ctx context.Context, sources []policy.FindingSource) error {
+	if s.readOnly {
+		return fmt.Errorf("cannot write finding sources in read-only mode")
+	}
+	if len(sources) == 0 {
+		return nil
+	}
+
+	tx, err := s.sqlDB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("failed to begin finding sources write: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	q := s.queries.WithTx(tx)
+
+	for _, src := range sources {
+		if src.Source == "" {
+			return fmt.Errorf("cannot write a finding source without a name")
+		}
+		// The merged value is what the row will hold; its checksum is the
+		// one stored, so the column always matches the row.
+		complete := src.Complete
+		kind := src.Kind.String()
+		if kind == "" {
+			return fmt.Errorf("cannot write finding source %s: unknown kind %d", src.Source, src.Kind)
+		}
+		prev, err := q.GetFindingSourceComplete(ctx, sqlc.GetFindingSourceCompleteParams{Source: src.Source, Kind: kind})
+		switch {
+		case err == nil:
+			complete = complete && prev
+		case !errors.Is(err, sql.ErrNoRows):
+			return fmt.Errorf("failed to read finding source %s: %w", src.Source, err)
+		}
+		if err := q.UpsertFindingSource(ctx, sqlc.UpsertFindingSourceParams{
+			Source:   src.Source,
+			Kind:     kind,
+			Complete: complete,
+			Checksum: s.rowChecksum("finding_source", src.Source+"/"+kind, &s.checksumStats.findingSources, func() (uint64, error) {
+				return checksum.HashFindingSourceRow(src.Source, kind, complete)
+			}),
+		}); err != nil {
+			return fmt.Errorf("failed to write finding source %s: %w", src.Source, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("failed to commit finding sources: %w", err)
+	}
+	return nil
+}
+
+// StreamFindings reads the findings and vulnerabilities with a row cursor,
+// holding one document at a time, in (source, kind, id) order. A file
+// written before the findings table existed reads as having none. A row of a
+// kind this build does not know is skipped.
+func (s *SqliteScanDataStore) StreamFindings(ctx context.Context, callback func(*fex.FindingDocument) error) error {
+	rows, err := s.sqlDB.QueryContext(ctx, `SELECT source, kind, id, data FROM findings ORDER BY source, kind, id`)
+	if err != nil {
+		if isMissingTable(err, "findings") {
+			return nil
+		}
+		return fmt.Errorf("failed to query findings: %w", err)
+	}
+	defer rows.Close() //nolint:errcheck
+
+	for rows.Next() {
+		var source, kind, id string
+		var data []byte
+		if err := rows.Scan(&source, &kind, &id, &data); err != nil {
+			return fmt.Errorf("failed to scan finding row: %w", err)
+		}
+		if _, known := policy.ParseFindingKind(kind); !known {
+			continue
+		}
+		doc := &fex.FindingDocument{}
+		if err := proto.Unmarshal(data, doc); err != nil {
+			return fmt.Errorf("failed to unmarshal finding %s/%s: %w", source, id, err)
+		}
+		if err := callback(doc); err != nil {
+			return fmt.Errorf("callback error for finding %s/%s: %w", source, id, err)
+		}
+	}
+	return rows.Err()
+}
+
+// GetFindingSources returns the finding sources the scan observed, ordered
+// by source and kind. A file written before the finding_sources table
+// existed observed none. An entry of a kind this build does not know is
+// skipped.
+func (s *SqliteScanDataStore) GetFindingSources(ctx context.Context) ([]policy.FindingSource, error) {
+	rows, err := s.queries.StreamFindingSources(ctx)
+	if err != nil {
+		if isMissingTable(err, "finding_sources") {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("failed to get finding sources: %w", err)
+	}
+	res := make([]policy.FindingSource, 0, len(rows))
+	for i := range rows {
+		kind, known := policy.ParseFindingKind(rows[i].Kind)
+		if !known {
+			continue
+		}
+		res = append(res, policy.FindingSource{Source: rows[i].Source, Complete: rows[i].Complete, Kind: kind})
+	}
+	return res, nil
+}
+
+// isMissingTable reports the SQLite error for a table the file does not
+// have, matched exactly by name (SQLite reports "no such table: <name>",
+// and "findings" must not match "finding_sources" or the other way round).
+func isMissingTable(err error, table string) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	marker := "no such table: " + table
+	i := strings.Index(msg, marker)
+	if i < 0 {
+		return false
+	}
+	rest := msg[i+len(marker):]
+	if rest == "" {
+		return true
+	}
+	// A longer table name continues with a name character.
+	c := rest[0]
+	return c != '_' && (c < 'a' || c > 'z')
+}
+
 // WriteAssetFilters persists the code_ids of the filters the scanner passed
 // to ResolveAndUpdateJobs. Storage is per-row, deduped by code_id (the
 // schema's primary key), so repeated calls with overlapping sets are
@@ -380,6 +629,53 @@ func (s *SqliteScanDataStore) WriteAssetFilters(ctx context.Context, codeIDs []s
 		if err := s.queries.InsertAssetFilter(ctx, id); err != nil {
 			return fmt.Errorf("failed to write asset filter %s: %w", id, err)
 		}
+	}
+	return nil
+}
+
+// WriteResolvedPolicyChecksums records which resolved policy the scan ran,
+// as the MetaResolvedPolicy* metadata keys. The four keys are written as
+// one set, in one transaction: every key is removed first, then the ones
+// with a non-empty value are inserted. So a reader can tell "not reported"
+// from "reported empty", and a later call (a re-resolve within one scan)
+// replaces the whole set, including keys whose value became empty.
+func (s *SqliteScanDataStore) WriteResolvedPolicyChecksums(ctx context.Context, rp *policy.ResolvedPolicy) error {
+	if rp == nil {
+		return nil
+	}
+	if s.readOnly {
+		return fmt.Errorf("cannot write resolved policy checksums in read-only mode")
+	}
+	values := []struct{ key, value string }{
+		{MetaResolvedPolicyGraphExecutionChecksum, rp.GraphExecutionChecksum},
+		{MetaResolvedPolicyFiltersChecksum, rp.FiltersChecksum},
+		{MetaResolvedPolicyExecutionJobChecksum, rp.ExecutionJob.GetChecksum()},
+		{MetaResolvedPolicyCollectorJobChecksum, rp.CollectorJob.GetChecksum()},
+	}
+
+	tx, err := s.sqlDB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("failed to begin resolved policy checksums write: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+
+	for _, kv := range values {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM metadata WHERE key = ?`, kv.key); err != nil {
+			return fmt.Errorf("failed to clear metadata %s: %w", kv.key, err)
+		}
+	}
+	for _, kv := range values {
+		if kv.value == "" {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO metadata (key, value) VALUES (?, ?)`,
+			kv.key, kv.value); err != nil {
+			return fmt.Errorf("failed to write metadata %s: %w", kv.key, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("failed to commit resolved policy checksums: %w", err)
 	}
 	return nil
 }
@@ -502,12 +798,17 @@ func (s *SqliteScanDataStore) GetMetadata() (*UploadFileMetadata, error) {
 
 	// Parse into structured metadata
 	metadata := &UploadFileMetadata{
-		SchemaVersion:   rawMetadata["schema_version"],
-		AssetMrn:        rawMetadata["asset_mrn"],
-		UploadSessionId: rawMetadata["upload_session_id"],
-		CreatedAt:       rawMetadata["created_at"],
-		ClientVersion:   rawMetadata["client_version"],
-		ClientBuild:     rawMetadata["client_build"],
+		SchemaVersion:   rawMetadata[MetaSchemaVersion],
+		AssetMrn:        rawMetadata[MetaAssetMrn],
+		UploadSessionId: rawMetadata[MetaUploadSessionID],
+		CreatedAt:       rawMetadata[MetaCreatedAt],
+		ClientVersion:   rawMetadata[MetaClientVersion],
+		ClientBuild:     rawMetadata[MetaClientBuild],
+
+		ResolvedPolicyGraphExecutionChecksum: rawMetadata[MetaResolvedPolicyGraphExecutionChecksum],
+		ResolvedPolicyFiltersChecksum:        rawMetadata[MetaResolvedPolicyFiltersChecksum],
+		ResolvedPolicyExecutionJobChecksum:   rawMetadata[MetaResolvedPolicyExecutionJobChecksum],
+		ResolvedPolicyCollectorJobChecksum:   rawMetadata[MetaResolvedPolicyCollectorJobChecksum],
 	}
 
 	return metadata, nil

@@ -79,7 +79,7 @@ func TestDoUpload(t *testing.T) {
 	data, err := protojson.Marshal(req)
 	require.NoError(t, err)
 
-	err = doUpload(context.Background(), resolver, srv.Client(), data, req.SpaceMrn)
+	err = doUpload(context.Background(), resolver, srv.Client(), policy.UploadURLKind_UPLOAD_URL_KIND_THIRD_PARTY_FINDINGS, "application/json", data, req.SpaceMrn)
 	require.NoError(t, err)
 
 	// The signed-URL PUT carried the protojson request, content type, and the
@@ -99,6 +99,98 @@ func TestDoUpload(t *testing.T) {
 	assert.Equal(t, 1, resolver.getCalls)
 	assert.Equal(t, "sess-123", resolver.completedSession)
 	assert.Equal(t, req.SpaceMrn, resolver.completedScope)
+}
+
+func TestFindingsUploadRequest(t *testing.T) {
+	docs := []*fex.FindingDocument{{}}
+
+	full := findingsUploadRequest(Opts{}, docs, "src", "//space")
+	assert.NotNil(t, full.ImportStartedAt, "a full pull carries the close cursor")
+	assert.Empty(t, full.CompleteKinds, "no kinds listed: the platform closes every kind")
+
+	kinds := []fex.FindingKind{fex.FindingKind_FINDING_KIND_FINDING}
+	one := findingsUploadRequest(Opts{CompleteKinds: kinds}, docs, "src", "//space")
+	assert.NotNil(t, one.ImportStartedAt)
+	assert.Equal(t, kinds, one.CompleteKinds)
+
+	delta := findingsUploadRequest(Opts{Delta: true, CompleteKinds: kinds}, docs, "src", "//space")
+	assert.Nil(t, delta.ImportStartedAt, "a delta closes nothing")
+
+	// The field reaches the wire under the name the platform reads.
+	data, err := protojson.Marshal(one)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), `"completeKinds":["FINDING_KIND_FINDING"]`)
+}
+
+// A full pull that found nothing is still uploaded when it names what it
+// scanned, and carries those components; with findings, or as a delta, the
+// components are left out.
+func TestFindingsUploadRequestScannedComponents(t *testing.T) {
+	repo := []*fex.Component{{Id: "github.com/acme/app"}}
+	kinds := []fex.FindingKind{fex.FindingKind_FINDING_KIND_FINDING}
+
+	empty := Opts{CompleteKinds: kinds, ScannedComponents: repo}
+	assert.True(t, hasUploadContent(empty, nil), "an empty full pull with scanned components is uploaded")
+	req := findingsUploadRequest(empty, nil, "src", "//space")
+	assert.NotNil(t, req.ImportStartedAt)
+	require.Len(t, req.ScannedComponents, 1)
+	assert.Equal(t, "github.com/acme/app", req.ScannedComponents[0].GetId())
+	data, err := protojson.Marshal(req)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), `"scannedComponents":[{"id":"github.com/acme/app"}]`)
+
+	assert.False(t, hasUploadContent(Opts{}, nil), "nothing found and nothing named: no upload")
+
+	withFindings := findingsUploadRequest(empty, []*fex.FindingDocument{{}}, "src", "//space")
+	assert.Empty(t, withFindings.ScannedComponents, "findings already name their assets")
+
+	delta := Opts{Delta: true, ScannedComponents: repo}
+	assert.False(t, hasUploadContent(delta, nil), "a delta closes nothing, so an empty one is not uploaded")
+	assert.Empty(t, findingsUploadRequest(delta, nil, "src", "//space").ScannedComponents)
+}
+
+// kindResolver records the kind requested and accepts any kind, so the generic
+// upload path (doUpload with an arbitrary kind) can be exercised.
+type kindResolver struct {
+	uploadURL string
+	gotKind   policy.UploadURLKind
+}
+
+func (r *kindResolver) GetUploadURL(_ context.Context, in *policy.GetUploadURLReq) (*policy.GetUploadURLResp, error) {
+	r.gotKind = in.Kind
+	return &policy.GetUploadURLResp{
+		UploadSessionId: "sess-ci",
+		UploadUrl:       &policy.UploadURL{Url: r.uploadURL},
+	}, nil
+}
+
+func (r *kindResolver) ReportUploadCompleted(_ context.Context, _ *policy.ReportUploadCompletedReq) (*policy.Empty, error) {
+	return &policy.Empty{}, nil
+}
+
+// doUpload carries an arbitrary kind and content type through to the signed-URL
+// PUT — the generic path UploadArtifact uses for a code-intelligence snapshot.
+func TestDoUploadArbitraryKind(t *testing.T) {
+	var gotCType string
+	var gotBody []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotCType = r.Header.Get("Content-Type")
+		gotBody, _ = io.ReadAll(r.Body)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	resolver := &kindResolver{uploadURL: srv.URL}
+	payload := []byte("\x00\x01binary-snapshot")
+
+	err := doUpload(context.Background(), resolver, srv.Client(),
+		policy.UploadURLKind_UPLOAD_URL_KIND_CODE_INTELLIGENCE_V0, "application/octet-stream",
+		payload, "//captain.api.mondoo.app/spaces/test")
+	require.NoError(t, err)
+
+	assert.Equal(t, policy.UploadURLKind_UPLOAD_URL_KIND_CODE_INTELLIGENCE_V0, resolver.gotKind)
+	assert.Equal(t, "application/octet-stream", gotCType)
+	assert.Equal(t, payload, gotBody)
 }
 
 func TestResolverHTTPClient(t *testing.T) {

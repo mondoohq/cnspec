@@ -4,186 +4,190 @@
 package forms
 
 import (
+	"encoding/json"
+	"flag"
 	"os"
-	"sort"
-	"strings"
+	"path/filepath"
+	"slices"
 	"testing"
 
-	"go.mondoo.com/cnspec/cli/launcher/catalog"
-	"go.mondoo.com/cnspec/internal/connectors"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.mondoo.com/mql/providers-sdk/v1/plugin"
 )
 
-// categoryFile is where a connector's spec belongs, by the category the
-// launcher files that connector under.
-//
-// This is the whole convention, written down once. Every entry in
-// catalog.CategoryOrder has a file and no file is shared, so "where is the jamf
-// form" has the same answer as "where does the launcher show jamf".
-var categoryFile = map[string]string{
-	catalog.CatHosts:     "forms_hosts.go",
-	catalog.CatContainer: "forms_container.go",
-	catalog.CatCloud:     "forms_cloud.go",
-	catalog.CatIaC:       "forms_iac.go",
-	catalog.CatIdentity:  "forms_identity.go",
-	catalog.CatSaaS:      "forms_saas.go",
-	catalog.CatNetwork:   "forms_network.go",
-	catalog.CatDatabase:  "forms_database.go",
-	catalog.CatAI:        "forms_ai.go",
-	catalog.CatDev:       "forms_dev.go",
-	catalog.CatOther:     "forms_other.go",
-}
-
-// A category the catalog groups connectors under, with nowhere here to put its
-// specs, is how the taxonomy drifts back apart: the first spec for it lands in
-// whichever file its author had open.
-func TestEveryCatalogCategoryHasAFile(t *testing.T) {
-	for _, cat := range catalog.CategoryOrder {
-		if categoryFile[cat] == "" {
-			t.Errorf("the catalog groups connectors under %q and no file is named for it; "+
-				"add one to categoryFile and create it", cat)
-		}
-	}
-	if len(categoryFile) != len(catalog.CategoryOrder) {
-		t.Errorf("categoryFile has %d entries, the catalog has %d categories",
-			len(categoryFile), len(catalog.CategoryOrder))
+// A name in forms.yaml that the connector does not declare is silently
+// ignored at runtime, so it is caught here instead.
+func TestSpecNamesRealFlags(t *testing.T) {
+	catalog := Catalog(Embedded())
+	known := map[string]bool{}
+	for _, c := range catalog {
+		known[c.Name] = true
+		known[c.Provider] = true
 	}
 
-	seen := map[string]string{}
-	for cat, file := range categoryFile {
-		if other, taken := seen[file]; taken {
-			t.Errorf("%s is named for both %q and %q; one file per category",
-				file, other, cat)
-		}
-		seen[file] = cat
-	}
-}
-
-// The rule that keeps the file names structural rather than historical.
-//
-// The files used to be forms_saas_a.go, forms_saas_b.go, forms_saas_c.go and so
-// on, where the letter recorded which contributor wrote which half. Nothing
-// objected, because nothing could: a spec is registered by its own init and the
-// registry never asked where the call came from. registerSpec records that now,
-// and this is what reads it back.
-//
-// A spec in the wrong file fails here with the name of the file it belongs in.
-// It does not fail at run time and it does not change a single screen, which is
-// exactly why it needs a test: the launcher works perfectly well with every
-// spec in one file, and so does a launcher with a hundred of them scattered at
-// random.
-func TestEverySpecIsFiledUnderItsCategory(t *testing.T) {
-	art, err := connectors.Load()
-	if err != nil {
-		t.Fatalf("the connector artifact does not parse: %v", err)
-	}
-	provider := make(map[string]string, len(art.Connectors))
-	for _, c := range art.Connectors {
-		provider[c.Name] = c.Provider
-	}
-
-	names := make([]string, 0, len(specFiles))
-	for name := range specFiles {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-
-	checked := 0
-	for _, name := range names {
-		// The provider is what decides the category, and it is not always the
-		// connector's own name: ciscocatalyst and nd-ssh are served by
-		// networkdevices, host by network, mcp by ai.
-		prov, ok := provider[name]
-		if !ok {
-			t.Errorf("%s has a spec but is not in internal/connectors/connectors.json, "+
-				"so its category cannot be resolved and its file cannot be checked. "+
-				"Refresh the artifact with `make connectors/generate`, or say here why it "+
-				"is absent", name)
+	for name, spec := range Specs().Connectors {
+		c, err := Lookup(catalog, name)
+		if !assert.NoError(t, err, "forms.yaml names an unknown connector") {
 			continue
 		}
-		want := categoryFile[catalog.Categorize(prov, name)]
-		if want == "" {
-			t.Errorf("%s is categorized as %q, which no file is named for",
-				name, catalog.Categorize(prov, name))
-			continue
+		flags := map[string]bool{}
+		for _, fl := range c.Flags {
+			flags[fl.Long] = true
 		}
-		checked++
-		if got := specFiles[name]; got != want {
-			t.Errorf("%s is registered in %s but the launcher files it under %q, "+
-				"so its spec belongs in %s", name, got, catalog.Categorize(prov, name), want)
+		if len(c.Discovery) > 0 {
+			flags["discover"] = true
+		}
+		var names []string
+		for _, l := range [][]string{spec.Target, spec.Credential, spec.Secret, spec.NotSecret, spec.Hide} {
+			names = append(names, l...)
+		}
+		for _, m := range []map[string]string{spec.Labels, spec.Sources} {
+			for k := range m {
+				names = append(names, k)
+			}
+		}
+		for _, m := range []map[string][]string{spec.Choices, spec.ShowIf} {
+			for k := range m {
+				names = append(names, k)
+			}
+		}
+		for _, n := range names {
+			assert.True(t, flags[n], "%s: --%s is not a flag of this connector", name, n)
+		}
+
+		for flag, when := range spec.ShowIf {
+			require.NotEmpty(t, spec.Positional, "%s: show_if on --%s needs a positional", name, flag)
+			if opts := spec.Positional[0].Options; len(opts) > 0 {
+				for _, w := range when {
+					assert.Contains(t, opts, w, "%s: show_if on --%s", name, flag)
+				}
+			}
+		}
+		for _, p := range spec.Positional {
+			assert.NotEmpty(t, p.Label, name)
+			assert.Equal(t, p.Special != "", p.Env != "", "%s: %q: a special value needs an env variable, and only a special one has one", name, p.Label)
+			if p.Source != "" {
+				assert.Contains(t, Sources, p.Source, name)
+			}
+		}
+		for _, src := range spec.Sources {
+			assert.Contains(t, Sources, src, name)
 		}
 	}
 
-	if checked == 0 {
-		t.Fatal("no spec was checked against its category, so this test proves nothing")
+	// Providers newer than the snapshot, categorized ahead so an installed
+	// one lands in the right place.
+	unreleased := map[string]bool{"fastly": true, "meraki": true}
+	for old := range Specs().Renamed {
+		unreleased[old] = true // older than the snapshot: installed ones only
 	}
-	t.Logf("checked %d of %d registrations", checked, len(specFiles))
-}
-
-// The other half of the rule: a file that is not named for a category is a
-// place a spec can hide from the test above.
-//
-// forms_saas_d.go is the failure this exists for. It would compile, its inits
-// would run, every screen would be identical -- and the split by category would
-// be back to a split by author with the first spec somebody appended to it.
-func TestNoSpecFileIsNamedForSomethingElse(t *testing.T) {
-	entries, err := os.ReadDir(".")
-	if err != nil {
-		t.Fatal(err)
-	}
-	allowed := map[string]bool{}
-	for _, f := range categoryFile {
-		allowed[f] = true
-	}
-
-	found := 0
-	for _, e := range entries {
-		n := e.Name()
-		if !strings.HasPrefix(n, "forms_") || !strings.HasSuffix(n, ".go") ||
-			strings.HasSuffix(n, "_test.go") {
-			continue
+	for cat, names := range Specs().Categories {
+		assert.Contains(t, CategoryOrder, cat)
+		for _, n := range names {
+			assert.True(t, known[n] || unreleased[n], "category %q lists unknown %q", cat, n)
 		}
-		found++
-		if !allowed[n] {
-			t.Errorf("%s is not named for a catalog category. The specs are split by "+
-				"what the launcher shows, not by who wrote them; put its contents in the "+
-				"file for each connector's category", n)
-		}
-	}
-	if found == 0 {
-		t.Fatal("no spec file was found, so this test proves nothing")
-	}
-	t.Logf("checked %d spec files", found)
-}
-
-// Registering a connector twice means two people each believed they owned it,
-// and init order decides which one the user gets. The launcher reports this
-// too; it is asserted here as well because this is the package where the second
-// registration would be written.
-func TestNoConnectorIsRegisteredTwice(t *testing.T) {
-	for _, name := range Duplicates() {
-		t.Errorf("%s has more than one registered spec", name)
 	}
 }
 
-// Specs() and Uncurated() hand out copies, so that the only way into the
-// registry is registerSpec's first-wins rule. A caller that could reach the
-// live map could add a connector's form from anywhere.
-func TestTheRegistryIsNotWritableThroughItsAccessors(t *testing.T) {
-	before := len(formSpecs)
-	Specs()["not-a-connector"] = FormSpec{}
-	Uncurated()["not-a-connector"] = "nor is this"
-	dup := Duplicates()
-	Duplicates()
-	_ = dup
+// An emit key that names no option would silently emit nothing.
+func TestEmitNamesOptions(t *testing.T) {
+	for name, spec := range Specs().Connectors {
+		for _, p := range spec.Positional {
+			for opt := range p.Emit {
+				assert.Contains(t, p.Options, opt, "%s: emit names an option %q that %q does not offer", name, opt, p.Label)
+			}
+		}
+	}
+}
 
-	if len(formSpecs) != before {
-		t.Errorf("the spec registry grew from %d to %d through a returned map",
-			before, len(formSpecs))
+func TestBuild(t *testing.T) {
+	catalog := Catalog(Embedded())
+
+	k8s, err := Lookup(catalog, "kubernetes")
+	require.NoError(t, err)
+	fields, curated := Build(k8s)
+	require.True(t, curated)
+	assert.Equal(t, "what to scan", fields[0].Label)
+	assert.Equal(t, KindChoice, fields[0].Kind)
+	assert.True(t, fields[0].Strict)
+	ctx := fields[slices.IndexFunc(fields, func(f Field) bool { return f.Flag == "context" })]
+	assert.Equal(t, "cluster", ctx.Label)
+	assert.Equal(t, "k8s.context", ctx.Source)
+	assert.Equal(t, []string{"live cluster"}, ctx.ShowIf)
+	assert.Equal(t, 0, ctx.DependsOn)
+
+	ssh, err := Lookup(catalog, "ssh")
+	require.NoError(t, err)
+	fields, _ = Build(ssh)
+	pw := fields[slices.IndexFunc(fields, func(f Field) bool { return f.Flag == "password" })]
+	assert.True(t, pw.Secret)
+	assert.Equal(t, SectionCredential, pw.Section)
+
+	for i := 1; i < len(fields); i++ {
+		assert.LessOrEqual(t, sectionOrder[fields[i-1].Section], sectionOrder[fields[i].Section], "sections are in order")
 	}
-	if _, ok := SpecFor("not-a-connector"); ok {
-		t.Error("a connector written into a returned map reached the registry")
+}
+
+// Specs returns the overrides from forms.yaml.
+func Specs() Overrides { return overrides }
+
+// An old provider lands in its category; next to the one that replaced it,
+// only the new one is listed.
+func TestRenamedProviders(t *testing.T) {
+	old := func(name, desc string) *plugin.Provider {
+		return &plugin.Provider{Name: name, Version: "13.0.0",
+			Connectors: []plugin.Connector{{Name: name, Use: name, Short: desc}}}
 	}
-	if _, ok := UncuratedReason("not-a-connector"); ok {
-		t.Error("a reason written into a returned map reached the registry")
+	alone := Catalog([]*plugin.Provider{old("anthropic", "an Anthropic AI platform account"), old("clickhouse", "a ClickHouse server")})
+	cats := map[string]string{}
+	for _, c := range alone {
+		cats[c.Name] = c.Category
 	}
+	assert.Equal(t, map[string]string{"anthropic": "AI & LLM", "clickhouse": "Databases"}, cats)
+
+	both := Catalog(Embedded(), []*plugin.Provider{old("anthropic", "old"), old("clickhouse", "old")})
+	var names []string
+	for _, c := range both {
+		names = append(names, c.Provider)
+	}
+	assert.NotContains(t, names, "anthropic")
+	assert.NotContains(t, names, "clickhouse")
+	assert.Contains(t, names, "claude")
+	assert.Contains(t, names, "clickhousedb")
+	for old, renamed := range Specs().Renamed {
+		assert.NotEqual(t, old, renamed)
+	}
+}
+
+var updateGolden = flag.Bool("update", false, "write the golden file")
+
+// The forms of a few connectors, as other programs read them through Build.
+func TestBuildGolden(t *testing.T) {
+	catalog := Catalog(Embedded())
+	type form struct {
+		Provider, Name   string
+		Aliases          []string
+		Short, Category  string
+		MinArgs, MaxArgs uint
+		Curated          bool
+		Fields           []Field
+	}
+	var out []form
+	for _, name := range []string{"local", "ssh", "aws", "github", "k8s"} {
+		c, err := Lookup(catalog, name)
+		require.NoError(t, err)
+		fields, curated := Build(c)
+		out = append(out, form{c.Provider, c.Name, c.Aliases, c.Short, c.Category, c.MinArgs, c.MaxArgs, curated, fields})
+	}
+	got, err := json.MarshalIndent(out, "", "  ")
+	require.NoError(t, err)
+	path := filepath.Join("testdata", "build.golden.json")
+	if *updateGolden {
+		require.NoError(t, os.MkdirAll("testdata", 0o755))
+		require.NoError(t, os.WriteFile(path, append(got, '\n'), 0o644))
+	}
+	want, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.JSONEq(t, string(want), string(got))
 }

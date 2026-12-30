@@ -17,7 +17,7 @@ import (
 //
 // This package is the OCSF schema and the writers for it, and nothing about
 // cnspec: that is what keeps it extractable as go.mondoo.com/ocsf, which
-// docs/adr/0005-ocsf-type-generation.md, doc.go and CLAUDE.md all state as the
+// docs/adr/0005-ocsf-type-generation.md, doc.go and AGENTS.md all state as the
 // reason for the split. Until now nothing enforced it, and the import that
 // breaks it is the easy one to add -- one policy.Score in a helper and the
 // package is no longer publishable, with every test still green.
@@ -31,7 +31,7 @@ func TestPackageImportsNoCnspecPackage(t *testing.T) {
 	require.NoError(t, err, "go list failed")
 
 	var offenders []string
-	for _, dep := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+	for dep := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
 		dep = strings.TrimSpace(dep)
 		// The package itself is go.mondoo.com/cnspec/reports/ocsf; everything else
 		// under go.mondoo.com/cnspec is an edge that must not exist.

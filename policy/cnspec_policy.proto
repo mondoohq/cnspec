@@ -7,6 +7,7 @@ package cnspec.policy.v1;
 option go_package = "go.mondoo.com/cnspec/policy";
 
 import "google/protobuf/any.proto";
+import "google/protobuf/duration.proto";
 import "google/protobuf/timestamp.proto";
 import "llx/llx.proto";
 import "providers-sdk/v1/recording/mql_resources_explorer.proto";
@@ -137,6 +138,21 @@ message Remediation {
   // items is a list of TypedDoc items that include the description of the
   // remediation for different platforms.
   repeated TypedDoc items = 1;
+  // secrets are values the remediation needs that must not be properties,
+  // because properties are visible in bundles, overrides and results. The
+  // bundle holds only their declaration, never a value.
+  repeated RemediationSecret secrets = 2;
+}
+
+// RemediationSecret declares a secret value that a remediation needs.
+message RemediationSecret {
+  // name identifies the secret within the remediation.
+  string name = 1;
+  // format says what the remediation receives, e.g. "grub-pbkdf2" for a
+  // derived hash or "opaque" for the secret itself.
+  string format = 2;
+  string question = 3;
+  string help = 4;
 }
 
 // Documentation for Mquery
@@ -186,6 +202,89 @@ message Property {
   repeated ObjectRef for = 8;
   string title = 20;
   string desc = 35;
+  // prompt says that a person decides this property's value, and how to ask
+  // for it. It is descriptive: it does not change how the property compiles
+  // or what a scan runs.
+  PropertyPrompt prompt = 36;
+
+  // Derived, not authored. The names of the providers whose resources or
+  // fields the MQL reads ("os", "aws"), set when the MQL is compiled. It
+  // leaves no provider out, also one that a client has built in today
+  // ("core"). Empty for MQL that was compiled before this field existed.
+  repeated string providers = 37;
+}
+
+// PropertyPrompt describes how to ask for a property's value. A tool that
+// applies or tunes a policy can show the question, validate the answer, and
+// write the answer as a property override. A person or an assistant answer
+// the same question.
+message PropertyPrompt {
+  // question is what to ask. Required when a prompt is set.
+  string question = 1;
+  // help says what the value changes, what goes wrong if it is wrong, and
+  // where a good value usually comes from.
+  string help = 2;
+  // kind is the kind of value. It must agree with the property's type: a list
+  // kind is an array of strings, every other kind a string.
+  PropertyKind kind = 3;
+  // required says the property has no safe default. Its MQL then returns the
+  // empty value of its type ("" or []), which means "not decided".
+  bool required = 4;
+  // validation tightens the fixed rules of the kind. It can never loosen them.
+  PropertyValidation validation = 5;
+  // suggestions are values to offer. Each must pass the validation.
+  repeated PropertySuggestion suggestions = 6;
+}
+
+// PropertyKind is the kind of value a prompted property holds. Each kind has
+// fixed rules for a valid value, see PropertyPrompt.ValidateValue.
+enum PropertyKind {
+  PROPERTY_KIND_UNSPECIFIED = 0;
+  // A single line of text.
+  PROPERTY_KIND_STRING = 1;
+  // A list of single lines of text.
+  PROPERTY_KIND_STRING_LIST = 2;
+  // A list of host names, IPv4 or IPv6 addresses.
+  PROPERTY_KIND_HOSTNAME_LIST = 3;
+  // Multi-line text.
+  PROPERTY_KIND_TEXT = 4;
+  // One of a fixed set of values.
+  PROPERTY_KIND_ENUM = 5;
+  // An absolute file system path.
+  PROPERTY_KIND_PATH = 6;
+}
+
+// PropertyValidation holds the constraints a prompted property's value must
+// meet on top of the fixed rules of its kind. Lengths are in bytes.
+message PropertyValidation {
+  // pattern is an RE2 expression that a string must match, or that every line
+  // of a text must match. It is always anchored.
+  string pattern = 1;
+  // item_pattern is an RE2 expression that every item of a string list must
+  // match. It is always anchored.
+  string item_pattern = 2;
+  uint32 min_length = 3;
+  uint32 max_length = 4;
+  uint32 min_items = 5;
+  uint32 max_items = 6;
+  uint32 max_lines = 7;
+  // values are the allowed values of an enum.
+  repeated string values = 8;
+  // forbid are substrings that a text must not contain.
+  repeated string forbid = 9;
+  // under are the allowed prefixes of a path.
+  repeated string under = 10;
+}
+
+// PropertySuggestion is a value to offer for a prompted property.
+message PropertySuggestion {
+  // value holds the suggested value. A single-valued kind has one element.
+  // protolint:disable REPEATED_FIELD_NAMES_PLURALIZED
+  repeated string value = 1;
+  string label = 2;
+  // recommended marks the suggestion to select first. At most one suggestion
+  // of a prompt is recommended, and it still needs to be confirmed.
+  bool recommended = 3;
 }
 
 // Mquery represents the MQL and metadata that form a query
@@ -217,6 +316,26 @@ message Mquery {
   repeated ObjectRef variants = 39;
   // Action is used for all query overrides (eg: in packs, policies, APIs etc)
   Action action = 41;
+
+  // Derived, not authored. Records the MQL strict mode (mql ADR 043) this
+  // query was compiled under, taken from the policy that owns it.
+  //
+  // Queries are recompiled well after bundle compilation - the resolver
+  // rebuilds executable code, and the datalake refreshes checksums - each
+  // time from a
+  // compiler config that knows nothing about the owning policy. Carrying the
+  // mode on the query is what keeps those recompiles agreeing with the code id
+  // the bundle already published. Without it the reporting job looks for
+  // checksums the execution job never produces and the check silently goes
+  // unscored.
+  optional bool strict = 42;
+
+  // Derived, not authored. The names of the providers whose resources or
+  // fields the MQL reads ("os", "aws"), set when the MQL is compiled. It
+  // leaves no provider out, also one that a client has built in today
+  // ("core"). Empty for a query with variants, which has no MQL of its own,
+  // and for MQL that was compiled before this field existed.
+  repeated string providers = 43;
 }
 
 message QueryPackDocs {
@@ -271,6 +390,10 @@ message QueryPack {
   int64 created = 32;
   int64 modified = 33;
   map<string,string> tags = 34;
+
+  // See Policy.strict. Query packs run through the policy framework
+  // (ConvertQuerypacks), so they carry the same declaration.
+  optional bool strict = 50;
 
   // internal fields
   string local_content_checksum = 23;
@@ -405,6 +528,15 @@ message Policy {
   Filters computed_filters = 43;
 
   QueryCounts query_counts = 42;
+
+  // Compile this policy's queries under MQL strict mode (mql ADR 043): every
+  // link in an access chain must resolve, and `?` marks one optional.
+  //
+  // Tri-state on purpose. A policy's outcome has to be predictable no matter
+  // who runs it, so "unset" stays distinguishable from an explicit "no": the
+  // former falls back to the operator's config default, the latter does not.
+  // Applies to the whole policy; nothing below it can override.
+  optional bool strict = 49;
 }
 
 message Policies {
@@ -454,6 +586,11 @@ message MigrationGroup {
   // Migration stages define multiple migration steps, order is guaranteed
   // for the stages but not for the migrations within the stage
   repeated MigrationStage stages = 4;
+  // One human-readable sentence that explains to users why this group of
+  // migrations exists, e.g. what changed between the source and target policy.
+  string description = 5;
+  // References that document the change, e.g. the upstream release notes
+  repeated MqueryRef refs = 6;
   // Additional metadata about the migration
   MigrationMetadata metadata = 20;
 }
@@ -495,12 +632,47 @@ message Migration {
     REMOVE = 2;
     MIGRATION_MODIFY = 3;
   }
+  // Reason records why a migration exists, so that clients and servers can
+  // explain to users why a check, its exceptions or its score moved or
+  // disappeared. It does not change how the migration is applied.
+  enum Reason {
+    // No reason was recorded
+    REASON_UNSPECIFIED = 0;
+    // The same control got a new identifier and kept its title
+    REASON_RENUMBERED = 1;
+    // The same control, with its title reworded upstream
+    REASON_RETITLED = 2;
+    // The benchmark or other upstream source removed the control
+    REASON_REMOVED_UPSTREAM = 3;
+    // The control became a manual recommendation and is no longer checked
+    // automatically
+    REASON_MOVED_TO_MANUAL = 4;
+    // The check was folded into another check, which is the migration target
+    REASON_MERGED = 5;
+    // One check became several; use one migration per target
+    REASON_SPLIT = 6;
+    // The check was superseded by a different control
+    REASON_REPLACED = 7;
+    // The policy author removed the check for their own reason, which the
+    // description gives
+    REASON_REMOVED = 8;
+    // An intermediate step, e.g. a temporary identifier that breaks a rename
+    // cycle. Not meant to be shown to users.
+    REASON_TEMPORARY = 9;
+  }
   // Required: Source that is being migrated
   MigrationSource source = 1;
   // Target for the migration. Required for MODIFY.
   MigrationTarget target = 2;
   // Required: Action that should be applied to the source
   Action action = 3;
+  // Why this migration exists
+  Reason reason = 4;
+  // One human-readable sentence for users that explains the migration,
+  // e.g. "The benchmark removed this recommendation in version 2.0.0."
+  string description = 5;
+  // References that document the change, e.g. an upstream ticket
+  repeated MqueryRef refs = 6;
 }
 
 // MigrationSource identifies the source query for migration
@@ -569,6 +741,13 @@ message RiskFactor {
   float deprecated_v11_magnitude = 71;
   bool deprecated_v11_is_absolute = 72;
   RiskMagnitude magnitude = 76;
+  // detection_window keeps the risk factor detected for this long after the
+  // last scan that detected it, as a duration such as "72h". It is for
+  // factors whose checks look at a moment in time, such as open network
+  // connections. Empty: the factor is as detected as the latest scan says.
+  // Only a factor with a magnitude of 0 or more may set it: a window on a
+  // mitigation would keep claiming a protection the asset has lost.
+  string detection_window = 80;
   repeated SoftwareSelector software = 73;
   repeated ResourceSelector resources = 74;
   // Risk Factor indicators are freely configurable. Currently we support:
@@ -859,6 +1038,19 @@ message ExecutionQuery {
   // list of checksums that we collect as data points
   repeated string datapoints = 4;
   mql.llx.CodeBundle code = 5;
+  // compile_error is set when the query failed to compile while the policy
+  // was resolved. code then holds a stand-in that collects nothing. Clients
+  // must not run it and instead report this error for all of its datapoints,
+  // so the query is scored as an error. Clients that predate this field run
+  // the stand-in, which leaves the query skipped.
+  string compile_error = 6;
+  // Derived, not authored. The names of the providers whose resources or
+  // fields the code reads ("os", "aws"), set when the resolver compiles the
+  // query. It leaves no provider out, also one that a client has built in
+  // today ("core"). Empty for a query that reads no resource, for the stand-in
+  // of a query with a compile error, and for a resolved policy from a service
+  // that does not set it.
+  repeated string providers = 7;
 }
 
 /*
@@ -910,10 +1102,9 @@ message DataQueryInfo {
   - spec has all the other results that need to be pulled and their scorings
 */
 message ReportingJob {
-  // FIXME: DEPRECATED, remove in v10.0 vv
-  // This is replaced by the new type field, which now carries more info
-  bool deprecated_v8_is_data = 8;
-  // ^^
+  // 8 was deprecated_v8_is_data, replaced by the type field below
+  reserved 8;
+  reserved "deprecated_v8_is_data";
 
   enum Type {
     UNSPECIFIED = 0;
@@ -973,6 +1164,19 @@ message ReportCollection {
   map<string, string> errors = 4;
   map<string, ResolvedPolicy> resolved_policies = 5;
   map<string, mondoo.mvd.v1.VulnReport> vuln_reports = 6;
+  // Asset-level failures, structured (mql ADR-46), keyed like errors. Only a
+  // classified failure has an entry; errors keeps every message. The report
+  // collection is local output; a synced asset's failure reaches upstream
+  // through ReportAssetScanFailed.
+  map<string, mql.llx.ErrorDetail> error_details = 7;
+  // What became of each exception read from config for an asset (ADR-0006),
+  // keyed by asset MRN. Local output, never sent upstream.
+  map<string, ExceptionDecisions> exception_decisions = 8;
+  // How each asset's vulnerabilities were assessed, keyed by asset MRN. An
+  // asset with an entry in vuln_reports has one here too; an entry here
+  // without a report means the scan has no vulnerability data for the asset,
+  // and says why.
+  map<string, VulnAssessment> vuln_assessments = 9;
 }
 
 message FrameworkReport {
@@ -1045,6 +1249,12 @@ message Score {
   Source source = 13;
   // Optional. The sources which reported this score
   Sources sources = 14;
+  // Why this score could not be assessed, or what the data it was assessed on
+  // is missing (mql ADR-46): the classified errors of an error score, and the
+  // coverage gaps of a result computed from incomplete data. Deduplicated on
+  // (kind, scope, scope_id, permissions). Empty on every score that ran on
+  // complete data.
+  repeated mql.llx.ErrorDetail error_details = 15;
 }
 
 message ScoreDelta {
@@ -1157,6 +1367,9 @@ service PolicyHub {
   rpc GetPolicy(Mrn) returns (Policy) {}
   rpc DeletePolicy(Mrn) returns (Empty) {}
   rpc GetPolicyFilters(Mrn) returns (Mqueries) {}
+  // GetPolicyFiltersV2 returns the asset filters of a policy, like
+  // GetPolicyFilters, and the dependencies between them.
+  rpc GetPolicyFiltersV2(GetPolicyFiltersV2Req) returns (GetPolicyFiltersV2Resp) {}
   rpc List(ListReq) returns (Policies) {}
   rpc DefaultPolicies(DefaultPoliciesReq) returns (URLs) {}
   rpc GetFramework(Mrn) returns (Framework) {}
@@ -1173,6 +1386,43 @@ message Mrn {
 
 message Mqueries {
   repeated Mquery items = 2;
+}
+
+message GetPolicyFiltersV2Req {
+  // The MRN of the policy or of the asset whose filters are requested.
+  string mrn = 1;
+}
+
+// GetPolicyFiltersV2Resp is the response of GetPolicyFilters (Mqueries) with
+// the dependencies added: the filters have the field number of Mqueries.items.
+// So the bytes of this message are also a valid Mqueries, and a reader of
+// Mqueries gets the filters and does not see the dependencies. A service can
+// keep one stored response and answer both calls with it. Do not change the
+// number of filters, and do not use field 1.
+message GetPolicyFiltersV2Resp {
+  reserved 1;
+  // Every asset filter of the policy, the same as GetPolicyFilters returns.
+  repeated Mquery filters = 2;
+  // The filters that only matter when another filter matched. A filter that is
+  // not listed here is unconditional. The list is best effort: a filter that
+  // is missing here is evaluated, which gives the same resolved policy. A
+  // service that sends dependencies must resolve the asset with the V2
+  // filter rules (the mql feature PolicyFiltersV2).
+  repeated FilterDependency dependencies = 3;
+}
+
+// FilterDependency names an asset filter that only matters when one of the
+// filters it depends on matched: the filter of a check or query only matters
+// when a filter of its group matched.
+message FilterDependency {
+  // The code ID of the dependent filter.
+  string code_id = 1;
+  // The code IDs of the filters it depends on. One match is enough. Each of
+  // them is a filter of the same response, and it can be a dependent filter
+  // itself. A client runs the filters level by level: first the ones without
+  // a dependency, and then, again and again, the ones that depend on a filter
+  // that matched. The number of levels is not fixed.
+  repeated string depends_on = 2;
 }
 
 message ListReq {
@@ -1207,8 +1457,29 @@ service PolicyResolver {
   rpc ResolveAndUpdateJobs(UpdateAssetJobsReq) returns (ResolvedPolicy) {}
   // GetResolvedPolicy retrieves the current resolved policy for the given asset
   rpc GetResolvedPolicy(Mrn) returns (ResolvedPolicy) {}
+  // Submits the exceptions read from config files for a scope, before that
+  // scope's assets are resolved, and returns a decision for each one (ADR-0006).
+  // The decision on whether an exception applies is the upstream's; the
+  // resolved policy it returns afterwards reflects the ones it accepted.
+  // Servers that predate this RPC answer NotFound (ranger's unknown-method
+  // response); in-process local services answer Unimplemented. Clients treat
+  // either as an upstream that takes no exceptions: none is in effect.
+  rpc SubmitExceptions(SubmitExceptionsReq) returns (SubmitExceptionsResp) {}
 
   rpc StoreResults(StoreResultsReq) returns (Empty) {}
+  // Reports that scanning a synced asset failed, so the failure is known
+  // upstream and not only in local output (mql ADR-46). Sent instead of
+  // results, never beside them: it does not count as a scan. Servers that
+  // predate this RPC answer NotFound (ranger's unknown-method response), and
+  // clients ignore any error here: the scan has already failed.
+  rpc ReportAssetScanFailed(ReportAssetScanFailedReq) returns (Empty) {}
+  // Reports that activity (a scan, an import) has begun on already-synced
+  // assets, so the platform can show them as being worked on. Start-only:
+  // the server clears the signal itself when results arrive, and ignores it
+  // after a decay window. Display-only on the server; nothing gates on it.
+  // Servers that predate this RPC answer NotFound (ranger's unknown-method
+  // response); clients must ignore any error here and scan regardless.
+  rpc ReportAssetActivityStarted(ReportAssetActivityStartedReq) returns (ReportAssetActivityStartedResp) {}
 
   // Signed URL upload flow
   rpc GetUploadURL(GetUploadURLReq) returns (GetUploadURLResp) {}
@@ -1220,6 +1491,14 @@ service PolicyResolver {
   // Unimplemented. Clients must treat any error here exactly like an
   // absent download_url: upload in full.
   rpc GetDownloadURL(GetDownloadURLReq) returns (GetDownloadURLResp) {}
+  // Returns the vulnerability result for one scan upload: the analysis of the
+  // packages that upload carried, as the platform stored it when it scored
+  // the upload. Never blocks: until the upload is scored it answers PENDING,
+  // and the client decides whether to ask again. Servers that predate this
+  // RPC answer NotFound (ranger's unknown-method response); in-process local
+  // services answer Unimplemented. Clients treat either as "not assessed",
+  // never as zero findings.
+  rpc GetUploadVulnResult(GetUploadVulnResultReq) returns (GetUploadVulnResultResp) {}
 
   rpc GetReport(EntityScoreReq) returns (Report) {}
   rpc GetFrameworkReport(EntityScoreReq) returns (FrameworkReport) {}
@@ -1233,6 +1512,11 @@ service PolicyResolver {
   // GetScanParameters returns server-controlled parameters for scans in the
   // given scope (space or org MRN), such as client-side mql features to enable.
   rpc GetScanParameters(GetScanParametersReq) returns (ScanParameters) {}
+
+  // ClaimAssets asks which discovered assets the server can materialize from
+  // claim records. A missing verdict means SCAN;
+  // every error must be treated as all-scan.
+  rpc ClaimAssets(ClaimAssetsReq) returns (ClaimAssetsResp) {}
 }
 
 message PolicyAssignment {
@@ -1269,6 +1553,114 @@ message UpdateAssetJobsReq {
   repeated Mquery asset_filters = 2;
 }
 
+// ExceptionAction is why an exception exists, as written in a config file. The
+// three scoring actions have the same effect, the check runs and does not
+// score; they differ in the reason. DISABLE stops the check from running.
+enum ExceptionAction {
+  EXCEPTION_ACTION_UNSPECIFIED = 0;
+  EXCEPTION_ACTION_DISABLE = 1;
+  EXCEPTION_ACTION_RISK_ACCEPTED = 2;
+  EXCEPTION_ACTION_FALSE_POSITIVE = 3;
+  EXCEPTION_ACTION_WORKAROUND = 4;
+}
+
+// ExceptionSource names the config file exceptions were read from. A source is
+// a file, not an asset: one file can govern many assets.
+message ExceptionSource {
+  // "user" for the client config, "context" for a mondoo.yml at a scanned root
+  string scope = 1;
+  // provider that found a context config
+  string provider = 2;
+  // repository the file was read from, e.g. "github.com/org/repo"
+  string repository = 3;
+  // ref the file was read at, where known
+  string ref = 4;
+  // path of the file, relative to the repository root when there is one
+  string path = 5;
+}
+
+// ExceptionEntry is one check exception: a config entry naming N checks is N
+// entries.
+message ExceptionEntry {
+  // identifies the entry within its source: derived from the entry's path
+  // scope, the check and the action, so it is stable across reorderings
+  string key = 1;
+  string check_mrn = 2;
+  // the check as the file names it, when that is a UID
+  string check_uid = 3;
+  ExceptionAction action = 4;
+  string title = 5;
+  string justification = 6;
+  // unset when the exception does not expire
+  HumanTime valid_until = 7;
+  // the entry's path scope, relative to the config's directory; empty when
+  // the entry applies to every asset the config governs
+  repeated string paths = 8;
+  // the prefix in paths that matched the asset this entry was sent for
+  string matched_path = 9;
+  ExceptionSource source = 10;
+}
+
+// ExceptionSourceDeclaration declares every entry a source holds. Entries are
+// sent per asset, as the subset that matched it; completeness is declared here
+// against the source's full key list and never inferred from one asset's
+// subset. An entry the upstream recorded from this source, whose key is absent
+// here, is no longer in effect.
+message ExceptionSourceDeclaration {
+  ExceptionSource source = 1;
+  repeated string keys = 2;
+  // checksum over the source's normalized entries; when the upstream already
+  // holds a source with this checksum it has nothing to write
+  string checksum = 3;
+}
+
+enum ExceptionOutcome {
+  EXCEPTION_OUTCOME_UNSPECIFIED = 0;
+  // in effect, applied by cnspec without an upstream
+  EXCEPTION_OUTCOME_APPLIED = 1;
+  // in effect, approved by a person upstream
+  EXCEPTION_OUTCOME_ACCEPTED = 2;
+  // in effect, taken on submission because the upstream requires no approval
+  EXCEPTION_OUTCOME_AUTO_ACCEPTED = 3;
+  // not in effect yet, awaiting a decision upstream
+  EXCEPTION_OUTCOME_PENDING = 4;
+  // not in effect, refused upstream
+  EXCEPTION_OUTCOME_REJECTED = 5;
+  // not in effect, past valid_until
+  EXCEPTION_OUTCOME_EXPIRED = 6;
+  // not in effect, not sent: the run is not authoritative, or the upstream
+  // does not take exceptions
+  EXCEPTION_OUTCOME_NOT_SUBMITTED = 7;
+  // not in effect, the check is not known
+  EXCEPTION_OUTCOME_UNKNOWN_CHECK = 8;
+}
+
+message ExceptionDecision {
+  ExceptionEntry entry = 1;
+  ExceptionOutcome outcome = 2;
+  // why, for an outcome that is not in effect, where there is a reason
+  string reason = 3;
+  // who approved an ACCEPTED exception
+  repeated Author approvers = 4;
+}
+
+message ExceptionDecisions {
+  repeated ExceptionDecision items = 1;
+}
+
+message SubmitExceptionsReq {
+  // the asset the entries were matched against, or the space for user-scope
+  // exceptions, which apply across the whole space
+  string scope_mrn = 1;
+  repeated ExceptionEntry entries = 2;
+  repeated ExceptionSourceDeclaration sources = 3;
+}
+
+message SubmitExceptionsResp {
+  // one decision per submitted entry, matched by source and key
+  repeated ExceptionDecision decisions = 1;
+}
+
 message StoreResultsReq {
   string asset_mrn = 1;
   repeated Score scores = 2; // in this context, Scores only carry their checksum, not their ID
@@ -1285,11 +1677,61 @@ message StoreResultsReq {
   bool is_last_batch = 23;
 }
 
+message ReportAssetScanFailedReq {
+  string asset_mrn = 1;
+  // The failure's message, verbatim.
+  string error = 2;
+  // Its classification (mql ADR-46), or unset when it is unclassified.
+  mql.llx.ErrorDetail error_detail = 3;
+}
+
+// What kind of client reports activity on an asset.
+enum AssetActivityKind {
+  ASSET_ACTIVITY_KIND_UNSPECIFIED = 0;
+  ASSET_ACTIVITY_KIND_AGENT = 1;
+  ASSET_ACTIVITY_KIND_IMPORT = 2;
+}
+
+// How the reported activity came to run, as the client understands it.
+enum AssetActivityTrigger {
+  ASSET_ACTIVITY_TRIGGER_UNSPECIFIED = 0;
+  // A human invoked it interactively.
+  ASSET_ACTIVITY_TRIGGER_AD_HOC = 1;
+  // A schedule fired it (cron, cnspec serve's periodic loop).
+  ASSET_ACTIVITY_TRIGGER_SCHEDULED = 2;
+  // Something asked for this run remotely (a fleet-scan dispatch, a rescan).
+  ASSET_ACTIVITY_TRIGGER_TRIGGERED = 3;
+}
+
+message ReportAssetActivityStartedReq {
+  string space_mrn = 1;
+  // Assets the activity covers; they must already exist in space_mrn.
+  // Capped per request, callers chunk.
+  repeated string asset_mrns = 2;
+  // Required: UNSPECIFIED is rejected.
+  AssetActivityKind kind = 3;
+  AssetActivityTrigger trigger = 4;
+  // Optional display text, length-capped by the server.
+  string detail = 5;
+  // Optional: set by importers, never by agents.
+  string integration_mrn = 6;
+}
+
+message ReportAssetActivityStartedResp {
+  // How many of asset_mrns resolved to assets in space_mrn and were recorded.
+  int32 updated = 1;
+}
+
 enum UploadURLKind {
   UPLOAD_URL_KIND_UNSPECIFIED = 0;
   UPLOAD_URL_KIND_SCAN_DATABASE_V0 = 1;
   UPLOAD_URL_KIND_SERVERLESS_LOGS_V0 = 2;
   UPLOAD_URL_KIND_THIRD_PARTY_FINDINGS = 3;
+  // A code-intelligence snapshot uploaded by a code scanner: a versioned
+  // artifact describing a repository (profile, health, architecture,
+  // contributors, timelines, per-finding flow evidence). The platform ingests
+  // it as a non-mql assessment source rather than as findings.
+  UPLOAD_URL_KIND_CODE_INTELLIGENCE_V0 = 4;
 }
 
 message GetUploadURLReq {
@@ -1321,6 +1763,72 @@ message ReportUploadCompletedReq {
   // Completion is still the scan signal in both outcomes — statistics ride
   // details exactly as for a full upload.
   bool unchanged = 4;
+}
+
+// VulnResultState is where an upload's vulnerability result stands.
+enum VulnResultState {
+  VULN_RESULT_STATE_UNSPECIFIED = 0;
+  // The upload is not scored yet. Ask again later; estimated_wait may say
+  // how long that will take.
+  VULN_RESULT_STATE_PENDING = 1;
+  // report holds the result.
+  VULN_RESULT_STATE_READY = 2;
+  // The upload was scored, but its vulnerabilities were not assessed, for
+  // example because vulnerability scanning is off for the space. Not zero
+  // findings; message says why.
+  VULN_RESULT_STATE_NOT_ASSESSED = 3;
+  // The result could not be computed; message says why.
+  VULN_RESULT_STATE_FAILED = 4;
+  // The asset's platform can never have a vulnerability report, so there is
+  // nothing to wait for. Answered on the first call, before the upload is
+  // processed. Not zero findings.
+  VULN_RESULT_STATE_UNSUPPORTED = 5;
+  // A newer upload of the same asset took this upload's place, so this
+  // upload has no result of its own and never will. Ask with an empty
+  // upload_session_id for the asset's latest result. Not zero findings.
+  VULN_RESULT_STATE_SUPERSEDED = 6;
+}
+
+// GetUploadVulnResultReq names one bucket upload. Results sent with
+// StoreResults have no upload session and no stored vulnerability result.
+message GetUploadVulnResultReq {
+  // The upload session GetUploadURL handed out for the scan. Empty asks for
+  // the asset's latest stored result, whichever scan it came from; it answers
+  // PENDING only when nothing is stored for the asset yet.
+  string upload_session_id = 1;
+  // The asset MRN the upload was made for.
+  string scope_mrn = 2;
+  // The asset's platform as the scan detected it. With it the server can
+  // answer UNSUPPORTED right away instead of PENDING until the upload is
+  // processed. Optional; without it an unsupported platform answers
+  // UNSUPPORTED once the upload is scored.
+  cnquery.providers.v1.Platform platform = 3;
+}
+
+message GetUploadVulnResultResp {
+  VulnResultState state = 1;
+  // Set when state is READY.
+  mondoo.mvd.v1.VulnReport report = 2;
+  // Why the state is NOT_ASSESSED, FAILED, UNSUPPORTED or SUPERSEDED.
+  string message = 3;
+  // Set only with PENDING, when the server can estimate how long it will
+  // take to get to this upload. Unset means no estimate, not "soon". A
+  // client can stop waiting when the estimate is longer than it is willing
+  // to wait.
+  google.protobuf.Duration estimated_wait = 4;
+  // The upload this result belongs to.
+  string upload_session_id = 5;
+}
+
+// VulnAssessment is what a scan learned about an asset's vulnerabilities,
+// beside the report itself. It exists so that "no data" is never shown as
+// "no findings".
+message VulnAssessment {
+  // PENDING here means the client stopped waiting.
+  VulnResultState state = 1;
+  string message = 2;
+  // The server's last estimate of the remaining wait, when it gave one.
+  google.protobuf.Duration estimated_wait = 3;
 }
 
 // DownloadKind addresses the artifact GetDownloadURL serves. Kind-addressed
@@ -1422,10 +1930,57 @@ message SynchronizeAssetsRespAssetDetail {
   string url = 3;
   string project_id = 4;
   map<string,string> annotations = 5;
+  // Annotations of this asset that the platform did not store, because the
+  // space does not allow that key or value. The scan continues without them.
+  repeated RejectedAnnotation rejected_annotations = 6;
+  // What the platform already knows about this asset's vulnerability result,
+  // before the scan. UNSUPPORTED: the asset's platform can never have a
+  // vulnerability report, so a scan does not ask GetUploadVulnResult after
+  // its upload. UNSPECIFIED: ask after the upload, as with a server that
+  // predates this field. No other state is set here.
+  VulnResultState vuln_result = 7;
+}
+
+// An asset annotation that the platform refused. The key and value are the
+// ones the asset sent.
+message RejectedAnnotation {
+  string key = 1;
+  string value = 2;
+  // Why the platform refused it, written for the user.
+  string reason = 3;
 }
 
 message SynchronizeAssetsResp {
   map<string, SynchronizeAssetsRespAssetDetail> details = 1;
+}
+
+message ClaimAssetsReq {
+  // The space the scan reports into; claims are matched within it.
+  string space_mrn = 1;
+  // The discovered assets to ask about. Each entry is a minimal projection of
+  // the pre-connect asset (id, name, platform ids, claims, labels, annotations,
+  // managed_by, trace_id, category): it never carries connections or
+  // credentials. Verdict indices refer to positions in this list.
+  repeated cnquery.providers.v1.Asset list = 2;
+}
+
+message ClaimAssetVerdict {
+  // Position of the asset in ClaimAssetsReq.list.
+  int32 index = 1;
+  Action action = 2;
+
+  enum Action {
+    // Default and fail-open: scan the asset as usual.
+    SCAN = 0;
+    // The server has materialized the asset from claim records. The client
+    // never connects it, so anything it would have discovered is not
+    // discovered: servers must only claim leaf assets.
+    CLAIMED = 1;
+  }
+}
+
+message ClaimAssetsResp {
+  repeated ClaimAssetVerdict verdicts = 1;
 }
 
 message GetScanParametersReq {
@@ -1441,6 +1996,10 @@ message ScanParameters {
   // pointed at it without any client-side change. Zero (or unset) means the
   // server sets no limit and the client decides on its own.
   int32 max_parallelism = 2;
+
+  // Server-driven gate for the client claim lane; zero value keeps the lane
+  // off.
+  bool claim_assets_enabled = 3;
 }
 
 message PurgeAssetsRequest {

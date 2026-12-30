@@ -15,10 +15,12 @@ import (
 )
 
 type ErrorReporter struct {
-	mu         sync.Mutex
-	assets     map[string]*policy.Asset
-	errors     map[string]string
-	worstScore *policy.Score
+	mu              sync.Mutex
+	assets          map[string]*policy.Asset
+	errors          map[string]string
+	outcome         scanOutcome
+	worstScore      *policy.Score
+	worstCheckScore *policy.Score
 }
 
 func NewErrorReporter() Reporter {
@@ -28,9 +30,9 @@ func NewErrorReporter() Reporter {
 func (r *ErrorReporter) AddReport(asset *inventory.Asset, results *AssetReport) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.worstScore == nil || results.Report.Score.Value < r.worstScore.Value {
-		r.worstScore = results.Report.Score
-	}
+	r.outcome.addReport()
+	r.worstScore = lowerScore(r.worstScore, results.Report.GetScore())
+	r.worstCheckScore = lowerScore(r.worstCheckScore, policy.WorstCheckScore(results.ResolvedPolicy, results.Report))
 }
 
 func (r *ErrorReporter) AddBundle(bundle *policy.Bundle) {}
@@ -41,6 +43,7 @@ func (c *ErrorReporter) AddScanError(asset *inventory.Asset, err error) {
 	if c.errors == nil {
 		c.errors = make(map[string]string)
 	}
+	c.outcome.addError(err)
 	name := findNameForAsset(asset)
 	errMsg := assetScanErrToString(asset, err)
 	c.assets[asset.Mrn] = &policy.Asset{
@@ -55,9 +58,10 @@ func (r *ErrorReporter) Reports() *ScanResult {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return &ScanResult{
-		Ok:         len(r.errors) == 0,
-		WorstScore: r.worstScore,
-		Result:     &ScanResult_Errors{Errors: &ErrorCollection{Errors: r.errors}},
+		Ok:              r.outcome.ok(),
+		WorstScore:      r.worstScore,
+		WorstCheckScore: r.worstCheckScore,
+		Result:          &ScanResult_Errors{Errors: &ErrorCollection{Errors: r.errors}},
 	}
 }
 

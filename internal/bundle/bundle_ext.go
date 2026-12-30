@@ -190,6 +190,13 @@ func (x *Remediation) UnmarshalYAML(node *yaml.Node) error {
 }
 
 func (x *Remediation) MarshalYAML() (any, error) {
+	// Only secrets need the object form. Every remediation without them keeps
+	// the string or list form it is written in.
+	if len(x.Secrets) != 0 {
+		type tmp Remediation
+		return (*tmp)(x), nil
+	}
+
 	if len(x.Items) == 0 {
 		return nil, nil
 	}
@@ -283,6 +290,26 @@ func (x Action) MarshalYAML() (any, error) {
 	// preview into the default in v12 but proto still uses ignore internally
 	if value == "ignore" {
 		value = "preview"
+	}
+
+	node := yaml.Node{}
+	err := node.Encode(value)
+	if err != nil {
+		return nil, err
+	}
+
+	return node, nil
+}
+
+// MarshalYAML writes the short, lower-case reason name, e.g. "renumbered",
+// which is also what bundle authors write. It cannot be a pointer since the
+// reason is assigned as non-pointer to Migration.
+func (x Migration_Reason) MarshalYAML() (any, error) {
+	var value any = policy.MigrationReasonName(policy.Migration_Reason(x))
+	if value == "" {
+		// a value this version does not know is kept as its number, which
+		// parses back to the same value
+		value = int32(x)
 	}
 
 	node := yaml.Node{}

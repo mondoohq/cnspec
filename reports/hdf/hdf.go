@@ -21,6 +21,7 @@ import (
 
 	"github.com/rs/zerolog/log"
 	"go.mondoo.com/cnspec"
+	"go.mondoo.com/cnspec/internal/reportfile"
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/cnspec/reports/reportdoc"
 	"go.mondoo.com/mql/cli/printer"
@@ -256,8 +257,13 @@ func ConvertToDir(r *policy.ReportCollection, dir string) ([]string, error) {
 
 // writeHDFFile renders one document to its own file.
 func writeHDFFile(report *hdfReport, path string) error {
-	// os.Create would leave the document 0644; see ConvertToDir for what is in it.
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	// Not os.Create: it would leave the document 0644, and it follows a symlink.
+	// The filename is derived from the asset name, so anyone who can write the
+	// output directory and knows what is being scanned can pre-place a link at it
+	// and have a scan -- frequently running as root -- truncate and overwrite the
+	// link's target with the report. See internal/reportfile and, for what is in
+	// the document, ConvertToDir.
+	f, err := reportfile.Create(path)
 	if err != nil {
 		return err
 	}
@@ -275,7 +281,7 @@ func writeHDFFile(report *hdfReport, path string) error {
 type hdfConverter struct {
 	r            *policy.ReportCollection
 	bundle       *policy.PolicyBundleMap
-	queries      map[string]*policy.Mquery
+	queries      map[string][]*policy.Mquery
 	policyTitles map[string][]string
 	assetMrns    []string
 }
@@ -415,23 +421,59 @@ func hdfTargetID(assetObj *inventory.Asset, assetMrn string) string {
 	return assetMrn
 }
 
+// A report timestamp is Unix seconds, and these bound the range this reporter
+// believes: 2000-01-01 through 2100-01-01. The bound catches a value that is not in
+// seconds at all, since the same instant expressed in milliseconds lands past the
+// year 50000. An OHDF document is a compliance artifact, so a finding dated
+// centuries out is worse than one dated when it was converted.
+const (
+	hdfMinEpochSeconds int64 = 946684800  // 2000-01-01T00:00:00Z
+	hdfMaxEpochSeconds int64 = 4102444800 // 2100-01-01T00:00:00Z
+)
+
+// hdfEpochSeconds reports whether a report timestamp is a plausible time in Unix
+// seconds. No cnspec code path populates these fields today, so an implausible value
+// most likely means the producer writes a different unit.
+func hdfEpochSeconds(value int64) (int64, bool) {
+	if value < hdfMinEpochSeconds || value > hdfMaxEpochSeconds {
+		return 0, false
+	}
+	return value, true
+}
+
 // hdfStatisticsFor reports how long the asset took to scan, when its report carries
 // the timestamps to derive it from. It stays null otherwise - OHDF consumers treat a
-// missing duration as "not reported", but would read a 0 as an instant scan.
+// missing duration as "not reported", but would read a 0 as an instant scan. Both
+// ends are checked, so a pair in milliseconds reports nothing rather than a duration
+// a thousand times too long.
 func hdfStatisticsFor(report *policy.Report) hdfStatistics {
-	if report == nil || report.Created <= 0 || report.Modified <= report.Created {
+	if report == nil {
 		return hdfStatistics{}
 	}
-	duration := float64(report.Modified - report.Created)
+
+	created, createdOK := hdfEpochSeconds(report.Created)
+	modified, modifiedOK := hdfEpochSeconds(report.Modified)
+	if !createdOK || !modifiedOK || modified <= created {
+		return hdfStatistics{}
+	}
+
+	duration := float64(modified - created)
 	return hdfStatistics{Duration: &duration}
 }
 
 // hdfStartTime is the time the checks of an asset ran, formatted the way OHDF
-// expects. It falls back to the current time for reports that carry no timestamp
-// (local scans do not set one).
+// expects. It falls back to the conversion time for a report that carries no usable
+// timestamp: local scans set none, and a value outside the plausible range is
+// treated the same way rather than rendered as a date centuries out.
 func hdfStartTime(report *policy.Report) string {
-	if report != nil && report.Created > 0 {
-		return time.Unix(report.Created, 0).UTC().Format(time.RFC3339)
+	if report != nil {
+		if created, ok := hdfEpochSeconds(report.Created); ok {
+			return time.Unix(created, 0).UTC().Format(time.RFC3339)
+		}
+		if report.Created != 0 {
+			log.Debug().Int64("created", report.Created).
+				Msg("report timestamp is not a plausible Unix seconds value, stamping the conversion time instead")
+		}
 	}
 	return hdfTimeNow().UTC().Format(time.RFC3339)
 }
@@ -443,10 +485,10 @@ func hdfStartTime(report *policy.Report) string {
 // one root profile and tally only that one, so anything in a second, unlinked
 // profile is dropped without a word - a vulnerability finding parked in its own
 // profile never reaches the summary. Grouping keeps the two kinds distinguishable.
-func hdfAssetProfile(r *policy.ReportCollection, ctx *hdfAssetContext, bundle *policy.PolicyBundleMap, queries map[string]*policy.Mquery) *hdfProfile {
+func hdfAssetProfile(r *policy.ReportCollection, ctx *hdfAssetContext, bundle *policy.PolicyBundleMap, queries map[string][]*policy.Mquery) *hdfProfile {
 	profile := hdfNewProfile(hdfProfileName(ctx.asset, ctx.assetMrn))
-	profile.Title = strPtr("cnspec policy scan of " + hdfAssetLabel(ctx.asset, ctx.assetMrn))
-	profile.Summary = strPtr(hdfAssetSummary(ctx.asset))
+	profile.Title = new("cnspec policy scan of " + hdfAssetLabel(ctx.asset, ctx.assetMrn))
+	profile.Summary = new(hdfAssetSummary(ctx.asset))
 	profile.Supports = hdfSupports(ctx.asset.Platform)
 
 	// controlIDs maps a check MRN to the control it produced, so the policy groups
@@ -456,19 +498,15 @@ func hdfAssetProfile(r *policy.ReportCollection, ctx *hdfAssetContext, bundle *p
 	report := r.Reports[ctx.assetMrn]
 	resolved := r.ResolvedPolicies[ctx.assetMrn]
 	if report != nil && resolved != nil && resolved.CollectorJob != nil {
+		// One code id can stand for several checks, and each is a control.
+		checks := reportdoc.AssetChecks(queries, resolved)
 		for _, id := range slices.Sorted(maps.Keys(report.Scores)) {
-			if _, ok := resolved.CollectorJob.ReportingQueries[id]; !ok {
-				continue
-			}
-			query, ok := queries[id]
-			if !ok {
-				continue
-			}
-
-			control := hdfCheckControl(ctx, resolved, report, query, report.Scores[id])
-			profile.Controls = append(profile.Controls, control)
-			if query.Mrn != "" {
-				controlIDs[query.Mrn] = control.ID
+			for _, query := range checks[id] {
+				control := hdfCheckControl(ctx, resolved, report, query, report.Scores[id])
+				profile.Controls = append(profile.Controls, control)
+				if query.Mrn != "" {
+					controlIDs[query.Mrn] = control.ID
+				}
 			}
 		}
 	}
@@ -488,7 +526,7 @@ func hdfAssetProfile(r *policy.ReportCollection, ctx *hdfAssetContext, bundle *p
 		profile.Controls = append(profile.Controls, vulnControls...)
 		profile.Groups = append(profile.Groups, &hdfGroup{
 			ID:       hdfVulnGroupID,
-			Title:    strPtr("Vulnerabilities"),
+			Title:    new("Vulnerabilities"),
 			Controls: ids,
 		})
 	}
@@ -509,10 +547,10 @@ func hdfCheckControl(ctx *hdfAssetContext, resolved *policy.ResolvedPolicy, repo
 	}
 
 	if query.Title != "" {
-		control.Title = strPtr(query.Title)
+		control.Title = new(query.Title)
 	}
 	if desc := strings.TrimSpace(reportdoc.QueryDescription(query)); desc != "" {
-		control.Desc = strPtr(desc)
+		control.Desc = new(desc)
 	}
 	if audit := reportdoc.QueryAudit(query); audit != "" {
 		control.Descriptions = append(control.Descriptions, hdfDescription{Label: "check", Data: audit})
@@ -765,8 +803,8 @@ func hdfSkipMessage(score *policy.Score) string {
 func hdfAssetErrorControl(ctx *hdfAssetContext, errMsg string) *hdfControl {
 	return &hdfControl{
 		ID:           hdfAssetErrorID,
-		Title:        strPtr("Asset scan error"),
-		Desc:         strPtr("cnspec could not complete the scan of this asset. No policy results are available for it."),
+		Title:        new("Asset scan error"),
+		Desc:         new("cnspec could not complete the scan of this asset. No policy results are available for it."),
 		Impact:       1,
 		Descriptions: []hdfDescription{},
 		Refs:         []hdfRef{},
@@ -825,7 +863,7 @@ func hdfPolicyGroups(bundle *policy.PolicyBundleMap, controlIDs map[string]strin
 
 		group := &hdfGroup{ID: mrn, Controls: ids}
 		if p.Name != "" {
-			group.Title = strPtr(p.Name)
+			group.Title = new(p.Name)
 		}
 		res = append(res, group)
 	}
@@ -946,7 +984,7 @@ func hdfAdvisoryControl(ctx *hdfAssetContext, advisory *mvd.Advisory, pkgs []*mv
 
 	control := &hdfControl{
 		ID:             id,
-		Title:          strPtr(title),
+		Title:          new(title),
 		Descriptions:   []hdfDescription{},
 		Refs:           refs,
 		Tags:           tags,
@@ -954,7 +992,7 @@ func hdfAdvisoryControl(ctx *hdfAssetContext, advisory *mvd.Advisory, pkgs []*mv
 		Results:        make([]hdfResult, 0, len(pkgs)),
 	}
 	if desc != "" {
-		control.Desc = strPtr(desc)
+		control.Desc = new(desc)
 	}
 
 	// An advisory without its own score falls back to the worst score of the
@@ -1049,8 +1087,8 @@ func hdfPassthroughFor(r *policy.ReportCollection, ctx *hdfAssetContext) *hdfPas
 func hdfNewProfile(name string) *hdfProfile {
 	return &hdfProfile{
 		Name:       name,
-		Version:    strPtr(cnspec.GetVersion()),
-		Maintainer: strPtr("Mondoo, Inc"),
+		Version:    new(cnspec.GetVersion()),
+		Maintainer: new("Mondoo, Inc"),
 		Supports:   []map[string]string{},
 		Attributes: []any{},
 		Depends:    []any{},
@@ -1128,12 +1166,6 @@ func hdfProfileChecksum(resolved *policy.ResolvedPolicy, key string, controls []
 		parts = append(parts, control.ID)
 	}
 	return hdfSha256(parts...)
-}
-
-// strPtr is the pointer OHDF's optional string fields are declared as: the schema
-// distinguishes a field that is absent from one that is present and empty.
-func strPtr(s string) *string {
-	return &s
 }
 
 func hdfSha256(parts ...string) string {

@@ -45,10 +45,30 @@ type GraphNode struct {
 	Line     int               `json:"line"`
 	Column   int               `json:"column"`
 	Title    string            `json:"title,omitempty"`
+	Version  string            `json:"version,omitempty"`
 	MQL      string            `json:"mql,omitempty"`
 	Impact   int               `json:"impact,omitempty"`
 	Tags     map[string]string `json:"tags,omitempty"`
 	ParentID string            `json:"parent_id,omitempty"`
+	// Filters are set for checks, queries and policy groups; Props and
+	// Remediations for checks and queries. Filters holds the MQL of each
+	// filter, in the order of their keys.
+	Filters      []string           `json:"filters,omitempty"`
+	Props        []GraphProp        `json:"props,omitempty"`
+	Remediations []GraphRemediation `json:"remediations,omitempty"`
+}
+
+// GraphProp is a property a check or query declares.
+type GraphProp struct {
+	UID   string `json:"uid"`
+	Title string `json:"title,omitempty"`
+	MQL   string `json:"mql,omitempty"`
+}
+
+// GraphRemediation is one entry of a check's docs.remediation, e.g. id "bash".
+type GraphRemediation struct {
+	ID   string `json:"id,omitempty"`
+	Desc string `json:"desc"`
 }
 
 type GraphEdge struct {
@@ -349,6 +369,50 @@ func extractBundle(g *PolicyGraph, file string, b *Bundle) {
 	}
 }
 
+// filterMQL returns the MQL of each filter, in the order of their keys.
+func filterMQL(f *Filters) []string {
+	if f == nil || len(f.Items) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(f.Items))
+	for k := range f.Items {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var filters []string
+	for _, k := range keys {
+		if item := f.Items[k]; item != nil && item.Mql != "" {
+			filters = append(filters, item.Mql)
+		}
+	}
+	return filters
+}
+
+// queryDetails returns the filters, props and remediations of a query for its
+// graph node.
+func queryDetails(q *Mquery) ([]string, []GraphProp, []GraphRemediation) {
+	filters := filterMQL(q.Filters)
+
+	var props []GraphProp
+	for _, p := range q.Props {
+		if p == nil || p.Uid == "" {
+			continue
+		}
+		props = append(props, GraphProp{UID: p.Uid, Title: p.Title, MQL: p.Mql})
+	}
+
+	var remediations []GraphRemediation
+	if q.Docs != nil && q.Docs.Remediation != nil {
+		for _, item := range q.Docs.Remediation.Items {
+			if item == nil {
+				continue
+			}
+			remediations = append(remediations, GraphRemediation{ID: item.Id, Desc: item.Desc})
+		}
+	}
+	return filters, props, remediations
+}
+
 func extractTopLevelQuery(g *PolicyGraph, file string, q *Mquery) {
 	if q.Uid == "" {
 		return
@@ -366,18 +430,22 @@ func extractTopLevelQuery(g *PolicyGraph, file string, q *Mquery) {
 	if title == "" && q.Docs != nil {
 		title = q.Docs.Desc
 	}
+	filters, props, remediations := queryDetails(q)
 	g.addNode(&GraphNode{
-		ID:       id,
-		Name:     q.Uid,
-		QualName: qualName(kind, q.Uid),
-		Kind:     kind,
-		File:     file,
-		Line:     q.FileContext.Line,
-		Column:   q.FileContext.Column,
-		Title:    title,
-		MQL:      q.Mql,
-		Impact:   impact,
-		Tags:     q.Tags,
+		ID:           id,
+		Name:         q.Uid,
+		QualName:     qualName(kind, q.Uid),
+		Kind:         kind,
+		File:         file,
+		Line:         q.FileContext.Line,
+		Column:       q.FileContext.Column,
+		Title:        title,
+		MQL:          q.Mql,
+		Impact:       impact,
+		Tags:         q.Tags,
+		Filters:      filters,
+		Props:        props,
+		Remediations: remediations,
 	})
 	for _, v := range q.Variants {
 		if v.Uid == "" {
@@ -405,6 +473,7 @@ func extractPolicy(g *PolicyGraph, file string, p *Policy) {
 		Line:     p.FileContext.Line,
 		Column:   p.FileContext.Column,
 		Title:    p.Name,
+		Version:  p.Version,
 	})
 	for i, grp := range p.Groups {
 		extractPolicyGroup(g, file, grp, pID, p.Uid, i)
@@ -428,6 +497,7 @@ func extractPolicyGroup(g *PolicyGraph, file string, grp *PolicyGroup, policyID 
 		Column:   grp.FileContext.Column,
 		Title:    title,
 		ParentID: policyID,
+		Filters:  filterMQL(grp.Filters),
 	})
 	g.addEdge(&GraphEdge{Source: policyID, Target: gID, Kind: EdgeContains})
 
@@ -482,19 +552,23 @@ func extractInlineQuery(g *PolicyGraph, file string, q *Mquery, kind NodeKind, p
 		title = q.Docs.Desc
 	}
 	id := nodeID(file, kind, q.Uid)
+	filters, props, remediations := queryDetails(q)
 	g.addNode(&GraphNode{
-		ID:       id,
-		Name:     q.Uid,
-		QualName: qualName(kind, q.Uid),
-		Kind:     kind,
-		File:     file,
-		Line:     q.FileContext.Line,
-		Column:   q.FileContext.Column,
-		Title:    title,
-		MQL:      q.Mql,
-		Impact:   impact,
-		Tags:     q.Tags,
-		ParentID: parentID,
+		ID:           id,
+		Name:         q.Uid,
+		QualName:     qualName(kind, q.Uid),
+		Kind:         kind,
+		File:         file,
+		Line:         q.FileContext.Line,
+		Column:       q.FileContext.Column,
+		Title:        title,
+		MQL:          q.Mql,
+		Impact:       impact,
+		Tags:         q.Tags,
+		ParentID:     parentID,
+		Filters:      filters,
+		Props:        props,
+		Remediations: remediations,
 	})
 	for _, v := range q.Variants {
 		if v.Uid == "" {
@@ -522,6 +596,7 @@ func extractFramework(g *PolicyGraph, file string, fw *Framework) {
 		Line:     fw.FileContext.Line,
 		Column:   fw.FileContext.Column,
 		Title:    fw.Name,
+		Version:  fw.Version,
 	})
 	for _, dep := range fw.Dependencies {
 		if dep.Uid == "" {

@@ -4,16 +4,18 @@
 packs:
   - uid: mondoo-kubernetes-inventory
     name: Kubernetes Inventory Pack
-    version: 1.5.0
+    version: 1.7.1
     license: BUSL-1.1
     require:
       - provider: k8s
+      - provider: os
     authors:
       - name: Mondoo, Inc
         email: hello@mondoo.com
     tags:
       mondoo.com/platform: kubernetes
       mondoo.com/category: best-practices
+      mondoo.com/icon: kubernetes
     summary: Inventory Kubernetes cluster resources and workloads
     docs:
       desc: |
@@ -31,7 +33,7 @@ packs:
           - uid: k8s-cluster-version
             title: Kubernetes cluster version
             docs:
-              desc: Reports the Kubernetes API server version for cluster identification.
+              desc: Kubernetes API server version for the cluster.
             mql: |
               k8s.serverVersion
           - uid: k8s-cluster-namespaces
@@ -49,19 +51,14 @@ packs:
           - uid: k8s-cluster-node-instances
             title: Cluster node cloud provider IDs
             docs:
-              desc: |
-                Maps each node name to its cloud provider ID, linking Kubernetes
-                nodes to the underlying cloud instances for internet-exposure
-                attribution.
+              desc: Each node name mapped to its cloud provider instance ID.
             mql: |
               k8s.nodes { name providerID }
           - uid: k8s-cluster-pod-nodes
             title: Pod-to-node placement
             docs:
               desc: |
-                Maps each pod to the node it runs on, tracing workloads behind an
-                internet-facing ingress or load balancer down to a specific node
-                and, via the node provider ID, the underlying cloud instance.
+                Each pod mapped to the node it runs on, and its pod IP.
 
                 The pod IP is included so that the registered targets of an
                 ip-type cloud load balancer target group (see the AWS inventory
@@ -70,13 +67,21 @@ packs:
                 relations.
             mql: |
               k8s.pods { namespace name nodeName podIP }
+          - uid: k8s-cluster-pod-count
+            title: Pod count
+            docs:
+              desc: |
+                Total pods in the cluster across all namespaces.
+
+                Pods in every phase are counted, so completed Job and CronJob
+                pods that the cluster still retains are included.
+            mql: |
+              k8s.pods.length
           - uid: k8s-cluster-internet-exposed-pod-nodes
             title: Nodes hosting internet-exposed workloads
             docs:
               desc: |
-                Lists every pod that a Service, Ingress, or Gateway routes to from
-                the public internet, together with the node it runs on and that
-                node's cloud provider ID.
+                Pods reachable from the internet and the nodes hosting them.
 
                 This is the load-balancer half of host internet exposure. A node
                 can have no public IP, sit in a private subnet, and carry no
@@ -128,69 +133,111 @@ packs:
           - uid: k8s-cluster-internet-exposed-image-digests
             title: Serving-container images of internet-exposed pods
             docs:
-              desc: |
-                The kubelet-resolved image IDs of the serving containers of
-                every internet-exposed pod, as a minimal projection. This is
-                the platform's read surface for attributing workload exposure
-                to container image assets ("runs an internet-exposed
-                workload"): keeping it separate from the full exposed-pod
-                inventory above means the exposure fold decodes only image IDs
-                instead of the entire exposure projection, and the two queries
-                can evolve independently without breaking the fold's datapoint
-                lookup. Init and ephemeral containers do not serve traffic and
-                are deliberately not included.
+              desc: Image IDs of the containers that serve exposed traffic.
             mql: |
               k8s.pods.where(exposures.any(internetExposed == true)) {
                 containerStatuses {
                   imageId
                 }
               }
+          - uid: k8s-cluster-serviceaccounts
+            title: Service accounts and workload identity bindings
+            docs:
+              desc: |
+                Service accounts, their annotations, and RBAC capabilities.
+
+                Join `namespace` and `name` to the `Pod owners and service
+                accounts` query in this group to reach the pods running under
+                each service account, and join the role ARN to the AWS inventory
+                pack's `IAM roles with attached policy permissions` query to
+                reach the permissions an internet-exposed pod can exercise.
+            mql: |
+              k8s.serviceaccounts {
+                namespace
+                name
+                annotations
+                automountServiceAccountToken
+                isClusterAdmin
+                canEscalatePrivileges
+                canReadSecrets
+                hasWildcardPermissions
+              }
+          - uid: k8s-cluster-pod-owners
+            title: Pod owners and service accounts
+            docs:
+              desc: |
+                Each pod mapped to its owner workload and service account.
+
+                The service account name joins to the `Service accounts and
+                workload identity bindings` query, which is where a pod's cloud
+                permissions come from when the cluster uses IAM roles for
+                service accounts or EKS Pod Identity.
+            mql: |
+              k8s.pods {
+                namespace
+                name
+                nodeName
+                serviceAccountName
+                automountServiceAccountToken
+                hostNetwork
+                ownerReferences { kind name controller }
+              }
+          - uid: k8s-cluster-replicaset-owners
+            title: ReplicaSet owners
+            docs:
+              desc: Each ReplicaSet mapped to the Deployment that owns it.
+            mql: |
+              k8s.replicasets {
+                namespace
+                name
+                ownerReferences { kind name controller }
+              }
           - uid: k8s-cluster-clusterroles
             title: Cluster RBAC ClusterRoles
             docs:
-              desc: Lists all cluster-wide RBAC ClusterRoles for permission auditing.
+              desc: Cluster-wide RBAC ClusterRoles, for permission auditing.
             mql: |
               k8s.clusterroles
           - uid: k8s-cluster-roles
             title: RBAC Roles
             docs:
-              desc: Lists all namespace-scoped RBAC Roles for permission auditing.
+              desc: Namespace-scoped RBAC Roles, for permission auditing.
             mql: |
               k8s.roles
           - uid: k8s-cluster-clusterrolebindings
             title: RBAC cluster-rolebindings
             docs:
-              desc: Lists all ClusterRoleBindings that grant cluster-wide permissions.
+              desc: ClusterRoleBindings granting cluster-wide permissions.
             mql: |
               k8s.clusterrolebindings
           - uid: k8s-cluster-rolebindings
             title: RBAC rolebindings
             docs:
-              desc: Lists all namespace-scoped RoleBindings for permission auditing.
+              desc: Namespace-scoped RoleBindings, for permission auditing.
             mql: |
               k8s.rolebindings
           - uid: k8s-cluster-resource-quotas
             title: Resource quotas
             docs:
-              desc: Lists all ResourceQuotas across namespaces for capacity planning and governance.
+              desc: ResourceQuotas across all namespaces.
             mql: |
               k8s.resourceQuotas
           - uid: k8s-cluster-limit-ranges
             title: Limit ranges
             docs:
-              desc: Lists all LimitRanges across namespaces for default resource constraint visibility.
+              desc: LimitRanges across all namespaces.
             mql: |
               k8s.limitRanges
           - uid: k8s-cluster-persistent-volumes
             title: Persistent volumes
             docs:
-              desc: Lists all PersistentVolumes in the cluster for storage auditing.
+              desc: PersistentVolumes in the cluster, for storage auditing.
             mql: |
               k8s.persistentVolumes
           - uid: k8s-cluster-hpas
             title: Horizontal pod autoscalers
             docs:
-              desc: Lists all HorizontalPodAutoscalers for scaling configuration visibility.
+              desc: HorizontalPodAutoscalers and their scaling configuration.
             mql: |
               k8s.horizontalPodAutoscalers
       - title: Pods inventory
@@ -220,7 +267,7 @@ packs:
           - uid: k8s-deployment-container
             title: Container information
             docs:
-              desc: Lists all containers defined in the deployment with their configuration.
+              desc: Containers defined in the deployment, with configuration.
             mql: |
               k8s.deployment.containers { * }
       - title: CronJobs inventory
@@ -229,13 +276,13 @@ packs:
           - uid: k8s-cronjob
             title: CronJob information
             docs:
-              desc: Returns the CronJob's schedule, job template, spec, and status.
+              desc: CronJob schedule, job template, spec, and status.
             mql: |
               k8s.cronjob { * }
           - uid: k8s-cronjob-container
             title: Container information
             docs:
-              desc: Lists all containers defined in the CronJob with their configuration.
+              desc: Containers defined in the CronJob, with configuration.
             mql: |
               k8s.cronjob.containers { * }
       - title: Jobs inventory
@@ -250,7 +297,7 @@ packs:
           - uid: k8s-job-container
             title: Container information
             docs:
-              desc: Lists all containers defined in the Job with their configuration.
+              desc: Containers defined in the Job, with configuration.
             mql: |
               k8s.job.containers { * }
       - title: DaemonSets inventory
@@ -265,7 +312,7 @@ packs:
           - uid: k8s-daemonset-container
             title: Container information
             docs:
-              desc: Lists all containers defined in the DaemonSet with their configuration.
+              desc: Containers defined in the DaemonSet, with configuration.
             mql: |
               k8s.daemonset.containers { * }
       - title: StatefulSets inventory
@@ -280,7 +327,7 @@ packs:
           - uid: k8s-statefulset-container
             title: Container information
             docs:
-              desc: Lists all containers defined in the StatefulSet with their configuration.
+              desc: Containers defined in the StatefulSet, with configuration.
             mql: |
               k8s.statefulset.containers { * }
       - title: ReplicaSets inventory
@@ -295,7 +342,7 @@ packs:
           - uid: k8s-replicaset-container
             title: Container information
             docs:
-              desc: Lists all containers defined in the ReplicaSet with their configuration.
+              desc: Containers defined in the ReplicaSet, with configuration.
             mql: |
               k8s.replicaset.containers { * }
       - title: Ingresses inventory
@@ -314,8 +361,7 @@ packs:
             title: Service information
             docs:
               desc: |
-                Returns the Service type, selector, ports, load balancer addresses,
-                the pods it routes to, and its network exposures.
+                Service type, ports, load balancer addresses, and exposures.
 
                 Ingress alone does not describe the full public surface of a
                 cluster. A `type: LoadBalancer` Service provisions its own cloud

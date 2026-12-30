@@ -153,7 +153,7 @@ func TestSarifDeterministicRuleIDs(t *testing.T) {
 	raw := reportfixture.UbuntuScanJSON()
 
 	var first string
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		yr := &policy.ReportCollection{}
 		require.NoError(t, json.Unmarshal(raw, yr))
 
@@ -203,6 +203,40 @@ func TestSarifWithAssetErrors(t *testing.T) {
 	assert.Contains(t, sarifReport, "asset-error")
 	assert.Contains(t, sarifReport, "connection refused")
 	assert.Contains(t, sarifReport, "test-server")
+}
+
+func TestSarifAssetErrorCarriesItsKind(t *testing.T) {
+	yr := &policy.ReportCollection{
+		Assets: map[string]*inventory.Asset{
+			"asset1": {Name: "broken"},
+			"asset2": {Name: "unreachable"},
+		},
+		Bundle: &policy.Bundle{},
+		Errors: map[string]string{
+			"asset1": "could not parse hcl file: main.tf:2,15-16: Missing newline after argument",
+			"asset2": "connection refused",
+		},
+		ErrorDetails: map[string]*llx.ErrorDetail{
+			"asset1": {Kind: llx.ErrorKind_ERROR_KIND_MALFORMED_DATA},
+		},
+	}
+
+	buf := bytes.Buffer{}
+	writer := iox.IOWriter{Writer: &buf}
+	require.NoError(t, ConvertToSarif(yr, &writer))
+
+	report, err := sarif.FromBytes(buf.Bytes())
+	require.NoError(t, err)
+	kinds := map[string]any{}
+	for _, run := range report.Runs {
+		for _, res := range run.Results {
+			require.Equal(t, "asset-error", *res.RuleID)
+			kinds[run.Properties["asset"].(string)] = res.Properties["errorDetail"]
+		}
+	}
+	assert.Equal(t, map[string]any{"kind": "malformed_data"}, kinds["broken"])
+	// An unclassified asset error makes no claim.
+	assert.Nil(t, kinds["unreachable"])
 }
 
 func TestSarifWithNilCollectorJob(t *testing.T) {
@@ -623,64 +657,60 @@ func TestSarifMatchesDetailedJunitContent(t *testing.T) {
 		require.NotNil(t, resolved)
 		platformKeys := reportdoc.PlatformRemediationKeys(asset.Platform)
 
+		checks := reportdoc.AssetChecks(queries, resolved)
 		for id, score := range policyReport.Scores {
-			if _, ok := resolved.CollectorJob.ReportingQueries[id]; !ok {
-				continue
-			}
-			query, ok := queries[id]
-			if !ok {
-				continue
-			}
-			// the JUnit body is only rendered for failed and errored checks
-			failed := score != nil && (score.Type == policy.ScoreType_Error ||
-				(score.Type == policy.ScoreType_Result && score.Value != 100))
-			if !failed {
-				continue
-			}
-			if detailedCheckBody(resolved, policyReport, query, score, platformKeys) == "" {
-				continue
-			}
-			checked++
-
-			ruleID := reportdoc.QueryRuleID(query)
-			rule := findRule(run, ruleID)
-			require.NotNil(t, rule, "no SARIF rule for %s", ruleID)
-			results := resultsForRule(run, ruleID)
-			require.NotEmpty(t, results, "no SARIF result for %s", ruleID)
-
-			var messages strings.Builder
-			for _, result := range results {
-				if result.Message.Text != nil {
-					messages.WriteString(*result.Message.Text)
+			for _, query := range checks[id] {
+				// the JUnit body is only rendered for failed and errored checks
+				failed := score != nil && (score.Type == policy.ScoreType_Error ||
+					(score.Type == policy.ScoreType_Result && score.Value != 100))
+				if !failed {
+					continue
 				}
-			}
+				if detailedCheckBody(resolved, policyReport, query, score, platformKeys) == "" {
+					continue
+				}
+				checked++
 
-			help := ruleHelpText(rule)
-			if desc := strings.TrimSpace(reportdoc.QueryDescription(query)); desc != "" {
-				require.NotNil(t, rule.FullDescription)
-				assert.Equal(t, desc, *rule.FullDescription.Text, "description missing for %s", ruleID)
-				assert.Contains(t, help, desc, "description missing from help of %s", ruleID)
-			}
-			// help sections are indented by two spaces, exactly like the JUnit body
-			if mql := strings.TrimSpace(reportdoc.QueryMql(query)); mql != "" {
-				assert.Contains(t, help, indented(mql), "query missing from help of %s", ruleID)
-				assert.Equal(t, mql, rule.Properties["mql"])
-			}
-			if rem := reportdoc.QueryRemediation(query, platformKeys); rem != "" {
-				assert.Contains(t, help, indented(rem), "remediation missing from help of %s", ruleID)
-				assert.Equal(t, rem, rule.Properties["remediation"])
-			}
-			if refs := reportdoc.QueryReferences(query); refs != "" {
-				assert.Contains(t, help, indented(refs), "references missing from help of %s", ruleID)
-			}
-			if msg := score.MessageLine(); msg != "" {
-				assert.Contains(t, messages.String(), msg, "score message missing from results of %s", ruleID)
-			}
-			// checks that fail on several source locations get one result per
-			// location and carry the offending snippet there instead of repeating
-			// the whole assessment on each of them
-			if assessment := checkAssessmentText(resolved, policyReport, query); assessment != "" && len(results) == 1 {
-				assert.Contains(t, messages.String(), assessment, "assessment missing from results of %s", ruleID)
+				ruleID := reportdoc.QueryRuleID(query)
+				rule := findRule(run, ruleID)
+				require.NotNil(t, rule, "no SARIF rule for %s", ruleID)
+				results := resultsForRule(run, ruleID)
+				require.NotEmpty(t, results, "no SARIF result for %s", ruleID)
+
+				var messages strings.Builder
+				for _, result := range results {
+					if result.Message.Text != nil {
+						messages.WriteString(*result.Message.Text)
+					}
+				}
+
+				help := ruleHelpText(rule)
+				if desc := strings.TrimSpace(reportdoc.QueryDescription(query)); desc != "" {
+					require.NotNil(t, rule.FullDescription)
+					assert.Equal(t, desc, *rule.FullDescription.Text, "description missing for %s", ruleID)
+					assert.Contains(t, help, desc, "description missing from help of %s", ruleID)
+				}
+				// help sections are indented by two spaces, exactly like the JUnit body
+				if mql := strings.TrimSpace(reportdoc.QueryMql(query)); mql != "" {
+					assert.Contains(t, help, indented(mql), "query missing from help of %s", ruleID)
+					assert.Equal(t, mql, rule.Properties["mql"])
+				}
+				if rem := reportdoc.QueryRemediation(query, platformKeys); rem != "" {
+					assert.Contains(t, help, indented(rem), "remediation missing from help of %s", ruleID)
+					assert.Equal(t, rem, rule.Properties["remediation"])
+				}
+				if refs := reportdoc.QueryReferences(query); refs != "" {
+					assert.Contains(t, help, indented(refs), "references missing from help of %s", ruleID)
+				}
+				if msg := score.MessageLine(); msg != "" {
+					assert.Contains(t, messages.String(), msg, "score message missing from results of %s", ruleID)
+				}
+				// checks that fail on several source locations get one result per
+				// location and carry the offending snippet there instead of repeating
+				// the whole assessment on each of them
+				if assessment := checkAssessmentText(resolved, policyReport, query); assessment != "" && len(results) == 1 {
+					assert.Contains(t, messages.String(), assessment, "assessment missing from results of %s", ruleID)
+				}
 			}
 		}
 	}
@@ -735,4 +765,133 @@ func TestSarifScoreLevels(t *testing.T) {
 			assert.Equal(t, tt.expected, scoreToSarifLevel(tt.score))
 		})
 	}
+}
+
+func TestSarifCheckResultCarriesErrorDetails(t *testing.T) {
+	ctx := &sarifRunContext{assetMrn: "asset1", asset: &inventory.Asset{Name: "account"}}
+	score := &policy.Score{
+		Type: policy.ScoreType_Error,
+		ErrorDetails: []*llx.ErrorDetail{{
+			Kind:        llx.ErrorKind_ERROR_KIND_FORBIDDEN,
+			Permissions: []string{"s3:GetBucketPolicy"},
+		}},
+	}
+
+	props := checkResultProperties(&policy.Mquery{Mrn: "q1"}, score, ctx)
+	assert.Equal(t, []errorDetailJSON{{Kind: "forbidden", Permissions: []string{"s3:GetBucketPolicy"}}},
+		props["errorDetails"])
+
+	props = checkResultProperties(&policy.Mquery{Mrn: "q1"}, &policy.Score{Type: policy.ScoreType_Result, Value: 100}, ctx)
+	assert.NotContains(t, props, "errorDetails")
+}
+
+// withPlatformURL sets the console URL the platform returns when it synchronizes
+// an asset on every asset of the collection.
+func withPlatformURL(yr *policy.ReportCollection, url string) *policy.ReportCollection {
+	for _, asset := range yr.Assets {
+		asset.Url = url
+	}
+	return yr
+}
+
+// withAdvisoryAndPackage adds an affected package covered by an advisory and one
+// that no advisory accounts for to Detailed's asset.
+func withAdvisoryAndPackage(yr *policy.ReportCollection) *policy.ReportCollection {
+	yr.VulnReports = map[string]*mvd.VulnReport{
+		"//assets.api.mondoo.app/spaces/test/assets/abc": {
+			Packages: []*mvd.Package{
+				{Name: "libssl3", Version: "3.0.2-0ubuntu1.10", Affected: true, Score: 95},
+				{Name: "curl", Version: "7.81.0-1ubuntu1.4", Affected: true, Score: 50},
+			},
+			Advisories: []*mvd.Advisory{{
+				ID:       "USN-1234-1",
+				Score:    95,
+				Affected: []*mvd.Package{{Name: "libssl3", Version: "3.0.2-0ubuntu1.10"}},
+			}},
+		},
+	}
+	return yr
+}
+
+func assertNoFindingLink(t *testing.T, result *sarif.Result) {
+	t.Helper()
+	assert.Nil(t, result.HostedViewerUri)
+	assert.NotContains(t, result.Properties, "findingUrl")
+	assert.NotContains(t, *result.Message.Text, sarifFindingLinkLabel)
+	assert.NotContains(t, *result.Message.Markdown, sarifFindingLinkLabel)
+}
+
+// TestSarifPlatformLinks covers the links from results to their pages in the
+// Mondoo console. They exist only for an asset the platform synchronized, which is
+// what gives the asset its console URL.
+func TestSarifPlatformLinks(t *testing.T) {
+	const assetURL = "https://app.mondoo.com/space/inventory/abc?region=us&spaceId=test"
+	const checkURL = "https://app.mondoo.com/space/inventory/abc/check" +
+		"?checkMrn=%2F%2Fpolicy.api.mondoo.app%2Fqueries%2Ftest-check&region=us&spaceId=test"
+	const advisoryURL = "https://app.mondoo.com/space/inventory/abc/advisories/USN-1234-1?region=us&spaceId=test"
+
+	t.Run("synchronized asset", func(t *testing.T) {
+		run := toSarif(t, withPlatformURL(withAdvisoryAndPackage(reportfixture.Detailed()), assetURL)).Runs[0]
+		assert.Equal(t, assetURL, run.Properties["assetUrl"])
+
+		checks := resultsForRule(run, "test-check")
+		require.Len(t, checks, 1)
+		check := checks[0]
+		require.NotNil(t, check.HostedViewerUri)
+		assert.Equal(t, checkURL, *check.HostedViewerUri)
+		assert.Equal(t, checkURL, check.Properties["findingUrl"])
+		assert.Contains(t, *check.Message.Text, "View in Mondoo: "+checkURL)
+		assert.Contains(t, *check.Message.Markdown, "[View in Mondoo]("+checkURL+")")
+
+		advisories := resultsForRule(run, "USN-1234-1")
+		require.Len(t, advisories, 1)
+		require.NotNil(t, advisories[0].HostedViewerUri)
+		assert.Equal(t, advisoryURL, *advisories[0].HostedViewerUri)
+		assert.Equal(t, advisoryURL, advisories[0].Properties["findingUrl"])
+		assert.Contains(t, *advisories[0].Message.Text, "View in Mondoo: "+advisoryURL)
+
+		// A package no advisory accounts for has no ID the console knows.
+		packages := resultsForRule(run, sarifVulnPackageRuleID)
+		require.Len(t, packages, 1)
+		assertNoFindingLink(t, packages[0])
+	})
+
+	t.Run("incognito or offline scan", func(t *testing.T) {
+		run := toSarif(t, withAdvisoryAndPackage(reportfixture.Detailed())).Runs[0]
+		assert.NotContains(t, run.Properties, "assetUrl")
+		require.NotEmpty(t, run.Results)
+		for _, result := range run.Results {
+			assertNoFindingLink(t, result)
+		}
+	})
+
+	t.Run("asset URL not issued by the platform", func(t *testing.T) {
+		run := toSarif(t, withPlatformURL(reportfixture.Detailed(), "https://cmdb.example.com/hosts/abc")).Runs[0]
+		assert.NotContains(t, run.Properties, "assetUrl")
+		for _, result := range run.Results {
+			assertNoFindingLink(t, result)
+		}
+	})
+
+	t.Run("check from a local bundle", func(t *testing.T) {
+		yr := withPlatformURL(reportfixture.Detailed(), assetURL)
+		yr.Bundle.Queries[0].Mrn = policy.LocalExecutionOwnerMrn + "/queries/test-check"
+		run := toSarif(t, yr).Runs[0]
+		assert.Equal(t, assetURL, run.Properties["assetUrl"])
+		checks := resultsForRule(run, "test-check")
+		require.Len(t, checks, 1)
+		assertNoFindingLink(t, checks[0])
+	})
+
+	t.Run("asset error", func(t *testing.T) {
+		yr := &policy.ReportCollection{
+			Assets: map[string]*inventory.Asset{"asset1": {Name: "test-server", Url: assetURL}},
+			Bundle: &policy.Bundle{},
+			Errors: map[string]string{"asset1": "connection refused"},
+		}
+		results := resultsForRule(toSarif(t, yr).Runs[0], sarifAssetErrorRuleID)
+		require.Len(t, results, 1)
+		require.NotNil(t, results[0].HostedViewerUri)
+		assert.Equal(t, assetURL, *results[0].HostedViewerUri)
+	})
 }

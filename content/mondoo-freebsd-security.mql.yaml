@@ -3,11 +3,12 @@
 policies:
   - uid: mondoo-freebsd-security
     name: Mondoo FreeBSD Security
-    version: 1.2.3
+    version: 1.2.7
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
       mondoo.com/platform: freebsd
+      mondoo.com/icon: freebsd
     require:
       - provider: os
     authors:
@@ -363,11 +364,12 @@ queries:
           desc: |
             **Using Chef Infra**
 
-            Use this Chef Infra recipe code to disable `savecore`. The FreeBSD service provider derives the `savecore_enable` rc variable from the rc script and clears it in `/etc/rc.conf`:
+            Use this Chef Infra recipe code to disable `savecore`. FreeBSD enables it in `/etc/defaults/rc.conf` rather than `/etc/rc.conf`. The Chef `service` resource reads only `/etc/rc.conf`, finds no `savecore_enable` line there, and reports the service as already disabled, so the recipe sets the variable with `sysrc` instead:
 
             ```ruby
-            service 'savecore' do
-              action :disable
+            execute 'disable savecore' do
+              command 'sysrc savecore_enable=NO'
+              not_if 'test "$(sysrc -n savecore_enable)" = NO'
             end
             ```
   - uid: mondoo-freebsd-security-core-dump-storage-is-disabled
@@ -389,7 +391,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc7-1-1
       compliance/vda-isa-5: vda-isa-5-5-2-1
     mql: |
-      command('sysrc -n dumpdev').stdout.trim == "NO"
+      sysrc.values["dumpdev"] == "NO"
     docs:
       refs:
         - url: https://man.freebsd.org/cgi/man.cgi?query=rc.conf&sektion=5
@@ -421,11 +423,25 @@ queries:
           desc: |
             **Using the CLI**
 
-            Disable crash dump device:
+            The `dumpdev` variable in `/etc/rc.conf` names the device the kernel writes a crash dump to. The `dumpon` rc script reads it once at boot, so changing it alone leaves the running kernel with its dump device configured until the next reboot.
 
-            ```bash
-            sysrc dumpdev="NO"
-            ```
+            1. Stop the kernel from saving crash dumps at boot:
+
+                ```bash
+                sysrc dumpdev="NO"
+                ```
+
+            2. Remove the dump device from the running kernel:
+
+                ```bash
+                dumpon off
+                ```
+
+            3. Confirm that no dump device remains. The command prints `/dev/null` when none is configured:
+
+                ```bash
+                dumpon -l
+                ```
         - id: sh
           desc: |
             **Using a Shell Script**
@@ -436,6 +452,10 @@ queries:
 
             echo "Disabling crash dump storage..."
             sysrc dumpdev="NO"
+
+            # rc.conf is only read at boot, so also clear the dump device
+            # configured in the running kernel.
+            dumpon off
 
             echo "Crash dump storage disabled."
             ```
@@ -457,17 +477,31 @@ queries:
                   community.general.sysrc:
                     name: dumpdev
                     value: 'NO'
+                  notify: Clear the running dump device
+
+              handlers:
+                - name: Clear the running dump device
+                  ansible.builtin.command: dumpon off
+                  changed_when: true
             ```
+
+            The handler runs `dumpon off` because `/etc/rc.conf` is only read at boot, and the running kernel otherwise keeps its dump device until the next reboot.
         - id: chef
           desc: |
             **Using Chef Infra**
 
-            Use this Chef Infra recipe code to stop the kernel from writing a crash dump device:
+            Use this Chef Infra recipe code to stop the kernel from writing crash dumps. `sysrc` changes the setting applied at boot, and `dumpon off` clears the dump device the running kernel already has:
 
             ```ruby
+            execute 'clear the running dump device' do
+              command 'dumpon off'
+              action :nothing
+            end
+
             execute 'set dumpdev in rc.conf' do
               command 'sysrc dumpdev=NO'
               not_if 'sysrc -n dumpdev | grep -qx NO'
+              notifies :run, 'execute[clear the running dump device]', :immediately
             end
             ```
   - uid: mondoo-freebsd-security-ip-forwarding-is-disabled
@@ -487,7 +521,7 @@ queries:
       compliance/owasp-top-10-2025: owasp-top-10-2025-a02
       compliance/pci-dss-4: pcidss-requirement-1-3-1
       compliance/soc2-2017: soc2-control-cc6-6-4
-      compliance/vda-isa-5: vda-isa-5-5-2-6
+      compliance/vda-isa-5: vda-isa-5-5-2-7
     mql: |
       kernel.parameters["net.inet.ip.forwarding"] == 0
       kernel.parameters["net.inet6.ip6.forwarding"] == 0
@@ -517,6 +551,8 @@ queries:
           desc: |
             **Using the CLI**
 
+            **Do not apply this to a host that routes traffic.** Gateways, firewalls, and hosts that route for VNET jails or virtual machines stop passing traffic between networks as soon as forwarding is off.
+
             1. Disable forwarding immediately:
 
                 ```bash
@@ -530,9 +566,20 @@ queries:
                 net.inet.ip.forwarding=0
                 net.inet6.ip6.forwarding=0
                 ```
+
+            3. Turn off the gateway settings in `/etc/rc.conf`:
+
+                ```bash
+                sysrc gateway_enable="NO"
+                sysrc ipv6_gateway_enable="NO"
+                ```
+
+                The `routing` rc script sets both forwarding parameters from `gateway_enable` and `ipv6_gateway_enable` every time it starts. If either is still `YES`, the next `service routing restart` turns forwarding back on.
         - id: sh
           desc: |
             **Using a Shell Script**
+
+            **Do not apply this to a host that routes traffic.** Gateways, firewalls, and hosts that route for VNET jails or virtual machines stop passing traffic between networks as soon as forwarding is off.
 
             ```sh
             #!/bin/sh
@@ -551,6 +598,11 @@ queries:
               fi
             done
 
+            # The routing rc script sets both parameters from these rc.conf
+            # variables whenever it starts.
+            sysrc gateway_enable="NO"
+            sysrc ipv6_gateway_enable="NO"
+
             echo "IP forwarding disabled."
             ```
         - id: ansible
@@ -559,6 +611,8 @@ queries:
 
             1. Add the following tasks to a playbook targeting the FreeBSD host.
             2. Run the playbook.
+
+            **Do not apply this to a host that routes traffic.** Gateways, firewalls, and hosts that route for VNET jails or virtual machines stop passing traffic between networks as soon as forwarding is off.
 
             ```yaml
             ---
@@ -576,14 +630,33 @@ queries:
                   loop:
                     - net.inet.ip.forwarding
                     - net.inet6.ip6.forwarding
+
+                - name: Turn off the rc.conf gateway settings
+                  community.general.sysrc:
+                    name: "{{ item }}"
+                    value: 'NO'
+                  loop:
+                    - gateway_enable
+                    - ipv6_gateway_enable
             ```
+
+            The second task matters because the `routing` rc script sets both forwarding parameters from `gateway_enable` and `ipv6_gateway_enable` whenever it starts, so leaving either at `YES` turns forwarding back on.
         - id: chef
           desc: |
             **Using Chef Infra**
 
-            Use this Chef Infra recipe code to disable IP forwarding. Skip this on hosts that route traffic, such as gateways and jail hosts:
+            **Do not apply this to a host that routes traffic.** Gateways, firewalls, and hosts that route for VNET jails or virtual machines stop passing traffic between networks as soon as forwarding is off.
+
+            Use this Chef Infra recipe code to disable IP forwarding. The recipe also sets `gateway_enable` and `ipv6_gateway_enable` to `NO`, because the `routing` rc script sets both forwarding parameters from them whenever it starts:
 
             ```ruby
+            %w(gateway_enable ipv6_gateway_enable).each do |rcvar|
+              execute "set #{rcvar} in rc.conf" do
+                command "sysrc #{rcvar}=NO"
+                not_if "sysrc -n #{rcvar} | grep -qix no"
+              end
+            end
+
             sysctl_conf = '/etc/sysctl.conf'
 
             execute 'reload sysctl settings' do
@@ -630,7 +703,7 @@ queries:
       compliance/owasp-top-10-2025: owasp-top-10-2025-a02
       compliance/pci-dss-4: pcidss-requirement-1-3-1
       compliance/soc2-2017: soc2-control-cc6-6-4
-      compliance/vda-isa-5: vda-isa-5-5-2-6
+      compliance/vda-isa-5: vda-isa-5-5-2-7
     mql: |
       kernel.parameters["net.inet.ip.redirect"] == 0
       kernel.parameters["net.inet6.ip6.redirect"] == 0
@@ -773,7 +846,7 @@ queries:
       compliance/owasp-top-10-2025: owasp-top-10-2025-a02
       compliance/pci-dss-4: pcidss-requirement-1-3-1
       compliance/soc2-2017: soc2-control-cc6-6-4
-      compliance/vda-isa-5: vda-isa-5-5-2-6
+      compliance/vda-isa-5: vda-isa-5-5-2-7
     mql: |
       kernel.parameters["net.inet.icmp.drop_redirect"] == 1
       kernel.parameters["net.inet6.icmp6.rediraccept"] == 0
@@ -816,6 +889,14 @@ queries:
                 net.inet.icmp.drop_redirect=1
                 net.inet6.icmp6.rediraccept=0
                 ```
+
+            3. Set the matching rc.conf variable:
+
+                ```bash
+                sysrc icmp_drop_redirect="YES"
+                ```
+
+                The `routing` rc script writes `net.inet.icmp.drop_redirect` from `icmp_drop_redirect` every time it starts. The default value `auto` resolves to `NO` on a host that runs no routing daemon, so without this step the next `service routing restart` sets the parameter back to `0`.
         - id: sh
           desc: |
             **Using a Shell Script**
@@ -836,6 +917,10 @@ queries:
                 echo "$param" >> /etc/sysctl.conf
               fi
             done
+
+            # The routing rc script writes net.inet.icmp.drop_redirect from this
+            # variable whenever it starts, and its default of auto means NO.
+            sysrc icmp_drop_redirect="YES"
 
             echo "ICMP redirect rejection configured."
             ```
@@ -862,14 +947,26 @@ queries:
                   loop:
                     - { name: net.inet.icmp.drop_redirect, value: '1' }
                     - { name: net.inet6.icmp6.rediraccept, value: '0' }
+
+                - name: Keep the routing rc script from re-enabling IPv4 redirects
+                  community.general.sysrc:
+                    name: icmp_drop_redirect
+                    value: 'YES'
             ```
+
+            The second task is needed because the `routing` rc script writes `net.inet.icmp.drop_redirect` from `icmp_drop_redirect` whenever it starts, and the default value `auto` resolves to `NO` on a host without a routing daemon.
         - id: chef
           desc: |
             **Using Chef Infra**
 
-            Use this Chef Infra recipe code to drop incoming ICMP redirects:
+            Use this Chef Infra recipe code to drop incoming ICMP redirects. It also sets `icmp_drop_redirect` to `YES`, because the `routing` rc script writes `net.inet.icmp.drop_redirect` from that variable whenever it starts, and the default value `auto` resolves to `NO` on a host without a routing daemon:
 
             ```ruby
+            execute 'set icmp_drop_redirect in rc.conf' do
+              command 'sysrc icmp_drop_redirect=YES'
+              not_if 'sysrc -n icmp_drop_redirect | grep -qix yes'
+            end
+
             sysctl_conf = '/etc/sysctl.conf'
 
             execute 'reload sysctl settings' do
@@ -916,7 +1013,7 @@ queries:
       compliance/owasp-top-10-2025: owasp-top-10-2025-a02
       compliance/pci-dss-4: pcidss-requirement-1-3-1
       compliance/soc2-2017: soc2-control-cc6-6-4
-      compliance/vda-isa-5: vda-isa-5-5-2-6
+      compliance/vda-isa-5: vda-isa-5-5-2-7
     mql: |
       kernel.parameters["net.inet.ip.accept_sourceroute"] == 0
     docs:
@@ -1180,7 +1277,7 @@ queries:
       compliance/owasp-top-10-2025: owasp-top-10-2025-a02
       compliance/pci-dss-4: pcidss-requirement-1-3-1
       compliance/soc2-2017: soc2-control-cc6-6-4
-      compliance/vda-isa-5: vda-isa-5-5-2-6
+      compliance/vda-isa-5: vda-isa-5-5-2-7
     mql: |
       kernel.parameters["net.inet6.ip6.accept_rtadv"] == 0
     docs:
@@ -1208,6 +1305,10 @@ queries:
           desc: |
             **Using the CLI**
 
+            `net.inet6.ip6.accept_rtadv` is the default each network interface copies into its own `accept_rtadv` flag when the interface attaches. Changing the parameter does not clear the flag on interfaces that already have it, and those interfaces keep accepting router advertisements until they are reconfigured.
+
+            **Hosts that take their IPv6 address or default route from router advertisements lose them.** Configure a static IPv6 address and route first on any such host.
+
             1. Disable router advertisements immediately:
 
                 ```bash
@@ -1219,9 +1320,26 @@ queries:
                 ```ini
                 net.inet6.ip6.accept_rtadv=0
                 ```
+
+            3. Clear the flag on every interface that already carries it:
+
+                ```bash
+                for ifn in $(ifconfig -l inet6); do ifconfig "$ifn" inet6 -accept_rtadv; done
+                ```
+
+            4. Remove the rc.conf settings that set the flag again at boot. Delete `accept_rtadv` from every `ifconfig_<interface>_ipv6` line in `/etc/rc.conf`, where `<interface>` is an interface name such as `em0`, and remove `ipv6_cpe_wanif` and the legacy `ipv6_enable` variable if either is set. If `rtsold_enable` is `YES`, stop and disable the router solicitation daemon:
+
+                ```bash
+                service rtsold stop
+                sysrc rtsold_enable="NO"
+                ```
         - id: sh
           desc: |
             **Using a Shell Script**
+
+            **Hosts that take their IPv6 address or default route from router advertisements lose them.** Configure a static IPv6 address and route first on any such host.
+
+            The script clears the `accept_rtadv` flag on interfaces that are already attached, because changing the parameter only affects interfaces that attach later. Remove `accept_rtadv` from the `ifconfig_<interface>_ipv6` lines in `/etc/rc.conf` by hand, or the flag returns at the next boot.
 
             ```sh
             #!/bin/sh
@@ -1236,6 +1354,10 @@ queries:
               echo 'net.inet6.ip6.accept_rtadv=0' >> /etc/sysctl.conf
             fi
 
+            for ifn in $(ifconfig -l inet6); do
+              ifconfig "$ifn" inet6 -accept_rtadv
+            done
+
             echo "IPv6 router advertisements disabled."
             ```
         - id: ansible
@@ -1244,6 +1366,8 @@ queries:
 
             1. Add the following task to a playbook targeting the FreeBSD host.
             2. Run the playbook.
+
+            **Hosts that take their IPv6 address or default route from router advertisements lose them.** Configure a static IPv6 address and route first on any such host.
 
             ```yaml
             ---
@@ -1258,14 +1382,31 @@ queries:
                     value: '0'
                     sysctl_file: /etc/sysctl.conf
                     reload: true
+                  notify: Clear accept_rtadv on attached interfaces
+
+              handlers:
+                - name: Clear accept_rtadv on attached interfaces
+                  ansible.builtin.shell: for ifn in $(ifconfig -l inet6); do ifconfig "$ifn" inet6 -accept_rtadv; done
+                  changed_when: true
             ```
+
+            The handler clears the `accept_rtadv` flag on interfaces that are already attached, because the parameter only sets the default for interfaces that attach later. Remove `accept_rtadv` from the `ifconfig_<interface>_ipv6` lines in `/etc/rc.conf` as well, or the flag returns at the next boot.
         - id: chef
           desc: |
             **Using Chef Infra**
 
-            Use this Chef Infra recipe code to reject IPv6 router advertisements. Skip this on hosts that rely on SLAAC for their IPv6 address:
+            **Hosts that take their IPv6 address or default route from router advertisements lose them.** Skip this on hosts that rely on SLAAC, or configure a static IPv6 address and route first.
+
+            Use this Chef Infra recipe code to reject IPv6 router advertisements. The `execute` resource clears the `accept_rtadv` flag on interfaces that are already attached, because the parameter only sets the default for interfaces that attach later.
+
+            Remove `accept_rtadv` from the `ifconfig_<interface>_ipv6` lines in `/etc/rc.conf` as well, where `<interface>` is an interface name such as `em0`, or the flag returns at the next boot:
 
             ```ruby
+            execute 'clear accept_rtadv on attached interfaces' do
+              command 'for ifn in $(ifconfig -l inet6); do ifconfig "$ifn" inet6 -accept_rtadv; done'
+              action :nothing
+            end
+
             sysctl_conf = '/etc/sysctl.conf'
 
             execute 'reload sysctl settings' do
@@ -1292,6 +1433,7 @@ queries:
                     ::File.read(sysctl_conf).match?(/^#{pattern}\s*=\s*#{Regexp.escape(value)}\s*$/)
                 end
                 notifies :run, 'execute[reload sysctl settings]', :delayed
+                notifies :run, 'execute[clear accept_rtadv on attached interfaces]', :delayed
               end
             end
             ```
@@ -1312,7 +1454,7 @@ queries:
       compliance/owasp-top-10-2025: owasp-top-10-2025-a02
       compliance/pci-dss-4: pcidss-requirement-1-3-1
       compliance/soc2-2017: soc2-control-cc6-6-4
-      compliance/vda-isa-5: vda-isa-5-5-2-6
+      compliance/vda-isa-5: vda-isa-5-5-2-7
     mql: |
       kernel.parameters["net.inet.icmp.bmcastecho"] == 0
     docs:
@@ -1489,7 +1631,7 @@ queries:
             sysrc inetd_enable="NO"
             ```
 
-            Stop before you disable. Once `inetd_enable` is `NO`, `service inetd stop` is refused with a message pointing at `onestop`, and the daemon keeps running until the next reboot.
+            **Stop before you disable.** Once `inetd_enable` is `NO`, `service inetd stop` is refused with a message pointing at `onestop`, and the daemon keeps running until the next reboot.
         - id: sh
           desc: |
             **Using a Shell Script**
@@ -1732,7 +1874,7 @@ queries:
             sysrc nis_server_enable="NO"
             ```
 
-            Stop before you disable. Once `nis_server_enable` is `NO`, `service ypserv stop` is refused with a message pointing at `onestop`, and the daemon keeps running until the next reboot.
+            **Stop before you disable.** Once `nis_server_enable` is `NO`, `service ypserv stop` is refused with a message pointing at `onestop`, and the daemon keeps running until the next reboot.
         - id: sh
           desc: |
             **Using a Shell Script**
@@ -1835,21 +1977,44 @@ queries:
           desc: |
             **Using the CLI**
 
-            Stop `rpcbind`, then disable it so it does not come back at boot:
+            1. Find the services that still depend on `rpcbind`:
 
-            ```bash
-            service rpcbind stop
-            sysrc rpcbind_enable="NO"
-            ```
+                ```bash
+                sysrc -n nfs_server_enable mountd_enable nis_server_enable nis_client_enable rpc_statd_enable rpc_lockd_enable
+                ```
 
-            Stop before you disable. Once `rpcbind_enable` is `NO`, `service rpcbind stop` is refused with a message pointing at `onestop`, and the daemon keeps running until the next reboot.
+                Each of these rc scripts force-starts `rpcbind` at boot when its own variable is `YES`, even with `rpcbind_enable` set to `NO`. A remaining `YES` brings `rpcbind` back on the next reboot and the check fails again.
+
+            2. Stop and disable each dependent service this host does not need, for example `service mountd stop` followed by `sysrc mountd_enable="NO"`. If one of them is required, the host needs `rpcbind` and this check does not apply to it.
+
+            3. Stop `rpcbind`, then disable it so it does not come back at boot:
+
+                ```bash
+                service rpcbind stop
+                sysrc rpcbind_enable="NO"
+                ```
+
+            **Stop before you disable.** Once `rpcbind_enable` is `NO`, `service rpcbind stop` is refused with a message pointing at `onestop`, and the daemon keeps running until the next reboot.
+
+            **RPC services on this host stop answering as soon as `rpcbind` stops.** That includes an NFS server, NIS, and NFS file locking through `rpc.lockd` and `rpc.statd`.
         - id: sh
           desc: |
             **Using a Shell Script**
 
+            The script stops without changing anything if a service that force-starts `rpcbind` at boot is still enabled, because `rpcbind` would come back on the next reboot.
+
             ```sh
             #!/bin/sh
             set -e
+
+            for rcvar in nfs_server_enable mountd_enable nis_server_enable nis_client_enable rpc_statd_enable rpc_lockd_enable; do
+              case "$(sysrc -n "$rcvar")" in
+                [Yy][Ee][Ss]|[Tt][Rr][Uu][Ee]|[Oo][Nn]|1)
+                  echo "$rcvar is enabled and starts rpcbind at boot. Disable that service first." >&2
+                  exit 1
+                  ;;
+              esac
+            done
 
             echo "Disabling rpcbind..."
             sysrc rpcbind_enable="NO"
@@ -1864,6 +2029,8 @@ queries:
             1. Add the following tasks to a playbook targeting the FreeBSD host.
             2. Run the playbook.
 
+            The playbook fails before changing anything if a service that force-starts `rpcbind` at boot is still enabled, because `rpcbind` would come back on the next reboot.
+
             ```yaml
             ---
             - name: Disable rpcbind in rc.conf
@@ -1871,6 +2038,16 @@ queries:
               become: true
 
               tasks:
+                - name: Read the rc.conf variables of services that start rpcbind
+                  ansible.builtin.command: sysrc -n nfs_server_enable mountd_enable nis_server_enable nis_client_enable rpc_statd_enable rpc_lockd_enable
+                  register: rpcbind_dependents
+                  changed_when: false
+
+                - name: Fail when a service that starts rpcbind is still enabled
+                  ansible.builtin.fail:
+                    msg: "A service that force-starts rpcbind at boot is still enabled. Disable it first."
+                  when: rpcbind_dependents.stdout_lines | map('upper') | select('equalto', 'YES') | list | length > 0
+
                 - name: Disable rpcbind in rc.conf
                   community.general.sysrc:
                     name: rpcbind_enable
@@ -1885,7 +2062,7 @@ queries:
           desc: |
             **Using Chef Infra**
 
-            Use this Chef Infra recipe code to stop and disable rpcbind:
+            Use this Chef Infra recipe code to stop and disable rpcbind. Disable the NFS server, `mountd`, NIS, `rpc.statd`, and `rpc.lockd` first if this host does not need them, because each of those rc scripts force-starts `rpcbind` at boot while its own variable is `YES`:
 
             ```ruby
             service 'rpcbind' do
@@ -1958,9 +2135,9 @@ queries:
             sysrc mountd_enable="NO"
             ```
 
-            Stop before you disable. Once `nfs_server_enable` is `NO`, `service nfsd stop` is refused with a message pointing at `onestop`, and the daemon keeps running until the next reboot. The same applies to `mountd` and `mountd_enable`.
+            **Stop before you disable.** Once `nfs_server_enable` is `NO`, `service nfsd stop` is refused with a message pointing at `onestop`, and the daemon keeps running until the next reboot. The same applies to `mountd` and `mountd_enable`.
 
-            If no other RPC services are needed on this host, also disable `rpcbind` using the dedicated rpcbind check in this policy. Leave `rpcbind` running only if another service requires it.
+            If no other RPC services are needed on this host, also disable `rpcbind` by following the remediation for the check that `rpcbind` is not enabled. Leave `rpcbind` running only if another service requires it.
         - id: sh
           desc: |
             **Using a Shell Script**
@@ -1991,25 +2168,35 @@ queries:
               become: true
 
               tasks:
-                - name: Disable NFS server in rc.conf
+                - name: Disable the NFS server and mountd in rc.conf
                   community.general.sysrc:
-                    name: nfs_server_enable
+                    name: "{{ item }}"
                     value: 'NO'
+                  loop:
+                    - nfs_server_enable
+                    - mountd_enable
 
-                - name: Stop the nfsd service
+                - name: Stop nfsd and mountd
                   ansible.builtin.service:
-                    name: nfsd
+                    name: "{{ item }}"
                     state: stopped
+                  loop:
+                    - nfsd
+                    - mountd
             ```
+
+            The playbook stops `mountd` as well as `nfsd`, because `mountd` keeps answering mount requests for the directories in `/etc/exports` on its own.
         - id: chef
           desc: |
             **Using Chef Infra**
 
-            Use this Chef Infra recipe code to stop and disable the NFS daemon:
+            Use this Chef Infra recipe code to stop and disable the NFS daemon and `mountd`, which keeps answering mount requests for the directories in `/etc/exports` on its own:
 
             ```ruby
-            service 'nfsd' do
-              action %i(stop disable)
+            %w(nfsd mountd).each do |svc|
+              service svc do
+                action %i(stop disable)
+              end
             end
             ```
   - uid: mondoo-freebsd-security-snmp-server-is-not-enabled
@@ -2032,7 +2219,7 @@ queries:
       compliance/vda-isa-5: vda-isa-5-5-2-1
     mql: |
       service("snmpd").running == false && service("snmpd").enabled == false
-        || package("net-snmp").installed == false
+      || package("net-snmp").installed == false
     docs:
       refs:
         - url: https://man.freebsd.org/cgi/man.cgi?query=rc.conf&sektion=5
@@ -2065,9 +2252,9 @@ queries:
             sysrc snmpd_enable="NO"
             ```
 
-            Stop before you disable. Once `snmpd_enable` is `NO`, `service snmpd stop` is refused with a message pointing at `onestop`, and the daemon keeps running until the next reboot.
+            **Stop before you disable.** Once `snmpd_enable` is `NO`, `service snmpd stop` is refused with a message pointing at `onestop`, and the daemon keeps running until the next reboot.
 
-            Or remove the package entirely:
+            Or remove the package entirely. Stop `snmpd` with the command above first, because `pkg delete` removes the files but leaves a running daemon listening until it is stopped or the host reboots:
 
             ```bash
             pkg delete net-snmp
@@ -2313,7 +2500,7 @@ queries:
 
             The cyrus-imapd port installs its rc script as `imapd` while keeping `cyrus_imapd_enable` as the rc.conf variable, so the two names differ by design.
 
-            Stop before you disable. Once the rc variable is `NO`, `service ... stop` is refused with a message pointing at `onestop`, and the daemon keeps running until the next reboot.
+            **Stop before you disable.** Once the rc variable is `NO`, `service ... stop` is refused with a message pointing at `onestop`, and the daemon keeps running until the next reboot.
         - id: sh
           desc: |
             **Using a Shell Script**
@@ -2394,7 +2581,7 @@ queries:
       compliance/vda-isa-5: vda-isa-5-5-2-1
     mql: |
       service("squid").running == false && service("squid").enabled == false
-        || package("squid").installed == false
+      || package("squid").installed == false
     docs:
       refs:
         - url: https://man.freebsd.org/cgi/man.cgi?query=rc.conf&sektion=5
@@ -2427,9 +2614,9 @@ queries:
             sysrc squid_enable="NO"
             ```
 
-            Stop before you disable. Once `squid_enable` is `NO`, `service squid stop` is refused with a message pointing at `onestop`, and the daemon keeps running until the next reboot.
+            **Stop before you disable.** Once `squid_enable` is `NO`, `service squid stop` is refused with a message pointing at `onestop`, and the daemon keeps running until the next reboot.
 
-            Or remove the package entirely:
+            Or remove the package entirely. Stop `squid` with the command above first, because `pkg delete` removes the files but leaves a running daemon listening until it is stopped or the host reboots:
 
             ```bash
             pkg delete squid
@@ -2535,7 +2722,9 @@ queries:
             inet_interfaces = localhost
             ```
 
-            Then restart Postfix:
+            `localhost` binds Postfix to the loopback addresses only. `loopback-only`, `127.0.0.1`, and `::1` also satisfy the check, alone or together. Any other address, or `all`, fails it. Postfix still delivers mail it sends from this host to remote servers, because the setting only controls where it listens.
+
+            Then restart Postfix. A reload does not apply a change to `inet_interfaces`:
 
             ```bash
             service postfix restart
@@ -2644,16 +2833,11 @@ queries:
       file("/etc/ssh/sshd_config") {
         user.name == 'root'
         group.name == 'wheel'
-        permissions.group_readable == false
-        permissions.group_writeable == false
-        permissions.group_executable == false
-        permissions.other_readable == false
-        permissions.other_writeable == false
-        permissions.other_executable == false
+        permissions.atMost(0700)
       }
     docs:
       refs:
-        - url: https://www.openssh.com/cgi-bin/man.cgi?query=sshd_config
+        - url: https://man.openbsd.org/sshd_config
           title: OpenSSH sshd_config(5)
       desc: |
         This check verifies that `/etc/ssh/sshd_config` is owned by `root:wheel` and is not readable by group or other users.
@@ -2750,17 +2934,11 @@ queries:
       files.find(from: "/etc/ssh", type: "file").where(path == /ssh_host_.*key$/).list {
         path
         user.name == 'root'
-        permissions.user_executable == false
-        permissions.group_readable == false
-        permissions.group_writeable == false
-        permissions.group_executable == false
-        permissions.other_readable == false
-        permissions.other_writeable == false
-        permissions.other_executable == false
+        permissions.atMost(0600)
       }
     docs:
       refs:
-        - url: https://www.openssh.com/cgi-bin/man.cgi?query=sshd_config
+        - url: https://man.openbsd.org/sshd_config
           title: OpenSSH sshd_config(5)
       desc: |
         This check verifies that SSH private host key files under `/etc/ssh/` are owned by root with mode 0600 or more restrictive.
@@ -2866,15 +3044,11 @@ queries:
     mql: |
       files.find(from: "/etc/ssh", type: "file").where(path == /ssh_host_.*key\.pub$/).list {
         path
-        permissions.user_executable == false
-        permissions.group_writeable == false
-        permissions.group_executable == false
-        permissions.other_writeable == false
-        permissions.other_executable == false
+        permissions.atMost(0644)
       }
     docs:
       refs:
-        - url: https://www.openssh.com/cgi-bin/man.cgi?query=sshd_config
+        - url: https://man.openbsd.org/sshd_config
           title: OpenSSH sshd_config(5)
       desc: |
         This check verifies that SSH public host key files have no write or execute permissions for group or other.
@@ -2978,10 +3152,19 @@ queries:
       compliance/vda-isa-5: vda-isa-5-5-2-1
     mql: |
       sshd.config.ciphers != empty
-      sshd.config.ciphers.containsOnly(["chacha20-poly1305@openssh.com","aes256-gcm@openssh.com","aes128-gcm@openssh.com","aes256-ctr","aes192-ctr","aes128-ctr"])
+      sshd.config.ciphers.containsOnly(
+        [
+          "chacha20-poly1305@openssh.com",
+          "aes256-gcm@openssh.com",
+          "aes128-gcm@openssh.com",
+          "aes256-ctr",
+          "aes192-ctr",
+          "aes128-ctr"
+        ]
+      )
     docs:
       refs:
-        - url: https://www.openssh.com/cgi-bin/man.cgi?query=sshd_config
+        - url: https://man.openbsd.org/sshd_config
           title: OpenSSH sshd_config(5)
       desc: |
         This check verifies that the SSH server is configured to use only strong, modern ciphers and that no weak ciphers such as 3DES, Blowfish, CAST128, or CBC-mode AES are permitted.
@@ -2990,13 +3173,15 @@ queries:
 
         Weak ciphers can be exploited to decrypt SSH traffic. CBC-mode ciphers are vulnerable to plaintext recovery attacks, and legacy ciphers like 3DES have insufficient key lengths for modern security requirements. Only authenticated encryption modes (GCM) and strong stream ciphers (CTR, ChaCha20) should be used.
       audit: |
-        To verify the SSH ciphers in effect, run the following command:
+        To verify the SSH ciphers, inspect the SSH server configuration file:
 
         ```bash
-        sshd -T | grep -i '^ciphers'
+        grep -i '^[[:space:]]*Ciphers' /etc/ssh/sshd_config
         ```
 
-        If only strong ciphers (`chacha20-poly1305`, AES-GCM, and AES-CTR variants) are listed, the check passes. If any weak cipher such as 3DES, Blowfish, CAST128, or a CBC-mode cipher appears, the check fails.
+        If a `Ciphers` line is returned and every cipher on it is one of `chacha20-poly1305@openssh.com`, `aes256-gcm@openssh.com`, `aes128-gcm@openssh.com`, `aes256-ctr`, `aes192-ctr`, or `aes128-ctr`, the check passes. If any other cipher appears, or no line is returned, the check fails.
+
+        Do not audit this with `sshd -T`. The check reads the configuration file, so a missing `Ciphers` line fails even when the cipher list OpenSSH applies by default would pass.
       remediation:
         - id: cli
           desc: |
@@ -3007,6 +3192,8 @@ queries:
             ```text
             Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com,aes256-ctr,aes192-ctr,aes128-ctr
             ```
+
+            The check accepts only the six ciphers on this line. You can remove ciphers from the list, but adding any other cipher, including a CBC-mode one, fails the check. The line has to be present, because the check reads the configuration file rather than the list OpenSSH uses by default.
 
             Validate the configuration before restarting. A malformed directive can stop `sshd` from starting and lock out future logins, so test it first:
 
@@ -3027,15 +3214,22 @@ queries:
             CIPHERS="chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com,aes256-ctr,aes192-ctr,aes128-ctr"
 
             echo "Configuring strong SSH ciphers..."
+            cp -p "$SSHD_CONFIG" "${SSHD_CONFIG}.bak"
             if grep -q '^Ciphers' "$SSHD_CONFIG" 2>/dev/null; then
               sed -i '' "s/^Ciphers.*/Ciphers ${CIPHERS}/" "$SSHD_CONFIG"
             else
               echo "Ciphers ${CIPHERS}" >> "$SSHD_CONFIG"
             fi
 
-            # Validate the configuration before restarting so a syntax error
-            # cannot stop sshd and lock out future logins.
-            sshd -t && service sshd restart
+            # Validate the edited file before restarting. If sshd rejects it,
+            # put the original back so a later restart or reboot still starts
+            # sshd, and stop without restarting.
+            if ! sshd -t -f "$SSHD_CONFIG"; then
+              cp -p "${SSHD_CONFIG}.bak" "$SSHD_CONFIG"
+              echo "sshd -t rejected the new configuration. The original file was restored." >&2
+              exit 1
+            fi
+            service sshd restart
 
             echo "Strong SSH ciphers configured."
             ```
@@ -3045,6 +3239,8 @@ queries:
 
             1. Add the following task to a playbook targeting the FreeBSD host.
             2. Run the playbook.
+
+            The `validate` option runs `sshd -t` against the edited copy of `sshd_config`, and Ansible writes the file only if that copy passes. A configuration `sshd` cannot parse would otherwise stop the service from starting again and lock out new SSH logins.
 
             ```yaml
             ---
@@ -3058,6 +3254,7 @@ queries:
                     path: /etc/ssh/sshd_config
                     regexp: '^#?Ciphers'
                     line: 'Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com,aes256-ctr,aes192-ctr,aes128-ctr'
+                    validate: /usr/sbin/sshd -t -f %s
                   notify: Restart sshd
 
               handlers:
@@ -3070,6 +3267,8 @@ queries:
           desc: |
             **Using Chef Infra**
 
+            **An invalid SSH server configuration locks out remote access.** The `verify` property runs `sshd -t` against the edited copy of `sshd_config`, and Chef writes the file only if that copy passes. The `only_if` guard on the service runs `sshd -t` again before the restart and skips it if the complete configuration fails.
+
             Use this Chef Infra recipe code to restrict SSH to strong ciphers:
 
             ```ruby
@@ -3077,20 +3276,22 @@ queries:
 
             service 'sshd' do
               action :nothing
+              only_if '/usr/sbin/sshd -t'
             end
 
             { 'Ciphers' => 'chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com,aes256-ctr,aes192-ctr,aes128-ctr' }.each do |keyword, value|
-              ruby_block "set #{keyword} in sshd_config" do
-                block do
+              file "set #{keyword} in sshd_config" do
+                path sshd_config
+                content(lazy do
                   body = ::File.read(sshd_config)
                   directive = "#{keyword} #{value}"
-                  body = if body.match?(/^\s*#?\s*#{keyword}\b/i)
-                           body.gsub(/^\s*#?\s*#{keyword}\b.*$/i, directive)
-                         else
-                           "#{body.chomp}\n#{directive}\n"
-                         end
-                  ::File.write(sshd_config, body)
-                end
+                  if body.match?(/^\s*#?\s*#{keyword}\b/i)
+                    body.gsub(/^\s*#?\s*#{keyword}\b.*$/i, directive)
+                  else
+                    "#{body.chomp}\n#{directive}\n"
+                  end
+                end)
+                verify '/usr/sbin/sshd -t -f %{path}'
                 not_if { ::File.read(sshd_config).match?(/^#{keyword}\s+#{Regexp.escape(value)}\s*$/i) }
                 notifies :restart, 'service[sshd]', :delayed
               end
@@ -3116,10 +3317,19 @@ queries:
       compliance/vda-isa-5: vda-isa-5-5-2-1
     mql: |
       sshd.config.macs != empty
-      sshd.config.macs.containsOnly(["umac-128-etm@openssh.com","hmac-sha2-256-etm@openssh.com","hmac-sha2-512-etm@openssh.com","umac-128@openssh.com","hmac-sha2-256","hmac-sha2-512"])
+      sshd.config.macs.containsOnly(
+        [
+          "umac-128-etm@openssh.com",
+          "hmac-sha2-256-etm@openssh.com",
+          "hmac-sha2-512-etm@openssh.com",
+          "umac-128@openssh.com",
+          "hmac-sha2-256",
+          "hmac-sha2-512"
+        ]
+      )
     docs:
       refs:
-        - url: https://www.openssh.com/cgi-bin/man.cgi?query=sshd_config
+        - url: https://man.openbsd.org/sshd_config
           title: OpenSSH sshd_config(5)
       desc: |
         This check verifies that the SSH server uses only strong Message Authentication Code (MAC) algorithms and that weak algorithms such as MD5, SHA1-96, RIPEMD160, and UMAC-64 variants are not permitted.
@@ -3128,13 +3338,15 @@ queries:
 
         MAC algorithms ensure the integrity of data transmitted over SSH. Weak MAC algorithms can be exploited to tamper with SSH traffic without detection. Only SHA-256/SHA-512 based MACs and UMAC-128 should be used.
       audit: |
-        To verify the SSH MAC algorithms in effect, run the following command:
+        To verify the SSH MAC algorithms, inspect the SSH server configuration file:
 
         ```bash
-        sshd -T | grep -i '^macs'
+        grep -i '^[[:space:]]*MACs' /etc/ssh/sshd_config
         ```
 
-        If only strong MAC algorithms (SHA-256/SHA-512 based and UMAC-128) are listed, the check passes. If any weak algorithm such as MD5, SHA1-96, RIPEMD160, or a UMAC-64 variant appears, the check fails.
+        If a `MACs` line is returned and every algorithm on it is one of `umac-128-etm@openssh.com`, `hmac-sha2-256-etm@openssh.com`, `hmac-sha2-512-etm@openssh.com`, `umac-128@openssh.com`, `hmac-sha2-256`, or `hmac-sha2-512`, the check passes. If any other algorithm appears, such as `hmac-md5`, `hmac-sha1`, `hmac-ripemd160`, or a `umac-64` variant, or no line is returned, the check fails.
+
+        Do not audit this with `sshd -T`. The check reads the configuration file, so a missing `MACs` line fails even though `sshd -T` prints the default list. That default list is itself weak by this check's standard, because it carries `umac-64-etm@openssh.com`, `hmac-sha1-etm@openssh.com`, `umac-64@openssh.com`, and `hmac-sha1`.
       remediation:
         - id: cli
           desc: |
@@ -3145,6 +3357,8 @@ queries:
             ```text
             MACs umac-128-etm@openssh.com,hmac-sha2-256-etm@openssh.com,hmac-sha2-512-etm@openssh.com,umac-128@openssh.com,hmac-sha2-256,hmac-sha2-512
             ```
+
+            The check accepts only the six MAC algorithms on this line. You can remove algorithms from the list, but adding any other one fails the check. OpenSSH's default list includes `umac-64` and `hmac-sha1` algorithms, so leaving the directive out fails as well.
 
             Validate the configuration before restarting. A malformed directive can stop `sshd` from starting and lock out future logins, so test it first:
 
@@ -3165,15 +3379,22 @@ queries:
             MACS="umac-128-etm@openssh.com,hmac-sha2-256-etm@openssh.com,hmac-sha2-512-etm@openssh.com,umac-128@openssh.com,hmac-sha2-256,hmac-sha2-512"
 
             echo "Configuring strong SSH MAC algorithms..."
+            cp -p "$SSHD_CONFIG" "${SSHD_CONFIG}.bak"
             if grep -q '^MACs' "$SSHD_CONFIG" 2>/dev/null; then
               sed -i '' "s/^MACs.*/MACs ${MACS}/" "$SSHD_CONFIG"
             else
               echo "MACs ${MACS}" >> "$SSHD_CONFIG"
             fi
 
-            # Validate the configuration before restarting so a syntax error
-            # cannot stop sshd and lock out future logins.
-            sshd -t && service sshd restart
+            # Validate the edited file before restarting. If sshd rejects it,
+            # put the original back so a later restart or reboot still starts
+            # sshd, and stop without restarting.
+            if ! sshd -t -f "$SSHD_CONFIG"; then
+              cp -p "${SSHD_CONFIG}.bak" "$SSHD_CONFIG"
+              echo "sshd -t rejected the new configuration. The original file was restored." >&2
+              exit 1
+            fi
+            service sshd restart
 
             echo "Strong SSH MAC algorithms configured."
             ```
@@ -3183,6 +3404,8 @@ queries:
 
             1. Add the following task to a playbook targeting the FreeBSD host.
             2. Run the playbook.
+
+            The `validate` option runs `sshd -t` against the edited copy of `sshd_config`, and Ansible writes the file only if that copy passes. A configuration `sshd` cannot parse would otherwise stop the service from starting again and lock out new SSH logins.
 
             ```yaml
             ---
@@ -3196,6 +3419,7 @@ queries:
                     path: /etc/ssh/sshd_config
                     regexp: '^#?MACs'
                     line: 'MACs umac-128-etm@openssh.com,hmac-sha2-256-etm@openssh.com,hmac-sha2-512-etm@openssh.com,umac-128@openssh.com,hmac-sha2-256,hmac-sha2-512'
+                    validate: /usr/sbin/sshd -t -f %s
                   notify: Restart sshd
 
               handlers:
@@ -3208,6 +3432,8 @@ queries:
           desc: |
             **Using Chef Infra**
 
+            **An invalid SSH server configuration locks out remote access.** The `verify` property runs `sshd -t` against the edited copy of `sshd_config`, and Chef writes the file only if that copy passes. The `only_if` guard on the service runs `sshd -t` again before the restart and skips it if the complete configuration fails.
+
             Use this Chef Infra recipe code to restrict SSH to strong MAC algorithms:
 
             ```ruby
@@ -3215,20 +3441,22 @@ queries:
 
             service 'sshd' do
               action :nothing
+              only_if '/usr/sbin/sshd -t'
             end
 
             { 'MACs' => 'umac-128-etm@openssh.com,hmac-sha2-256-etm@openssh.com,hmac-sha2-512-etm@openssh.com,umac-128@openssh.com,hmac-sha2-256,hmac-sha2-512' }.each do |keyword, value|
-              ruby_block "set #{keyword} in sshd_config" do
-                block do
+              file "set #{keyword} in sshd_config" do
+                path sshd_config
+                content(lazy do
                   body = ::File.read(sshd_config)
                   directive = "#{keyword} #{value}"
-                  body = if body.match?(/^\s*#?\s*#{keyword}\b/i)
-                           body.gsub(/^\s*#?\s*#{keyword}\b.*$/i, directive)
-                         else
-                           "#{body.chomp}\n#{directive}\n"
-                         end
-                  ::File.write(sshd_config, body)
-                end
+                  if body.match?(/^\s*#?\s*#{keyword}\b/i)
+                    body.gsub(/^\s*#?\s*#{keyword}\b.*$/i, directive)
+                  else
+                    "#{body.chomp}\n#{directive}\n"
+                  end
+                end)
+                verify '/usr/sbin/sshd -t -f %{path}'
                 not_if { ::File.read(sshd_config).match?(/^#{keyword}\s+#{Regexp.escape(value)}\s*$/i) }
                 notifies :restart, 'service[sshd]', :delayed
               end
@@ -3254,35 +3482,72 @@ queries:
       compliance/vda-isa-5: vda-isa-5-5-2-1
     mql: |
       sshd.config.kexs != empty
-      sshd.config.kexs.containsOnly(["sntrup761x25519-sha512@openssh.com","curve25519-sha256@libssh.org","curve25519-sha256","diffie-hellman-group18-sha512","diffie-hellman-group16-sha512"])
+      sshd.config.kexs.containsOnly(
+        [
+          "mlkem768x25519-sha256",
+          "sntrup761x25519-sha512",
+          "sntrup761x25519-sha512@openssh.com",
+          "curve25519-sha256@libssh.org",
+          "curve25519-sha256",
+          "diffie-hellman-group18-sha512",
+          "diffie-hellman-group16-sha512"
+        ]
+      )
     docs:
       refs:
-        - url: https://www.openssh.com/cgi-bin/man.cgi?query=sshd_config
+        - url: https://man.openbsd.org/sshd_config
           title: OpenSSH sshd_config(5)
+        - url: https://www.openssh.org/txt/release-9.9
+          title: OpenSSH 9.9 release notes
       desc: |
         This check verifies that the SSH server uses only strong key exchange algorithms and that weak algorithms such as diffie-hellman-group1-sha1 and diffie-hellman-group14-sha1 are not permitted.
 
         **Why this matters**
 
-        The key exchange algorithm determines the shared secret used to encrypt the SSH session. Weak key exchange algorithms may be vulnerable to eavesdropping or man-in-the-middle attacks. Only modern, strong algorithms based on Curve25519 or large Diffie-Hellman groups with SHA-512 should be used.
+        The key exchange algorithm determines the shared secret used to encrypt the SSH session. Weak key exchange algorithms may be vulnerable to eavesdropping or man-in-the-middle attacks. Only modern, strong algorithms should be used:
+
+        - The post-quantum hybrids `mlkem768x25519-sha256` and `sntrup761x25519-sha512`, which OpenSSH 9.9 and later provide. FreeBSD 13.5 and 14.3 ship OpenSSH 9.9, and FreeBSD 14.4 and 15.0 ship OpenSSH 10.0, where `mlkem768x25519-sha256` is the default. `sntrup761x25519-sha512@openssh.com` is the pre-9.9 spelling of the Streamlined NTRU Prime hybrid and remains accepted.
+        - Curve25519 elliptic curve Diffie-Hellman.
+        - Diffie-Hellman groups 16 and 18 with SHA-512.
       audit: |
-        To verify the SSH key exchange algorithms in effect, run the following command:
+        To verify the SSH key exchange algorithms, inspect the SSH server configuration file:
 
         ```bash
-        sshd -T | grep -i '^kexalgorithms'
+        grep -i '^[[:space:]]*KexAlgorithms' /etc/ssh/sshd_config
         ```
 
-        If only strong algorithms based on Curve25519 or large Diffie-Hellman groups with SHA-512 are listed, the check passes. If a weak algorithm such as `diffie-hellman-group1-sha1` or `diffie-hellman-group14-sha1` appears, the check fails.
+        If a `KexAlgorithms` line is returned and every algorithm on it is one of `mlkem768x25519-sha256`, `sntrup761x25519-sha512`, `sntrup761x25519-sha512@openssh.com`, `curve25519-sha256@libssh.org`, `curve25519-sha256`, `diffie-hellman-group18-sha512`, or `diffie-hellman-group16-sha512`, the check passes. If any other algorithm appears, such as `diffie-hellman-group1-sha1` or `diffie-hellman-group14-sha1`, or no line is returned, the check fails.
+
+        Do not audit this with `sshd -T`. The check reads the configuration file, so a missing `KexAlgorithms` line fails even though `sshd -T` prints the default list.
+
+        To list the algorithm names the installed `sshd` accepts, run `ssh -Q kex`. The first two names on the list above need OpenSSH 9.9 or later.
       remediation:
         - id: cli
           desc: |
             **Using the CLI**
 
-            Edit `/etc/ssh/sshd_config` and set:
+            **`sshd` refuses to start when `KexAlgorithms` names an algorithm it does not implement.** The post-quantum hybrids `mlkem768x25519-sha256` and `sntrup761x25519-sha512` arrived in OpenSSH 9.9, so write the list that matches the OpenSSH release in the base system. List what the installed `sshd` accepts:
 
-            ```text
-            KexAlgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256@libssh.org,curve25519-sha256,diffie-hellman-group18-sha512,diffie-hellman-group16-sha512
+            ```bash
+            ssh -V
+            ssh -Q kex
             ```
+
+            1. On FreeBSD 13.5, 14.3, and every later release, where OpenSSH is 9.9 or newer, edit `/etc/ssh/sshd_config` and set:
+
+               ```text
+               KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256@libssh.org,curve25519-sha256,diffie-hellman-group18-sha512,diffie-hellman-group16-sha512
+               ```
+
+            2. On an older release, where OpenSSH is 9.8 or earlier and `ssh -Q kex` lists neither hybrid, drop the first two names and set:
+
+               ```text
+               KexAlgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256@libssh.org,curve25519-sha256,diffie-hellman-group18-sha512,diffie-hellman-group16-sha512
+               ```
+
+               Keep only the names `ssh -Q kex` prints. OpenSSH releases before 8.5 have no Streamlined NTRU Prime hybrid under this name either, so on those hosts the directive keeps the Curve25519 and Diffie-Hellman entries only.
+
+            The check accepts only the seven algorithms on the first line, so either list passes. You can remove algorithms from the list, but adding any other one fails the check. OpenSSH's default list includes the NIST `ecdh-sha2` curves, so leaving the directive out fails as well.
 
             Validate the configuration before restarting. A malformed directive can stop `sshd` from starting and lock out future logins, so test it first:
 
@@ -3300,18 +3565,48 @@ queries:
             set -e
 
             SSHD_CONFIG="/etc/ssh/sshd_config"
-            KEXS="sntrup761x25519-sha512@openssh.com,curve25519-sha256@libssh.org,curve25519-sha256,diffie-hellman-group18-sha512,diffie-hellman-group16-sha512"
+
+            # Keep only the algorithms this sshd implements. Naming one it does
+            # not know stops sshd from starting, and the post-quantum hybrids
+            # mlkem768x25519-sha256 and sntrup761x25519-sha512 arrived in
+            # OpenSSH 9.9, which FreeBSD 13.5 and 14.3 were the first to ship.
+            SUPPORTED="$(ssh -Q kex)"
+            KEXS=""
+            for kex in mlkem768x25519-sha256 sntrup761x25519-sha512 \
+              sntrup761x25519-sha512@openssh.com curve25519-sha256@libssh.org \
+              curve25519-sha256 diffie-hellman-group18-sha512 \
+              diffie-hellman-group16-sha512; do
+              if echo "$SUPPORTED" | grep -qx -- "$kex"; then
+                if [ -z "$KEXS" ]; then
+                  KEXS="$kex"
+                else
+                  KEXS="${KEXS},${kex}"
+                fi
+              fi
+            done
+
+            if [ -z "$KEXS" ]; then
+              echo "ssh -Q kex listed none of the expected algorithms. Nothing was changed." >&2
+              exit 1
+            fi
 
             echo "Configuring strong SSH key exchange algorithms..."
+            cp -p "$SSHD_CONFIG" "${SSHD_CONFIG}.bak"
             if grep -q '^KexAlgorithms' "$SSHD_CONFIG" 2>/dev/null; then
               sed -i '' "s/^KexAlgorithms.*/KexAlgorithms ${KEXS}/" "$SSHD_CONFIG"
             else
               echo "KexAlgorithms ${KEXS}" >> "$SSHD_CONFIG"
             fi
 
-            # Validate the configuration before restarting so a syntax error
-            # cannot stop sshd and lock out future logins.
-            sshd -t && service sshd restart
+            # Validate the edited file before restarting. If sshd rejects it,
+            # put the original back so a later restart or reboot still starts
+            # sshd, and stop without restarting.
+            if ! sshd -t -f "$SSHD_CONFIG"; then
+              cp -p "${SSHD_CONFIG}.bak" "$SSHD_CONFIG"
+              echo "sshd -t rejected the new configuration. The original file was restored." >&2
+              exit 1
+            fi
+            service sshd restart
 
             echo "Strong SSH key exchange algorithms configured."
             ```
@@ -3319,8 +3614,12 @@ queries:
           desc: |
             To restrict SSH to strong key exchange algorithms using Ansible:
 
-            1. Add the following task to a playbook targeting the FreeBSD host.
+            1. Add the following tasks to a playbook targeting the FreeBSD host.
             2. Run the playbook.
+
+            The first task reads `ssh -Q kex` so that the directive names only algorithms the host's OpenSSH release implements. The post-quantum hybrids `mlkem768x25519-sha256` and `sntrup761x25519-sha512` arrived in OpenSSH 9.9, which FreeBSD 13.5 and 14.3 were the first to ship, and an older `sshd` refuses to start when the directive names one of them.
+
+            The `validate` option runs `sshd -t` against the edited copy of `sshd_config`, and Ansible writes the file only if that copy passes. A configuration `sshd` cannot parse would otherwise stop the service from starting again and lock out new SSH logins.
 
             ```yaml
             ---
@@ -3330,6 +3629,8 @@ queries:
 
               vars:
                 ssh_kex_algorithms:
+                  - mlkem768x25519-sha256
+                  - sntrup761x25519-sha512
                   - sntrup761x25519-sha512@openssh.com
                   - curve25519-sha256@libssh.org
                   - curve25519-sha256
@@ -3337,11 +3638,17 @@ queries:
                   - diffie-hellman-group16-sha512
 
               tasks:
+                - name: Read the key exchange algorithms this OpenSSH release implements
+                  ansible.builtin.command: ssh -Q kex
+                  changed_when: false
+                  register: ssh_supported_kex
+
                 - name: Configure strong SSH key exchange algorithms
                   ansible.builtin.lineinfile:
                     path: /etc/ssh/sshd_config
                     regexp: '^#?KexAlgorithms'
-                    line: "KexAlgorithms {{ ssh_kex_algorithms | join(',') }}"
+                    line: "KexAlgorithms {{ ssh_kex_algorithms | select('in', ssh_supported_kex.stdout_lines) | join(',') }}"
+                    validate: /usr/sbin/sshd -t -f %s
                   notify: Restart sshd
 
               handlers:
@@ -3354,27 +3661,44 @@ queries:
           desc: |
             **Using Chef Infra**
 
+            **An invalid SSH server configuration locks out remote access.** The `verify` property runs `sshd -t` against the edited copy of `sshd_config`, and Chef writes the file only if that copy passes. The `only_if` guard on the service runs `sshd -t` again before the restart and skips it if the complete configuration fails.
+
+            The recipe intersects the wanted list with `ssh -Q kex` so that the directive names only algorithms the host's OpenSSH release implements. The post-quantum hybrids `mlkem768x25519-sha256` and `sntrup761x25519-sha512` arrived in OpenSSH 9.9, which FreeBSD 13.5 and 14.3 were the first to ship, and an older `sshd` refuses to start when the directive names one of them.
+
             Use this Chef Infra recipe code to restrict SSH to strong key exchange algorithms:
 
             ```ruby
             sshd_config = '/etc/ssh/sshd_config'
 
+            wanted_kex = %w(
+              mlkem768x25519-sha256
+              sntrup761x25519-sha512
+              sntrup761x25519-sha512@openssh.com
+              curve25519-sha256@libssh.org
+              curve25519-sha256
+              diffie-hellman-group18-sha512
+              diffie-hellman-group16-sha512
+            )
+            supported_kex = shell_out!('ssh -Q kex').stdout.split("\n")
+
             service 'sshd' do
               action :nothing
+              only_if '/usr/sbin/sshd -t'
             end
 
-            { 'KexAlgorithms' => 'sntrup761x25519-sha512@openssh.com,curve25519-sha256@libssh.org,curve25519-sha256,diffie-hellman-group18-sha512,diffie-hellman-group16-sha512' }.each do |keyword, value|
-              ruby_block "set #{keyword} in sshd_config" do
-                block do
+            { 'KexAlgorithms' => (wanted_kex & supported_kex).join(',') }.each do |keyword, value|
+              file "set #{keyword} in sshd_config" do
+                path sshd_config
+                content(lazy do
                   body = ::File.read(sshd_config)
                   directive = "#{keyword} #{value}"
-                  body = if body.match?(/^\s*#?\s*#{keyword}\b/i)
-                           body.gsub(/^\s*#?\s*#{keyword}\b.*$/i, directive)
-                         else
-                           "#{body.chomp}\n#{directive}\n"
-                         end
-                  ::File.write(sshd_config, body)
-                end
+                  if body.match?(/^\s*#?\s*#{keyword}\b/i)
+                    body.gsub(/^\s*#?\s*#{keyword}\b.*$/i, directive)
+                  else
+                    "#{body.chomp}\n#{directive}\n"
+                  end
+                end)
+                verify '/usr/sbin/sshd -t -f %{path}'
                 not_if { ::File.read(sshd_config).match?(/^#{keyword}\s+#{Regexp.escape(value)}\s*$/i) }
                 notifies :restart, 'service[sshd]', :delayed
               end
@@ -3400,14 +3724,20 @@ queries:
       compliance/vda-isa-5: vda-isa-5-4-1-3
     mql: |
       sshd.config.params["PermitRootLogin"].in(["no", "prohibit-password", "without-password"])
+      sshd.config.blocks.all(
+        params["PermitRootLogin"] == empty ||
+        params["PermitRootLogin"].in(["no", "prohibit-password", "without-password"])
+      )
     docs:
       refs:
-        - url: https://www.openssh.com/cgi-bin/man.cgi?query=sshd_config
+        - url: https://man.openbsd.org/sshd_config
           title: OpenSSH sshd_config(5)
       desc: |
         This check verifies that the SSH server does not allow the root account to log in with a password.
 
         The check reads `PermitRootLogin` in `/etc/ssh/sshd_config`, which must be `no`, `prohibit-password`, or the older synonym `without-password`.
+
+        Every `Match` block that sets `PermitRootLogin` must also use one of these values. A `Match` block overrides the global value for the connections it matches, so `Match Address 10.0.0.0/8` followed by `PermitRootLogin yes` allows root password logins from that range whatever the global setting is.
 
         **Why this matters**
 
@@ -3419,22 +3749,36 @@ queries:
 
         Before applying `no`, confirm that an administrative account exists, that it can reach the host, and that it is a member of `wheel` so it can escalate. Locking out root without a verified path back in is a common way to lose access to a system.
       audit: |
-        To verify the SSH root login setting in effect, run the following command:
+        To verify the SSH root login setting, inspect the SSH server configuration file:
 
         ```bash
-        sshd -T | grep -i '^permitrootlogin'
+        grep -n -i -E '^[[:space:]]*(PermitRootLogin|Match)[[:space:]]' /etc/ssh/sshd_config
         ```
 
-        If the value is `no`, `prohibit-password`, or `without-password`, the check passes. If the value is `yes`, the check fails.
+        If every `PermitRootLogin` line is `no`, `prohibit-password`, or `without-password`, the check passes. If any line is `yes` or `forced-commands-only`, or no `PermitRootLogin` line comes before the first `Match` line, the check fails.
+
+        A `PermitRootLogin` line after a `Match` line belongs to that `Match` block, and it counts too. `PermitRootLogin yes` inside a `Match` block fails the check even when the global value passes.
+
+        Do not audit this with `sshd -T`. The check reads the configuration file, so a missing `PermitRootLogin` line fails even though `sshd -T` prints the secure built-in default.
       remediation:
         - id: cli
           desc: |
             **Using the CLI**
 
+            **Confirm another way into root before you apply this.** Log in as an administrative account that is a member of `wheel` and check that it can escalate with `su` or `sudo`. Without one, disabling root login removes your only remote path to root.
+
             Edit `/etc/ssh/sshd_config` and set:
 
             ```text
             PermitRootLogin no
+            ```
+
+            `no` blocks every root login over SSH. `prohibit-password` also satisfies the check and keeps key-based root login for automation that needs it, while refusing passwords. The older synonym `without-password` is accepted too. The check reads the configuration file, so write the line even though OpenSSH applies a default when it is absent.
+
+            Put the line above the first `Match` line, because every line after a `Match` line belongs to that `Match` block. A `Match` block overrides the global value for the connections it matches, so also change every `PermitRootLogin yes` or `PermitRootLogin forced-commands-only` that comes after a `Match` line to `PermitRootLogin no`, or delete it. List both kinds of line with their line numbers:
+
+            ```bash
+            grep -n -i -E '^[[:space:]]*(PermitRootLogin|Match)[[:space:]]' /etc/ssh/sshd_config
             ```
 
             Validate the configuration before restarting. A malformed directive can stop `sshd` from starting and lock out future logins, so test it first:
@@ -3448,24 +3792,55 @@ queries:
           desc: |
             **Using a Shell Script**
 
+            **Confirm another way into root before you run this.** An account in the `wheel` group must be able to log in and escalate with `su` or `sudo`, or the script removes your only remote path to root.
+
             ```sh
             #!/bin/sh
             set -e
 
             SSHD_CONFIG="/etc/ssh/sshd_config"
 
-            echo "Disabling SSH root login..."
-            if grep -q '^PermitRootLogin' "$SSHD_CONFIG" 2>/dev/null; then
-              sed -i '' 's/^PermitRootLogin.*/PermitRootLogin no/' "$SSHD_CONFIG"
-            elif grep -q '^#PermitRootLogin' "$SSHD_CONFIG" 2>/dev/null; then
-              sed -i '' 's/^#PermitRootLogin.*/PermitRootLogin no/' "$SSHD_CONFIG"
-            else
-              echo 'PermitRootLogin no' >> "$SSHD_CONFIG"
-            fi
+            # Lines after the first Match line belong to Match blocks, which override the
+            # global value for the connections they match. The script writes the global
+            # "PermitRootLogin no" in place of the first global line, drops later global
+            # duplicates, adds the line above the first Match line when it is missing, and
+            # sets every PermitRootLogin inside a Match block that permits passwords to "no".
+            TMP=$(mktemp)
+            trap 'rm -f "$TMP"' EXIT
 
-            # Validate the configuration before restarting so a syntax error
-            # cannot stop sshd and lock out future logins.
-            sshd -t && service sshd restart
+            echo "Disabling SSH root login..."
+            cp -p "$SSHD_CONFIG" "${SSHD_CONFIG}.bak"
+            awk '
+              {
+                split($0, w, /[ \t=]+/)
+                i = (w[1] == "") ? 2 : 1
+                key = tolower(w[i])
+              }
+              key == "match" && !in_match {
+                in_match = 1
+                if (!done) { print "PermitRootLogin no"; done = 1 }
+              }
+              !in_match && key == "permitrootlogin" {
+                if (!done) { print "PermitRootLogin no"; done = 1 }
+                next
+              }
+              in_match && key == "permitrootlogin" && w[i + 1] !~ /^(no|prohibit-password|without-password)$/ {
+                sub(/[^ \t].*/, "PermitRootLogin no")
+              }
+              { print }
+              END { if (!done) print "PermitRootLogin no" }
+            ' "$SSHD_CONFIG" > "$TMP"
+            cat "$TMP" > "$SSHD_CONFIG"
+
+            # Validate the edited file before restarting. If sshd rejects it,
+            # put the original back so a later restart or reboot still starts
+            # sshd, and stop without restarting.
+            if ! sshd -t -f "$SSHD_CONFIG"; then
+              cp -p "${SSHD_CONFIG}.bak" "$SSHD_CONFIG"
+              echo "sshd -t rejected the new configuration. The original file was restored." >&2
+              exit 1
+            fi
+            service sshd restart
 
             echo "SSH root login disabled."
             ```
@@ -3473,8 +3848,11 @@ queries:
           desc: |
             To disable SSH root login using Ansible:
 
-            1. Add the following task to a playbook targeting the FreeBSD host.
-            2. Run the playbook.
+            1. Confirm that an account in the `wheel` group can log in and escalate with `su` or `sudo`. The playbook removes root's own SSH login, so without that account you lose remote access to root.
+            2. Add the following task to a playbook targeting the FreeBSD host.
+            3. Run the playbook.
+
+            The `validate` option runs `sshd -t` against the edited copy of `sshd_config`, and Ansible writes the file only if that copy passes. A configuration `sshd` cannot parse would otherwise stop the service from starting again and lock out new SSH logins.
 
             ```yaml
             ---
@@ -3483,11 +3861,34 @@ queries:
               become: true
 
               tasks:
+                # A line after a Match line belongs to that Match block, so the global
+                # directive has to sit above the first Match line. This adds it at the top
+                # of the file when no PermitRootLogin line comes before the first Match line.
+                - name: Add a global PermitRootLogin when none exists
+                  ansible.builtin.replace:
+                    path: /etc/ssh/sshd_config
+                    regexp: '(?i)\A(?!(?:(?![ \t]*Match[ \t]).*\n)*[ \t]*PermitRootLogin[ \t=])'
+                    replace: 'PermitRootLogin no\n'
+                    validate: /usr/sbin/sshd -t -f %s
+                  notify: Restart sshd
+
                 - name: Disable SSH root login
                   ansible.builtin.lineinfile:
                     path: /etc/ssh/sshd_config
-                    regexp: '^#?PermitRootLogin'
+                    regexp: '(?i)^[ \t]*PermitRootLogin[ \t=]'
                     line: 'PermitRootLogin no'
+                    firstmatch: true
+                    validate: /usr/sbin/sshd -t -f %s
+                  notify: Restart sshd
+
+                # A Match block overrides the global value for the connections it matches.
+                - name: Set PermitRootLogin to no inside Match blocks
+                  ansible.builtin.replace:
+                    path: /etc/ssh/sshd_config
+                    after: '(?im)^[ \t]*Match[ \t]'
+                    regexp: '^([ \t]*)(?i:PermitRootLogin)[ \t=]+(?!(?:no|prohibit-password|without-password)[ \t]*$).*$'
+                    replace: '\g<1>PermitRootLogin no'
+                    validate: /usr/sbin/sshd -t -f %s
                   notify: Restart sshd
 
               handlers:
@@ -3500,30 +3901,42 @@ queries:
           desc: |
             **Using Chef Infra**
 
-            Use this Chef Infra recipe code to stop root from logging in over SSH. Confirm that an account in the `wheel` group can log in and reach root before you apply it, or you will lock yourself out:
+            **An invalid SSH server configuration locks out remote access.** The `verify` property runs `sshd -t` against the edited copy of `sshd_config`, and Chef writes the file only if that copy passes. The `only_if` guard on the service runs `sshd -t` again before the restart and skips it if the complete configuration fails.
+
+            **Confirm another way into root before you apply this.** An account in the `wheel` group must be able to log in and escalate with `su` or `sudo`, or the recipe removes your only remote path to root.
+
+            Use this Chef Infra recipe code to stop root from logging in over SSH:
 
             ```ruby
             sshd_config = '/etc/ssh/sshd_config'
 
             service 'sshd' do
               action :nothing
+              only_if '/usr/sbin/sshd -t'
             end
 
-            { 'PermitRootLogin' => 'no' }.each do |keyword, value|
-              ruby_block "set #{keyword} in sshd_config" do
-                block do
-                  body = ::File.read(sshd_config)
-                  directive = "#{keyword} #{value}"
-                  body = if body.match?(/^\s*#?\s*#{keyword}\b/i)
-                           body.gsub(/^\s*#?\s*#{keyword}\b.*$/i, directive)
-                         else
-                           "#{body.chomp}\n#{directive}\n"
-                         end
-                  ::File.write(sshd_config, body)
+            # Lines after the first Match line belong to Match blocks, which override the global
+            # value for the connections they match, so the global value has to sit above the
+            # first Match line and any PermitRootLogin inside a Match block that permits
+            # password logins becomes "no".
+            file 'set PermitRootLogin in sshd_config' do
+              path sshd_config
+              content(lazy do
+                head, match, tail = ::File.read(sshd_config).partition(/^[ \t]*Match[ \t]/i)
+                if head.match?(/^[ \t]*#?[ \t]*PermitRootLogin\b/i)
+                  head = head.gsub(/^[ \t]*#?[ \t]*PermitRootLogin\b.*$/i, 'PermitRootLogin no')
+                else
+                  head += "\n" unless head.empty? || head.end_with?("\n")
+                  head += "PermitRootLogin no\n"
                 end
-                not_if { ::File.read(sshd_config).match?(/^#{keyword}\s+#{Regexp.escape(value)}\s*$/i) }
-                notifies :restart, 'service[sshd]', :delayed
-              end
+                tail = tail.gsub(
+                  /^([ \t]*)(?i:PermitRootLogin)[ \t=]+(?!(?:no|prohibit-password|without-password)[ \t]*$).*$/,
+                  '\\1PermitRootLogin no'
+                )
+                "#{head}#{match}#{tail}"
+              end)
+              verify '/usr/sbin/sshd -t -f %{path}'
+              notifies :restart, 'service[sshd]', :delayed
             end
             ```
   - uid: mondoo-freebsd-security-ssh-permitemptypasswords-is-disabled
@@ -3548,7 +3961,7 @@ queries:
       sshd.config.params["PermitEmptyPasswords"] == "no"
     docs:
       refs:
-        - url: https://www.openssh.com/cgi-bin/man.cgi?query=sshd_config
+        - url: https://man.openbsd.org/sshd_config
           title: OpenSSH sshd_config(5)
       desc: |
         This check verifies that SSH does not allow authentication with empty passwords.
@@ -3557,13 +3970,15 @@ queries:
 
         Accounts with empty passwords provide trivial access to any attacker who discovers or guesses the username. SSH should never allow authentication without a password or key.
       audit: |
-        To verify the SSH empty-password setting in effect, run the following command:
+        To verify the SSH empty-password setting, inspect the SSH server configuration file:
 
         ```bash
-        sshd -T | grep -i '^permitemptypasswords'
+        grep -i '^[[:space:]]*PermitEmptyPasswords' /etc/ssh/sshd_config
         ```
 
-        If the value is `no`, the check passes. If the value is `yes`, the check fails.
+        If the value is `no`, the check passes. If the value is `yes`, or no line is returned, the check fails.
+
+        Do not audit this with `sshd -T`. The check reads the configuration file, so a missing `PermitEmptyPasswords` line fails even though `sshd -T` prints the secure built-in default of `no`.
       remediation:
         - id: cli
           desc: |
@@ -3574,6 +3989,8 @@ queries:
             ```text
             PermitEmptyPasswords no
             ```
+
+            Write the line even though OpenSSH already uses `no` when `PermitEmptyPasswords` is absent. The check reads the configuration file and fails until the directive is present there.
 
             Validate the configuration before restarting. A malformed directive can stop `sshd` from starting and lock out future logins, so test it first:
 
@@ -3593,6 +4010,7 @@ queries:
             SSHD_CONFIG="/etc/ssh/sshd_config"
 
             echo "Disabling SSH empty passwords..."
+            cp -p "$SSHD_CONFIG" "${SSHD_CONFIG}.bak"
             if grep -q '^PermitEmptyPasswords' "$SSHD_CONFIG" 2>/dev/null; then
               sed -i '' 's/^PermitEmptyPasswords.*/PermitEmptyPasswords no/' "$SSHD_CONFIG"
             elif grep -q '^#PermitEmptyPasswords' "$SSHD_CONFIG" 2>/dev/null; then
@@ -3601,9 +4019,15 @@ queries:
               echo 'PermitEmptyPasswords no' >> "$SSHD_CONFIG"
             fi
 
-            # Validate the configuration before restarting so a syntax error
-            # cannot stop sshd and lock out future logins.
-            sshd -t && service sshd restart
+            # Validate the edited file before restarting. If sshd rejects it,
+            # put the original back so a later restart or reboot still starts
+            # sshd, and stop without restarting.
+            if ! sshd -t -f "$SSHD_CONFIG"; then
+              cp -p "${SSHD_CONFIG}.bak" "$SSHD_CONFIG"
+              echo "sshd -t rejected the new configuration. The original file was restored." >&2
+              exit 1
+            fi
+            service sshd restart
 
             echo "SSH empty passwords disabled."
             ```
@@ -3613,6 +4037,8 @@ queries:
 
             1. Add the following task to a playbook targeting the FreeBSD host.
             2. Run the playbook.
+
+            The `validate` option runs `sshd -t` against the edited copy of `sshd_config`, and Ansible writes the file only if that copy passes. A configuration `sshd` cannot parse would otherwise stop the service from starting again and lock out new SSH logins.
 
             ```yaml
             ---
@@ -3626,6 +4052,7 @@ queries:
                     path: /etc/ssh/sshd_config
                     regexp: '^#?PermitEmptyPasswords'
                     line: 'PermitEmptyPasswords no'
+                    validate: /usr/sbin/sshd -t -f %s
                   notify: Restart sshd
 
               handlers:
@@ -3638,6 +4065,8 @@ queries:
           desc: |
             **Using Chef Infra**
 
+            **An invalid SSH server configuration locks out remote access.** The `verify` property runs `sshd -t` against the edited copy of `sshd_config`, and Chef writes the file only if that copy passes. The `only_if` guard on the service runs `sshd -t` again before the restart and skips it if the complete configuration fails.
+
             Use this Chef Infra recipe code to reject accounts with an empty password:
 
             ```ruby
@@ -3645,20 +4074,22 @@ queries:
 
             service 'sshd' do
               action :nothing
+              only_if '/usr/sbin/sshd -t'
             end
 
             { 'PermitEmptyPasswords' => 'no' }.each do |keyword, value|
-              ruby_block "set #{keyword} in sshd_config" do
-                block do
+              file "set #{keyword} in sshd_config" do
+                path sshd_config
+                content(lazy do
                   body = ::File.read(sshd_config)
                   directive = "#{keyword} #{value}"
-                  body = if body.match?(/^\s*#?\s*#{keyword}\b/i)
-                           body.gsub(/^\s*#?\s*#{keyword}\b.*$/i, directive)
-                         else
-                           "#{body.chomp}\n#{directive}\n"
-                         end
-                  ::File.write(sshd_config, body)
-                end
+                  if body.match?(/^\s*#?\s*#{keyword}\b/i)
+                    body.gsub(/^\s*#?\s*#{keyword}\b.*$/i, directive)
+                  else
+                    "#{body.chomp}\n#{directive}\n"
+                  end
+                end)
+                verify '/usr/sbin/sshd -t -f %{path}'
                 not_if { ::File.read(sshd_config).match?(/^#{keyword}\s+#{Regexp.escape(value)}\s*$/i) }
                 notifies :restart, 'service[sshd]', :delayed
               end
@@ -3686,7 +4117,7 @@ queries:
       sshd.config.params["HostbasedAuthentication"] == "no"
     docs:
       refs:
-        - url: https://www.openssh.com/cgi-bin/man.cgi?query=sshd_config
+        - url: https://man.openbsd.org/sshd_config
           title: OpenSSH sshd_config(5)
       desc: |
         This check verifies that host-based authentication is disabled in SSH.
@@ -3695,13 +4126,15 @@ queries:
 
         Host-based authentication trusts the connecting host rather than the individual user, similar to the insecure `.rhosts` mechanism. An attacker who compromises a trusted host can access all systems that trust it. User-based authentication (passwords or keys) should be used instead.
       audit: |
-        To verify the SSH host-based authentication setting in effect, run the following command:
+        To verify the SSH host-based authentication setting, inspect the SSH server configuration file:
 
         ```bash
-        sshd -T | grep -i '^hostbasedauthentication'
+        grep -i '^[[:space:]]*HostbasedAuthentication' /etc/ssh/sshd_config
         ```
 
-        If the value is `no`, the check passes. If the value is `yes`, the check fails.
+        If the value is `no`, the check passes. If the value is `yes`, or no line is returned, the check fails.
+
+        Do not audit this with `sshd -T`. The check reads the configuration file, so a missing `HostbasedAuthentication` line fails even though `sshd -T` prints the secure built-in default of `no`.
       remediation:
         - id: cli
           desc: |
@@ -3712,6 +4145,8 @@ queries:
             ```text
             HostbasedAuthentication no
             ```
+
+            Write the line even though OpenSSH already uses `no` when `HostbasedAuthentication` is absent. The check reads the configuration file and fails until the directive is present there.
 
             Validate the configuration before restarting. A malformed directive can stop `sshd` from starting and lock out future logins, so test it first:
 
@@ -3731,6 +4166,7 @@ queries:
             SSHD_CONFIG="/etc/ssh/sshd_config"
 
             echo "Disabling SSH host-based authentication..."
+            cp -p "$SSHD_CONFIG" "${SSHD_CONFIG}.bak"
             if grep -q '^HostbasedAuthentication' "$SSHD_CONFIG" 2>/dev/null; then
               sed -i '' 's/^HostbasedAuthentication.*/HostbasedAuthentication no/' "$SSHD_CONFIG"
             elif grep -q '^#HostbasedAuthentication' "$SSHD_CONFIG" 2>/dev/null; then
@@ -3739,9 +4175,15 @@ queries:
               echo 'HostbasedAuthentication no' >> "$SSHD_CONFIG"
             fi
 
-            # Validate the configuration before restarting so a syntax error
-            # cannot stop sshd and lock out future logins.
-            sshd -t && service sshd restart
+            # Validate the edited file before restarting. If sshd rejects it,
+            # put the original back so a later restart or reboot still starts
+            # sshd, and stop without restarting.
+            if ! sshd -t -f "$SSHD_CONFIG"; then
+              cp -p "${SSHD_CONFIG}.bak" "$SSHD_CONFIG"
+              echo "sshd -t rejected the new configuration. The original file was restored." >&2
+              exit 1
+            fi
+            service sshd restart
 
             echo "SSH host-based authentication disabled."
             ```
@@ -3751,6 +4193,8 @@ queries:
 
             1. Add the following task to a playbook targeting the FreeBSD host.
             2. Run the playbook.
+
+            The `validate` option runs `sshd -t` against the edited copy of `sshd_config`, and Ansible writes the file only if that copy passes. A configuration `sshd` cannot parse would otherwise stop the service from starting again and lock out new SSH logins.
 
             ```yaml
             ---
@@ -3764,6 +4208,7 @@ queries:
                     path: /etc/ssh/sshd_config
                     regexp: '^#?HostbasedAuthentication'
                     line: 'HostbasedAuthentication no'
+                    validate: /usr/sbin/sshd -t -f %s
                   notify: Restart sshd
 
               handlers:
@@ -3776,6 +4221,8 @@ queries:
           desc: |
             **Using Chef Infra**
 
+            **An invalid SSH server configuration locks out remote access.** The `verify` property runs `sshd -t` against the edited copy of `sshd_config`, and Chef writes the file only if that copy passes. The `only_if` guard on the service runs `sshd -t` again before the restart and skips it if the complete configuration fails.
+
             Use this Chef Infra recipe code to disable host-based authentication:
 
             ```ruby
@@ -3783,20 +4230,22 @@ queries:
 
             service 'sshd' do
               action :nothing
+              only_if '/usr/sbin/sshd -t'
             end
 
             { 'HostbasedAuthentication' => 'no' }.each do |keyword, value|
-              ruby_block "set #{keyword} in sshd_config" do
-                block do
+              file "set #{keyword} in sshd_config" do
+                path sshd_config
+                content(lazy do
                   body = ::File.read(sshd_config)
                   directive = "#{keyword} #{value}"
-                  body = if body.match?(/^\s*#?\s*#{keyword}\b/i)
-                           body.gsub(/^\s*#?\s*#{keyword}\b.*$/i, directive)
-                         else
-                           "#{body.chomp}\n#{directive}\n"
-                         end
-                  ::File.write(sshd_config, body)
-                end
+                  if body.match?(/^\s*#?\s*#{keyword}\b/i)
+                    body.gsub(/^\s*#?\s*#{keyword}\b.*$/i, directive)
+                  else
+                    "#{body.chomp}\n#{directive}\n"
+                  end
+                end)
+                verify '/usr/sbin/sshd -t -f %{path}'
                 not_if { ::File.read(sshd_config).match?(/^#{keyword}\s+#{Regexp.escape(value)}\s*$/i) }
                 notifies :restart, 'service[sshd]', :delayed
               end
@@ -3824,7 +4273,7 @@ queries:
       sshd.config.params["PermitUserEnvironment"] == "no"
     docs:
       refs:
-        - url: https://www.openssh.com/cgi-bin/man.cgi?query=sshd_config
+        - url: https://man.openbsd.org/sshd_config
           title: OpenSSH sshd_config(5)
       desc: |
         This check verifies that users cannot set environment variables through SSH.
@@ -3833,13 +4282,15 @@ queries:
 
         Allowing users to set environment variables via SSH can bypass security restrictions. For example, an attacker could set `LD_PRELOAD` to load a malicious shared library or modify `PATH` to execute malicious commands. Disabling this option prevents environment-based privilege escalation.
       audit: |
-        To verify the SSH user-environment setting in effect, run the following command:
+        To verify the SSH user-environment setting, inspect the SSH server configuration file:
 
         ```bash
-        sshd -T | grep -i '^permituserenvironment'
+        grep -i '^[[:space:]]*PermitUserEnvironment' /etc/ssh/sshd_config
         ```
 
-        If the value is `no`, the check passes. If the value is `yes`, the check fails.
+        If the value is `no`, the check passes. If the value is `yes`, or no line is returned, the check fails.
+
+        Do not audit this with `sshd -T`. The check reads the configuration file, so a missing `PermitUserEnvironment` line fails even though `sshd -T` prints the secure built-in default of `no`.
       remediation:
         - id: cli
           desc: |
@@ -3850,6 +4301,8 @@ queries:
             ```text
             PermitUserEnvironment no
             ```
+
+            Write the line even though OpenSSH already uses `no` when `PermitUserEnvironment` is absent. The check reads the configuration file and fails until the directive is present there.
 
             Validate the configuration before restarting. A malformed directive can stop `sshd` from starting and lock out future logins, so test it first:
 
@@ -3869,6 +4322,7 @@ queries:
             SSHD_CONFIG="/etc/ssh/sshd_config"
 
             echo "Disabling SSH PermitUserEnvironment..."
+            cp -p "$SSHD_CONFIG" "${SSHD_CONFIG}.bak"
             if grep -q '^PermitUserEnvironment' "$SSHD_CONFIG" 2>/dev/null; then
               sed -i '' 's/^PermitUserEnvironment.*/PermitUserEnvironment no/' "$SSHD_CONFIG"
             elif grep -q '^#PermitUserEnvironment' "$SSHD_CONFIG" 2>/dev/null; then
@@ -3877,9 +4331,15 @@ queries:
               echo 'PermitUserEnvironment no' >> "$SSHD_CONFIG"
             fi
 
-            # Validate the configuration before restarting so a syntax error
-            # cannot stop sshd and lock out future logins.
-            sshd -t && service sshd restart
+            # Validate the edited file before restarting. If sshd rejects it,
+            # put the original back so a later restart or reboot still starts
+            # sshd, and stop without restarting.
+            if ! sshd -t -f "$SSHD_CONFIG"; then
+              cp -p "${SSHD_CONFIG}.bak" "$SSHD_CONFIG"
+              echo "sshd -t rejected the new configuration. The original file was restored." >&2
+              exit 1
+            fi
+            service sshd restart
 
             echo "SSH PermitUserEnvironment disabled."
             ```
@@ -3889,6 +4349,8 @@ queries:
 
             1. Add the following task to a playbook targeting the FreeBSD host.
             2. Run the playbook.
+
+            The `validate` option runs `sshd -t` against the edited copy of `sshd_config`, and Ansible writes the file only if that copy passes. A configuration `sshd` cannot parse would otherwise stop the service from starting again and lock out new SSH logins.
 
             ```yaml
             ---
@@ -3902,6 +4364,7 @@ queries:
                     path: /etc/ssh/sshd_config
                     regexp: '^#?PermitUserEnvironment'
                     line: 'PermitUserEnvironment no'
+                    validate: /usr/sbin/sshd -t -f %s
                   notify: Restart sshd
 
               handlers:
@@ -3914,6 +4377,8 @@ queries:
           desc: |
             **Using Chef Infra**
 
+            **An invalid SSH server configuration locks out remote access.** The `verify` property runs `sshd -t` against the edited copy of `sshd_config`, and Chef writes the file only if that copy passes. The `only_if` guard on the service runs `sshd -t` again before the restart and skips it if the complete configuration fails.
+
             Use this Chef Infra recipe code to stop sshd from reading user-supplied environment options:
 
             ```ruby
@@ -3921,20 +4386,22 @@ queries:
 
             service 'sshd' do
               action :nothing
+              only_if '/usr/sbin/sshd -t'
             end
 
             { 'PermitUserEnvironment' => 'no' }.each do |keyword, value|
-              ruby_block "set #{keyword} in sshd_config" do
-                block do
+              file "set #{keyword} in sshd_config" do
+                path sshd_config
+                content(lazy do
                   body = ::File.read(sshd_config)
                   directive = "#{keyword} #{value}"
-                  body = if body.match?(/^\s*#?\s*#{keyword}\b/i)
-                           body.gsub(/^\s*#?\s*#{keyword}\b.*$/i, directive)
-                         else
-                           "#{body.chomp}\n#{directive}\n"
-                         end
-                  ::File.write(sshd_config, body)
-                end
+                  if body.match?(/^\s*#?\s*#{keyword}\b/i)
+                    body.gsub(/^\s*#?\s*#{keyword}\b.*$/i, directive)
+                  else
+                    "#{body.chomp}\n#{directive}\n"
+                  end
+                end)
+                verify '/usr/sbin/sshd -t -f %{path}'
                 not_if { ::File.read(sshd_config).match?(/^#{keyword}\s+#{Regexp.escape(value)}\s*$/i) }
                 notifies :restart, 'service[sshd]', :delayed
               end
@@ -3962,7 +4429,7 @@ queries:
       sshd.config.params["IgnoreRhosts"] == "yes"
     docs:
       refs:
-        - url: https://www.openssh.com/cgi-bin/man.cgi?query=sshd_config
+        - url: https://man.openbsd.org/sshd_config
           title: OpenSSH sshd_config(5)
       desc: |
         This check verifies that SSH ignores `.rhosts` and `.shosts` files for authentication.
@@ -3971,13 +4438,15 @@ queries:
 
         The `.rhosts` mechanism provides a trust relationship based on hostname and username, which is inherently insecure. An attacker who controls DNS or compromises a trusted host can exploit this to gain unauthorized access. SSH should always ignore these files.
       audit: |
-        To verify the SSH `IgnoreRhosts` setting in effect, run the following command:
+        To verify the SSH `IgnoreRhosts` setting, inspect the SSH server configuration file:
 
         ```bash
-        sshd -T | grep -i '^ignorerhosts'
+        grep -i '^[[:space:]]*IgnoreRhosts' /etc/ssh/sshd_config
         ```
 
-        If the value is `yes`, the check passes. If the value is `no`, the check fails.
+        If the value is `yes`, the check passes. If the value is `no`, or no line is returned, the check fails.
+
+        Do not audit this with `sshd -T`. The check reads the configuration file, so a missing `IgnoreRhosts` line fails even though `sshd -T` prints the secure built-in default of `yes`.
       remediation:
         - id: cli
           desc: |
@@ -3988,6 +4457,8 @@ queries:
             ```text
             IgnoreRhosts yes
             ```
+
+            Write the line even though OpenSSH already uses `yes` when `IgnoreRhosts` is absent. The check reads the configuration file and fails until the directive is present there.
 
             Validate the configuration before restarting. A malformed directive can stop `sshd` from starting and lock out future logins, so test it first:
 
@@ -4007,6 +4478,7 @@ queries:
             SSHD_CONFIG="/etc/ssh/sshd_config"
 
             echo "Enabling SSH IgnoreRhosts..."
+            cp -p "$SSHD_CONFIG" "${SSHD_CONFIG}.bak"
             if grep -q '^IgnoreRhosts' "$SSHD_CONFIG" 2>/dev/null; then
               sed -i '' 's/^IgnoreRhosts.*/IgnoreRhosts yes/' "$SSHD_CONFIG"
             elif grep -q '^#IgnoreRhosts' "$SSHD_CONFIG" 2>/dev/null; then
@@ -4015,9 +4487,15 @@ queries:
               echo 'IgnoreRhosts yes' >> "$SSHD_CONFIG"
             fi
 
-            # Validate the configuration before restarting so a syntax error
-            # cannot stop sshd and lock out future logins.
-            sshd -t && service sshd restart
+            # Validate the edited file before restarting. If sshd rejects it,
+            # put the original back so a later restart or reboot still starts
+            # sshd, and stop without restarting.
+            if ! sshd -t -f "$SSHD_CONFIG"; then
+              cp -p "${SSHD_CONFIG}.bak" "$SSHD_CONFIG"
+              echo "sshd -t rejected the new configuration. The original file was restored." >&2
+              exit 1
+            fi
+            service sshd restart
 
             echo "SSH IgnoreRhosts enabled."
             ```
@@ -4027,6 +4505,8 @@ queries:
 
             1. Add the following task to a playbook targeting the FreeBSD host.
             2. Run the playbook.
+
+            The `validate` option runs `sshd -t` against the edited copy of `sshd_config`, and Ansible writes the file only if that copy passes. A configuration `sshd` cannot parse would otherwise stop the service from starting again and lock out new SSH logins.
 
             ```yaml
             ---
@@ -4040,6 +4520,7 @@ queries:
                     path: /etc/ssh/sshd_config
                     regexp: '^#?IgnoreRhosts'
                     line: 'IgnoreRhosts yes'
+                    validate: /usr/sbin/sshd -t -f %s
                   notify: Restart sshd
 
               handlers:
@@ -4052,6 +4533,8 @@ queries:
           desc: |
             **Using Chef Infra**
 
+            **An invalid SSH server configuration locks out remote access.** The `verify` property runs `sshd -t` against the edited copy of `sshd_config`, and Chef writes the file only if that copy passes. The `only_if` guard on the service runs `sshd -t` again before the restart and skips it if the complete configuration fails.
+
             Use this Chef Infra recipe code to make sshd ignore `.rhosts` and `.shosts` files:
 
             ```ruby
@@ -4059,20 +4542,22 @@ queries:
 
             service 'sshd' do
               action :nothing
+              only_if '/usr/sbin/sshd -t'
             end
 
             { 'IgnoreRhosts' => 'yes' }.each do |keyword, value|
-              ruby_block "set #{keyword} in sshd_config" do
-                block do
+              file "set #{keyword} in sshd_config" do
+                path sshd_config
+                content(lazy do
                   body = ::File.read(sshd_config)
                   directive = "#{keyword} #{value}"
-                  body = if body.match?(/^\s*#?\s*#{keyword}\b/i)
-                           body.gsub(/^\s*#?\s*#{keyword}\b.*$/i, directive)
-                         else
-                           "#{body.chomp}\n#{directive}\n"
-                         end
-                  ::File.write(sshd_config, body)
-                end
+                  if body.match?(/^\s*#?\s*#{keyword}\b/i)
+                    body.gsub(/^\s*#?\s*#{keyword}\b.*$/i, directive)
+                  else
+                    "#{body.chomp}\n#{directive}\n"
+                  end
+                end)
+                verify '/usr/sbin/sshd -t -f %{path}'
                 not_if { ::File.read(sshd_config).match?(/^#{keyword}\s+#{Regexp.escape(value)}\s*$/i) }
                 notifies :restart, 'service[sshd]', :delayed
               end
@@ -4100,7 +4585,7 @@ queries:
       sshd.config.params["MaxAuthTries"] <= 4
     docs:
       refs:
-        - url: https://www.openssh.com/cgi-bin/man.cgi?query=sshd_config
+        - url: https://man.openbsd.org/sshd_config
           title: OpenSSH sshd_config(5)
       desc: |
         This check verifies that the SSH `MaxAuthTries` is set to 4 or less to limit the number of authentication attempts per connection.
@@ -4127,6 +4612,8 @@ queries:
             MaxAuthTries 4
             ```
 
+            Any value from `1` to `4` satisfies the check. `4` still leaves room for a user whose SSH agent offers several keys before the right one, because each offered key counts as an attempt. The directive has to be present, since OpenSSH defaults to `6` when it is absent.
+
             Validate the configuration before restarting. A malformed directive can stop `sshd` from starting and lock out future logins, so test it first:
 
             ```bash
@@ -4145,6 +4632,7 @@ queries:
             SSHD_CONFIG="/etc/ssh/sshd_config"
 
             echo "Setting SSH MaxAuthTries to 4..."
+            cp -p "$SSHD_CONFIG" "${SSHD_CONFIG}.bak"
             if grep -q '^MaxAuthTries' "$SSHD_CONFIG" 2>/dev/null; then
               sed -i '' 's/^MaxAuthTries.*/MaxAuthTries 4/' "$SSHD_CONFIG"
             elif grep -q '^#MaxAuthTries' "$SSHD_CONFIG" 2>/dev/null; then
@@ -4153,9 +4641,15 @@ queries:
               echo 'MaxAuthTries 4' >> "$SSHD_CONFIG"
             fi
 
-            # Validate the configuration before restarting so a syntax error
-            # cannot stop sshd and lock out future logins.
-            sshd -t && service sshd restart
+            # Validate the edited file before restarting. If sshd rejects it,
+            # put the original back so a later restart or reboot still starts
+            # sshd, and stop without restarting.
+            if ! sshd -t -f "$SSHD_CONFIG"; then
+              cp -p "${SSHD_CONFIG}.bak" "$SSHD_CONFIG"
+              echo "sshd -t rejected the new configuration. The original file was restored." >&2
+              exit 1
+            fi
+            service sshd restart
 
             echo "SSH MaxAuthTries set to 4."
             ```
@@ -4165,6 +4659,8 @@ queries:
 
             1. Add the following task to a playbook targeting the FreeBSD host.
             2. Run the playbook.
+
+            The `validate` option runs `sshd -t` against the edited copy of `sshd_config`, and Ansible writes the file only if that copy passes. A configuration `sshd` cannot parse would otherwise stop the service from starting again and lock out new SSH logins.
 
             ```yaml
             ---
@@ -4178,6 +4674,7 @@ queries:
                     path: /etc/ssh/sshd_config
                     regexp: '^#?MaxAuthTries'
                     line: 'MaxAuthTries 4'
+                    validate: /usr/sbin/sshd -t -f %s
                   notify: Restart sshd
 
               handlers:
@@ -4190,6 +4687,8 @@ queries:
           desc: |
             **Using Chef Infra**
 
+            **An invalid SSH server configuration locks out remote access.** The `verify` property runs `sshd -t` against the edited copy of `sshd_config`, and Chef writes the file only if that copy passes. The `only_if` guard on the service runs `sshd -t` again before the restart and skips it if the complete configuration fails.
+
             Use this Chef Infra recipe code to cap the number of authentication attempts per connection:
 
             ```ruby
@@ -4197,20 +4696,22 @@ queries:
 
             service 'sshd' do
               action :nothing
+              only_if '/usr/sbin/sshd -t'
             end
 
             { 'MaxAuthTries' => '4' }.each do |keyword, value|
-              ruby_block "set #{keyword} in sshd_config" do
-                block do
+              file "set #{keyword} in sshd_config" do
+                path sshd_config
+                content(lazy do
                   body = ::File.read(sshd_config)
                   directive = "#{keyword} #{value}"
-                  body = if body.match?(/^\s*#?\s*#{keyword}\b/i)
-                           body.gsub(/^\s*#?\s*#{keyword}\b.*$/i, directive)
-                         else
-                           "#{body.chomp}\n#{directive}\n"
-                         end
-                  ::File.write(sshd_config, body)
-                end
+                  if body.match?(/^\s*#?\s*#{keyword}\b/i)
+                    body.gsub(/^\s*#?\s*#{keyword}\b.*$/i, directive)
+                  else
+                    "#{body.chomp}\n#{directive}\n"
+                  end
+                end)
+                verify '/usr/sbin/sshd -t -f %{path}'
                 not_if { ::File.read(sshd_config).match?(/^#{keyword}\s+#{Regexp.escape(value)}\s*$/i) }
                 notifies :restart, 'service[sshd]', :delayed
               end
@@ -4239,7 +4740,7 @@ queries:
       sshd.config.params["LoginGraceTime"] <= 60
     docs:
       refs:
-        - url: https://www.openssh.com/cgi-bin/man.cgi?query=sshd_config
+        - url: https://man.openbsd.org/sshd_config
           title: OpenSSH sshd_config(5)
       desc: |
         This check verifies that the SSH server closes connections that have not authenticated within one minute.
@@ -4274,6 +4775,8 @@ queries:
             LoginGraceTime 60
             ```
 
+            Any value from `1` to `60` seconds satisfies the check, and a time suffix such as `1m` is also accepted. `0` fails because it removes the limit entirely, and so does leaving the directive out, since OpenSSH then waits 120 seconds.
+
             Validate the configuration before restarting. A malformed directive can stop `sshd` from starting and lock out future logins, so test it first:
 
             ```bash
@@ -4292,6 +4795,7 @@ queries:
             SSHD_CONFIG="/etc/ssh/sshd_config"
 
             echo "Setting SSH LoginGraceTime to 60..."
+            cp -p "$SSHD_CONFIG" "${SSHD_CONFIG}.bak"
             if grep -q '^LoginGraceTime' "$SSHD_CONFIG" 2>/dev/null; then
               sed -i '' 's/^LoginGraceTime.*/LoginGraceTime 60/' "$SSHD_CONFIG"
             elif grep -q '^#LoginGraceTime' "$SSHD_CONFIG" 2>/dev/null; then
@@ -4300,9 +4804,15 @@ queries:
               echo 'LoginGraceTime 60' >> "$SSHD_CONFIG"
             fi
 
-            # Validate the configuration before restarting so a syntax error
-            # cannot stop sshd and lock out future logins.
-            sshd -t && service sshd restart
+            # Validate the edited file before restarting. If sshd rejects it,
+            # put the original back so a later restart or reboot still starts
+            # sshd, and stop without restarting.
+            if ! sshd -t -f "$SSHD_CONFIG"; then
+              cp -p "${SSHD_CONFIG}.bak" "$SSHD_CONFIG"
+              echo "sshd -t rejected the new configuration. The original file was restored." >&2
+              exit 1
+            fi
+            service sshd restart
 
             echo "SSH LoginGraceTime set to 60."
             ```
@@ -4312,6 +4822,8 @@ queries:
 
             1. Add the following task to a playbook targeting the FreeBSD host.
             2. Run the playbook.
+
+            The `validate` option runs `sshd -t` against the edited copy of `sshd_config`, and Ansible writes the file only if that copy passes. A configuration `sshd` cannot parse would otherwise stop the service from starting again and lock out new SSH logins.
 
             ```yaml
             ---
@@ -4325,6 +4837,7 @@ queries:
                     path: /etc/ssh/sshd_config
                     regexp: '^#?LoginGraceTime'
                     line: 'LoginGraceTime 60'
+                    validate: /usr/sbin/sshd -t -f %s
                   notify: Restart sshd
 
               handlers:
@@ -4337,6 +4850,8 @@ queries:
           desc: |
             **Using Chef Infra**
 
+            **An invalid SSH server configuration locks out remote access.** The `verify` property runs `sshd -t` against the edited copy of `sshd_config`, and Chef writes the file only if that copy passes. The `only_if` guard on the service runs `sshd -t` again before the restart and skips it if the complete configuration fails.
+
             Use this Chef Infra recipe code to close connections that do not authenticate within one minute:
 
             ```ruby
@@ -4344,20 +4859,22 @@ queries:
 
             service 'sshd' do
               action :nothing
+              only_if '/usr/sbin/sshd -t'
             end
 
             { 'LoginGraceTime' => '60' }.each do |keyword, value|
-              ruby_block "set #{keyword} in sshd_config" do
-                block do
+              file "set #{keyword} in sshd_config" do
+                path sshd_config
+                content(lazy do
                   body = ::File.read(sshd_config)
                   directive = "#{keyword} #{value}"
-                  body = if body.match?(/^\s*#?\s*#{keyword}\b/i)
-                           body.gsub(/^\s*#?\s*#{keyword}\b.*$/i, directive)
-                         else
-                           "#{body.chomp}\n#{directive}\n"
-                         end
-                  ::File.write(sshd_config, body)
-                end
+                  if body.match?(/^\s*#?\s*#{keyword}\b/i)
+                    body.gsub(/^\s*#?\s*#{keyword}\b.*$/i, directive)
+                  else
+                    "#{body.chomp}\n#{directive}\n"
+                  end
+                end)
+                verify '/usr/sbin/sshd -t -f %{path}'
                 not_if { ::File.read(sshd_config).match?(/^#{keyword}\s+#{Regexp.escape(value)}\s*$/i) }
                 notifies :restart, 'service[sshd]', :delayed
               end
@@ -4385,7 +4902,7 @@ queries:
       sshd.config.params["LogLevel"] == /^(INFO|VERBOSE)$/
     docs:
       refs:
-        - url: https://www.openssh.com/cgi-bin/man.cgi?query=sshd_config
+        - url: https://man.openbsd.org/sshd_config
           title: OpenSSH sshd_config(5)
       desc: |
         This check verifies that the SSH `LogLevel` is set to `INFO` or `VERBOSE`, providing an adequate audit trail.
@@ -4394,13 +4911,15 @@ queries:
 
         Logging SSH authentication events is essential for detecting and investigating unauthorized access attempts. The `INFO` level records login attempts, source addresses, and authentication methods. The `VERBOSE` level adds additional detail useful for forensic analysis. Lower levels may miss important security events.
       audit: |
-        To verify the SSH `LogLevel` setting in effect, run the following command:
+        To verify the SSH `LogLevel` setting, inspect the SSH server configuration file:
 
         ```bash
-        sshd -T | grep -i '^loglevel'
+        grep -i '^[[:space:]]*LogLevel' /etc/ssh/sshd_config
         ```
 
-        If the value is `INFO` or `VERBOSE`, the check passes. If the value is a lower level such as `QUIET` or `ERROR`, the check fails.
+        If the value is `INFO` or `VERBOSE`, the check passes. If the value is any other level, such as `QUIET`, `ERROR`, or `DEBUG`, or no line is returned, the check fails.
+
+        Do not audit this with `sshd -T`. The check reads the configuration file, so a missing `LogLevel` line fails even though `sshd -T` prints the built-in default of `INFO`.
       remediation:
         - id: cli
           desc: |
@@ -4411,6 +4930,8 @@ queries:
             ```text
             LogLevel VERBOSE
             ```
+
+            Either `INFO` or `VERBOSE` satisfies the check. Any other level fails, and so does leaving `LogLevel` out, because the check reads the configuration file and does not fall back to the built-in default of `INFO`.
 
             Validate the configuration before restarting. A malformed directive can stop `sshd` from starting and lock out future logins, so test it first:
 
@@ -4430,6 +4951,7 @@ queries:
             SSHD_CONFIG="/etc/ssh/sshd_config"
 
             echo "Setting SSH LogLevel to VERBOSE..."
+            cp -p "$SSHD_CONFIG" "${SSHD_CONFIG}.bak"
             if grep -q '^LogLevel' "$SSHD_CONFIG" 2>/dev/null; then
               sed -i '' 's/^LogLevel.*/LogLevel VERBOSE/' "$SSHD_CONFIG"
             elif grep -q '^#LogLevel' "$SSHD_CONFIG" 2>/dev/null; then
@@ -4438,9 +4960,15 @@ queries:
               echo 'LogLevel VERBOSE' >> "$SSHD_CONFIG"
             fi
 
-            # Validate the configuration before restarting so a syntax error
-            # cannot stop sshd and lock out future logins.
-            sshd -t && service sshd restart
+            # Validate the edited file before restarting. If sshd rejects it,
+            # put the original back so a later restart or reboot still starts
+            # sshd, and stop without restarting.
+            if ! sshd -t -f "$SSHD_CONFIG"; then
+              cp -p "${SSHD_CONFIG}.bak" "$SSHD_CONFIG"
+              echo "sshd -t rejected the new configuration. The original file was restored." >&2
+              exit 1
+            fi
+            service sshd restart
 
             echo "SSH LogLevel set to VERBOSE."
             ```
@@ -4450,6 +4978,8 @@ queries:
 
             1. Add the following task to a playbook targeting the FreeBSD host.
             2. Run the playbook.
+
+            The `validate` option runs `sshd -t` against the edited copy of `sshd_config`, and Ansible writes the file only if that copy passes. A configuration `sshd` cannot parse would otherwise stop the service from starting again and lock out new SSH logins.
 
             ```yaml
             ---
@@ -4463,6 +4993,7 @@ queries:
                     path: /etc/ssh/sshd_config
                     regexp: '^#?LogLevel'
                     line: 'LogLevel VERBOSE'
+                    validate: /usr/sbin/sshd -t -f %s
                   notify: Restart sshd
 
               handlers:
@@ -4475,6 +5006,8 @@ queries:
           desc: |
             **Using Chef Infra**
 
+            **An invalid SSH server configuration locks out remote access.** The `verify` property runs `sshd -t` against the edited copy of `sshd_config`, and Chef writes the file only if that copy passes. The `only_if` guard on the service runs `sshd -t` again before the restart and skips it if the complete configuration fails.
+
             Use this Chef Infra recipe code to raise the SSH log level so that failed logins and key fingerprints are recorded:
 
             ```ruby
@@ -4482,20 +5015,22 @@ queries:
 
             service 'sshd' do
               action :nothing
+              only_if '/usr/sbin/sshd -t'
             end
 
             { 'LogLevel' => 'VERBOSE' }.each do |keyword, value|
-              ruby_block "set #{keyword} in sshd_config" do
-                block do
+              file "set #{keyword} in sshd_config" do
+                path sshd_config
+                content(lazy do
                   body = ::File.read(sshd_config)
                   directive = "#{keyword} #{value}"
-                  body = if body.match?(/^\s*#?\s*#{keyword}\b/i)
-                           body.gsub(/^\s*#?\s*#{keyword}\b.*$/i, directive)
-                         else
-                           "#{body.chomp}\n#{directive}\n"
-                         end
-                  ::File.write(sshd_config, body)
-                end
+                  if body.match?(/^\s*#?\s*#{keyword}\b/i)
+                    body.gsub(/^\s*#?\s*#{keyword}\b.*$/i, directive)
+                  else
+                    "#{body.chomp}\n#{directive}\n"
+                  end
+                end)
+                verify '/usr/sbin/sshd -t -f %{path}'
                 not_if { ::File.read(sshd_config).match?(/^#{keyword}\s+#{Regexp.escape(value)}\s*$/i) }
                 notifies :restart, 'service[sshd]', :delayed
               end
@@ -4526,7 +5061,7 @@ queries:
       sshd.config.params["ClientAliveCountMax"] <= 3
     docs:
       refs:
-        - url: https://www.openssh.com/cgi-bin/man.cgi?query=sshd_config
+        - url: https://man.openbsd.org/sshd_config
           title: OpenSSH sshd_config(5)
       desc: |
         This check verifies that the SSH server terminates sessions whose client has stopped responding.
@@ -4564,6 +5099,8 @@ queries:
             ClientAliveCountMax 3
             ```
 
+            `ClientAliveInterval` must be between `1` and `300` seconds and `ClientAliveCountMax` between `1` and `3`. With these values `sshd` closes a session after about 15 minutes without a response from the client. Lower values close abandoned sessions sooner. `ClientAliveCountMax 0` fails the check, because OpenSSH treats it as never closing the session.
+
             Validate the configuration before restarting. A malformed directive can stop `sshd` from starting and lock out future logins, so test it first:
 
             ```bash
@@ -4582,6 +5119,7 @@ queries:
             SSHD_CONFIG="/etc/ssh/sshd_config"
 
             echo "Configuring SSH idle timeout..."
+            cp -p "$SSHD_CONFIG" "${SSHD_CONFIG}.bak"
 
             # Set ClientAliveInterval
             if grep -q '^ClientAliveInterval' "$SSHD_CONFIG" 2>/dev/null; then
@@ -4601,9 +5139,15 @@ queries:
               echo 'ClientAliveCountMax 3' >> "$SSHD_CONFIG"
             fi
 
-            # Validate the configuration before restarting so a syntax error
-            # cannot stop sshd and lock out future logins.
-            sshd -t && service sshd restart
+            # Validate the edited file before restarting. If sshd rejects it,
+            # put the original back so a later restart or reboot still starts
+            # sshd, and stop without restarting.
+            if ! sshd -t -f "$SSHD_CONFIG"; then
+              cp -p "${SSHD_CONFIG}.bak" "$SSHD_CONFIG"
+              echo "sshd -t rejected the new configuration. The original file was restored." >&2
+              exit 1
+            fi
+            service sshd restart
 
             echo "SSH idle timeout configured."
             ```
@@ -4613,6 +5157,8 @@ queries:
 
             1. Add the following tasks to a playbook targeting the FreeBSD host.
             2. Run the playbook.
+
+            The `validate` option runs `sshd -t` against the edited copy of `sshd_config`, and Ansible writes the file only if that copy passes. A configuration `sshd` cannot parse would otherwise stop the service from starting again and lock out new SSH logins.
 
             ```yaml
             ---
@@ -4626,6 +5172,7 @@ queries:
                     path: /etc/ssh/sshd_config
                     regexp: "{{ item.regexp }}"
                     line: "{{ item.line }}"
+                    validate: /usr/sbin/sshd -t -f %s
                   loop:
                     - { regexp: '^#?ClientAliveInterval', line: 'ClientAliveInterval 300' }
                     - { regexp: '^#?ClientAliveCountMax', line: 'ClientAliveCountMax 3' }
@@ -4641,6 +5188,8 @@ queries:
           desc: |
             **Using Chef Infra**
 
+            **An invalid SSH server configuration locks out remote access.** The `verify` property runs `sshd -t` against the edited copy of `sshd_config`, and Chef writes the file only if that copy passes. The `only_if` guard on the service runs `sshd -t` again before the restart and skips it if the complete configuration fails.
+
             Use this Chef Infra recipe code to disconnect idle SSH sessions:
 
             ```ruby
@@ -4648,20 +5197,22 @@ queries:
 
             service 'sshd' do
               action :nothing
+              only_if '/usr/sbin/sshd -t'
             end
 
             { 'ClientAliveInterval' => '300', 'ClientAliveCountMax' => '3' }.each do |keyword, value|
-              ruby_block "set #{keyword} in sshd_config" do
-                block do
+              file "set #{keyword} in sshd_config" do
+                path sshd_config
+                content(lazy do
                   body = ::File.read(sshd_config)
                   directive = "#{keyword} #{value}"
-                  body = if body.match?(/^\s*#?\s*#{keyword}\b/i)
-                           body.gsub(/^\s*#?\s*#{keyword}\b.*$/i, directive)
-                         else
-                           "#{body.chomp}\n#{directive}\n"
-                         end
-                  ::File.write(sshd_config, body)
-                end
+                  if body.match?(/^\s*#?\s*#{keyword}\b/i)
+                    body.gsub(/^\s*#?\s*#{keyword}\b.*$/i, directive)
+                  else
+                    "#{body.chomp}\n#{directive}\n"
+                  end
+                end)
+                verify '/usr/sbin/sshd -t -f %{path}'
                 not_if { ::File.read(sshd_config).match?(/^#{keyword}\s+#{Regexp.escape(value)}\s*$/i) }
                 notifies :restart, 'service[sshd]', :delayed
               end
@@ -4689,7 +5240,7 @@ queries:
       sshd.config.params["DisableForwarding"] == "yes"
     docs:
       refs:
-        - url: https://www.openssh.com/cgi-bin/man.cgi?query=sshd_config
+        - url: https://man.openbsd.org/sshd_config
           title: OpenSSH sshd_config(5)
       desc: |
         This check verifies that SSH forwarding (X11, TCP, agent, and StreamLocal) is disabled.
@@ -4716,6 +5267,8 @@ queries:
             DisableForwarding yes
             ```
 
+            **This breaks every workflow that forwards through this host.** `DisableForwarding yes` turns off TCP port forwarding, SSH agent forwarding, X11 forwarding, and Unix socket forwarding, which includes using the host as a `ProxyJump` bastion. Confirm nobody relies on these before you apply it. SFTP and `scp` keep working.
+
             Validate the configuration before restarting. A malformed directive can stop `sshd` from starting and lock out future logins, so test it first:
 
             ```bash
@@ -4727,6 +5280,8 @@ queries:
           desc: |
             **Using a Shell Script**
 
+            **This breaks every workflow that forwards through this host.** `DisableForwarding yes` turns off TCP port forwarding, SSH agent forwarding, X11 forwarding, and Unix socket forwarding, which includes using the host as a `ProxyJump` bastion. Confirm nobody relies on these before you apply it. SFTP and `scp` keep working.
+
             ```sh
             #!/bin/sh
             set -e
@@ -4734,6 +5289,7 @@ queries:
             SSHD_CONFIG="/etc/ssh/sshd_config"
 
             echo "Enabling SSH DisableForwarding..."
+            cp -p "$SSHD_CONFIG" "${SSHD_CONFIG}.bak"
             if grep -q '^DisableForwarding' "$SSHD_CONFIG" 2>/dev/null; then
               sed -i '' 's/^DisableForwarding.*/DisableForwarding yes/' "$SSHD_CONFIG"
             elif grep -q '^#DisableForwarding' "$SSHD_CONFIG" 2>/dev/null; then
@@ -4742,9 +5298,15 @@ queries:
               echo 'DisableForwarding yes' >> "$SSHD_CONFIG"
             fi
 
-            # Validate the configuration before restarting so a syntax error
-            # cannot stop sshd and lock out future logins.
-            sshd -t && service sshd restart
+            # Validate the edited file before restarting. If sshd rejects it,
+            # put the original back so a later restart or reboot still starts
+            # sshd, and stop without restarting.
+            if ! sshd -t -f "$SSHD_CONFIG"; then
+              cp -p "${SSHD_CONFIG}.bak" "$SSHD_CONFIG"
+              echo "sshd -t rejected the new configuration. The original file was restored." >&2
+              exit 1
+            fi
+            service sshd restart
 
             echo "SSH DisableForwarding enabled."
             ```
@@ -4754,6 +5316,10 @@ queries:
 
             1. Add the following task to a playbook targeting the FreeBSD host.
             2. Run the playbook.
+
+            **This breaks every workflow that forwards through this host.** `DisableForwarding yes` turns off TCP port forwarding, SSH agent forwarding, X11 forwarding, and Unix socket forwarding, which includes using the host as a `ProxyJump` bastion. Confirm nobody relies on these before you apply it. SFTP and `scp` keep working.
+
+            The `validate` option runs `sshd -t` against the edited copy of `sshd_config`, and Ansible writes the file only if that copy passes. A configuration `sshd` cannot parse would otherwise stop the service from starting again and lock out new SSH logins.
 
             ```yaml
             ---
@@ -4767,6 +5333,7 @@ queries:
                     path: /etc/ssh/sshd_config
                     regexp: '^#?DisableForwarding'
                     line: 'DisableForwarding yes'
+                    validate: /usr/sbin/sshd -t -f %s
                   notify: Restart sshd
 
               handlers:
@@ -4779,27 +5346,33 @@ queries:
           desc: |
             **Using Chef Infra**
 
-            Use this Chef Infra recipe code to turn off all SSH forwarding: Apply it only where no one relies on port, agent, or X11 forwarding through this host.
+            **An invalid SSH server configuration locks out remote access.** The `verify` property runs `sshd -t` against the edited copy of `sshd_config`, and Chef writes the file only if that copy passes. The `only_if` guard on the service runs `sshd -t` again before the restart and skips it if the complete configuration fails.
+
+            **This breaks every workflow that forwards through this host.** `DisableForwarding yes` turns off TCP port forwarding, SSH agent forwarding, X11 forwarding, and Unix socket forwarding, which includes using the host as a `ProxyJump` bastion. Confirm nobody relies on these before you apply it. SFTP and `scp` keep working.
+
+            Use this Chef Infra recipe code to turn off all SSH forwarding:
 
             ```ruby
             sshd_config = '/etc/ssh/sshd_config'
 
             service 'sshd' do
               action :nothing
+              only_if '/usr/sbin/sshd -t'
             end
 
             { 'DisableForwarding' => 'yes' }.each do |keyword, value|
-              ruby_block "set #{keyword} in sshd_config" do
-                block do
+              file "set #{keyword} in sshd_config" do
+                path sshd_config
+                content(lazy do
                   body = ::File.read(sshd_config)
                   directive = "#{keyword} #{value}"
-                  body = if body.match?(/^\s*#?\s*#{keyword}\b/i)
-                           body.gsub(/^\s*#?\s*#{keyword}\b.*$/i, directive)
-                         else
-                           "#{body.chomp}\n#{directive}\n"
-                         end
-                  ::File.write(sshd_config, body)
-                end
+                  if body.match?(/^\s*#?\s*#{keyword}\b/i)
+                    body.gsub(/^\s*#?\s*#{keyword}\b.*$/i, directive)
+                  else
+                    "#{body.chomp}\n#{directive}\n"
+                  end
+                end)
+                verify '/usr/sbin/sshd -t -f %{path}'
                 not_if { ::File.read(sshd_config).match?(/^#{keyword}\s+#{Regexp.escape(value)}\s*$/i) }
                 notifies :restart, 'service[sshd]', :delayed
               end
@@ -4827,7 +5400,7 @@ queries:
       sshd.config.params["UsePAM"] == "yes"
     docs:
       refs:
-        - url: https://www.openssh.com/cgi-bin/man.cgi?query=sshd_config
+        - url: https://man.openbsd.org/sshd_config
           title: OpenSSH sshd_config(5)
       desc: |
         This check verifies that SSH is configured to use PAM (Pluggable Authentication Modules).
@@ -4836,13 +5409,15 @@ queries:
 
         PAM provides a flexible framework for authentication, session management, and account controls. When UsePAM is disabled, SSH cannot enforce PAM-based policies such as password complexity requirements, account lockout, or session limits. Enabling PAM ensures consistent enforcement of the system's authentication policies.
       audit: |
-        To verify the SSH `UsePAM` setting in effect, run the following command:
+        To verify the SSH `UsePAM` setting, inspect the SSH server configuration file:
 
         ```bash
-        sshd -T | grep -i '^usepam'
+        grep -i '^[[:space:]]*UsePAM' /etc/ssh/sshd_config
         ```
 
-        If the value is `yes`, the check passes. If the value is `no`, the check fails.
+        If the value is `yes`, the check passes. If the value is `no`, or no line is returned, the check fails.
+
+        Do not audit this with `sshd -T`. The check reads the configuration file, so a missing `UsePAM` line fails even though `sshd -T` prints the secure built-in default of `yes`.
       remediation:
         - id: cli
           desc: |
@@ -4853,6 +5428,8 @@ queries:
             ```text
             UsePAM yes
             ```
+
+            Write the line even though OpenSSH already uses `yes` when `UsePAM` is absent. The check reads the configuration file and fails until the directive is present there.
 
             Validate the configuration before restarting. A malformed directive can stop `sshd` from starting and lock out future logins, so test it first:
 
@@ -4872,6 +5449,7 @@ queries:
             SSHD_CONFIG="/etc/ssh/sshd_config"
 
             echo "Enabling SSH UsePAM..."
+            cp -p "$SSHD_CONFIG" "${SSHD_CONFIG}.bak"
             if grep -q '^UsePAM' "$SSHD_CONFIG" 2>/dev/null; then
               sed -i '' 's/^UsePAM.*/UsePAM yes/' "$SSHD_CONFIG"
             elif grep -q '^#UsePAM' "$SSHD_CONFIG" 2>/dev/null; then
@@ -4880,9 +5458,15 @@ queries:
               echo 'UsePAM yes' >> "$SSHD_CONFIG"
             fi
 
-            # Validate the configuration before restarting so a syntax error
-            # cannot stop sshd and lock out future logins.
-            sshd -t && service sshd restart
+            # Validate the edited file before restarting. If sshd rejects it,
+            # put the original back so a later restart or reboot still starts
+            # sshd, and stop without restarting.
+            if ! sshd -t -f "$SSHD_CONFIG"; then
+              cp -p "${SSHD_CONFIG}.bak" "$SSHD_CONFIG"
+              echo "sshd -t rejected the new configuration. The original file was restored." >&2
+              exit 1
+            fi
+            service sshd restart
 
             echo "SSH UsePAM enabled."
             ```
@@ -4892,6 +5476,8 @@ queries:
 
             1. Add the following task to a playbook targeting the FreeBSD host.
             2. Run the playbook.
+
+            The `validate` option runs `sshd -t` against the edited copy of `sshd_config`, and Ansible writes the file only if that copy passes. A configuration `sshd` cannot parse would otherwise stop the service from starting again and lock out new SSH logins.
 
             ```yaml
             ---
@@ -4905,6 +5491,7 @@ queries:
                     path: /etc/ssh/sshd_config
                     regexp: '^#?UsePAM'
                     line: 'UsePAM yes'
+                    validate: /usr/sbin/sshd -t -f %s
                   notify: Restart sshd
 
               handlers:
@@ -4917,6 +5504,8 @@ queries:
           desc: |
             **Using Chef Infra**
 
+            **An invalid SSH server configuration locks out remote access.** The `verify` property runs `sshd -t` against the edited copy of `sshd_config`, and Chef writes the file only if that copy passes. The `only_if` guard on the service runs `sshd -t` again before the restart and skips it if the complete configuration fails.
+
             Use this Chef Infra recipe code to have sshd authenticate through PAM:
 
             ```ruby
@@ -4924,20 +5513,22 @@ queries:
 
             service 'sshd' do
               action :nothing
+              only_if '/usr/sbin/sshd -t'
             end
 
             { 'UsePAM' => 'yes' }.each do |keyword, value|
-              ruby_block "set #{keyword} in sshd_config" do
-                block do
+              file "set #{keyword} in sshd_config" do
+                path sshd_config
+                content(lazy do
                   body = ::File.read(sshd_config)
                   directive = "#{keyword} #{value}"
-                  body = if body.match?(/^\s*#?\s*#{keyword}\b/i)
-                           body.gsub(/^\s*#?\s*#{keyword}\b.*$/i, directive)
-                         else
-                           "#{body.chomp}\n#{directive}\n"
-                         end
-                  ::File.write(sshd_config, body)
-                end
+                  if body.match?(/^\s*#?\s*#{keyword}\b/i)
+                    body.gsub(/^\s*#?\s*#{keyword}\b.*$/i, directive)
+                  else
+                    "#{body.chomp}\n#{directive}\n"
+                  end
+                end)
+                verify '/usr/sbin/sshd -t -f %{path}'
                 not_if { ::File.read(sshd_config).match?(/^#{keyword}\s+#{Regexp.escape(value)}\s*$/i) }
                 notifies :restart, 'service[sshd]', :delayed
               end
@@ -4965,11 +5556,7 @@ queries:
       file("/etc/passwd") {
         user.name == 'root'
         group.name == 'wheel'
-        permissions.user_executable == false
-        permissions.group_writeable == false
-        permissions.group_executable == false
-        permissions.other_writeable == false
-        permissions.other_executable == false
+        permissions.atMost(0644)
       }
     docs:
       refs:
@@ -5070,11 +5657,7 @@ queries:
       file("/etc/group") {
         user.name == 'root'
         group.name == 'wheel'
-        permissions.user_executable == false
-        permissions.group_writeable == false
-        permissions.group_executable == false
-        permissions.other_writeable == false
-        permissions.other_executable == false
+        permissions.atMost(0644)
       }
     docs:
       refs:
@@ -5175,13 +5758,7 @@ queries:
       file("/etc/master.passwd") {
         user.name == 'root'
         group.name == 'wheel'
-        permissions.user_executable == false
-        permissions.group_readable == false
-        permissions.group_writeable == false
-        permissions.group_executable == false
-        permissions.other_readable == false
-        permissions.other_writeable == false
-        permissions.other_executable == false
+        permissions.atMost(0600)
       }
     docs:
       refs:
@@ -5281,11 +5858,7 @@ queries:
     mql: |
       file("/etc/shells") {
         user.name == 'root'
-        permissions.user_executable == false
-        permissions.group_writeable == false
-        permissions.group_executable == false
-        permissions.other_writeable == false
-        permissions.other_executable == false
+        permissions.atMost(0644)
       }
     docs:
       refs:
@@ -5384,45 +5957,87 @@ queries:
       compliance/vda-isa-5: vda-isa-5-4-2-1
     mql: |
       file("/boot/loader.conf") {
-        user.name == 'root'
-        group.name == 'wheel'
-        permissions.user_executable == false
-        permissions.group_readable == false
-        permissions.group_writeable == false
-        permissions.group_executable == false
-        permissions.other_readable == false
-        permissions.other_writeable == false
-        permissions.other_executable == false
+        exists == false ||
+        user.name == 'root' &&
+        group.name == 'wheel' &&
+        permissions.atMost(0600)
       }
+      file("/boot/loader.conf.local") {
+        exists == false ||
+        user.name == 'root' &&
+        group.name == 'wheel' &&
+        permissions.atMost(0600)
+      }
+      file("/boot/loader.conf.lua") {
+        exists == false ||
+        user.name == 'root' &&
+        group.name == 'wheel' &&
+        permissions.atMost(0600)
+      }
+      files.find(from: "/boot/loader.conf.d", type: "file").list.all(
+        user.name == 'root' &&
+        group.name == 'wheel' &&
+        permissions.atMost(0755)
+      )
     docs:
       refs:
         - url: https://man.freebsd.org/cgi/man.cgi?query=loader.conf&sektion=5
           title: FreeBSD loader.conf(5)
       desc: |
-        This check verifies that `/boot/loader.conf` is owned by `root:wheel` and has mode 0600 or more restrictive.
+        This check verifies that `/boot/loader.conf`, `/boot/loader.conf.local`, and `/boot/loader.conf.lua` are owned by `root:wheel` and have mode 0600 or more restrictive, and that no file under `/boot/loader.conf.d/` is group or other writable. All of these paths are optional, so the check passes when they are absent.
 
         **Why this matters**
 
-        The bootloader configuration file controls kernel parameters and module loading at boot time. If readable by unauthorized users, it may expose sensitive configuration such as bootloader passwords. If writable, an attacker could modify boot parameters to bypass security controls, boot into single-user mode, or load malicious kernel modules.
+        The bootloader configuration controls kernel parameters and module loading at boot time. If readable by unauthorized users, it may expose sensitive configuration such as the loader `password` setting. If writable, an attacker could modify boot parameters to bypass security controls, boot into single-user mode, or load malicious kernel modules.
+
+        **Scope**
+
+        loader.conf(5) documents five user defined configuration locations, not one. The loader reads `/boot/loader.conf` and every `.conf` file under `/boot/loader.conf.d/` on each boot, and reads `/boot/loader.conf.local` last so that it overrides the settings found in the others. `/boot/loader.conf.lua` and `.lua` drop-ins hold the same settings written in Lua. All of them can carry the loader `password` and `bootlock_password` variables, so this check covers all of them, in two tiers:
+
+        - `/boot/loader.conf`, `/boot/loader.conf.local`, and `/boot/loader.conf.lua` hold settings that an administrator writes. No package owns these paths, so each one that exists must be `root:wheel` with mode 0600 or more restrictive.
+        - Files under `/boot/loader.conf.d/` must be `root:wheel` and must not be group or other writable. The read bits are deliberately not asserted there. FreeBSD ports install package-managed drop-ins into that directory with world-readable modes, so requiring mode 0600 would fail every host that installs one of those packages. The `net/wifi-firmware-*-kmod` ports ship `compat.linuxkpi` tunables this way. Write access is the part that matters, because an unprivileged user who can edit a drop-in sets kernel tunables and loads modules on the next boot.
+        - An absent file passes, and so does an absent or empty `/boot/loader.conf.d/`. There is nothing to read and nothing whose contents an attacker could change.
+        - `/boot/defaults/loader.conf` is out of scope. It ships with the base system, holds no site configuration, and is world readable on every FreeBSD install, so requiring mode 0600 on it would fail every system without protecting anything.
       audit: |
-        To verify the ownership and permissions of `/boot/loader.conf`, run the following command:
+        To verify the ownership and permissions of the administrator-written bootloader configuration files, run the following command:
 
         ```bash
-        ls -l /boot/loader.conf
+        ls -l /boot/loader.conf /boot/loader.conf.local /boot/loader.conf.lua
         ```
 
-        If the file is owned by `root:wheel` with mode `0600` or more restrictive, the check passes. If group or other have any access, the check fails.
+        Every one of these files that exists must be owned by `root:wheel` with mode `0600` or more restrictive. The check fails when the owner or group is wrong, or when group or other have any access. A file that `ls` reports as `No such file or directory` passes, because the system holds no administrator-written settings in it.
+
+        To verify the drop-in directory, run:
+
+        ```bash
+        ls -l /boot/loader.conf.d/
+        ```
+
+        Every file listed must be owned by `root:wheel` and must not be group or other writable. A missing or empty directory passes.
       remediation:
         - id: cli
           desc: |
             **Using the CLI**
 
-            Set the correct ownership and permissions:
+            1. Restrict every administrator-written bootloader configuration file that exists:
 
-            ```bash
-            chown root:wheel /boot/loader.conf
-            chmod 0600 /boot/loader.conf
-            ```
+                ```bash
+                for f in /boot/loader.conf /boot/loader.conf.local /boot/loader.conf.lua; do
+                  [ -e "$f" ] || continue
+                  chown root:wheel "$f"
+                  chmod 0600 "$f"
+                done
+                ```
+
+            2. Remove group and other write access from the drop-in files:
+
+                ```bash
+                if [ -d /boot/loader.conf.d ]; then
+                  find /boot/loader.conf.d -type f -exec chown root:wheel {} + -exec chmod go-w {} +
+                fi
+                ```
+
+            **Do not create any of these files just to satisfy this check.** An absent file already passes. Creating one adds a boot configuration file the system did not have, and the loader starts reading it.
         - id: sh
           desc: |
             **Using a Shell Script**
@@ -5431,44 +6046,102 @@ queries:
             #!/bin/sh
             set -e
 
-            echo "Setting permissions on /boot/loader.conf..."
-            chown root:wheel /boot/loader.conf
-            chmod 0600 /boot/loader.conf
+            for f in /boot/loader.conf /boot/loader.conf.local /boot/loader.conf.lua; do
+              if [ ! -e "$f" ]; then
+                echo "$f does not exist, nothing to secure."
+                continue
+              fi
 
-            echo "Permissions on /boot/loader.conf configured."
+              echo "Setting permissions on $f..."
+              chown root:wheel "$f"
+              chmod 0600 "$f"
+            done
+
+            if [ -d /boot/loader.conf.d ]; then
+              echo "Removing group and other write access from /boot/loader.conf.d..."
+              find /boot/loader.conf.d -type f -exec chown root:wheel {} + -exec chmod go-w {} +
+            fi
+
+            echo "Bootloader configuration permissions configured."
             ```
         - id: ansible
           desc: |
             To set the correct ownership and permissions using Ansible:
 
-            1. Add the following task to a playbook targeting the FreeBSD host.
+            1. Add the following tasks to a playbook targeting the FreeBSD host.
             2. Run the playbook.
 
             ```yaml
             ---
-            - name: Secure /boot/loader.conf permissions
+            - name: Secure bootloader configuration permissions
               hosts: all
               become: true
 
               tasks:
-                - name: Secure /boot/loader.conf permissions
+                - name: Check which bootloader configuration files exist
+                  ansible.builtin.stat:
+                    path: "{{ item }}"
+                  loop:
+                    - /boot/loader.conf
+                    - /boot/loader.conf.local
+                    - /boot/loader.conf.lua
+                  register: loader_conf
+
+                - name: Secure the administrator-written bootloader configuration files
                   ansible.builtin.file:
-                    path: /boot/loader.conf
+                    path: "{{ item.item }}"
+                    state: file
                     owner: root
                     group: wheel
                     mode: '0600'
+                  loop: "{{ loader_conf.results }}"
+                  loop_control:
+                    label: "{{ item.item }}"
+                  when: item.stat.exists
+
+                - name: Find the bootloader configuration drop-in files
+                  ansible.builtin.find:
+                    paths: /boot/loader.conf.d
+                    file_type: file
+                  register: loader_conf_d
+
+                - name: Remove group and other write access from the drop-in files
+                  ansible.builtin.file:
+                    path: "{{ item.path }}"
+                    state: file
+                    owner: root
+                    group: wheel
+                    mode: g-w,o-w
+                  loop: "{{ loader_conf_d.files }}"
+                  loop_control:
+                    label: "{{ item.path }}"
             ```
         - id: chef
           desc: |
             **Using Chef Infra**
 
-            Use this Chef Infra recipe code to restrict the bootloader configuration to root:
+            Use this Chef Infra recipe code to restrict the existing bootloader configuration to root. Both `only_if` guards run at converge time. The first keeps the `file` resource from creating a configuration file the system does not have. The second runs the drop-in fix only when a drop-in is actually misowned or writable, and clears just the group and other write bits, so a package-managed drop-in keeps the mode its port installed:
 
             ```ruby
-            file '/boot/loader.conf' do
-              owner 'root'
-              group 'wheel'
-              mode '0600'
+            %w(/boot/loader.conf /boot/loader.conf.local /boot/loader.conf.lua).each do |conf|
+              file conf do
+                owner 'root'
+                group 'wheel'
+                mode '0600'
+                only_if { ::File.exist?(conf) }
+              end
+            end
+
+            execute 'restrict bootloader configuration drop-in files' do
+              command 'find /boot/loader.conf.d -type f -exec chown root:wheel {} + -exec chmod go-w {} +'
+              only_if do
+                ::Dir.glob('/boot/loader.conf.d/*').any? do |dropin|
+                  next false unless ::File.file?(dropin)
+
+                  stat = ::File.stat(dropin)
+                  stat.uid != 0 || stat.gid != 0 || !(stat.mode & 0o022).zero?
+                end
+              end
             end
             ```
   - uid: mondoo-freebsd-security-root-is-the-only-uid-0-account
@@ -5490,7 +6163,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-3
       compliance/vda-isa-5: false
     mql: |
-      users.where( uid == 0 ).all( name == "root" )
+      users.where(uid == 0).all(name == "root")
     docs:
       refs:
         - url: https://man.freebsd.org/cgi/man.cgi?query=passwd&sektion=5
@@ -5538,6 +6211,16 @@ queries:
             set -e
 
             echo "Checking for non-root UID 0 accounts..."
+
+            # FreeBSD ships a toor account with UID 0 and a locked password.
+            # Remove it only in that stock state. A toor account that has been
+            # given a password may be someone's recovery login, so leave it to
+            # the check below.
+            if awk -F: '$1 == "toor" && $2 == "*" && $3 == 0 { found = 1 } END { exit !found }' /etc/master.passwd; then
+              pw userdel toor
+              echo "Removed the stock toor account."
+            fi
+
             EXTRA_UID0=$(awk -F: '$3 == 0 && $1 != "root" { print $1 }' /etc/passwd)
 
             if [ -n "$EXTRA_UID0" ]; then
@@ -5547,22 +6230,39 @@ queries:
               exit 1
             fi
 
-            echo "Only root has UID 0. No action needed."
+            echo "Only root has UID 0."
             ```
         - id: ansible
           desc: |
-            To detect non-root UID 0 accounts using Ansible:
+            To remove the stock `toor` account and detect any other non-root UID 0 account using Ansible:
 
             1. Add the following tasks to a playbook targeting the FreeBSD host.
-            2. Run the playbook, then manually remove or re-number any reported account.
+            2. Run the playbook, then manually remove or re-number any account it reports.
+
+            The playbook removes `toor` only while it still has UID 0 and the locked password FreeBSD ships it with. A `toor` account that has been given a password is reported instead, because it may be someone's recovery login.
 
             ```yaml
             ---
-            - name: Find non-root accounts with UID 0
+            - name: Remove non-root accounts with UID 0
               hosts: all
               become: true
 
               tasks:
+                - name: Read the toor account
+                  ansible.builtin.getent:
+                    database: passwd
+                    key: toor
+                    fail_key: false
+
+                - name: Remove the stock toor account
+                  ansible.builtin.user:
+                    name: toor
+                    state: absent
+                  when:
+                    - getent_passwd.toor is not none
+                    - getent_passwd.toor[0] == '*'
+                    - getent_passwd.toor[1] == '0'
+
                 - name: Find non-root accounts with UID 0
                   ansible.builtin.shell: "awk -F: '$3 == 0 && $1 != \"root\" { print $1 }' /etc/passwd"
                   register: uid0_accounts
@@ -5573,7 +6273,18 @@ queries:
                     msg: "Non-root UID 0 accounts found: {{ uid0_accounts.stdout }}"
                   when: uid0_accounts.stdout | length > 0
             ```
-        # No Chef Infra remediation: resolving this means deciding which account or sudoers entry to change, which is a human decision rather than a converge step.
+        - id: chef
+          desc: |
+            **Using Chef Infra**
+
+            Use this Chef Infra recipe code to remove the `toor` account FreeBSD ships with UID 0. The guard removes it only while it still has UID 0 and its locked password, because a `toor` account that has been given a password may be someone's recovery login. Any other non-root UID 0 account needs a decision about who uses it, so remove it or give it a unique UID by hand with `pw userdel` or `pw usermod -u`:
+
+            ```ruby
+            user 'toor' do
+              action :remove
+              only_if { ::File.foreach('/etc/master.passwd').any? { |line| line.start_with?('toor:*:0:') } }
+            end
+            ```
   - uid: mondoo-freebsd-security-no-duplicate-uids-exist
     title: Ensure no duplicate UIDs exist
     impact: 80
@@ -5623,25 +6334,27 @@ queries:
             awk -F: '$3 != 0 { print $3 }' /etc/passwd | sort -n | uniq -d
             ```
 
-            For each duplicated UID, list the accounts that share it so you can decide which one to renumber:
+            1. For each duplicated UID, list the accounts that share it so you can decide which one to renumber. Replace `<uid>` with a UID from the previous command:
 
-            ```bash
-            awk -F: -v u=<uid> '$3 == u { print $1 }' /etc/passwd
-            ```
+                ```bash
+                awk -F: -v u=<uid> '$3 == u { print $1 }' /etc/passwd
+                ```
 
-            Assign a new, unused UID to the account you chose to change:
+            2. Assign a new, unused UID to the account you chose to change, where `<name>` is that account and `<new-uid>` is a UID no other account has. `pw` refuses a UID that is already taken:
 
-            ```bash
-            pw usermod <name> -u <new-uid>
-            ```
+                ```bash
+                pw usermod <name> -u <new-uid>
+                ```
 
-            Changing a UID does not update files that the account already owns. Those files keep the old numeric UID, so re-own them to the new UID:
+            3. Re-own the files that belong to the renumbered account. Changing a UID does not update files the account already owns, so they keep the old numeric UID, which is `<uid>` from step 1. Limit the change to that account's own files, such as its home directory at `<home>`:
 
-            ```bash
-            find / -uid <old-uid> -exec chown <new-uid> {} +
-            ```
+                ```bash
+                find <home> -user <uid> -exec chown -h <new-uid> {} +
+                ```
 
-            Confirm that the new UID is not already in use before assigning it, and verify the account can still log in and access its files afterward.
+            **Do not re-own every file on the system that has the old UID.** The other account keeps that UID, and a system-wide `find / -user <uid>` cannot tell its files apart from those of the account you renumbered, so a blanket `chown` hands the other account's files to the wrong user. Review any file outside the home directory before changing its owner.
+
+            Verify afterward that both accounts can still log in and reach their own files.
         - id: sh
           desc: |
             **Using a Shell Script**
@@ -5740,25 +6453,27 @@ queries:
             awk -F: '{print $3}' /etc/group | sort -n | uniq -d
             ```
 
-            For each duplicated GID, list the groups that share it so you can decide which one to renumber:
+            1. For each duplicated GID, list the groups that share it so you can decide which one to renumber. Replace `<gid>` with a GID from the previous command:
 
-            ```bash
-            awk -F: -v g=<gid> '$3 == g { print $1 }' /etc/group
-            ```
+                ```bash
+                awk -F: -v g=<gid> '$3 == g { print $1 }' /etc/group
+                ```
 
-            Assign a new, unused GID to the group you chose to change:
+            2. Assign a new, unused GID to the group you chose to change, where `<name>` is that group and `<new-gid>` is a GID no other group has. `pw` refuses a GID that is already taken:
 
-            ```bash
-            pw groupmod <name> -g <new-gid>
-            ```
+                ```bash
+                pw groupmod <name> -g <new-gid>
+                ```
 
-            Changing a GID does not update files that already carry the old group ownership. Re-group them to the new GID:
+            3. Re-group the files that belong to the renumbered group. Changing a GID does not update files that already carry the old group ownership, which is `<gid>` from step 1. Limit the change to directories that group owns, such as a shared project directory at `<directory>`:
 
-            ```bash
-            find / -gid <old-gid> -exec chgrp <new-gid> {} +
-            ```
+                ```bash
+                find <directory> -group <gid> -exec chgrp -h <new-gid> {} +
+                ```
 
-            Confirm that the new GID is not already in use before assigning it, and verify that members of the group still have the access they need afterward.
+            **Do not re-group every file on the system that has the old GID.** The other group keeps that GID, and a system-wide `find / -group <gid>` cannot tell its files apart from those of the group you renumbered, so a blanket `chgrp` moves the other group's files to the wrong group.
+
+            Verify afterward that members of both groups still have the access they need. Users whose primary GID in `/etc/passwd` was `<gid>` stay in the group that kept it, so change their primary group with `pw usermod <user> -g <new-gid>` where they belong to the renumbered one.
         - id: sh
           desc: |
             **Using a Shell Script**
@@ -5851,11 +6566,23 @@ queries:
           desc: |
             **Using the CLI**
 
-            Identify and resolve duplicate user names:
+            1. Identify the duplicated user names:
 
-            ```bash
-            awk -F: '{print $1}' /etc/passwd | sort | uniq -d
-            ```
+                ```bash
+                awk -F: '{print $1}' /etc/passwd | sort | uniq -d
+                ```
+
+            2. Open the account database with `vipw`, which edits `/etc/master.passwd` under a lock:
+
+                ```bash
+                vipw
+                ```
+
+            3. Find the entries that share each reported name. Delete the one that should not exist, or rename it to a unique login name. Compare the UID, home directory, and shell of both entries first, so the account that owns the files and the sudo rules is the one that keeps the name.
+
+            4. Save and exit. `vipw` runs `pwd_mkdb`, which rebuilds `/etc/passwd` and the password databases from the edited file.
+
+            **Do not edit `/etc/passwd` directly.** `pwd_mkdb` generates it from `/etc/master.passwd`, so a direct edit is overwritten the next time any account changes.
         - id: sh
           desc: |
             **Using a Shell Script**
@@ -5944,11 +6671,27 @@ queries:
           desc: |
             **Using the CLI**
 
-            Identify and resolve duplicate group names:
+            1. Identify the duplicated group names:
 
-            ```bash
-            awk -F: '{print $1}' /etc/group | sort | uniq -d
-            ```
+                ```bash
+                awk -F: '{print $1}' /etc/group | sort | uniq -d
+                ```
+
+            2. List every entry that uses a reported name, with its GID and members. Replace `<group>` with a name from the previous command:
+
+                ```bash
+                grep '^<group>:' /etc/group
+                ```
+
+            3. Edit `/etc/group` and leave one entry per name. If both entries describe the same group, merge their member lists into one entry and delete the other. If they are different groups, rename one of them to a unique name.
+
+            4. Check that the edited file is still well formed, then run the command from step 1 again and confirm it prints nothing:
+
+                ```bash
+                chkgrp
+                ```
+
+            Tools that look a group up by name use the first matching entry, so members listed only on the second entry do not get that group's access until the entries are merged.
         - id: sh
           desc: |
             **Using a Shell Script**
@@ -6013,7 +6756,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-3
       compliance/vda-isa-5: false
     mql: |
-      users.list.all( group != empty )
+      users.list.all(group != empty)
     docs:
       refs:
         - url: https://man.freebsd.org/cgi/man.cgi?query=passwd&sektion=5
@@ -6045,7 +6788,21 @@ queries:
             awk -F: 'NR==FNR { gids[$3]; next } !($4 in gids) { print $1 " GID " $4 }' /etc/group /etc/passwd
             ```
 
-            Create each missing group with `pw groupadd -g <gid> <name>` or reassign the user's primary group with `pw usermod`.
+            For each reported user, either create the missing group or move the user to a group that exists:
+
+            - Create the group with the GID the user already references, where `<name>` is the new group name and `<gid>` is the GID from the output above. `pw` reads the group name only when it comes right after `groupadd`, before any option:
+
+                ```bash
+                pw groupadd <name> -g <gid>
+                ```
+
+            - Or change the user's primary group to an existing one, where `<user>` is the reported user and `<group>` is an existing group name or GID:
+
+                ```bash
+                pw usermod <user> -g <group>
+                ```
+
+                Files the user already created keep the old GID, so re-group them with `chgrp` where needed.
         - id: sh
           desc: |
             **Using a Shell Script**
@@ -6215,7 +6972,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc7-2-1
       compliance/vda-isa-5: vda-isa-5-5-2-4
     mql: |
-      command('sysrc syslogd_flags').stdout.contains("-s")
+      sysrc.values["syslogd_flags"].contains("-s")
     docs:
       refs:
         - url: https://man.freebsd.org/cgi/man.cgi?query=syslogd&sektion=8
@@ -6334,13 +7091,15 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-3-1
       compliance/vda-isa-5: vda-isa-5-4-2-1
     mql: |
-      package("sudo").installed
+      package("sudo").installed || file("/usr/local/bin/sudo").exists
     docs:
       refs:
         - url: https://docs.freebsd.org/en/books/handbook/security/
           title: FreeBSD Handbook - Security
       desc: |
         This check verifies that the `sudo` package is installed.
+
+        The check passes when pkg lists the `sudo` package or when the `sudo` binary exists at `/usr/local/bin/sudo`. Some FreeBSD images ship `sudo` and other packages in the package database but leave `pkg` itself unbootstrapped, and on those hosts `pkg` cannot list any package until it is bootstrapped.
 
         **Why this matters**
 
@@ -6353,6 +7112,14 @@ queries:
         ```
 
         If `pkg info` reports the package as installed, the check passes. If the package is not found, the check fails.
+
+        If `pkg info` instead asks to bootstrap the package management tool, `pkg` is not installed yet. Check for the binary instead:
+
+        ```bash
+        ls -l /usr/local/bin/sudo
+        ```
+
+        If the file exists, the check passes.
       remediation:
         - id: cli
           desc: |
@@ -6377,9 +7144,9 @@ queries:
             else
               # Refresh the package catalog first; on a fresh host it may be
               # stale or absent, which would make `pkg install` fail or install
-              # an outdated version. On a minimal install where pkg itself is
-              # not yet present, run `pkg bootstrap` before this step.
-              pkg update
+              # an outdated version. ASSUME_ALWAYS_YES lets the pkg bootstrapper
+              # install pkg itself without a prompt on a host that lacks it.
+              ASSUME_ALWAYS_YES=yes pkg update
               pkg install -y sudo
               echo "sudo installed."
             fi
@@ -6407,11 +7174,17 @@ queries:
           desc: |
             **Using Chef Infra**
 
-            Use this Chef Infra recipe code to install sudo. On FreeBSD the `package` resource resolves to `freebsd_package`, which uses pkg:
+            Use this Chef Infra recipe code to install sudo. On FreeBSD the `package` resource resolves to `freebsd_package`, which asks the remote pkg catalogue for the candidate version even when the package is already installed, and fails when that catalogue has not been fetched. Some FreeBSD images also ship without `pkg` itself bootstrapped. The recipe therefore runs `pkg update` first, with `ASSUME_ALWAYS_YES` so the bootstrapper installs `pkg` without a prompt, and skips both steps when `sudo` is already present:
 
             ```ruby
+            execute 'pkg update' do
+              environment('ASSUME_ALWAYS_YES' => 'yes')
+              not_if { ::File.exist?('/usr/local/bin/sudo') }
+            end
+
             package 'sudo' do
               action :install
+              not_if { ::File.exist?('/usr/local/bin/sudo') }
             end
             ```
   - uid: mondoo-freebsd-security-sudo-commands-use-pty
@@ -6433,7 +7206,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-3-1
       compliance/vda-isa-5: vda-isa-5-4-2-1
     filters: |
-      package("sudo").installed
+      package("sudo").installed || file("/usr/local/bin/sudo").exists
     mql: |
       sudoers.defaults.any(parameter == "use_pty" && negated == false)
     docs:
@@ -6524,11 +7297,17 @@ queries:
           desc: |
             **Using Chef Infra**
 
-            Use this Chef Infra recipe code to require a pseudo terminal for sudo. The `sudo` resource knows FreeBSD keeps its sudoers configuration under `/usr/local/etc`, and validates the generated file with `visudo` before installing it:
+            Use this Chef Infra recipe code to require a pseudo terminal for sudo. The recipe writes a drop-in file under `/usr/local/etc/sudoers.d`, which the sudoers file shipped by the FreeBSD sudo package includes. The `verify` property runs `visudo -c` against the new file, and Chef installs it only if that check passes.
+
+            The `sudo` resource cannot write this file. It refuses to create a sudoers file that sets only `Defaults` and no user or group rule:
 
             ```ruby
-            sudo '99-use-pty' do
-              defaults ['use_pty']
+            file '/usr/local/etc/sudoers.d/99-use-pty' do
+              content "Defaults use_pty\n"
+              owner 'root'
+              group 'wheel'
+              mode '0440'
+              verify '/usr/local/sbin/visudo -cf %{path}'
             end
             ```
   - uid: mondoo-freebsd-security-sudo-nopasswd-is-not-configured
@@ -6550,9 +7329,9 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-3-1
       compliance/vda-isa-5: vda-isa-5-4-2-1
     filters: |
-      package("sudo").installed
+      package("sudo").installed || file("/usr/local/bin/sudo").exists
     mql: |
-      sudoers.userSpecs.none( tags.any( _.downcase == "nopasswd" ) )
+      sudoers.userSpecs.none(tags.any(_.downcase == "nopasswd"))
     docs:
       refs:
         - url: https://docs.freebsd.org/en/books/handbook/security/
@@ -6672,7 +7451,7 @@ queries:
       compliance/owasp-top-10-2025: owasp-top-10-2025-a01
       compliance/pci-dss-4: pcidss-requirement-1-3-1
       compliance/soc2-2017: soc2-control-cc6-6-4
-      compliance/vda-isa-5: vda-isa-5-5-2-6
+      compliance/vda-isa-5: vda-isa-5-5-2-7
     mql: |
       service("ipfw").enabled || service("pf").enabled
     docs:
@@ -6698,7 +7477,7 @@ queries:
           desc: |
             **Using the CLI**
 
-            Warning: Starting a firewall on a remote system can terminate your SSH session and lock you out. Run these commands from the system console, and confirm the rule set allows SSH before starting the firewall.
+            **Starting a firewall on a remote system can terminate your SSH session and lock you out.** Run these commands from the system console, and confirm the rule set allows SSH before starting the firewall.
 
             Enable `ipfw`. The `workstation` profile opens the ports in `firewall_myservices` to the networks in `firewall_allowservices`. The example below allows SSH from a single admin network instead of from any source, which keeps the management surface small:
 
@@ -6722,17 +7501,32 @@ queries:
           desc: |
             **Using a Shell Script**
 
-            Warning: Starting a firewall on a remote system can terminate your SSH session and lock you out. Run this script from the system console, and confirm the rule set allows SSH before starting the firewall.
+            **Starting a firewall on a remote system can terminate your SSH session and lock you out.** Run this script from the system console, and confirm the rule set allows SSH before starting the firewall.
+
+            The `workstation` firewall type admits inbound connections only to the ports in `firewall_myservices`, and only from the sources in `firewall_allowservices`:
+
+            - `firewall_myservices` is `22/tcp`, the SSH port. Replace it with the real SSH port if the host listens elsewhere, and add every other port this host serves, separated by spaces, or those services stop answering.
+            - `firewall_allowservices` is `any`, which lets every source reach those ports. Replace it with your administrative network in CIDR notation, such as `192.0.2.0/24`, to limit who can connect.
+
+            The script leaves an existing configuration alone when `firewall_enable` or `pf_enable` is already on, in any letter case.
 
             ```sh
             #!/bin/sh
             set -e
 
             echo "Checking firewall status..."
+            # rc.subr accepts YES, TRUE, ON, or 1 in any letter case.
+            is_on() {
+              case "$1" in
+                [Yy][Ee][Ss]|[Tt][Rr][Uu][Ee]|[Oo][Nn]|1) return 0 ;;
+                *) return 1 ;;
+              esac
+            }
+
             IPFW_ENABLED=$(sysrc -n firewall_enable 2>/dev/null || echo "NO")
             PF_ENABLED=$(sysrc -n pf_enable 2>/dev/null || echo "NO")
 
-            if [ "$IPFW_ENABLED" = "YES" ] || [ "$PF_ENABLED" = "YES" ]; then
+            if is_on "$IPFW_ENABLED" || is_on "$PF_ENABLED"; then
               echo "A firewall is already enabled."
             else
               echo "No firewall enabled. Enabling ipfw in workstation mode..."
@@ -6751,6 +7545,13 @@ queries:
 
             1. Add the following tasks to a playbook targeting the FreeBSD host.
             2. Run the playbook.
+
+            **Starting a firewall on a remote system can terminate the SSH connection Ansible uses and lock you out.** Confirm the rule set allows SSH from the control node before you run the playbook.
+
+            The `workstation` firewall type admits inbound connections only to the ports in `firewall_myservices`, and only from the sources in `firewall_allowservices`:
+
+            - `firewall_myservices` is `22/tcp`, the SSH port. Replace it with the real SSH port if the host listens elsewhere, and add every other port this host serves, separated by spaces, or those services stop answering.
+            - `firewall_allowservices` is `any`, which lets every source reach those ports. Replace it with your administrative network in CIDR notation, such as `192.0.2.0/24`, to limit who can connect.
 
             ```yaml
             ---
@@ -6778,7 +7579,14 @@ queries:
           desc: |
             **Using Chef Infra**
 
-            **Warning: confirm the rule set allows your management access before you apply this.** The `workstation` firewall type denies inbound traffic that is not listed in `firewall_myservices`, so add every port you rely on to that list first. Use this Chef Infra recipe code to enable ipfw:
+            **Confirm the rule set allows your management access before you apply this.** Starting a firewall on a remote system can terminate your SSH session and lock you out.
+
+            The `workstation` firewall type admits inbound connections only to the ports in `firewall_myservices`, and only from the sources in `firewall_allowservices`:
+
+            - `firewall_myservices` is `22/tcp`, the SSH port. Replace it with the real SSH port if the host listens elsewhere, and add every other port this host serves, separated by spaces, or those services stop answering.
+            - `firewall_allowservices` is `any`, which lets every source reach those ports. Replace it with your administrative network in CIDR notation, such as `192.0.2.0/24`, to limit who can connect.
+
+            Use this Chef Infra recipe code to enable ipfw:
 
             ```ruby
             service 'ipfw' do
@@ -6792,8 +7600,8 @@ queries:
               'firewall_allowservices' => 'any',
             }.each do |key, value|
               execute "set #{key} in rc.conf" do
-                command "sysrc #{key}=#{value}"
-                not_if "sysrc -n #{key} | grep -qx #{value}"
+                command "sysrc #{key}='#{value}'"
+                not_if "sysrc -n #{key} | grep -qxF '#{value}'"
                 notifies :start, 'service[ipfw]', :delayed
               end
             end
@@ -6866,7 +7674,9 @@ queries:
             echo "Enabling time synchronization daemon (ntpd)..."
             sysrc ntpd_enable="YES"
             sysrc ntpd_sync_on_start="YES"
-            service ntpd start 2>/dev/null || service ntpd onestart 2>/dev/null || true
+            # Start ntpd unless it is already running. A failed start stops the
+            # script under set -e instead of reporting success.
+            service ntpd status >/dev/null 2>&1 || service ntpd start
 
             echo "ntpd enabled and started."
             ```
@@ -6897,6 +7707,22 @@ queries:
                     name: ntpd
                     state: started
             ```
+        - id: chef
+          desc: |
+            **Using Chef Infra**
+
+            Use this Chef Infra recipe code to enable and start `ntpd` from the base system. The FreeBSD service provider sets `ntpd_enable` in `/etc/rc.conf`, and `ntpd_sync_on_start` steps the clock at startup so a large initial offset is corrected immediately:
+
+            ```ruby
+            execute 'set ntpd_sync_on_start in rc.conf' do
+              command 'sysrc ntpd_sync_on_start=YES'
+              not_if 'sysrc -n ntpd_sync_on_start | grep -qix yes'
+            end
+
+            service 'ntpd' do
+              action %i(enable start)
+            end
+            ```
   - uid: mondoo-freebsd-security-pkg-signature-verification-is-enabled
     title: Ensure pkg repository signature verification is enabled
     impact: 80
@@ -6916,16 +7742,22 @@ queries:
       compliance/soc2-2017: false
       compliance/vda-isa-5: false
     mql: |
-      file("/etc/pkg/FreeBSD.conf").exists && file("/etc/pkg/FreeBSD.conf").content.contains(/signature_type:\s*["']?fingerprints\b/)
-      files.find(from: "/usr/local/etc/pkg/repos", regex: ".*[.]conf$", type: "file").list.all(content.contains(/url:/) == false || content.contains(/signature_type:\s*["']?(fingerprints|pubkey)\b/))
+      pkg.repos != empty
+      pkg.repos.where(enabled == true).all(signatureType == /^(fingerprints|pubkey)$/)
     docs:
       refs:
         - url: https://man.freebsd.org/cgi/man.cgi?query=pkg.conf&sektion=5
           title: FreeBSD pkg.conf(5)
       desc: |
-        This check verifies that every configured pkg repository requires a signature before anything is installed from it.
+        This check verifies that every enabled pkg repository requires a signature before anything is installed from it.
 
-        The base repository is configured in `/etc/pkg/FreeBSD.conf`, which ships with `signature_type: "fingerprints"` and validates packages against the trusted keys in `/usr/share/keys/pkg`. Downgrading that to `signature_type: "none"`, or removing the file, disables verification and fails the check. The check also reads the custom repository definitions in `/usr/local/etc/pkg/repos/*.conf`, and any of those defining a repository with a `url` must declare an enforcing `signature_type` of its own. Both `fingerprints` and `pubkey` are accepted, the latter validating against a configured public key. An omitted `signature_type` means no verification, so a repository declaring none fails exactly as one setting `"none"` does, while a file that only disables a repository and sets no `url` need not declare one. `pkg -vv` reports the effective setting for every repository.
+        pkg reads repository definitions from the directories in `REPOS_DIR`, which defaults to `/etc/pkg/` and `/usr/local/etc/pkg/repos/`. Files are read in that order, and a block that reuses a repository name overrides only the keys it sets, keeping the rest of the earlier definition.
+
+        The check evaluates each repository after that merge, the same set and the same values `pkg -vv` reports. A repository is scored on its effective `signature_type`, which must be `fingerprints` or `pubkey`. The first validates packages against the trusted keys in `/usr/share/keys/pkg`, the second against a configured public key. One repository downgraded to `signature_type: "none"` fails the check even when every other repository still enforces fingerprints.
+
+        The base repositories are defined in `/etc/pkg/FreeBSD.conf` and ship with `signature_type: "fingerprints"`. FreeBSD 14 defines `FreeBSD` and `FreeBSD-kmods`, and FreeBSD 15 defines `FreeBSD-ports`, `FreeBSD-ports-kmods`, and `FreeBSD-base`. A repository that no configuration file gives a `signature_type` gets `NONE`, so omitting the key fails exactly as setting `"none"` does. A file in `/usr/local/etc/pkg/repos` that restates only a `url`, or only `enabled`, keeps the signature scheme it inherits and passes. A repository defined nowhere else has nothing to inherit and has to declare a scheme of its own. Removing every repository definition fails the check as well, since a host with no configured repository is not a host with verified ones.
+
+        A repository turned off with `enabled: no` is exempt. pkg uses a repository only while it is enabled, so a disabled one is never contacted and cannot deliver a package, and the documented way of turning off a base repository writes an override block containing nothing but `enabled: no`, which has no signature to declare. Re-enabling an unsigned repository, from any file, fails the check at that point, because the merged repository is then both enabled and unverified.
 
         **Why this matters**
 
@@ -6935,27 +7767,41 @@ queries:
 
         Verification also catches the ordinary case of a corrupted or partially replaced file on a mirror, which fails the check in the same way a deliberately modified package does.
       audit: |
-        To verify that signature verification is enabled for the base repository, inspect its configuration:
+        To see the configuration pkg uses after merging every repository file, run:
+
+        ```bash
+        pkg -vv
+        ```
+
+        The `Repositories:` section at the end lists each repository with its effective settings, in upper case:
+
+        ```
+          FreeBSD: {
+            url             : "pkg+https://pkg.FreeBSD.org/FreeBSD:14:amd64/latest",
+            enabled         : yes,
+            priority        : 0,
+            mirror_type     : "SRV",
+            signature_type  : "FINGERPRINTS",
+            fingerprints    : "/usr/share/keys/pkg"
+          }
+        ```
+
+        Every repository reporting `enabled: yes` should report `signature_type: "FINGERPRINTS"` or `signature_type: "PUBKEY"`. One reporting `"NONE"` accepts unsigned packages and the check fails.
+
+        To see where each setting comes from, read the files pkg merges, in the order it reads them:
 
         ```bash
         cat /etc/pkg/FreeBSD.conf
+        cat /usr/local/etc/pkg/repos/*.conf
         ```
 
-        If the `FreeBSD` repository block sets `signature_type: "fingerprints"`, the check passes. If it sets `signature_type: "none"`, verification is disabled and the check fails.
-
-        To confirm the effective per-repository setting across all configured repositories, run:
-
-        ```bash
-        pkg -vv | grep -i signature_type
-        ```
-
-        Every active repository should report `signature_type = "fingerprints"`. A repository reporting `"none"` accepts unsigned packages and the check fails.
+        The `Repositories:` section is the merged result, so it is the answer, and the files only explain how it was reached. A block that reuses a repository name from `/etc/pkg/FreeBSD.conf` keeps whatever it does not restate, so an override setting only a `url` or `enabled` still verifies signatures. A block naming a repository defined nowhere else needs a `signature_type` of its own, and one that names no scheme anywhere reports `"NONE"` above.
       remediation:
         - id: cli
           desc: |
             **Using the CLI**
 
-            1. Restore fingerprint verification for the base repository by editing `/etc/pkg/FreeBSD.conf` so the `FreeBSD` block contains:
+            1. Restore fingerprint verification for the base repositories by editing `/etc/pkg/FreeBSD.conf` so that every repository block contains the two lines below. Fix each block on its own, because one block set to `"none"` leaves that repository unverified no matter what the others say, and a block that declares no `signature_type` at all is unverified in the same way. Fix the disabled blocks too. They are not scored while they stay off, and an override that switches one back on without restating the signature enables an unverified repository. FreeBSD 14 names the blocks `FreeBSD` and `FreeBSD-kmods`, and FreeBSD 15 names them `FreeBSD-ports`, `FreeBSD-ports-kmods`, and `FreeBSD-base`:
 
                 ```ini
                 signature_type: "fingerprints",
@@ -6968,10 +7814,36 @@ queries:
                 ls /usr/share/keys/pkg/trusted
                 ```
 
-            If the directory is missing or empty, reinstall the keys from your FreeBSD source tree or restore them from a known-good host before re-running `pkg update`.
+                If the directory is missing or empty, restore it from a known-good host of the same FreeBSD release before running `pkg update`.
+
+            3. List the repository files under `/usr/local/etc/pkg/repos` that switch verification off:
+
+                ```bash
+                grep -Ei 'signature_type[[:space:]]*:[[:space:]]*"?none' /usr/local/etc/pkg/repos/*.conf
+                ```
+
+                Then list the files that define a repository of their own without a `signature_type`:
+
+                ```bash
+                for f in /usr/local/etc/pkg/repos/*.conf; do
+                  grep -qi 'signature_type' "$f" && continue
+                  grep -Eo '^[A-Za-z0-9_][A-Za-z0-9_.-]*[[:space:]]*:[[:space:]]*\{' "$f" | sed -E 's/[[:space:]]*:.*//' | while read -r name; do
+                    grep -Eq "^${name}[[:space:]]*:" /etc/pkg/FreeBSD.conf || echo "$f defines $name with no signature_type"
+                  done
+                done
+                ```
+
+                Every repository the two commands name fails the check while it is enabled, because a repository that declares no `signature_type` gets `NONE` and installs packages without verifying them. A file that only overrides one of the FreeBSD repositories, by pointing it at another URL or by enabling it, keeps the `signature_type` from `/etc/pkg/FreeBSD.conf` and needs no change. Add a `signature_type` to the repository block in each file the commands report:
+
+                - For a file that defines a repository of its own that the FreeBSD signing infrastructure signs, copy the two lines from step 1.
+                - For a third-party or internal repository, use `signature_type: "pubkey"` and set `pubkey` to the path of the public key that repository signs with, such as `/usr/local/etc/ssl/pkg.pub`. Get that key from the repository's operator. `fingerprints` also works if the operator publishes a fingerprints directory.
+
+            4. Run `pkg update -f` and confirm every repository updates without a signature error.
         - id: sh
           desc: |
             **Using a Shell Script**
+
+            The script switches every `signature_type: "none"` in `/etc/pkg/FreeBSD.conf` back to `fingerprints` and warns when a block there declares no `signature_type` at all, including the blocks that are currently disabled and therefore not yet scored. Under `/usr/local/etc/pkg/repos` it only reports the files that define a repository of their own without one, because the right key for those depends on who signs the repository, and it leaves the files that merely override a FreeBSD repository alone, since those inherit the setting from `/etc/pkg/FreeBSD.conf`. Fix the files it reports with step 3 of the CLI instructions.
 
             ```sh
             #!/bin/sh
@@ -6985,9 +7857,39 @@ queries:
               echo "signature_type set to fingerprints in $CONF."
             fi
 
+            # A block that declares no signature_type gets NONE, so every block
+            # in the base file needs one of its own. Track the blocks one at a
+            # time, because two signature_type lines in one block would hide a
+            # second block that has none.
+            awk '
+              /^[A-Za-z0-9_][A-Za-z0-9_.-]*[[:space:]]*:[[:space:]]*\{/ {
+                if (inblock && !sig) print name
+                inblock = 1; sig = 0; name = $1; sub(/:.*/, "", name)
+              }
+              tolower($0) ~ /signature_type[[:space:]]*:/ { sig = 1 }
+              END { if (inblock && !sig) print name }
+            ' "$CONF" | while read -r name; do
+              echo "WARNING: block $name in $CONF declares no signature_type. Add one by hand." >&2
+            done
+
             if [ ! -d /usr/share/keys/pkg/trusted ]; then
               echo "WARNING: /usr/share/keys/pkg/trusted is missing; restore the fingerprint keys before running pkg update." >&2
             fi
+
+            # A file that reuses a repository name from the base file inherits
+            # its signature_type. A file that names a new repository does not,
+            # and the key to use depends on who signs that repository, so report
+            # it instead of guessing.
+            for f in /usr/local/etc/pkg/repos/*.conf; do
+              [ -f "$f" ] || continue
+              if grep -qi 'signature_type' "$f"; then
+                continue
+              fi
+              grep -Eo '^[A-Za-z0-9_][A-Za-z0-9_.-]*[[:space:]]*:[[:space:]]*\{' "$f" | sed -E 's/[[:space:]]*:.*//' | while read -r name; do
+                grep -Eq "^${name}[[:space:]]*:" "$CONF" ||
+                  echo "WARNING: $f defines repository $name without signature_type. Add one by hand." >&2
+              done
+            done
 
             echo "pkg signature verification configured."
             ```
@@ -6998,24 +7900,20 @@ queries:
             1. Add the following tasks to a playbook targeting the FreeBSD host.
             2. Run the playbook.
 
+            `/etc/pkg/FreeBSD.conf` holds more than one repository block, so the playbook uses `replace`, which changes every `signature_type: "none"` in the file. A block that declares no `signature_type` at all still needs a hand edit, as does every repository file under `/usr/local/etc/pkg/repos` that step 3 of the CLI instructions reports.
+
             ```yaml
             ---
-            - name: Enforce fingerprint signature verification for the base repository
+            - name: Enforce fingerprint signature verification for the base repositories
               hosts: all
               become: true
 
               tasks:
-                - name: Enforce fingerprint signature verification for the base repository
-                  ansible.builtin.lineinfile:
+                - name: Enforce fingerprint signature verification for the base repositories
+                  ansible.builtin.replace:
                     path: /etc/pkg/FreeBSD.conf
-                    regexp: '^\s*signature_type:'
-                    line: '  signature_type: "fingerprints",'
-
-                - name: Ensure the fingerprints path is configured
-                  ansible.builtin.lineinfile:
-                    path: /etc/pkg/FreeBSD.conf
-                    regexp: '^\s*fingerprints:'
-                    line: '  fingerprints: "/usr/share/keys/pkg"'
+                    regexp: 'signature_type:\s*"none"'
+                    replace: 'signature_type: "fingerprints"'
 
                 - name: Confirm the trusted fingerprint keys are present
                   ansible.builtin.stat:
@@ -7026,4 +7924,21 @@ queries:
                   ansible.builtin.fail:
                     msg: "/usr/share/keys/pkg/trusted is missing; restore the fingerprint keys before running pkg update."
                   when: not pkg_keys.stat.exists
+            ```
+        - id: chef
+          desc: |
+            **Using Chef Infra**
+
+            Use this Chef Infra recipe code to switch every `signature_type: "none"` in `/etc/pkg/FreeBSD.conf` back to `fingerprints`. A block that declares no `signature_type` at all still needs a hand edit, as does every repository file under `/usr/local/etc/pkg/repos` that step 3 of the CLI instructions reports:
+
+            ```ruby
+            pkg_conf = '/etc/pkg/FreeBSD.conf'
+
+            ruby_block 'restore fingerprint verification in FreeBSD.conf' do
+              block do
+                body = ::File.read(pkg_conf)
+                ::File.write(pkg_conf, body.gsub(/signature_type:\s*"none"/, 'signature_type: "fingerprints"'))
+              end
+              only_if { ::File.exist?(pkg_conf) && ::File.read(pkg_conf).match?(/signature_type:\s*"none"/) }
+            end
             ```

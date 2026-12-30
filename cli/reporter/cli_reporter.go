@@ -20,7 +20,7 @@ import (
 	"go.mondoo.com/mql/mqlc"
 	"go.mondoo.com/mql/providers"
 	"go.mondoo.com/mql/providers-sdk/v1/resources"
-	"go.mondoo.com/mql/providers-sdk/v1/upstream/mvd"
+	"go.mondoo.com/mql/providers-sdk/v1/upstream/fex"
 	"go.mondoo.com/mql/utils/iox"
 	"sigs.k8s.io/yaml"
 )
@@ -28,7 +28,6 @@ import (
 type mqlCode string
 
 const (
-	vulnReportV8    mqlCode = "platform.vulnerabilityReport"
 	vulnReportV9    mqlCode = "asset.vulnerabilityReport"
 	kernelInstalled mqlCode = "kernel.installed"
 )
@@ -45,19 +44,7 @@ func getVulnReport[T any](results map[string]*T) (*T, error) {
 		log.Debug().Err(err).Msg("could not determine vulnerability report checksum")
 		return nil, errors.New("no vulnerabilities for this provider")
 	}
-	if value, ok := results[vulnChecksum]; ok {
-		return value, nil
-	}
-
-	// FIXME: DEPRECATED, remove in v11.0 vv
-	vulnChecksum, err = defaultChecksum(vulnReportV8, schema)
-	if err != nil {
-		log.Debug().Err(err).Msg("could not determine vulnerability report checksum")
-		return nil, errors.New("no vulnerabilities for this provider")
-	}
-	value := results[vulnChecksum]
-	return value, nil
-	// ^^
+	return results[vulnChecksum], nil
 }
 
 func defaultChecksum(code mqlCode, schema resources.ResourcesSchema) (string, error) {
@@ -114,14 +101,12 @@ func (r *Reporter) WithOutput(out io.Writer) *Reporter {
 }
 
 func (r *Reporter) WriteReport(ctx context.Context, data *policy.ReportCollection) error {
-	features := mql.GetFeatures(ctx)
 	switch r.Conf.format {
 	case FormatCompact, FormatSummary, FormatFull:
 		rr := &defaultReporter{
-			Reporter:                r,
-			output:                  r.out,
-			data:                    data,
-			isStoreResourcesEnabled: features.IsActive(mql.StoreResourcesData),
+			Reporter: r,
+			output:   r.out,
+			data:     data,
 		}
 		return rr.print()
 	case FormatReport:
@@ -179,17 +164,23 @@ func (r *Reporter) WriteReport(ctx context.Context, data *policy.ReportCollectio
 		// file. It needs a destination directory, never a terminal.
 		return errors.New("'ocsf-parquet' writes one file per OCSF event class, " +
 			"please point --output-target at a directory")
-	// case FormatCSV:
-	// 	res, err = data.ToCsv()
+	case FormatCSV:
+		writer := iox.IOWriter{Writer: r.out}
+		return ConvertToCSV(data, &writer)
 	default:
 		return errors.New("unknown reporter type, don't recognize this format")
 	}
 }
 
-func (r *Reporter) PrintVulns(data *mvd.VulnReport, target string) error {
+// PrintVulns renders the vulnerabilities returned by the PURL-native SBOM scan.
+// The input is VEX (Vulnerability Exchange) documents, which the reporter
+// flattens into a sorted, rendering-agnostic row model via fex.VulnRows.
+func (r *Reporter) PrintVulns(vex []*fex.VulnerabilityExchange, target string) error {
 	if !r.Conf.printVulnerabilities {
 		return nil
 	}
+
+	rows := fex.VulnRows(vex)
 
 	switch r.Conf.format {
 	case FormatCompact, FormatSummary, FormatFull:
@@ -198,7 +189,7 @@ func (r *Reporter) PrintVulns(data *mvd.VulnReport, target string) error {
 			isCompact: r.Conf.isCompact,
 			isSummary: !r.Conf.printContents(),
 			out:       r.out,
-			data:      data,
+			rows:      rows,
 			target:    target,
 		}
 		return rr.print()
@@ -207,24 +198,23 @@ func (r *Reporter) PrintVulns(data *mvd.VulnReport, target string) error {
 	case FormatJUnit:
 		return errors.New("'junit' is not supported for vuln reports, please use one of the other formats")
 	case FormatSarif:
-		return errors.New("'sarif' is not supported for vuln reports, please use one of the other formats")
+		writer := iox.IOWriter{Writer: r.out}
+		return VulnReportToSarif(target, rows, &writer)
 	case FormatHDF:
 		return errors.New("'hdf' is not supported for vuln reports, please use one of the other formats")
 	case FormatOcsfJson:
-		return ocsfconvert.ConvertVulnReport(target, data, r.Conf.ocsfVersion, r.out)
+		return ocsfconvert.ConvertVexReport(target, rows, r.Conf.ocsfVersion, ocsfconvert.EncodingJSON, r.out)
 	case FormatOcsfParquet:
-		return errors.New("'ocsf-parquet' is not supported for vuln reports, please use 'ocsf-json'")
+		return ocsfconvert.ConvertVexReport(target, rows, r.Conf.ocsfVersion, ocsfconvert.EncodingParquet, r.out)
 	case FormatJSONFull:
-		// json-full is a serialized policy.ReportCollection; a standalone vuln
-		// report is not one, so there is nothing faithful to write here.
 		return errors.New("'json-full' is not supported for vuln reports, please use one of the other formats")
 	case FormatCSV:
 		writer := iox.IOWriter{Writer: r.out}
-		return VulnReportToCSV(data, &writer)
+		return VulnReportToCSV(rows, &writer)
 	case FormatYAMLv1, FormatYAMLv2:
 		raw := bytes.Buffer{}
 		writer := iox.IOWriter{Writer: &raw}
-		err := VulnReportToJSON(target, data, &writer)
+		err := VulnReportToJSON(target, rows, &writer)
 		if err != nil {
 			return err
 		}
@@ -237,7 +227,7 @@ func (r *Reporter) PrintVulns(data *mvd.VulnReport, target string) error {
 		return err
 	case FormatJSONv1, FormatJSONv2:
 		writer := iox.IOWriter{Writer: r.out}
-		return VulnReportToJSON(target, data, &writer)
+		return VulnReportToJSON(target, rows, &writer)
 	default:
 		return errors.New("unknown reporter type, don't recognize this format")
 	}

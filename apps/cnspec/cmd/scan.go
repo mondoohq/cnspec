@@ -6,15 +6,18 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/cockroachdb/errors"
+	"github.com/mattn/go-isatty"
 	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -40,7 +43,7 @@ import (
 func init() {
 	rootCmd.AddCommand(scanCmd)
 
-	_ = scanCmd.Flags().StringP("output", "o", "compact", "Set the output format: "+reporter.AllFormats())
+	_ = scanCmd.Flags().StringArrayP("output", "o", []string{"compact"}, "Set the output format: "+reporter.AllFormats()+". Repeat to write several reports, in order; add file=<path> to write one to a file, or target=<url|path> to send it anywhere --output-target can")
 	_ = scanCmd.Flags().BoolP("json", "j", false, "Run the query and return the object in a JSON structure")
 	_ = scanCmd.Flags().String("platform-id", "", "Select a specific target asset by providing its platform ID")
 
@@ -74,7 +77,7 @@ func init() {
 	_ = scanCmd.Flags().String("trace-id", "", "Set a trace identifier")
 
 	// v6 should make detect-cicd and category flag public
-	_ = scanCmd.Flags().Bool("detect-cicd", true, "Try to detect CI/CD environments. If detected, set the asset category to 'cicd'")
+	_ = scanCmd.Flags().Bool("detect-cicd", true, "Try to detect CI/CD environments. If detected, set the asset category to 'cicd', except on the default branch")
 	_ = scanCmd.Flags().String("category", "inventory", "Set the category for the assets to 'inventory|cicd'")
 	_ = scanCmd.Flags().MarkHidden("category")
 	// Experimental: This is not intended to be used by users. It is internal use only.
@@ -83,13 +86,23 @@ func init() {
 	_ = scanCmd.Flags().Int("score-threshold", 0, "If any score falls below the threshold, exit 1")
 	_ = scanCmd.Flags().MarkDeprecated("score-threshold", "Please use --risk-threshold instead")
 	_ = scanCmd.Flags().Int("risk-threshold", reporter.DEFAULT_RISK_THRESHOLD, "Set the risk threshold. Exit with status 1 if any risk meets or exceeds this value")
-	_ = scanCmd.Flags().String("output-target", "", "Set the output target for the asset report: an AWS SQS topic URL, a local file, or a local directory (with -o hdf, one OHDF file per asset; with the OCSF formats, one file per event class)")
+	_ = scanCmd.Flags().String("output-target", "", "Set the output target for the asset report: an AWS SQS topic URL, a local file, or a local directory (with -o hdf, one OHDF file per asset; with the OCSF formats, one file per event class). Applies to every --output that does not set its own file= or target=")
 	_ = scanCmd.Flags().Int("parallelism", 0, "Set the number of assets to scan in parallel. Defaults to a per-provider value capped by the CPUs available on this machine. Use 1 for sequential")
 	_ = scanCmd.Flags().String("output-scan-db", "", "Save each asset's scan database (SQLite) to this directory in addition to uploading. Used to capture seeds for the cnspec loadtest tool")
 	_ = scanCmd.Flags().MarkHidden("output-scan-db")
 	_ = scanCmd.Flags().Bool("collect-support-bundle", false, "Collect a support bundle (debug logs, asset bundle, inventory, resolved policy, report, provider versions) for sharing with Mondoo support. By default writes to a timestamped directory in the current working dir; override with --support-bundle-dir.")
 	_ = scanCmd.Flags().String("support-bundle-dir", "", "Directory to write the support bundle into. Only used when --collect-support-bundle is set. Defaults to ./cnspec-support-bundle-<timestamp>/.")
+	_ = scanCmd.Flags().Bool("collect-extended-support-bundle", false, "Collect a support bundle that also holds CPU and heap profiles of cnspec and every provider process and a memory reading after every query. Implies --collect-support-bundle. Profiling slows the scan down, so use it only when Mondoo support asks for it.")
+	_ = scanCmd.Flags().String("exceptions-submit", "auto", "Preview: When to submit exceptions from mondoo.yml files to Mondoo Platform: auto (a CI run on the default branch; set MONDOO_DEFAULT_BRANCH on Jenkins, Azure Pipelines or CircleCI if they cannot tell it), always, or never")
+	_ = scanCmd.Flags().Bool("vuln-results", true, "Wait for Mondoo Platform to analyze each scanned asset's packages and show the vulnerabilities found")
+	_ = scanCmd.Flags().Duration("vuln-results-timeout", defaultVulnResultsTimeout, "How long to wait for each asset's vulnerability results before printing a link to them instead")
 }
+
+// defaultVulnResultsTimeout bounds the wait for one asset's vulnerability
+// results. It covers the platform processing the upload, which takes longer
+// when the platform is busy. When it runs out, the scan points to the results
+// in the platform instead.
+const defaultVulnResultsTimeout = 120 * time.Second
 
 var scanCmd = &cobra.Command{
 	Use:   "scan",
@@ -109,8 +122,8 @@ To manually configure a policy, use this:
 		// Special handling for users that want to see what output options are
 		// available. We have to do this before printing the help because we
 		// don't have a target connection or provider.
-		output, _ := cmd.Flags().GetString("output")
-		if output == "help" {
+		outputs, _ := cmd.Flags().GetStringArray("output")
+		if slices.Contains(outputs, "help") {
 			fmt.Println(reporter.AllAvailableOptions())
 			os.Exit(0)
 		}
@@ -134,6 +147,9 @@ To manually configure a policy, use this:
 		_ = viper.BindPFlag("report-type", cmd.Flags().Lookup("report-type"))
 		_ = viper.BindPFlag("score-threshold", cmd.Flags().Lookup("score-threshold"))
 		_ = viper.BindPFlag("risk-threshold", cmd.Flags().Lookup("risk-threshold"))
+		_ = viper.BindPFlag("exceptions-submit", cmd.Flags().Lookup("exceptions-submit"))
+		_ = viper.BindPFlag("vuln-results", cmd.Flags().Lookup("vuln-results"))
+		_ = viper.BindPFlag("vuln-results-timeout", cmd.Flags().Lookup("vuln-results-timeout"))
 
 		// for all assets
 		_ = viper.BindPFlag("incognito", cmd.Flags().Lookup("incognito"))
@@ -151,6 +167,7 @@ To manually configure a policy, use this:
 		_ = viper.BindPFlag("output-scan-db", cmd.Flags().Lookup("output-scan-db"))
 		_ = viper.BindPFlag("collect-support-bundle", cmd.Flags().Lookup("collect-support-bundle"))
 		_ = viper.BindPFlag("support-bundle-dir", cmd.Flags().Lookup("support-bundle-dir"))
+		_ = viper.BindPFlag("collect-extended-support-bundle", cmd.Flags().Lookup("collect-extended-support-bundle"))
 	},
 	ValidArgsFunction: func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 		if len(args) == 0 {
@@ -158,8 +175,7 @@ To manually configure a policy, use this:
 		}
 		return []string{}, cobra.ShellCompDirectiveNoFileComp
 	},
-	// we have to initialize an empty run so it shows up as a runnable command in --help
-	Run: func(cmd *cobra.Command, args []string) {},
+	Run: noDefaultTarget,
 }
 
 var scanCmdRun = func(cmd *cobra.Command, runtime *providers.Runtime, cliRes *plugin.ParseCLIRes) {
@@ -168,13 +184,15 @@ var scanCmdRun = func(cmd *cobra.Command, runtime *providers.Runtime, cliRes *pl
 	// Wire up debug dumping: --collect-support-bundle takes precedence over
 	// DEBUG=1, which produces just the dump directory without manifest/log.
 	var support *supportbundle.Bundle
-	if viper.GetBool("collect-support-bundle") {
+	extendedBundle := viper.GetBool("collect-extended-support-bundle")
+	if viper.GetBool("collect-support-bundle") || extendedBundle {
 		var err error
 		support, err = supportbundle.New(viper.GetString("support-bundle-dir"))
 		if err != nil {
 			log.Fatal().Err(err).Msg("failed to prepare support bundle")
 		}
 		support.Args = os.Args
+		support.Extended = extendedBundle
 		ctx, err = support.Activate(ctx)
 		if err != nil {
 			log.Fatal().Err(err).Msg("failed to activate support bundle")
@@ -193,56 +211,99 @@ var scanCmdRun = func(cmd *cobra.Command, runtime *providers.Runtime, cliRes *pl
 	if err != nil {
 		log.Fatal().Err(err).Msg("failed to prepare config")
 	}
+	if support != nil && len(conf.Features) > 0 {
+		support.Features = strings.Split(conf.Features.String(), ", ")
+	}
+
+	// Build the output handlers before scanning, so a bad --output or two
+	// outputs sharing a file fail in seconds rather than after the scan.
+	handlerConf := reporter.HandlerConfig{
+		OutputTarget:  conf.OutputTarget,
+		Incognito:     conf.IsIncognito,
+		RiskThreshold: conf.RiskThreshold,
+	}
+	outputHandler, err := reporter.NewOutputHandlers(conf.Outputs, handlerConf)
+	if err != nil {
+		log.Fatal().Err(err).Msg("failed to create an output handler")
+	}
 
 	err = conf.loadPolicies(ctx)
 	if err != nil {
-		log.Fatal().Err(err).Msg("failed to resolve policies")
+		conf.fatal(err, "failed to resolve policies")
 	}
 	// Dump the aggregated bundle at the run level (used to fire inside
 	// policy.BundleLoader.BundleFromPaths via the mql logger; moved here so
 	// it can be ctx-aware and only fires for scan, not policy lint).
 	scandump.YAML(ctx, "resolved_mql_bundle.mql", conf.Bundle)
 
-	report, err := RunScan(ctx, conf, scan.WithReportType(conf.ReportType), scan.WithAutoUpdate(viper.GetBool("auto-update")))
-	if err != nil {
-		log.Fatal().Err(err).Msg("failed to run scan")
+	// Only `cnspec scan` waits for vulnerability results: a person or a CI job
+	// reads its output. Services (serve, the scan API) upload and move on.
+	var vulnResultsTimeout time.Duration
+	if viper.GetBool("vuln-results") {
+		vulnResultsTimeout = viper.GetDuration("vuln-results-timeout")
 	}
+	res, err := RunScanResult(ctx, conf, scan.WithReportType(conf.ReportType), scan.WithAutoUpdate(AutoUpdateEnabled()), scan.WithVulnResults(vulnResultsTimeout))
+	if err != nil {
+		conf.fatal(err, "failed to run scan")
+	}
+	logAssetErrors(res)
+	// Only --report-type full carries a report collection to print; error and
+	// none print nothing but still decide the exit status below.
+	report := res.GetFull()
 
 	scandump.JSON(ctx, "report", report)
 	recordResolvedAssets(ctx, report)
-
-	handlerConf := reporter.HandlerConfig{
-		Format:        conf.OutputFormat,
-		OutputTarget:  conf.OutputTarget,
-		Incognito:     conf.IsIncognito,
-		RiskThreshold: conf.RiskThreshold,
-	}
-	outputHandler, err := reporter.NewOutputHandler(handlerConf)
-	if err != nil {
-		log.Fatal().Err(err).Msg("failed to create an output handler")
-	}
 
 	fCtx := mql.SetFeatures(ctx, conf.Features)
 	if err := outputHandler.WriteReport(fCtx, report); err != nil {
 		log.Fatal().Err(err).Msg("failed to write report to output target")
 	}
 
-	// If we had asset errors or the worst-case score exceeds the threshold,
-	// return non-zero. Flush the support bundle first so the user gets it.
-	if report != nil {
-		if len(report.Errors) > 0 {
-			if support != nil {
-				support.FinalizeAndAnnounce(os.Stderr)
-			}
-			os.Exit(1)
-		}
+	// Say which check decided the threshold. It goes to stderr so it shows
+	// whatever --output and --report-type print to stdout, including nothing.
+	if verdict := res.RiskThresholdVerdict(conf.RiskThreshold, checkTitles(report.GetBundle(), conf.Bundle)); verdict != "" {
+		fmt.Fprintln(os.Stderr, verdict)
+	}
 
-		if (100 - report.GetWorstScore()) >= uint32(conf.RiskThreshold) {
-			if support != nil {
-				support.FinalizeAndAnnounce(os.Stderr)
-			}
-			os.Exit(1)
+	// If we had asset errors or a check's risk meets the threshold, return
+	// non-zero. Flush the support bundle first so the user gets it.
+	// ScanResult.Failed judges every --report-type the same way.
+	if res.Failed(conf.RiskThreshold) {
+		if support != nil {
+			support.FinalizeAndAnnounce(os.Stderr)
 		}
+		os.Exit(1)
+	}
+}
+
+// logAssetErrors logs why assets failed to scan. Only --report-type error
+// returns a bare error collection, and nothing else prints it: a full report
+// shows its errors itself, and the reporter for none logs them as they happen.
+func logAssetErrors(res *scan.ScanResult) {
+	assetErrors := res.GetErrors().GetErrors()
+	for _, asset := range slices.Sorted(maps.Keys(assetErrors)) {
+		reason := strings.TrimSpace(assetErrors[asset])
+		ev, msg := log.Error(), "could not complete scan for asset"
+		if policy.IsNotApplicableMessage(reason) {
+			ev, msg = log.Info(), "no policy applies to the asset"
+		}
+		ev.Err(errors.New(reason)).Str("asset", asset).Msg(msg)
+	}
+}
+
+// checkTitles looks a check's title up by MRN in the first bundle that has it.
+// A full report carries the bundle the scan resolved against; the bundle the
+// scan was given covers --report-type error and none, which carry none.
+func checkTitles(bundles ...*policy.Bundle) func(string) string {
+	return func(mrn string) string {
+		for _, b := range bundles {
+			for _, q := range b.GetQueries() {
+				if q.GetMrn() == mrn && q.GetTitle() != "" {
+					return q.GetTitle()
+				}
+			}
+		}
+		return ""
 	}
 }
 
@@ -301,11 +362,18 @@ func getPoliciesForCompletion() []string {
 }
 
 type scanConfig struct {
-	Features     mql.Features
+	Features mql.Features
+	// Strict is the operator's fallback MQL strict mode (mql ADR 043) for
+	// policies that declare none of their own, read from `strict` in the config
+	// file or --strict. A policy that declares a mode always wins.
+	Strict       bool
 	Inventory    *inventory.Inventory
 	ReportType   scan.ReportType
 	OutputTarget string
 	OutputFormat string
+	// Outputs holds one entry per --output, in the order given. OutputFormat is
+	// the first of them, for the commands that write a single report.
+	Outputs      []string
 	OutputScanDB string
 	PolicyPaths  []string
 	PolicyNames  []string
@@ -316,9 +384,30 @@ type scanConfig struct {
 	IsIncognito   bool
 	RiskThreshold int
 	Parallelism   int
+	// AssetName is --asset-name, reapplied to the root asset after connecting.
+	AssetName string
 
 	DoRecord bool
 	AgentMrn string
+
+	// Exceptions are the user-scope exceptions of the client config at
+	// ExceptionsConfigPath (ADR-0006).
+	Exceptions           []config.Exception
+	ExceptionsConfigPath string
+	// SubmitExceptions says whether this run submits exceptions upstream.
+	SubmitExceptions bool
+
+	// login is set when the scan runs with a login made by `cnspec login`.
+	login *loginSession
+}
+
+// fatal ends the command with err. When the server refused the scan's login
+// it says so and how to log in again, in place of msg.
+func (c *scanConfig) fatal(err error, msg string) {
+	if advice := c.login.refusalAdvice(err, time.Now()); advice != "" {
+		msg = advice
+	}
+	log.Fatal().Err(err).Msg(msg)
 }
 
 func getCobraScanConfig(cmd *cobra.Command, runtime *providers.Runtime, cliRes *plugin.ParseCLIRes) (*scanConfig, error) {
@@ -329,7 +418,7 @@ func getCobraScanConfig(cmd *cobra.Command, runtime *providers.Runtime, cliRes *
 
 	config.DisplayUsedConfig()
 
-	props := viper.GetStringMapString("props")
+	props := propsValues(cmd)
 
 	// merge the config and the user-provided annotations with the latter having precedence
 	optAnnotations := opts.Annotations
@@ -417,7 +506,7 @@ func getCobraScanConfig(cmd *cobra.Command, runtime *providers.Runtime, cliRes *
 		reportType = scan.ReportType_NONE
 	}
 
-	features := opts.GetFeatures()
+	features := withRateLimitRetry(opts.GetFeatures())
 	// --output-scan-db requires the SQLite scan-db datalake (UploadResultsV2);
 	// turn it on automatically so users don't have to know about the feature flag.
 	if viper.GetString("output-scan-db") != "" && !features.IsActive(mql.UploadResultsV2) {
@@ -427,6 +516,7 @@ func getCobraScanConfig(cmd *cobra.Command, runtime *providers.Runtime, cliRes *
 
 	conf := scanConfig{
 		Features:      features,
+		Strict:        opts.GetStrict(),
 		IsIncognito:   viper.GetBool("incognito"),
 		Inventory:     inv,
 		ReportType:    reportType,
@@ -439,34 +529,43 @@ func getCobraScanConfig(cmd *cobra.Command, runtime *providers.Runtime, cliRes *
 		OutputTarget:  viper.GetString("output-target"),
 		OutputScanDB:  viper.GetString("output-scan-db"),
 		Parallelism:   viper.GetInt("parallelism"),
+		AssetName:     assetName,
 	}
 
-	// FIXME: DEPRECATED, remove in v12.0 and make this the default for all
-	// use-cases where we have upstream recording enabled vv
-	// Instead of depending on the feature-flag, we look at the config
-	if conf.Features.IsActive(mql.StoreResourcesData) {
-		if err = runtime.EnableResourcesRecording(); err != nil {
-			log.Fatal().Err(err).Msg("failed to enable resources recording")
-		}
-	}
-	// ^^
+	// Resource recording (UploadResourcesData) is NOT armed here: the
+	// feature usually arrives server-driven via ScanParameters, which this
+	// CLI setup never sees. The per-asset scanner arms it against the final
+	// feature set instead (localAssetScanner.run) — the recorded rows are
+	// delivered inside the uploaded scan database (UploadResultsV2 only).
 
 	// if users want to get more information on available output options,
 	// print them before executing the scan
-	output := viper.GetString("output")
-	if output == "help" {
+	outputs := outputValues(cmd)
+	if slices.Contains(outputs, "help") {
 		fmt.Println(reporter.AllAvailableOptions())
 		os.Exit(0)
 	}
 
 	// --json takes precedence
 	if ok := viper.GetBool("json"); ok {
-		output = "json"
+		outputs = []string{"json"}
+	}
+	output := ""
+	if len(outputs) > 0 {
+		output = outputs[0]
 	}
 	conf.OutputFormat = output
+	conf.Outputs = outputs
 
 	// detect CI/CD runs and read labels from runtime and apply them to all assets in the inventory
 	runtimeEnv := execruntime.Detect()
+
+	conf.Exceptions = opts.Exceptions
+	conf.ExceptionsConfigPath = viper.ConfigFileUsed()
+	conf.SubmitExceptions, err = submitExceptions(viper.GetString("exceptions-submit"), runtimeEnv)
+	if err != nil {
+		return nil, err
+	}
 	if opts.AutoDetectCICDCategory && runtimeEnv.IsAutomatedEnv() || opts.Category == "cicd" {
 		log.Info().Msg("detected ci-cd environment")
 		// NOTE: we only apply those runtime environment labels for CI/CD runs to ensure other assets from the
@@ -475,7 +574,7 @@ func getCobraScanConfig(cmd *cobra.Command, runtime *providers.Runtime, cliRes *
 			runtimeLabels := runtimeEnv.Labels()
 			conf.Inventory.ApplyLabels(runtimeLabels)
 		}
-		conf.Inventory.ApplyCategory(inventory.AssetCategory_CATEGORY_CICD)
+		conf.Inventory.ApplyCategory(cicdRunCategory(opts.Category, runtimeEnv))
 	}
 
 	serviceAccount := opts.GetServiceCredential()
@@ -483,7 +582,15 @@ func getCobraScanConfig(cmd *cobra.Command, runtime *providers.Runtime, cliRes *
 	// NOTE: even if we have incognito, we want to set the upstream config. Otherwise we would not be able to
 	// use the policies that are defined in Mondoo Platform
 	if serviceAccount != nil {
-		log.Info().Msg("using service account credentials")
+		// Providers build their own upstream client from these credentials
+		// when they connect to an asset. A key that cannot be loaded fails
+		// that connection, and in an incognito collection (sbom, aibom) the
+		// failure only surfaces as an empty result. Reject it here instead.
+		if err := verifyServiceAccount(serviceAccount, configSourceDescription()); err != nil {
+			return nil, err
+		}
+		log.Info().Msg(credentialsNote(opts))
+		conf.login = loginSessionOf(opts)
 
 		spaceMrn := opts.GetParentMrn()
 		if spaceMrn == "" {
@@ -603,11 +710,7 @@ func (c *scanConfig) loadPolicies(ctx context.Context) error {
 
 		// ensure all required providers are installed before we try to compile the bundle
 		if bundle.HasRequirements() {
-			autoUpdate := true
-			if viper.IsSet("auto-update") {
-				autoUpdate = viper.GetBool("auto-update")
-			}
-			if err := bundle.EnsureRequirements(autoUpdate); err != nil {
+			if err := bundle.EnsureRequirements(AutoUpdateEnabled()); err != nil {
 				return errors.Wrap(err, "failed to ensure policy requirements")
 			}
 		}
@@ -615,6 +718,10 @@ func (c *scanConfig) loadPolicies(ctx context.Context) error {
 		// prepare the bundle for compilation
 		bundle.Prepare()
 		conf := mqlc.NewConfig(c.runtime.Schema(), mql.DefaultFeatures)
+		// c.Strict, not the config package's: this is the value resolved for
+		// this scan. `config` here is the imported package, which reads like the
+		// receiver and is why this was wrong to begin with.
+		conf.Strict = c.Strict
 
 		_, err = bundle.CompileExt(ctx, policy.BundleCompileConf{
 			CompilerConfig: conf,
@@ -635,15 +742,78 @@ func (c *scanConfig) loadPolicies(ctx context.Context) error {
 	return nil
 }
 
+// cicdRunCategory returns the category of the root assets of a CI/CD run.
+//
+// A run of the default branch scans the state the repository is in, so its
+// assets are inventory assets, one per target, that each run updates. A run of
+// a feature branch, tag or pull request scans a state that may never merge,
+// and its assets are CI/CD assets that belong to that run. Where the default
+// branch cannot be told (see OnDefaultBranch), a run counts as the latter.
+// An explicit --category cicd always wins.
+func cicdRunCategory(explicit string, env *execruntime.RuntimeEnv) inventory.AssetCategory {
+	if explicit != "cicd" && env != nil && env.OnDefaultBranch() {
+		return inventory.AssetCategory_CATEGORY_INVENTORY
+	}
+	return inventory.AssetCategory_CATEGORY_CICD
+}
+
+// submitExceptions decides whether a run submits exceptions from config files
+// upstream. Only an authoritative run does by default, a CI run on the default
+// branch: a scan of a feature branch applies and reports exceptions, but never
+// turns a developer's experiment into a shared exception (ADR-0006).
+func submitExceptions(mode string, env *execruntime.RuntimeEnv) (bool, error) {
+	switch mode {
+	case "", "auto":
+		return env.IsAutomatedEnv() && env.OnDefaultBranch(), nil
+	case "always":
+		return true, nil
+	case "never":
+		return false, nil
+	}
+	return false, fmt.Errorf("invalid --exceptions-submit %q, use auto, always or never", mode)
+}
+
+// interactiveActivityTrigger says how a CLI scan came to be. A terminal on
+// stdin means a person ran it. Without one it could be cron, a fleet tool or
+// CI, which cannot be told apart from here, so it stays unspecified.
+func interactiveActivityTrigger() policy.AssetActivityTrigger {
+	if isatty.IsTerminal(os.Stdin.Fd()) {
+		return policy.AssetActivityTrigger_ASSET_ACTIVITY_TRIGGER_AD_HOC
+	}
+	return policy.AssetActivityTrigger_ASSET_ACTIVITY_TRIGGER_UNSPECIFIED
+}
+
+// RunScan runs the scan and returns its report collection. The collection is
+// nil for every report type but FULL; callers that need the scan outcome
+// regardless of report type use RunScanResult.
 func RunScan(parentCtx context.Context, config *scanConfig, scannerOpts ...scan.ScannerOption) (*policy.ReportCollection, error) {
+	res, err := RunScanResult(parentCtx, config, scannerOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return res.GetFull(), nil
+}
+
+// RunScanResult runs the scan and returns the whole scan result, whose Ok,
+// WorstScore and WorstCheckScore are set for every report type.
+func RunScanResult(parentCtx context.Context, config *scanConfig, scannerOpts ...scan.ScannerOption) (*scan.ScanResult, error) {
 	// RunScan is the entry point for the interactive CLI scan commands (scan,
 	// vuln, sbom, aibom, ...), so default the scan source to interactive. It is
 	// prepended so callers (e.g. `serve`) can override it via WithScanSource.
-	opts := append([]scan.ScannerOption{scan.WithScanSource(scan.ScanSourceInteractive)}, scannerOpts...)
+	opts := append([]scan.ScannerOption{
+		scan.WithScanSource(scan.ScanSourceInteractive),
+		scan.WithActivityTrigger(interactiveActivityTrigger()),
+	}, scannerOpts...)
 	if config.runtime.UpstreamConfig != nil {
 		opts = append(opts, scan.WithUpstream(config.runtime.UpstreamConfig))
 	}
 	opts = append(opts, scan.WithRecording(config.runtime.Recording()))
+	// Fallback strict mode for policies that declare none; a policy that
+	// declares one is unaffected (mql ADR 043 §6). `config` is the *scanConfig
+	// parameter here, not the config package - the two are easy to confuse in
+	// this file, so this reads the per-scan value deliberately.
+	opts = append(opts, scan.WithStrict(config.Strict))
+	opts = append(opts, scan.WithExceptions(config.Exceptions, config.ExceptionsConfigPath, config.SubmitExceptions))
 
 	scanner := scan.NewLocalScanner(opts...)
 	// parentCtx carries scandump.WithRun (when debug dumping is on) plus
@@ -667,6 +837,7 @@ func RunScan(parentCtx context.Context, config *scanConfig, scannerOpts ...scan.
 				PolicyFilters: config.PolicyNames,
 				Props:         config.Props,
 				Parallelism:   int32(config.Parallelism),
+				AssetName:     config.AssetName,
 			})
 	} else {
 		res, err = scanner.Run(
@@ -677,13 +848,14 @@ func RunScan(parentCtx context.Context, config *scanConfig, scannerOpts ...scan.
 				PolicyFilters: config.PolicyNames,
 				Props:         config.Props,
 				Parallelism:   int32(config.Parallelism),
+				AssetName:     config.AssetName,
 			})
 	}
 
 	if err != nil {
 		return nil, err
 	}
-	return res.GetFull(), nil
+	return res, nil
 }
 
 func dedupe[T string | int](sliceList []T) []T {
@@ -696,4 +868,55 @@ func dedupe[T string | int](sliceList []T) []T {
 		}
 	}
 	return list
+}
+
+// propsValues returns the policy property overrides given with --props.
+//
+// The flag is read from cobra, not viper: viper writes a stringToString flag
+// back as "[k=v,k=v]", in random map order, and strips every "[" and "]" from
+// both ends when it parses it again. A value that ends in "]" itself, such as
+// a list ['www-data'], then lost its own bracket whenever it came last, and the
+// property failed to compile. The config file's props key still applies when
+// the flag is not given.
+func propsValues(cmd *cobra.Command) map[string]string {
+	if f := cmd.Flags().Lookup("props"); f != nil && f.Changed {
+		if props, err := cmd.Flags().GetStringToString("props"); err == nil {
+			return props
+		}
+	}
+	return viper.GetStringMapString("props")
+}
+
+// outputValues returns one entry per --output value, in order. Each entry is a
+// format with its comma-separated options, e.g. "full,nodata".
+//
+// A repeated flag is read from cobra, not viper: viper reads a stringArray flag
+// back by joining it and splitting on commas again, which would merge the
+// separate outputs into one list of options. The config file's output key
+// takes a single string or a list.
+func outputValues(cmd *cobra.Command) []string {
+	if f := cmd.Flags().Lookup("output"); f != nil && f.Changed && f.Value.Type() == "stringArray" {
+		values, _ := cmd.Flags().GetStringArray("output")
+		return values
+	}
+	switch v := viper.Get("output").(type) {
+	case string:
+		return []string{v}
+	case []string:
+		// Only the flag default reaches here; return it unsplit.
+		if values, err := cmd.Flags().GetStringArray("output"); err == nil {
+			return values
+		}
+		return v
+	case []any:
+		res := make([]string, 0, len(v))
+		for _, x := range v {
+			res = append(res, fmt.Sprint(x))
+		}
+		return res
+	case nil:
+		return nil
+	default:
+		return []string{fmt.Sprint(v)}
+	}
 }

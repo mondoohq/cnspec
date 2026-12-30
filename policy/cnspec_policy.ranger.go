@@ -26,6 +26,7 @@ type PolicyHub interface {
 	GetPolicy(context.Context, *Mrn) (*Policy, error)
 	DeletePolicy(context.Context, *Mrn) (*Empty, error)
 	GetPolicyFilters(context.Context, *Mrn) (*Mqueries, error)
+	GetPolicyFiltersV2(context.Context, *GetPolicyFiltersV2Req) (*GetPolicyFiltersV2Resp, error)
 	List(context.Context, *ListReq) (*Policies, error)
 	DefaultPolicies(context.Context, *DefaultPoliciesReq) (*URLs, error)
 	GetFramework(context.Context, *Mrn) (*Framework, error)
@@ -89,6 +90,11 @@ func (c *PolicyHubClient) GetPolicyFilters(ctx context.Context, in *Mrn) (*Mquer
 	err := c.DoClientRequest(ctx, c.httpclient, strings.Join([]string{c.prefix, "/GetPolicyFilters"}, ""), in, out)
 	return out, err
 }
+func (c *PolicyHubClient) GetPolicyFiltersV2(ctx context.Context, in *GetPolicyFiltersV2Req) (*GetPolicyFiltersV2Resp, error) {
+	out := new(GetPolicyFiltersV2Resp)
+	err := c.DoClientRequest(ctx, c.httpclient, strings.Join([]string{c.prefix, "/GetPolicyFiltersV2"}, ""), in, out)
+	return out, err
+}
 func (c *PolicyHubClient) List(ctx context.Context, in *ListReq) (*Policies, error) {
 	out := new(Policies)
 	err := c.DoClientRequest(ctx, c.httpclient, strings.Join([]string{c.prefix, "/List"}, ""), in, out)
@@ -137,17 +143,18 @@ func NewPolicyHubServer(handler PolicyHub, opts ...PolicyHubServerOption) http.H
 	service := ranger.Service{
 		Name: "PolicyHub",
 		Methods: map[string]ranger.Method{
-			"SetBundle":        srv.SetBundle,
-			"ValidateBundle":   srv.ValidateBundle,
-			"GetBundle":        srv.GetBundle,
-			"GetPolicy":        srv.GetPolicy,
-			"DeletePolicy":     srv.DeletePolicy,
-			"GetPolicyFilters": srv.GetPolicyFilters,
-			"List":             srv.List,
-			"DefaultPolicies":  srv.DefaultPolicies,
-			"GetFramework":     srv.GetFramework,
-			"DeleteFramework":  srv.DeleteFramework,
-			"ListFrameworks":   srv.ListFrameworks,
+			"SetBundle":          srv.SetBundle,
+			"ValidateBundle":     srv.ValidateBundle,
+			"GetBundle":          srv.GetBundle,
+			"GetPolicy":          srv.GetPolicy,
+			"DeletePolicy":       srv.DeletePolicy,
+			"GetPolicyFilters":   srv.GetPolicyFilters,
+			"GetPolicyFiltersV2": srv.GetPolicyFiltersV2,
+			"List":               srv.List,
+			"DefaultPolicies":    srv.DefaultPolicies,
+			"GetFramework":       srv.GetFramework,
+			"DeleteFramework":    srv.DeleteFramework,
+			"ListFrameworks":     srv.ListFrameworks,
 		},
 	}
 	return ranger.NewRPCServer(&service)
@@ -302,6 +309,30 @@ func (p *PolicyHubServer) GetPolicyFilters(ctx context.Context, reqBytes *[]byte
 	}
 	return p.handler.GetPolicyFilters(ctx, &req)
 }
+func (p *PolicyHubServer) GetPolicyFiltersV2(ctx context.Context, reqBytes *[]byte) (pb.Message, error) {
+	var req GetPolicyFiltersV2Req
+	var err error
+
+	md, ok := metadata.FromIncomingContext(ctx)
+	if !ok {
+		return nil, errors.New("could not access header")
+	}
+
+	switch md.First("Content-Type") {
+	case "application/protobuf", "application/octet-stream", "application/grpc+proto":
+		err = pb.Unmarshal(*reqBytes, &req)
+	default:
+		// handle case of empty object
+		if len(*reqBytes) > 0 {
+			err = jsonpb.UnmarshalOptions{DiscardUnknown: true}.Unmarshal(*reqBytes, &req)
+		}
+	}
+
+	if err != nil {
+		return nil, err
+	}
+	return p.handler.GetPolicyFiltersV2(ctx, &req)
+}
 func (p *PolicyHubServer) List(ctx context.Context, reqBytes *[]byte) (pb.Message, error) {
 	var req ListReq
 	var err error
@@ -433,10 +464,14 @@ type PolicyResolver interface {
 	UpdateAssetJobs(context.Context, *UpdateAssetJobsReq) (*Empty, error)
 	ResolveAndUpdateJobs(context.Context, *UpdateAssetJobsReq) (*ResolvedPolicy, error)
 	GetResolvedPolicy(context.Context, *Mrn) (*ResolvedPolicy, error)
+	SubmitExceptions(context.Context, *SubmitExceptionsReq) (*SubmitExceptionsResp, error)
 	StoreResults(context.Context, *StoreResultsReq) (*Empty, error)
+	ReportAssetScanFailed(context.Context, *ReportAssetScanFailedReq) (*Empty, error)
+	ReportAssetActivityStarted(context.Context, *ReportAssetActivityStartedReq) (*ReportAssetActivityStartedResp, error)
 	GetUploadURL(context.Context, *GetUploadURLReq) (*GetUploadURLResp, error)
 	ReportUploadCompleted(context.Context, *ReportUploadCompletedReq) (*Empty, error)
 	GetDownloadURL(context.Context, *GetDownloadURLReq) (*GetDownloadURLResp, error)
+	GetUploadVulnResult(context.Context, *GetUploadVulnResultReq) (*GetUploadVulnResultResp, error)
 	GetReport(context.Context, *EntityScoreReq) (*Report, error)
 	GetFrameworkReport(context.Context, *EntityScoreReq) (*FrameworkReport, error)
 	GetScore(context.Context, *EntityScoreReq) (*Report, error)
@@ -445,6 +480,7 @@ type PolicyResolver interface {
 	PurgeAssets(context.Context, *PurgeAssetsRequest) (*PurgeAssetsConfirmation, error)
 	RefreshAssetScores(context.Context, *RefreshAssetScoresRequest) (*RefreshAssetScoresResponse, error)
 	GetScanParameters(context.Context, *GetScanParametersReq) (*ScanParameters, error)
+	ClaimAssets(context.Context, *ClaimAssetsReq) (*ClaimAssetsResp, error)
 }
 
 // client implementation
@@ -508,9 +544,24 @@ func (c *PolicyResolverClient) GetResolvedPolicy(ctx context.Context, in *Mrn) (
 	err := c.DoClientRequest(ctx, c.httpclient, strings.Join([]string{c.prefix, "/GetResolvedPolicy"}, ""), in, out)
 	return out, err
 }
+func (c *PolicyResolverClient) SubmitExceptions(ctx context.Context, in *SubmitExceptionsReq) (*SubmitExceptionsResp, error) {
+	out := new(SubmitExceptionsResp)
+	err := c.DoClientRequest(ctx, c.httpclient, strings.Join([]string{c.prefix, "/SubmitExceptions"}, ""), in, out)
+	return out, err
+}
 func (c *PolicyResolverClient) StoreResults(ctx context.Context, in *StoreResultsReq) (*Empty, error) {
 	out := new(Empty)
 	err := c.DoClientRequest(ctx, c.httpclient, strings.Join([]string{c.prefix, "/StoreResults"}, ""), in, out)
+	return out, err
+}
+func (c *PolicyResolverClient) ReportAssetScanFailed(ctx context.Context, in *ReportAssetScanFailedReq) (*Empty, error) {
+	out := new(Empty)
+	err := c.DoClientRequest(ctx, c.httpclient, strings.Join([]string{c.prefix, "/ReportAssetScanFailed"}, ""), in, out)
+	return out, err
+}
+func (c *PolicyResolverClient) ReportAssetActivityStarted(ctx context.Context, in *ReportAssetActivityStartedReq) (*ReportAssetActivityStartedResp, error) {
+	out := new(ReportAssetActivityStartedResp)
+	err := c.DoClientRequest(ctx, c.httpclient, strings.Join([]string{c.prefix, "/ReportAssetActivityStarted"}, ""), in, out)
 	return out, err
 }
 func (c *PolicyResolverClient) GetUploadURL(ctx context.Context, in *GetUploadURLReq) (*GetUploadURLResp, error) {
@@ -526,6 +577,11 @@ func (c *PolicyResolverClient) ReportUploadCompleted(ctx context.Context, in *Re
 func (c *PolicyResolverClient) GetDownloadURL(ctx context.Context, in *GetDownloadURLReq) (*GetDownloadURLResp, error) {
 	out := new(GetDownloadURLResp)
 	err := c.DoClientRequest(ctx, c.httpclient, strings.Join([]string{c.prefix, "/GetDownloadURL"}, ""), in, out)
+	return out, err
+}
+func (c *PolicyResolverClient) GetUploadVulnResult(ctx context.Context, in *GetUploadVulnResultReq) (*GetUploadVulnResultResp, error) {
+	out := new(GetUploadVulnResultResp)
+	err := c.DoClientRequest(ctx, c.httpclient, strings.Join([]string{c.prefix, "/GetUploadVulnResult"}, ""), in, out)
 	return out, err
 }
 func (c *PolicyResolverClient) GetReport(ctx context.Context, in *EntityScoreReq) (*Report, error) {
@@ -568,6 +624,11 @@ func (c *PolicyResolverClient) GetScanParameters(ctx context.Context, in *GetSca
 	err := c.DoClientRequest(ctx, c.httpclient, strings.Join([]string{c.prefix, "/GetScanParameters"}, ""), in, out)
 	return out, err
 }
+func (c *PolicyResolverClient) ClaimAssets(ctx context.Context, in *ClaimAssetsReq) (*ClaimAssetsResp, error) {
+	out := new(ClaimAssetsResp)
+	err := c.DoClientRequest(ctx, c.httpclient, strings.Join([]string{c.prefix, "/ClaimAssets"}, ""), in, out)
+	return out, err
+}
 
 // server implementation
 
@@ -591,25 +652,30 @@ func NewPolicyResolverServer(handler PolicyResolver, opts ...PolicyResolverServe
 	service := ranger.Service{
 		Name: "PolicyResolver",
 		Methods: map[string]ranger.Method{
-			"Assign":                srv.Assign,
-			"Unassign":              srv.Unassign,
-			"SetProps":              srv.SetProps,
-			"Resolve":               srv.Resolve,
-			"UpdateAssetJobs":       srv.UpdateAssetJobs,
-			"ResolveAndUpdateJobs":  srv.ResolveAndUpdateJobs,
-			"GetResolvedPolicy":     srv.GetResolvedPolicy,
-			"StoreResults":          srv.StoreResults,
-			"GetUploadURL":          srv.GetUploadURL,
-			"ReportUploadCompleted": srv.ReportUploadCompleted,
-			"GetDownloadURL":        srv.GetDownloadURL,
-			"GetReport":             srv.GetReport,
-			"GetFrameworkReport":    srv.GetFrameworkReport,
-			"GetScore":              srv.GetScore,
-			"GetResourcesData":      srv.GetResourcesData,
-			"SynchronizeAssets":     srv.SynchronizeAssets,
-			"PurgeAssets":           srv.PurgeAssets,
-			"RefreshAssetScores":    srv.RefreshAssetScores,
-			"GetScanParameters":     srv.GetScanParameters,
+			"Assign":                     srv.Assign,
+			"Unassign":                   srv.Unassign,
+			"SetProps":                   srv.SetProps,
+			"Resolve":                    srv.Resolve,
+			"UpdateAssetJobs":            srv.UpdateAssetJobs,
+			"ResolveAndUpdateJobs":       srv.ResolveAndUpdateJobs,
+			"GetResolvedPolicy":          srv.GetResolvedPolicy,
+			"SubmitExceptions":           srv.SubmitExceptions,
+			"StoreResults":               srv.StoreResults,
+			"ReportAssetScanFailed":      srv.ReportAssetScanFailed,
+			"ReportAssetActivityStarted": srv.ReportAssetActivityStarted,
+			"GetUploadURL":               srv.GetUploadURL,
+			"ReportUploadCompleted":      srv.ReportUploadCompleted,
+			"GetDownloadURL":             srv.GetDownloadURL,
+			"GetUploadVulnResult":        srv.GetUploadVulnResult,
+			"GetReport":                  srv.GetReport,
+			"GetFrameworkReport":         srv.GetFrameworkReport,
+			"GetScore":                   srv.GetScore,
+			"GetResourcesData":           srv.GetResourcesData,
+			"SynchronizeAssets":          srv.SynchronizeAssets,
+			"PurgeAssets":                srv.PurgeAssets,
+			"RefreshAssetScores":         srv.RefreshAssetScores,
+			"GetScanParameters":          srv.GetScanParameters,
+			"ClaimAssets":                srv.ClaimAssets,
 		},
 	}
 	return ranger.NewRPCServer(&service)
@@ -788,6 +854,30 @@ func (p *PolicyResolverServer) GetResolvedPolicy(ctx context.Context, reqBytes *
 	}
 	return p.handler.GetResolvedPolicy(ctx, &req)
 }
+func (p *PolicyResolverServer) SubmitExceptions(ctx context.Context, reqBytes *[]byte) (pb.Message, error) {
+	var req SubmitExceptionsReq
+	var err error
+
+	md, ok := metadata.FromIncomingContext(ctx)
+	if !ok {
+		return nil, errors.New("could not access header")
+	}
+
+	switch md.First("Content-Type") {
+	case "application/protobuf", "application/octet-stream", "application/grpc+proto":
+		err = pb.Unmarshal(*reqBytes, &req)
+	default:
+		// handle case of empty object
+		if len(*reqBytes) > 0 {
+			err = jsonpb.UnmarshalOptions{DiscardUnknown: true}.Unmarshal(*reqBytes, &req)
+		}
+	}
+
+	if err != nil {
+		return nil, err
+	}
+	return p.handler.SubmitExceptions(ctx, &req)
+}
 func (p *PolicyResolverServer) StoreResults(ctx context.Context, reqBytes *[]byte) (pb.Message, error) {
 	var req StoreResultsReq
 	var err error
@@ -811,6 +901,54 @@ func (p *PolicyResolverServer) StoreResults(ctx context.Context, reqBytes *[]byt
 		return nil, err
 	}
 	return p.handler.StoreResults(ctx, &req)
+}
+func (p *PolicyResolverServer) ReportAssetScanFailed(ctx context.Context, reqBytes *[]byte) (pb.Message, error) {
+	var req ReportAssetScanFailedReq
+	var err error
+
+	md, ok := metadata.FromIncomingContext(ctx)
+	if !ok {
+		return nil, errors.New("could not access header")
+	}
+
+	switch md.First("Content-Type") {
+	case "application/protobuf", "application/octet-stream", "application/grpc+proto":
+		err = pb.Unmarshal(*reqBytes, &req)
+	default:
+		// handle case of empty object
+		if len(*reqBytes) > 0 {
+			err = jsonpb.UnmarshalOptions{DiscardUnknown: true}.Unmarshal(*reqBytes, &req)
+		}
+	}
+
+	if err != nil {
+		return nil, err
+	}
+	return p.handler.ReportAssetScanFailed(ctx, &req)
+}
+func (p *PolicyResolverServer) ReportAssetActivityStarted(ctx context.Context, reqBytes *[]byte) (pb.Message, error) {
+	var req ReportAssetActivityStartedReq
+	var err error
+
+	md, ok := metadata.FromIncomingContext(ctx)
+	if !ok {
+		return nil, errors.New("could not access header")
+	}
+
+	switch md.First("Content-Type") {
+	case "application/protobuf", "application/octet-stream", "application/grpc+proto":
+		err = pb.Unmarshal(*reqBytes, &req)
+	default:
+		// handle case of empty object
+		if len(*reqBytes) > 0 {
+			err = jsonpb.UnmarshalOptions{DiscardUnknown: true}.Unmarshal(*reqBytes, &req)
+		}
+	}
+
+	if err != nil {
+		return nil, err
+	}
+	return p.handler.ReportAssetActivityStarted(ctx, &req)
 }
 func (p *PolicyResolverServer) GetUploadURL(ctx context.Context, reqBytes *[]byte) (pb.Message, error) {
 	var req GetUploadURLReq
@@ -883,6 +1021,30 @@ func (p *PolicyResolverServer) GetDownloadURL(ctx context.Context, reqBytes *[]b
 		return nil, err
 	}
 	return p.handler.GetDownloadURL(ctx, &req)
+}
+func (p *PolicyResolverServer) GetUploadVulnResult(ctx context.Context, reqBytes *[]byte) (pb.Message, error) {
+	var req GetUploadVulnResultReq
+	var err error
+
+	md, ok := metadata.FromIncomingContext(ctx)
+	if !ok {
+		return nil, errors.New("could not access header")
+	}
+
+	switch md.First("Content-Type") {
+	case "application/protobuf", "application/octet-stream", "application/grpc+proto":
+		err = pb.Unmarshal(*reqBytes, &req)
+	default:
+		// handle case of empty object
+		if len(*reqBytes) > 0 {
+			err = jsonpb.UnmarshalOptions{DiscardUnknown: true}.Unmarshal(*reqBytes, &req)
+		}
+	}
+
+	if err != nil {
+		return nil, err
+	}
+	return p.handler.GetUploadVulnResult(ctx, &req)
 }
 func (p *PolicyResolverServer) GetReport(ctx context.Context, reqBytes *[]byte) (pb.Message, error) {
 	var req EntityScoreReq
@@ -1075,4 +1237,28 @@ func (p *PolicyResolverServer) GetScanParameters(ctx context.Context, reqBytes *
 		return nil, err
 	}
 	return p.handler.GetScanParameters(ctx, &req)
+}
+func (p *PolicyResolverServer) ClaimAssets(ctx context.Context, reqBytes *[]byte) (pb.Message, error) {
+	var req ClaimAssetsReq
+	var err error
+
+	md, ok := metadata.FromIncomingContext(ctx)
+	if !ok {
+		return nil, errors.New("could not access header")
+	}
+
+	switch md.First("Content-Type") {
+	case "application/protobuf", "application/octet-stream", "application/grpc+proto":
+		err = pb.Unmarshal(*reqBytes, &req)
+	default:
+		// handle case of empty object
+		if len(*reqBytes) > 0 {
+			err = jsonpb.UnmarshalOptions{DiscardUnknown: true}.Unmarshal(*reqBytes, &req)
+		}
+	}
+
+	if err != nil {
+		return nil, err
+	}
+	return p.handler.ClaimAssets(ctx, &req)
 }

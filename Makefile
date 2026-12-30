@@ -75,38 +75,17 @@ policy/generate:
 	go generate ./policy
 	go generate ./policy/scan
 	go generate ./policy/scandb
-	go generate ./internal/sbom
 	go generate ./internal/bundle/yacit
 
 reporter/generate:
 	go generate ./cli/reporter
 
-# Connector metadata for the interactive launcher, extracted from mql provider
-# source. Deliberately not part of cnspec/generate: cnspec has to build with no
-# mql checkout present, so the artifact is checked in and this refreshes it.
-#
-#   make connectors/generate MQL=../mql
-#   make connectors/generate MQL=../mql ENTERPRISE=../mql-enterprise-providers
-#
-# Without ENTERPRISE the connectors that ship from the second repository are not
-# re-derived; they are carried forward from the checked-in artifact and reported
-# as such.
-.PHONY: connectors/generate
-connectors/generate:
-ifndef MQL
-	$(error MQL is not set. Point it at an mql checkout: make connectors/generate MQL=../mql)
-endif
-	go run ./internal/connectorgen/gen -mql "$(MQL)" $(if $(ENTERPRISE),-enterprise "$(ENTERPRISE)")
-
-# The same walk, printing the extraction report and writing nothing. The gap
-# list is the output that matters: it is what the provider SDK would have to
-# carry for cnspec to stop reading Go source.
-.PHONY: connectors/report
-connectors/report:
-ifndef MQL
-	$(error MQL is not set. Point it at an mql checkout: make connectors/report MQL=../mql)
-endif
-	go run ./internal/connectorgen/gen -mql "$(MQL)" $(if $(ENTERPRISE),-enterprise "$(ENTERPRISE)") -report
+# Refresh the connector metadata the forms are built from, from the provider
+# releases on the public registry. KEEP=1 re-fetches the versions already
+# recorded instead of the latest.
+.PHONY: launcher/connectors
+launcher/connectors:
+	go run ./cli/launcher/forms/gen -out cli/launcher/forms/connectors.json $(if $(KEEP),-keep)
 
 #   🏗 Binary   #
 
@@ -142,17 +121,10 @@ cnspec/build/windows: cnspec/winres
 cnspec/install:
 	GOBIN=${GOPATH}/bin go install ${LDFLAGSDIST} apps/cnspec/cnspec.go
 
-# cnspec/install/dev installs a build that will actually run.
-#
-# cnspec/install stamps the newest tag reachable from the current branch, which
-# during development is older than whatever release sits in the auto-update
-# cache at ~/.config/mondoo/bin. On startup cnspec compares the two and execs
-# the newer one, so a locally built binary silently hands off to a release and
-# your changes never run -- the symptom is a new subcommand reporting
-# "unknown command".
-#
-# Stamping a version no release will outrank keeps the binary you just built in
-# charge. Use this for local work; cnspec/install remains what CI and releases use.
+# cnspec/install stamps the newest tag reachable from the branch, which is
+# usually older than the release in the self-update cache, so the local build
+# hands off to that release on startup. A version no release outranks keeps it
+# in charge; being a pre-release, it also resolves providers on the preview channel.
 .PHONY: cnspec/install/dev
 cnspec/install/dev:
 	$(MAKE) cnspec/install LATEST_VERSION_TAG=v99.0.0-dev
@@ -195,7 +167,8 @@ VALIDATION := content/validation
 .PHONY: test/content/remediation test/content/remediation/terraform test/content/remediation/cloudformation
 .PHONY: test/content/remediation/bicep test/content/remediation/ansible test/content/remediation/powershell
 .PHONY: test/content/remediation/bash test/content/remediation/chef
-.PHONY: test/content/commands test/content/upstream test/content/upstream/unit
+.PHONY: test/content/commands test/content/commands/unit test/content/commands/exoscale test/content/commands/codesphere
+.PHONY: test/content/upstream test/content/upstream/unit
 
 # The checks that run with nothing installed but Go and cnspec. Two groups are
 # deliberately left out, each for its own reason:
@@ -205,7 +178,7 @@ VALIDATION := content/validation
 #   test/content/commands    each cloud needs that cloud's CLI on PATH
 #
 # CI runs all of them; locally, run the one that covers what you touched.
-test/content: test/content/lint test/content/scans test/content/compliance
+test/content: test/content/lint test/content/scans test/content/compliance test/content/filters test/content/icons test/content/usage
 
 # Structure, MQL compilation, and schema. Catches a check that cannot compile
 # before any suite tries to run it.
@@ -226,6 +199,22 @@ test/content/scans:
 # Compliance-tag mapping invariants. Reads the bundles only, runs no scans.
 test/content/compliance:
 	go test ./$(VALIDATION)/compliance
+
+.PHONY: test/content/filters
+test/content/filters:
+	go test ./$(VALIDATION)/filters
+
+# Every policy and query pack names its console icon (mondoo.com/icon).
+.PHONY: test/content/icons
+test/content/icons:
+	go test ./$(VALIDATION)/icons
+
+# Usage checks (uid contains -security-usage-) never pass when their usage
+# source is off: window prop, filter shape, null-safe last-use comparison and
+# source gate statement. Reads the bundles only, runs no scans.
+.PHONY: test/content/usage
+test/content/usage:
+	go test ./$(VALIDATION)/usage
 
 # Content IaC-variant suites (Terraform / CloudFormation / Bicep / Dockerfile /
 # Kubernetes) validate every policy check against its per-check pass/fail fixtures
@@ -323,6 +312,25 @@ CLOUD ?= all
 test/content/commands:
 	python3 $(VALIDATION)/remediation/commands/validate.py $(CLOUD)
 
+# Exoscale's `exo` commands are checked against the installed `exo` binary, and
+# only locally: CI does not install it (see the exoscale entry in cobra.py).
+# Install it from https://github.com/exoscale/cli/releases or Homebrew first.
+test/content/commands/exoscale:
+	python3 $(VALIDATION)/remediation/commands/validate.py exoscale
+
+# Codesphere's `cs` commands are checked against the installed `cs` binary, and
+# only locally: CI does not install it (see the codesphere entry in cobra.py).
+# The same target also checks the policy's REST calls, which CI runs too.
+# Install it from https://github.com/codesphere-cloud/cs-go/releases first.
+test/content/commands/codesphere:
+	python3 $(VALIDATION)/remediation/commands/validate.py codesphere
+
+# The extraction those validators read policies with. Offline, no CLI needed,
+# and the one part of this that a wrong answer hides rather than reports: a
+# command the extraction misses is never validated and never mentioned.
+test/content/commands/unit:
+	python3 -m unittest discover -s $(VALIDATION)/remediation/commands -p "*_test.py"
+
 # Reports which upstreams the validators are pinned behind. Hits the network;
 # reports only, never fails the build.
 test/content/upstream:
@@ -334,6 +342,67 @@ test/content/upstream:
 # does not exist.
 test/content/upstream/unit:
 	python3 -m unittest discover -s $(VALIDATION)/upstream -p "*_test.py"
+
+#   🔌 Integration   #
+
+# Runs a real cnspec binary against real targets: container images, the local
+# system, and a k3d cluster. Asserts on the structured JSON report -- check
+# counts, per-check status, the error map -- not on the exit code, which at the
+# default risk threshold is 0 for any scan that merely connected.
+#
+# Behind the `integration` build tag, so it never runs in `go test ./...`: a
+# package whose files are all tagged out does not appear in `go list ./...` at
+# all, which is what `make test/go/plain` iterates.
+#
+# Set CNSPEC_BINARY to exercise an artifact -- a downloaded release, a
+# goreleaser build -- instead of building this working tree. That is the point
+# of the suite; see test/integration/README.md.
+#
+# Tiers skip when their infrastructure is missing, so a laptop with Docker runs
+# the docker and local tiers and skips k8s without k3d. CI sets CNSPEC_IT_REQUIRE_ALL=1,
+# which turns a skip into a failure: a suite that can quietly skip a tier
+# reports success for the thing it stopped testing.
+.PHONY: test/integration test/integration/docker test/integration/local
+.PHONY: test/integration/k8s test/integration/formats test/integration/upstream
+
+# Above the sum of the per-scenario timeouts, so a stuck scenario fails by name
+# instead of taking the whole test binary's timeout with it.
+INTEGRATION_TIMEOUT ?= 30m
+
+# -count=1 because every input is external: a cached PASS says nothing about
+# today's provider registry, base image or cluster.
+# -parallel 1 because each scenario is its own cnspec process, and parallel
+# processes race to install providers into a shared PROVIDERS_PATH.
+INTEGRATION_TEST := go test -tags integration -count=1 -parallel 1 \
+	-timeout $(INTEGRATION_TIMEOUT) -v ./test/integration
+
+test/integration:
+	$(INTEGRATION_TEST)
+
+test/integration/docker:
+	$(INTEGRATION_TEST) -run '^TestDockerTargets$$|^TestRiskThresholdExitCodes$$'
+
+test/integration/local:
+	$(INTEGRATION_TEST) -run '^TestLocalTarget$$'
+
+test/integration/k8s:
+	$(INTEGRATION_TEST) -run '^TestKubernetesTarget$$'
+
+test/integration/formats:
+	$(INTEGRATION_TEST) -run '^TestOutputFormat'
+
+# The only tier that authenticates. Needs a Mondoo service account:
+#
+#   CNSPEC_IT_UPSTREAM_CONFIG=/path/to/serviceaccount.json make test/integration/upstream
+#
+# Deliberately not MONDOO_CONFIG_PATH -- the suite strips every MONDOO_* from
+# the child environment, so reaching the platform has to be asked for by name
+# and no other tier can be pulled upstream by a credential that happens to be
+# in the environment. Unset, this skips.
+#
+# It registers assets in whatever space the service account belongs to.
+test/integration/upstream:
+	$(INTEGRATION_TEST) -run '^TestUpstream'
 
 .PHONY: test/lint/staticcheck
 test/lint/staticcheck:

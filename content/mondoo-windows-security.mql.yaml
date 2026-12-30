@@ -3,11 +3,12 @@
 policies:
   - uid: mondoo-windows-security
     name: Mondoo Microsoft Windows Security
-    version: 2.5.2
+    version: 2.6.4
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
       mondoo.com/platform: windows
+      mondoo.com/icon: windows
     require:
       - provider: os
     authors:
@@ -144,7 +145,7 @@ policies:
           - uid: mondoo-windows-security-secure-boot-enabled
 queries:
   - uid: mondoo-windows-security-2.2.19-l1-ensure-debug-programs-is-empty
-    title: Ensure 'Debug programs' is not set
+    title: Ensure 'Debug programs' is set to 'Administrators' or no one
     impact: 100
     tags:
       compliance/bsi-sys-1-5: false
@@ -162,15 +163,16 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-3-1
       compliance/vda-isa-5: vda-isa-5-4-2-1
     mql: |
-      secpol.privilegerights['SeDebugPrivilege'] == empty
+      secpol.privilegerights['SeDebugPrivilege'] == empty ||
+      secpol.privilegerights['SeDebugPrivilege'].containsOnly(['S-1-5-32-544'])
     docs:
       refs:
         - url: https://learn.microsoft.com/en-us/windows/security/threat-protection/security-policy-settings/user-rights-assignment
           title: Windows User Rights Assignment
       desc: |
-        This check verifies that no account holds the Debug programs privilege.
+        This check verifies that the Debug programs privilege is held by no one other than the local Administrators group.
 
-        `SeDebugPrivilege` allows a process to attach to any other process on the system, including processes owned by other users and by the operating system itself. The check reads the privilege rights assignment, which must be empty.
+        `SeDebugPrivilege` allows a process to attach to any other process on the system, including processes owned by other users and by the operating system itself. The check reads the privilege rights assignment, which must either be empty or contain only the Administrators group (`S-1-5-32-544`), as the CIS Microsoft Windows benchmarks recommend.
 
         **Why this matters**
 
@@ -182,7 +184,7 @@ queries:
 
         Developers do not need it. Debugging a process you own works without it; the privilege is required only for attaching to processes owned by others, which is a system-level operation.
 
-        Administrators can grant it to themselves when a genuine need arises, and that grant is recorded by the authorization policy change auditing this policy also configures. Leaving it permanently assigned is what should not happen.
+        Restricting it to Administrators keeps it out of reach of standard users, service accounts, and any other group an attacker could join without first gaining administrative rights. Assigning it to no one is stricter still and also passes: administrators can grant it to themselves when a genuine need arises, and that grant is recorded by the authorization policy change auditing this policy also configures.
       audit: |
         ### Audit via Local Security Policy
 
@@ -190,7 +192,7 @@ queries:
         2. Navigate to **Local Policies** > **User Rights Assignment**.
         3. Locate **Debug programs** and review the assigned accounts.
 
-        The system passes when **Debug programs** lists no accounts. It fails if any user or group is assigned.
+        The system passes when **Debug programs** lists only **Administrators** or no accounts at all. It fails if any other user or group is assigned.
 
         ### Audit via the command line
 
@@ -203,7 +205,7 @@ queries:
 
         3. Open the exported file and review the `SeDebugPrivilege` entry.
 
-        The system passes when `SeDebugPrivilege` has no accounts assigned. It fails if any account is listed.
+        The system passes when `SeDebugPrivilege` is set to `*S-1-5-32-544` (Administrators) only, or has no accounts assigned. It fails if any other account is listed.
       remediation:
         - id: grouppolicy
           desc: |
@@ -216,7 +218,7 @@ queries:
             3. Navigate to:
                 `Computer Configuration > Policies > Windows Settings > Security Settings > Local Policies > User Rights Assignment`
             4. In the right pane, find and double-click **Debug programs**.
-            5. Remove all users and groups from the list so that it is empty.
+            5. Select **Define these policy settings** and make sure the list contains only **Administrators**. Removing every user and group so that the list is empty is stricter and also passes.
             6. Click **OK** to save your changes.
             7. Close the Group Policy Management Editor.
             8. Run `gpupdate /force` on the target computers or wait for the next policy refresh cycle for the changes to take effect.
@@ -229,7 +231,7 @@ queries:
             ```powershell
             $Temp = [System.Environment]::GetEnvironmentVariable('TEMP','Machine')
             secedit /export /cfg $Temp\secpol-export.cfg
-            (gc $Temp\secpol-export.cfg) -replace("SeDebugPrivilege = \S+", "SeDebugPrivilege = ") | Out-File $Temp\secpol-import.cfg -Encoding Unicode
+            (gc $Temp\secpol-export.cfg) -replace("SeDebugPrivilege = \S+", "SeDebugPrivilege = *S-1-5-32-544") | Out-File $Temp\secpol-import.cfg -Encoding Unicode
             secedit /import /db $Temp\secpol-db.sdb /cfg $Temp\secpol-import.cfg
             secedit /configure /db $Temp\secpol-db.sdb
             gpupdate /force
@@ -241,20 +243,20 @@ queries:
           desc: |
             **Using Ansible**
 
-            Use `secedit` to remove the Debug programs privilege assignment.
+            Use `secedit` to restrict the Debug programs privilege to Administrators.
 
             ```yaml
-            - name: Ensure 'Debug programs' is not set
+            - name: Ensure 'Debug programs' is set to 'Administrators'
               hosts: windows
               tasks:
                 - name: Export current security policy
                   ansible.windows.win_command:
                     cmd: secedit /export /cfg C:\Windows\Temp\secpol-export.cfg
 
-                - name: Remove SeDebugPrivilege assignment
+                - name: Restrict SeDebugPrivilege to Administrators
                   ansible.windows.win_powershell:
                     script: |
-                      (Get-Content C:\Windows\Temp\secpol-export.cfg) -replace 'SeDebugPrivilege = \S+', 'SeDebugPrivilege = ' | Out-File C:\Windows\Temp\secpol-import.cfg -Encoding Unicode
+                      (Get-Content C:\Windows\Temp\secpol-export.cfg) -replace 'SeDebugPrivilege = \S+', 'SeDebugPrivilege = *S-1-5-32-544' | Out-File C:\Windows\Temp\secpol-import.cfg -Encoding Unicode
 
                 - name: Import updated security policy
                   ansible.windows.win_command:
@@ -279,12 +281,13 @@ queries:
           desc: |
             **Using Chef Infra**
 
-            Use this Chef Infra recipe code to remove every account from the Debug programs user right. The `:clear` action strips all accounts currently holding the privilege:
+            Use this Chef Infra recipe code to restrict the Debug programs user right to Administrators. The `:set` action replaces all accounts currently holding the privilege with the given list:
 
             ```ruby
             windows_user_privilege 'Debug programs' do
               privilege 'SeDebugPrivilege'
-              action :clear
+              users ['BUILTIN\\Administrators']
+              action :set
             end
             ```
   - uid: mondoo-windows-security-additional-LSA-protection
@@ -306,7 +309,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc7-1-1
       compliance/vda-isa-5: vda-isa-5-5-2-1
     mql: |
-      registrykey.property( path: 'HKEY_LOCAL_MACHINE\System\CurrentControlSet\Control\Lsa', name: 'RunAsPPL' ).data == 1
+      windows.lsa.runAsPpl == 1
     docs:
       refs:
         - url: https://learn.microsoft.com/en-us/windows/security/
@@ -363,11 +366,18 @@ queries:
                 - Set "Value type" to `REG_DWORD`.
                 - Set "Value data" to `1`.
             7. Select "OK" to save the configuration.
+            8. Restart the target computers. LSASS starts as a protected process only at boot, so the registry value does not protect credentials until the restart.
+
+            **Warning:**
+
+            On devices with UEFI Secure Boot, the value `1` also stores the setting in a UEFI variable. Changing the registry value afterwards does not turn LSA protection off, which then requires the Local Security Authority Protected Process Opt-out tool. Confirm that every LSA plug-in and driver in use, such as smart card drivers and password filters, is Microsoft-signed before you deploy this, because unsigned ones stop loading.
         - id: powershell
           desc: |
             **Using PowerShell**
 
-            To establish the recommended configuration via PowerShell, run the following commands:
+            To enable LSA protection using PowerShell, run the following commands and then restart the computer. LSASS starts as a protected process only at boot, so the value has no effect until the restart.
+
+            On devices with UEFI Secure Boot, the value `1` also stores the setting in a UEFI variable that a later registry change cannot undo. Confirm that every LSA plug-in and driver in use is Microsoft-signed first, because unsigned ones stop loading.
 
             ```powershell
             $RegistryPath = 'HKLM:\System\CurrentControlSet\Control\Lsa'
@@ -386,7 +396,7 @@ queries:
           desc: |
             **Using Ansible**
 
-            Use this Ansible playbook to enable LSA protection:
+            Use this Ansible playbook to enable LSA protection, then restart the hosts. LSASS starts as a protected process only at boot, so the value has no effect until the restart. On devices with UEFI Secure Boot, the value `1` also stores the setting in a UEFI variable that a later registry change cannot undo, so confirm that every LSA plug-in and driver in use is Microsoft-signed first:
 
             ```yaml
             ---
@@ -404,7 +414,7 @@ queries:
           desc: |
             **Using Chef Infra**
 
-            This setting takes effect after the next restart. Use this Chef Infra recipe code to set the `RunAsPPL` registry value that backs this policy to `1`:
+            This setting takes effect after the next restart. On devices with UEFI Secure Boot, the value `1` also stores the setting in a UEFI variable that a later registry change cannot undo, so confirm that every LSA plug-in and driver in use is Microsoft-signed first. Use this Chef Infra recipe code to set the `RunAsPPL` registry value that backs this policy to `1`:
 
             ```ruby
             registry_key 'HKLM\System\CurrentControlSet\Control\Lsa' do
@@ -439,8 +449,8 @@ queries:
       windows.rdp.alwaysPromptForPassword
     docs:
       refs:
-        - url: https://learn.microsoft.com/en-us/windows-server/remote/remote-desktop-services/rds-plan-secure
-          title: Secure Remote Desktop Services
+        - url: https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-remotedesktopservices
+          title: RemoteDesktopServices Policy CSP
       desc: |-
         This check verifies that Remote Desktop always asks for a password at connection time rather than accepting one supplied automatically by the client.
 
@@ -626,7 +636,7 @@ queries:
           desc: |
             **Using PowerShell**
 
-            To establish the recommended configuration via PowerShell, run the following commands:
+            To establish the recommended configuration via PowerShell, run the following commands. The Group Policy template stores `Retention` as a string, so these commands write it as `REG_SZ` with the value `0`, which makes the log overwrite its oldest events as needed instead of stopping when it is full:
 
             ```powershell
             $RegistryPath = 'HKLM:\Software\Policies\Microsoft\Windows\EventLog\Application'
@@ -639,11 +649,13 @@ queries:
             }
 
             # Now set the value
-            New-ItemProperty -Path $RegistryPath -Name $Name -Value $Value -PropertyType DWORD -Force
+            New-ItemProperty -Path $RegistryPath -Name $Name -Value $Value -PropertyType String -Force
             ```
         - id: ansible
           desc: |
             **Using Ansible**
+
+            The Group Policy template stores `Retention` as a string, so this task writes the string `0`, which makes the log overwrite its oldest events as needed instead of stopping when it is full.
 
             ```yaml
             - name: Control Application Event Log behavior at max size
@@ -654,20 +666,20 @@ queries:
                     path: HKLM:\Software\Policies\Microsoft\Windows\EventLog\Application
                     name: Retention
                     data: "0"
-                    type: dword
+                    type: string
             ```
         - id: chef
           desc: |
             **Using Chef Infra**
 
-            Use this Chef Infra recipe code to set the `Retention` registry value that backs this policy to `0`:
+            Use this Chef Infra recipe code to set the `Retention` registry value that backs this policy to the string `0`. The Group Policy template stores `Retention` as a string, and `0` makes the log overwrite its oldest events as needed instead of stopping when it is full:
 
             ```ruby
             registry_key 'HKLM\Software\Policies\Microsoft\Windows\EventLog\Application' do
               values [{
                 name: 'Retention',
-                type: :dword,
-                data: 0,
+                type: :string,
+                data: '0',
               }]
               recursive true
               action :create
@@ -824,7 +836,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-3-1
       compliance/vda-isa-5: vda-isa-5-4-2-1
     mql: |
-      registrykey.property( path: 'HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System', name: 'LocalAccountTokenFilterPolicy' ).data == 0
+      windows.uac.localAccountTokenFilterPolicy != true
     docs:
       refs:
         - url: https://www.microsoft.com/en-us/download/details.aspx?id=36036
@@ -832,7 +844,7 @@ queries:
       desc: |-
         This check verifies that User Account Control restrictions apply to local accounts authenticating over the network.
 
-        The check reads `LocalAccountTokenFilterPolicy` under `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`, which must be `0`, meaning the restriction is in force.
+        The check reads `LocalAccountTokenFilterPolicy` under `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`. The restriction is in force when the value is `0` or absent, because Windows builds a filtered token for remote local accounts unless the value is set to a non-zero number.
 
         **Why this matters**
 
@@ -852,7 +864,7 @@ queries:
         2. Navigate to `HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`.
         3. Inspect the `LocalAccountTokenFilterPolicy` value.
 
-        The system passes when `LocalAccountTokenFilterPolicy` is set to `0`. It fails if the value is missing or set differently.
+        The system passes when `LocalAccountTokenFilterPolicy` is set to `0` or is absent. It fails if the value is set to `1` or any other non-zero number.
 
         ### Audit via PowerShell
 
@@ -863,7 +875,7 @@ queries:
            Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -Name 'LocalAccountTokenFilterPolicy'
            ```
 
-        The system passes when `LocalAccountTokenFilterPolicy` is set to `0`. It fails if the value is missing or set differently.
+        The system passes when `LocalAccountTokenFilterPolicy` is set to `0` or when PowerShell reports that the property does not exist. It fails if the value is set to `1` or any other non-zero number.
       remediation:
         - id: grouppolicy
           desc: |
@@ -877,7 +889,7 @@ queries:
 
             **Note:**
             This Group Policy path does not exist by default. An additional Group Policy template ( `SecGuide.admx/adml` ) is required - it is available from Microsoft at
-            [this link](https://techcommunity.microsoft.com/t5/Microsoft-Security-Baselines/Security-baseline-FINAL-for-Windows-10-v1903-and-Windows-Server/ba-p/701084).
+            [this link](https://techcommunity.microsoft.com/blog/microsoft-security-baselines/security-baseline-final-for-windows-10-v1903-and-windows-server-v1903/701084).
 
             **Impact:**
 
@@ -1010,10 +1022,10 @@ queries:
           desc: |
             **Using PowerShell**
 
-            To establish the recommended configuration via PowerShell, run the following commands:
+            To establish the recommended configuration via PowerShell, run the following command. It enables failure auditing and leaves the existing success setting unchanged:
 
             ```powershell
-            Auditpol /set /subcategory:"{0CCE9217-69AE-11D9-BED3-505054503030}" /success:disable /failure:enable
+            Auditpol /set /subcategory:"{0CCE9217-69AE-11D9-BED3-505054503030}" /failure:enable
             ```
         - id: ansible
           desc: |
@@ -1029,7 +1041,7 @@ queries:
                   ansible.windows.win_command:
                     cmd: >-
                       Auditpol /set /subcategory:"{0CCE9217-69AE-11D9-BED3-505054503030}"
-                      /success:disable /failure:enable
+                      /failure:enable
             ```
         - id: chef
           desc: |
@@ -1235,10 +1247,10 @@ queries:
           desc: |
             **Using PowerShell**
 
-            To establish the recommended configuration via PowerShell, run the following commands:
+            To establish the recommended configuration via PowerShell, run the following command. It enables success auditing and leaves the existing failure setting unchanged:
 
             ```powershell
-            Auditpol /set /subcategory:"{0CCE922F-69AE-11D9-BED3-505054503030}" /success:enable /failure:disable
+            Auditpol /set /subcategory:"{0CCE922F-69AE-11D9-BED3-505054503030}" /success:enable
             ```
         - id: ansible
           desc: |
@@ -1254,7 +1266,7 @@ queries:
                   ansible.windows.win_command:
                     cmd: >-
                       Auditpol /set /subcategory:"{0CCE922F-69AE-11D9-BED3-505054503030}"
-                      /success:enable /failure:disable
+                      /success:enable
             ```
         - id: chef
           desc: |
@@ -1347,10 +1359,10 @@ queries:
           desc: |
             **Using PowerShell**
 
-            To establish the recommended configuration via PowerShell, run the following commands:
+            To establish the recommended configuration via PowerShell, run the following command. It enables success auditing and leaves the existing failure setting unchanged:
 
             ```powershell
-            Auditpol /set /subcategory:"{0CCE9230-69AE-11D9-BED3-505054503030}" /success:enable /failure:disable
+            Auditpol /set /subcategory:"{0CCE9230-69AE-11D9-BED3-505054503030}" /success:enable
             ```
         - id: ansible
           desc: |
@@ -1366,7 +1378,7 @@ queries:
                   ansible.windows.win_command:
                     cmd: >-
                       Auditpol /set /subcategory:"{0CCE9230-69AE-11D9-BED3-505054503030}"
-                      /success:enable /failure:disable
+                      /success:enable
             ```
         - id: chef
           desc: |
@@ -1459,10 +1471,10 @@ queries:
           desc: |
             **Using PowerShell**
 
-            To establish the recommended configuration via PowerShell, run the following commands:
+            To establish the recommended configuration via PowerShell, run the following command. It enables success auditing and leaves the existing failure setting unchanged:
 
             ```powershell
-            Auditpol /set /subcategory:"{0CCE9231-69AE-11D9-BED3-505054503030}" /success:enable /failure:disable
+            Auditpol /set /subcategory:"{0CCE9231-69AE-11D9-BED3-505054503030}" /success:enable
             ```
         - id: ansible
           desc: |
@@ -1478,7 +1490,7 @@ queries:
                   ansible.windows.win_command:
                     cmd: >-
                       Auditpol /set /subcategory:"{0CCE9231-69AE-11D9-BED3-505054503030}"
-                      /success:enable /failure:disable
+                      /success:enable
             ```
         - id: chef
           desc: |
@@ -1684,10 +1696,10 @@ queries:
           desc: |
             **Using PowerShell**
 
-            To establish the recommended configuration via PowerShell, run the following commands:
+            To establish the recommended configuration via PowerShell, run the following command. It enables failure auditing and leaves the existing success setting unchanged:
 
             ```powershell
-            Auditpol /set /subcategory:"{0CCE9244-69AE-11D9-BED3-505054503030}" /success:disable /failure:enable
+            Auditpol /set /subcategory:"{0CCE9244-69AE-11D9-BED3-505054503030}" /failure:enable
             ```
         - id: ansible
           desc: |
@@ -1703,7 +1715,7 @@ queries:
                   ansible.windows.win_command:
                     cmd: >-
                       Auditpol /set /subcategory:"{0CCE9244-69AE-11D9-BED3-505054503030}"
-                      /success:disable /failure:enable
+                      /failure:enable
             ```
         - id: chef
           desc: |
@@ -1851,7 +1863,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc7-2-1
       compliance/vda-isa-5: vda-isa-5-5-2-4
     mql: |
-      registrykey.property( path: 'HKEY_LOCAL_MACHINE\System\CurrentControlSet\Control\Lsa', name: 'SCENoApplyLegacyAuditPolicy' ).data == 1
+      windows.lsa.sceNoApplyLegacyAuditPolicy == true
     docs:
       refs:
         - url: https://learn.microsoft.com/en-us/windows/security/threat-protection/auditing/basic-security-audit-policies
@@ -2031,10 +2043,10 @@ queries:
           desc: |
             **Using PowerShell**
 
-            To establish the recommended configuration via PowerShell, run the following commands:
+            To establish the recommended configuration via PowerShell, run the following command. It enables success auditing and leaves the existing failure setting unchanged:
 
             ```powershell
-            Auditpol /set /subcategory:"{0CCE9249-69AE-11D9-BED3-505054503030}" /success:enable /failure:disable
+            Auditpol /set /subcategory:"{0CCE9249-69AE-11D9-BED3-505054503030}" /success:enable
             ```
         - id: ansible
           desc: |
@@ -2050,7 +2062,7 @@ queries:
                   ansible.windows.win_command:
                     cmd: >-
                       Auditpol /set /subcategory:"{0CCE9249-69AE-11D9-BED3-505054503030}"
-                      /success:enable /failure:disable
+                      /success:enable
             ```
         - id: chef
           desc: |
@@ -2260,10 +2272,10 @@ queries:
           desc: |
             **Using PowerShell**
 
-            To establish the recommended configuration via PowerShell, run the following commands:
+            To establish the recommended configuration via PowerShell, run the following command. It enables success auditing and leaves the existing failure setting unchanged:
 
             ```powershell
-            Auditpol /set /subcategory:"{0CCE9216-69AE-11D9-BED3-505054503030}" /success:enable /failure:disable
+            Auditpol /set /subcategory:"{0CCE9216-69AE-11D9-BED3-505054503030}" /success:enable
             ```
         - id: ansible
           desc: |
@@ -2279,7 +2291,7 @@ queries:
                   ansible.windows.win_command:
                     cmd: >-
                       Auditpol /set /subcategory:"{0CCE9216-69AE-11D9-BED3-505054503030}"
-                      /success:enable /failure:disable
+                      /success:enable
             ```
         - id: chef
           desc: |
@@ -2834,10 +2846,10 @@ queries:
           desc: |
             **Using PowerShell**
 
-            To establish the recommended configuration via PowerShell, run the following commands:
+            To establish the recommended configuration via PowerShell, run the following command. It enables failure auditing and leaves the existing success setting unchanged:
 
             ```powershell
-            Auditpol /set /subcategory:"{0CCE9234-69AE-11D9-BED3-505054503030}" /success:disable /failure:enable
+            Auditpol /set /subcategory:"{0CCE9234-69AE-11D9-BED3-505054503030}" /failure:enable
             ```
         - id: ansible
           desc: |
@@ -2853,7 +2865,7 @@ queries:
                   ansible.windows.win_command:
                     cmd: >-
                       Auditpol /set /subcategory:"{0CCE9234-69AE-11D9-BED3-505054503030}"
-                      /success:disable /failure:enable
+                      /failure:enable
             ```
         - id: chef
           desc: |
@@ -3063,10 +3075,10 @@ queries:
           desc: |
             **Using PowerShell**
 
-            To establish the recommended configuration via PowerShell, run the following commands:
+            To establish the recommended configuration via PowerShell, run the following command. It enables success auditing and leaves the existing failure setting unchanged:
 
             ```powershell
-            Auditpol /set /subcategory:"{0CCE9248-69AE-11D9-BED3-505054503030}" /success:enable /failure:disable
+            Auditpol /set /subcategory:"{0CCE9248-69AE-11D9-BED3-505054503030}" /success:enable
             ```
         - id: ansible
           desc: |
@@ -3082,7 +3094,7 @@ queries:
                   ansible.windows.win_command:
                     cmd: >-
                       Auditpol /set /subcategory:"{0CCE9248-69AE-11D9-BED3-505054503030}"
-                      /success:enable /failure:disable
+                      /success:enable
             ```
         - id: chef
           desc: |
@@ -3177,10 +3189,10 @@ queries:
           desc: |
             **Using PowerShell**
 
-            To establish the recommended configuration via PowerShell, run the following commands:
+            To establish the recommended configuration via PowerShell, run the following command. It enables success auditing and leaves the existing failure setting unchanged:
 
             ```powershell
-            Auditpol /set /subcategory:"{0CCE922B-69AE-11D9-BED3-505054503030}" /success:enable /failure:disable
+            Auditpol /set /subcategory:"{0CCE922B-69AE-11D9-BED3-505054503030}" /success:enable
             ```
         - id: ansible
           desc: |
@@ -3196,7 +3208,7 @@ queries:
                   ansible.windows.win_command:
                     cmd: >-
                       Auditpol /set /subcategory:"{0CCE922B-69AE-11D9-BED3-505054503030}"
-                      /success:enable /failure:disable
+                      /success:enable
             ```
         - id: chef
           desc: |
@@ -3406,10 +3418,10 @@ queries:
           desc: |
             **Using PowerShell**
 
-            To establish the recommended configuration via PowerShell, run the following commands:
+            To establish the recommended configuration via PowerShell, run the following command. It enables success auditing and leaves the existing failure setting unchanged:
 
             ```powershell
-            Auditpol /set /subcategory:"{0CCE9237-69AE-11D9-BED3-505054503030}" /success:enable /failure:disable
+            Auditpol /set /subcategory:"{0CCE9237-69AE-11D9-BED3-505054503030}" /success:enable
             ```
         - id: ansible
           desc: |
@@ -3425,7 +3437,7 @@ queries:
                   ansible.windows.win_command:
                     cmd: >-
                       Auditpol /set /subcategory:"{0CCE9237-69AE-11D9-BED3-505054503030}"
-                      /success:enable /failure:disable
+                      /success:enable
             ```
         - id: chef
           desc: |
@@ -3520,10 +3532,10 @@ queries:
           desc: |
             **Using PowerShell**
 
-            To establish the recommended configuration via PowerShell, run the following commands:
+            To establish the recommended configuration via PowerShell, run the following command. It enables success auditing and leaves the existing failure setting unchanged:
 
             ```powershell
-            Auditpol /set /subcategory:"{0CCE9210-69AE-11D9-BED3-505054503030}" /success:enable /failure:disable
+            Auditpol /set /subcategory:"{0CCE9210-69AE-11D9-BED3-505054503030}" /success:enable
             ```
         - id: ansible
           desc: |
@@ -3539,7 +3551,7 @@ queries:
                   ansible.windows.win_command:
                     cmd: >-
                       Auditpol /set /subcategory:"{0CCE9210-69AE-11D9-BED3-505054503030}"
-                      /success:enable /failure:disable
+                      /success:enable
             ```
         - id: chef
           desc: |
@@ -3634,10 +3646,10 @@ queries:
           desc: |
             **Using PowerShell**
 
-            To establish the recommended configuration via PowerShell, run the following commands:
+            To establish the recommended configuration via PowerShell, run the following command. It enables success auditing and leaves the existing failure setting unchanged:
 
             ```powershell
-            Auditpol /set /subcategory:"{0CCE9211-69AE-11D9-BED3-505054503030}" /success:enable /failure:disable
+            Auditpol /set /subcategory:"{0CCE9211-69AE-11D9-BED3-505054503030}" /success:enable
             ```
         - id: ansible
           desc: |
@@ -3653,7 +3665,7 @@ queries:
                   ansible.windows.win_command:
                     cmd: >-
                       Auditpol /set /subcategory:"{0CCE9211-69AE-11D9-BED3-505054503030}"
-                      /success:enable /failure:disable
+                      /success:enable
             ```
         - id: chef
           desc: |
@@ -3670,7 +3682,7 @@ queries:
             end
             ```
   - uid: mondoo-windows-security-audit-sensitive-privilege-use-is-set-to-success-and-failure
-    title: Ensure 'Audit Sensitive Privilege Use' is set to 'Success and Failure'
+    title: Ensure 'Audit Sensitive Privilege Use' is set to include 'Success'
     impact: 30
     tags:
       compliance/bsi-sys-1-5: false
@@ -3691,13 +3703,12 @@ queries:
       asset.platform == "windows"
     mql: |
       windows.auditPolicy.subcategory(name: "Sensitive Privilege Use").success
-      windows.auditPolicy.subcategory(name: "Sensitive Privilege Use").failure
     docs:
       refs:
         - url: https://learn.microsoft.com/en-us/windows/security/threat-protection/auditing/basic-security-audit-policies
           title: Windows Security Audit Policies
       desc: |-
-        This check verifies that the **Sensitive Privilege Use** audit subcategory is set to **Success and Failure**.
+        This check verifies that the **Sensitive Privilege Use** audit subcategory audits successful events, configured as **Success** or **Success and Failure**. The CIS Microsoft Windows benchmarks recommend **Success and Failure**, and the CIS Microsoft Intune for Windows benchmark recommends **Success**; both pass.
 
         The subcategory records the use of sensitive privileges, which include acting as part of the operating system, backing up and restoring files, creating a token object, debugging programs, loading and unloading device drivers, managing auditing and the security log, taking ownership of objects, and impersonating a client after authentication. The check reads the effective audit policy for the subcategory.
 
@@ -3719,7 +3730,7 @@ queries:
         2. Navigate to **Computer Configuration** > **Windows Settings** > **Security Settings** > **Advanced Audit Policy Configuration** > **Audit Policies**.
         3. Locate the **Sensitive Privilege Use** subcategory and review its configured value.
 
-        The system passes when **Sensitive Privilege Use** is configured to **Success and Failure**. It fails if it is set differently or left unconfigured.
+        The system passes when **Sensitive Privilege Use** is configured to **Success** or **Success and Failure**. It fails if it is set to **Failure** only, **No Auditing**, or left unconfigured.
 
         ### Audit via the command line
 
@@ -3730,13 +3741,13 @@ queries:
            auditpol /get /subcategory:{0CCE9228-69AE-11D9-BED3-505054503030}
            ```
 
-        The system passes when the reported setting includes **Success and Failure**. It fails if it does not.
+        The system passes when the reported setting is **Success** or **Success and Failure**. It fails if it does not include **Success**.
       remediation:
         - id: grouppolicy
           desc: |
             **Using Group Policy**
 
-            To establish the recommended configuration via GP, set the following UI path to `Success and Failure`:
+            To establish the recommended configuration via GP, set the following UI path to `Success and Failure` (or at least `Success`):
 
             ```text
             Computer Configuration\\Policies\\Windows Settings\\Security Settings\\Advanced Audit Policy Configuration\\Audit Policies\\Privilege Use\\Audit Sensitive Privilege Use
@@ -3803,7 +3814,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc7-2-1
       compliance/vda-isa-5: vda-isa-5-5-2-4
     mql: |
-      registrykey.property( path: 'HKEY_LOCAL_MACHINE\System\CurrentControlSet\Control\LSA', name: 'CrashOnAuditFail' ).data == 0
+      windows.lsa.crashOnAuditFail == 0
     docs:
       refs:
         - url: https://learn.microsoft.com/en-us/windows/security/threat-protection/auditing/basic-security-audit-policies
@@ -3985,10 +3996,10 @@ queries:
           desc: |
             **Using PowerShell**
 
-            To establish the recommended configuration via PowerShell, run the following commands:
+            To establish the recommended configuration via PowerShell, run the following command. It enables success auditing and leaves the existing failure setting unchanged:
 
             ```powershell
-            Auditpol /set /subcategory:"{0CCE921B-69AE-11D9-BED3-505054503030}" /success:enable /failure:disable
+            Auditpol /set /subcategory:"{0CCE921B-69AE-11D9-BED3-505054503030}" /success:enable
             ```
         - id: ansible
           desc: |
@@ -4004,7 +4015,7 @@ queries:
                   ansible.windows.win_command:
                     cmd: >-
                       Auditpol /set /subcategory:"{0CCE921B-69AE-11D9-BED3-505054503030}"
-                      /success:enable /failure:disable
+                      /success:enable
             ```
         - id: chef
           desc: |
@@ -4258,10 +4269,11 @@ queries:
     # filter was `windows.optionalFeatures.where(name == "SMB1Protocol")...`, which
     # forced `Get-WindowsOptionalFeature -Online -FeatureName *` — a DISM image
     # enumeration — on EVERY asset just to decide this cheap registry read applies.
-    # This reads the same key the check reads. The guard cannot simply be dropped:
-    # a missing property yields `data = null`, and `null == 4` evaluates to false,
-    # so an unguarded check would report a FALSE failure wherever SMB v1 was never
-    # installed.
+    # This reads the same `Start` value the check reads through
+    # `windows.smb.smbv1Enabled`. The filter stays a raw registry read because
+    # `smbv1Enabled` is false both when `Start` is 4 and when the driver key is
+    # absent, so it cannot tell the two apart; the filter keeps the absent-key hosts
+    # not-applicable, exactly as before.
     #
     # The two conditions are joined with `&&`, NOT written on separate lines: each
     # statement in a filter block compiles to its own entrypoint (mqlc.go), so
@@ -4285,7 +4297,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc7-1-1
       compliance/vda-isa-5: vda-isa-5-5-2-1
     mql: |
-      registrykey.property( path: 'HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\mrxsmb10', name: 'Start' ).data == 4
+      windows.smb.smbv1Enabled == false
     docs:
       refs:
         - url: https://learn.microsoft.com/en-us/windows-server/storage/file-server/smb-security
@@ -4334,17 +4346,19 @@ queries:
             Computer Configuration\\Policies\\Administrative Templates\\MS Security Guide\\Configure SMB v1 client driver
             ```
 
+            Restart the target computers after the policy applies. The driver start type is read at boot, so SMBv1 client connections remain possible until the restart.
+
             **Note:**
-            This Group Policy path does not exist by default. An additional Group Policy template ( `SecGuide.admx/adml` ) is required - it is available from Microsoft at [this link](https://techcommunity.microsoft.com/t5/Microsoft-Security-Baselines/Security-baseline-FINAL-for-Windows-10-v1903-and-Windows-Server/ba-p/701084)
+            This Group Policy path does not exist by default. An additional Group Policy template ( `SecGuide.admx/adml` ) is required - it is available from Microsoft at [this link](https://techcommunity.microsoft.com/blog/microsoft-security-baselines/security-baseline-final-for-windows-10-v1903-and-windows-server-v1903/701084)
 
             **Impact:**
 
-            Some legacy OSes such as Windows XP and Server 2003, along with older applications and appliances, may no longer be able to communicate with the system once SMBv1 is disabled. We recommend careful testing be performed to determine the impact prior to configuring this as a widespread control, and where possible, remediate any incompatibilities found with the vendor of the incompatible system. Microsoft is also maintaining a thorough (although not comprehensive) list of known SMBv1 incompatibilities at this link: [SMB1 Product Clearinghouse \| Storage at Microsoft](https://blogs.technet.microsoft.com/filecab/2017/06/01/smb1-product-clearinghouse/)
+            Some legacy OSes such as Windows XP and Server 2003, along with older applications and appliances, may no longer be able to communicate with the system once SMBv1 is disabled. We recommend careful testing be performed to determine the impact prior to configuring this as a widespread control, and where possible, remediate any incompatibilities found with the vendor of the incompatible system. Microsoft is also maintaining a thorough (although not comprehensive) list of known SMBv1 incompatibilities at this link: [SMB1 Product Clearinghouse \| Storage at Microsoft](https://techcommunity.microsoft.com/blog/filecab/smb1-product-clearinghouse/426008)
         - id: powershell
           desc: |
             **Using PowerShell**
 
-            To establish the recommended configuration via PowerShell, run the following commands:
+            To disable the SMBv1 client driver using PowerShell, run the following commands and then restart the computer. Setting `Start` to `4` stops `mrxsmb10` from loading at boot, so SMBv1 client connections remain possible until the restart:
 
             ```powershell
             $RegistryPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\mrxsmb10'
@@ -4362,6 +4376,8 @@ queries:
         - id: ansible
           desc: |
             **Using Ansible**
+
+            Setting `Start` to `4` stops the `mrxsmb10` driver from loading at boot, so restart the hosts after this playbook runs:
 
             ```yaml
             - name: Disable SMB v1 client driver
@@ -4419,7 +4435,9 @@ queries:
       compliance/soc2-2017: soc2-control-cc7-1-1
       compliance/vda-isa-5: vda-isa-5-5-2-1
     mql: |
-      registrykey.property( path: 'HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters', name: 'SMB1' ).data == 0
+      registrykey.property(
+        path: 'HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters', name: 'SMB1'
+      ).data == 0
     docs:
       refs:
         - url: https://learn.microsoft.com/en-us/windows-server/storage/file-server/smb-security
@@ -4468,17 +4486,19 @@ queries:
             Computer Configuration\\Policies\\Administrative Templates\\MS Security Guide\\Configure SMB v1 server
             ```
 
+            Restart the target computers after the policy applies. The server reads the `SMB1` value when it starts, so the SMBv1 listener stays active until the restart.
+
             **Note:**
-            This Group Policy path does not exist by default. An additional Group Policy template ( `SecGuide.admx/adml` ) is required - it is available from Microsoft at [this link](https://techcommunity.microsoft.com/t5/Microsoft-Security-Baselines/Security-baseline-FINAL-for-Windows-10-v1903-and-Windows-Server/ba-p/701084)
+            This Group Policy path does not exist by default. An additional Group Policy template ( `SecGuide.admx/adml` ) is required - it is available from Microsoft at [this link](https://techcommunity.microsoft.com/blog/microsoft-security-baselines/security-baseline-final-for-windows-10-v1903-and-windows-server-v1903/701084)
 
             **Impact:**
 
-            Some legacy OSes such as Windows XP and Server 2003, along with older applications and appliances, may no longer be able to communicate with the system once SMBv1 is disabled. We recommend careful testing be performed to determine the impact prior to configuring this as a widespread control, and where possible, remediate any incompatibilities found with the vendor of the incompatible system. Microsoft is also maintaining a thorough (although not comprehensive) list of known SMBv1 incompatibilities at this link: [SMB1 Product Clearinghouse \| Storage at Microsoft](https://blogs.technet.microsoft.com/filecab/2017/06/01/smb1-product-clearinghouse/)
+            Some legacy OSes such as Windows XP and Server 2003, along with older applications and appliances, may no longer be able to communicate with the system once SMBv1 is disabled. We recommend careful testing be performed to determine the impact prior to configuring this as a widespread control, and where possible, remediate any incompatibilities found with the vendor of the incompatible system. Microsoft is also maintaining a thorough (although not comprehensive) list of known SMBv1 incompatibilities at this link: [SMB1 Product Clearinghouse \| Storage at Microsoft](https://techcommunity.microsoft.com/blog/filecab/smb1-product-clearinghouse/426008)
         - id: powershell
           desc: |
             **Using PowerShell**
 
-            To establish the recommended configuration via PowerShell, run the following commands:
+            To disable the SMBv1 server using PowerShell, run the following commands and then restart the computer. The server reads the `SMB1` value when it starts, so the SMBv1 listener stays active until the restart:
 
             ```powershell
             $RegistryPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters'
@@ -4497,7 +4517,7 @@ queries:
           desc: |
             **Using Ansible**
 
-            Use this Ansible playbook to disable SMB v1 server:
+            Use this Ansible playbook to disable the SMB v1 server. The first task sets the `SMB1` value that the server reads at startup. The second task uninstalls the SMB 1.0/CIFS File Sharing Support feature, which removes the SMBv1 client as well as the server, so the host can no longer connect to devices that only speak SMBv1. Both changes take effect after a restart, so restart the host once the playbook finishes:
 
             ```yaml
             ---
@@ -4520,7 +4540,7 @@ queries:
           desc: |
             **Using Chef Infra**
 
-            Use this Chef Infra recipe code to set the `SMB1` registry value that backs this policy to `0`:
+            This setting takes effect after the next restart. Use this Chef Infra recipe code to set the `SMB1` registry value that backs this policy to `0`:
 
             ```ruby
             registry_key 'HKLM\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters' do
@@ -4555,8 +4575,8 @@ queries:
       windows.rdp.comPortRedirectionDisabled
     docs:
       refs:
-        - url: https://learn.microsoft.com/en-us/windows-server/remote/remote-desktop-services/rds-plan-secure
-          title: Secure Remote Desktop Services
+        - url: https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-remotedesktopservices
+          title: RemoteDesktopServices Policy CSP
       desc: |-
         This check verifies that Remote Desktop does not map the client's COM ports into the remote session.
 
@@ -4680,8 +4700,8 @@ queries:
       windows.rdp.driveRedirectionDisabled
     docs:
       refs:
-        - url: https://learn.microsoft.com/en-us/windows-server/remote/remote-desktop-services/rds-plan-secure
-          title: Secure Remote Desktop Services
+        - url: https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-remotedesktopservices
+          title: RemoteDesktopServices Policy CSP
       desc: |-
         This check verifies that Remote Desktop does not map the client's drives into the remote session.
 
@@ -4807,8 +4827,8 @@ queries:
       windows.rdp.lptPortRedirectionDisabled
     docs:
       refs:
-        - url: https://learn.microsoft.com/en-us/windows-server/remote/remote-desktop-services/rds-plan-secure
-          title: Secure Remote Desktop Services
+        - url: https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-remotedesktopservices
+          title: RemoteDesktopServices Policy CSP
       desc: |-
         This check verifies that Remote Desktop does not map the client's parallel ports into the remote session.
 
@@ -4932,8 +4952,8 @@ queries:
       windows.rdp.passwordSavingDisabled
     docs:
       refs:
-        - url: https://learn.microsoft.com/en-us/windows-server/remote/remote-desktop-services/rds-plan-secure
-          title: Secure Remote Desktop Services
+        - url: https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-remotedesktopservices
+          title: RemoteDesktopServices Policy CSP
       desc: |-
         This check verifies that the Remote Desktop client cannot save passwords.
 
@@ -5057,8 +5077,8 @@ queries:
       windows.rdp.pnpDeviceRedirectionDisabled
     docs:
       refs:
-        - url: https://learn.microsoft.com/en-us/windows-server/remote/remote-desktop-services/rds-plan-secure
-          title: Secure Remote Desktop Services
+        - url: https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-remotedesktopservices
+          title: RemoteDesktopServices Policy CSP
       desc: |-
         This check verifies that Remote Desktop does not map the client's Plug and Play devices into the remote session.
 
@@ -5182,8 +5202,8 @@ queries:
       windows.rdp.deleteTempDirsOnExit
     docs:
       refs:
-        - url: https://learn.microsoft.com/en-us/windows-server/remote/remote-desktop-services/rds-plan-secure
-          title: Secure Remote Desktop Services
+        - url: https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-remotedesktopservices
+          title: RemoteDesktopServices Policy CSP
       desc: |-
         This check verifies that Remote Desktop deletes each session's temporary folders when the session ends.
 
@@ -5307,7 +5327,10 @@ queries:
       compliance/soc2-2017: soc2-control-cc7-1-1
       compliance/vda-isa-5: vda-isa-5-5-2-1
     mql: |
-      registrykey.property( path: 'HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Session Manager\kernel', name: 'DisableExceptionChainValidation' ).data == 0
+      registrykey.property(
+        path: 'HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Session Manager\kernel',
+        name: 'DisableExceptionChainValidation'
+      ).data == 0
     docs:
       refs:
         - url: https://learn.microsoft.com/en-us/windows/security/
@@ -5357,9 +5380,9 @@ queries:
             ```
 
             **Note:**
-            This Group Policy path does not exist by default. An additional Group Policy template ( `SecGuide.admx/adml` ) is required - it is available from Microsoft at [this link](https://techcommunity.microsoft.com/t5/Microsoft-Security-Baselines/Security-baseline-FINAL-for-Windows-10-v1903-and-Windows-Server/ba-p/701084)
+            This Group Policy path does not exist by default. An additional Group Policy template ( `SecGuide.admx/adml` ) is required - it is available from Microsoft at [this link](https://techcommunity.microsoft.com/blog/microsoft-security-baselines/security-baseline-final-for-windows-10-v1903-and-windows-server-v1903/701084)
 
-            More information is available at [How to enable Structured Exception Handling Overwrite Protection (SEHOP) in Windows operating systems](https://support.microsoft.com/en-us/help/956607/how-to-enable-structured-exception-handling-overwrite-protection-sehop)
+            More information is available at [How to enable Structured Exception Handling Overwrite Protection (SEHOP) in Windows operating systems](https://support.microsoft.com/en-us/servicing/os/windows/2018/04/how-to-enable-structured-exception-handling-overwrite-protection-sehop-in-windows-operating-systems)
 
             **Impact:**
 
@@ -5925,9 +5948,11 @@ queries:
       compliance/owasp-top-10-2025: owasp-top-10-2025-a02
       compliance/pci-dss-4: pcidss-requirement-1-3-1
       compliance/soc2-2017: soc2-control-cc6-6-4
-      compliance/vda-isa-5: vda-isa-5-5-2-6
+      compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: |
-      registrykey.property( path: 'HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\NetBT\Parameters', name: 'NodeType' ).data == 2
+      registrykey.property(
+        path: 'HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\NetBT\Parameters', name: 'NodeType'
+      ).data == 2
     docs:
       refs:
         - url: https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/
@@ -5980,7 +6005,7 @@ queries:
             This change does not take effect until the computer has been restarted.
 
             **Note #2:**
-            This Group Policy path does not exist by default. An additional Group Policy template ( `SecGuide.admx/adml` ) is required - it is available from Microsoft at [this link](https://techcommunity.microsoft.com/t5/Microsoft-Security-Baselines/Security-baseline-FINAL-for-Windows-10-v1903-and-Windows-Server/ba-p/701084). Please note that this setting is **only**
+            This Group Policy path does not exist by default. An additional Group Policy template ( `SecGuide.admx/adml` ) is required - it is available from Microsoft at [this link](https://techcommunity.microsoft.com/blog/microsoft-security-baselines/security-baseline-final-for-windows-10-v1903-and-windows-server-v1903/701084). Please note that this setting is **only**
             available in the _Security baseline (FINAL) for Windows 10 v1903 and Windows Server v1903_
             (or newer) release of `SecGuide.admx/adml`, so if you previously downloaded this template, you may need to update it from a newer Microsoft baseline to get this new _NetBT NodeType configuration_
             setting.
@@ -5992,7 +6017,7 @@ queries:
           desc: |
             **Using PowerShell**
 
-            To establish the recommended configuration via PowerShell, run the following commands:
+            To set the NetBT node type to P-node using PowerShell, run the following commands and then restart the computer, because the change does not take effect until the restart. With P-node, NetBIOS names resolve only through a WINS server, the local cache, or LMHOSTS and HOSTS files, so resolution fails for other names where no WINS server is reachable:
 
             ```powershell
             $RegistryPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\NetBT\Parameters'
@@ -6011,6 +6036,8 @@ queries:
           desc: |
             **Using Ansible**
 
+            The node type change does not take effect until the host restarts, so restart the hosts after this playbook runs. With P-node, NetBIOS names resolve only through a WINS server, the local cache, or LMHOSTS and HOSTS files.
+
             ```yaml
             - name: Configure NetBT NodeType to P-node
               hosts: windows
@@ -6026,7 +6053,7 @@ queries:
           desc: |
             **Using Chef Infra**
 
-            Use this Chef Infra recipe code to set the `NodeType` registry value that backs this policy to `2`:
+            This setting takes effect after the next restart. Use this Chef Infra recipe code to set the `NodeType` registry value that backs this policy to `2`:
 
             ```ruby
             registry_key 'HKLM\SYSTEM\CurrentControlSet\Services\NetBT\Parameters' do
@@ -6120,7 +6147,7 @@ queries:
 
             **Warning:**
 
-            On a domain member this account policy is enforced by the Default Domain Policy GPO. A local `secedit` change is overwritten the next time Group Policy refreshes, so make this change in the domain GPO for domain-joined systems. The `Out-File` command writes the import file as Unicode, which `secedit` requires; verify the encoding if you adapt the script.
+            On a domain member, any GPO that defines **Network access: Allow anonymous SID/Name translation** overwrites a local `secedit` change the next time Group Policy refreshes, so make the change in that GPO. The `Out-File` command writes the import file as Unicode, which `secedit` requires; verify the encoding if you adapt the script.
 
             ```powershell
             $Temp = [System.Environment]::GetEnvironmentVariable('TEMP','Machine')
@@ -6151,7 +6178,7 @@ queries:
           desc: |
             **Using Chef Infra**
 
-            On a domain member, apply this through the Default Domain Policy GPO instead, because a local change is overwritten when Group Policy refreshes. Use this Chef Infra recipe code to stop anonymous callers translating SIDs into account names:
+            On a domain member, a GPO that defines this security option overwrites a local change when Group Policy refreshes, so make the change in that GPO instead. Use this Chef Infra recipe code to stop anonymous callers translating SIDs into account names:
 
             ```ruby
             windows_security_policy 'LSAAnonymousNameLookup' do
@@ -6178,7 +6205,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-3
       compliance/vda-isa-5: vda-isa-5-4-2-1
     mql: |
-      registrykey.property( path: 'HKEY_LOCAL_MACHINE\System\CurrentControlSet\Control\Lsa', name: 'RestrictAnonymousSAM' ).data == 1
+      windows.lsa.restrictAnonymousSam == true
     docs:
       refs:
         - url: https://learn.microsoft.com/en-us/windows/security/threat-protection/security-policy-settings/account-policies
@@ -6300,7 +6327,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-3
       compliance/vda-isa-5: vda-isa-5-4-2-1
     mql: |
-      registrykey.property( path: 'HKEY_LOCAL_MACHINE\System\CurrentControlSet\Control\Lsa', name: 'RestrictAnonymous' ).data == 1
+      windows.lsa.restrictAnonymous == 1
     docs:
       refs:
         - url: https://learn.microsoft.com/en-us/windows/security/threat-protection/security-policy-settings/account-policies
@@ -6422,7 +6449,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-9
       compliance/vda-isa-5: vda-isa-5-4-1-3
     mql: |
-      registrykey.property( path: 'HKEY_LOCAL_MACHINE\System\CurrentControlSet\Control\Lsa', name: 'DisableDomainCreds' ).data == 1
+      windows.lsa.disableDomainCreds == true
     docs:
       refs:
         - url: https://learn.microsoft.com/en-us/windows/security/threat-protection/security-policy-settings/account-policies
@@ -6544,7 +6571,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-3
       compliance/vda-isa-5: vda-isa-5-4-2-1
     mql: |
-      registrykey.property( path: 'HKEY_LOCAL_MACHINE\System\CurrentControlSet\Control\Lsa', name: 'EveryoneIncludesAnonymous' ).data == 0
+      windows.lsa.everyoneIncludesAnonymous == false
     docs:
       refs:
         - url: https://learn.microsoft.com/en-us/windows/security/threat-protection/security-policy-settings/account-policies
@@ -6844,7 +6871,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-3
       compliance/vda-isa-5: vda-isa-5-4-2-1
     mql: |
-      registrykey.property( path: 'HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\LanManServer\Parameters', name: 'RestrictNullSessAccess' ).data == 1
+      windows.smb.serverConfiguration.restrictNullSessionAccess == true
     docs:
       refs:
         - url: https://learn.microsoft.com/en-us/windows/security/threat-protection/security-policy-settings/account-policies
@@ -6979,7 +7006,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-3
       compliance/vda-isa-5: vda-isa-5-4-2-1
     mql: |
-      registrykey.property( path: 'HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Lsa', name: 'restrictremotesam' ).data == 'O:BAG:BAD:(A;;RC;;;BA)'
+      windows.lsa.restrictRemoteSam == 'O:BAG:BAD:(A;;RC;;;BA)'
     docs:
       refs:
         - url: https://learn.microsoft.com/en-us/windows/security/threat-protection/security-policy-settings/account-policies
@@ -7109,7 +7136,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-3
       compliance/vda-isa-5: vda-isa-5-4-2-1
     mql: |
-      registrykey.property( path: 'HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\LanManServer\Parameters', name: 'NullSessionShares' ).data == empty
+      windows.smb.serverConfiguration.nullSessionShares == empty
     docs:
       refs:
         - url: https://learn.microsoft.com/en-us/windows/security/threat-protection/security-policy-settings/account-policies
@@ -7231,7 +7258,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc7-1-1
       compliance/vda-isa-5: vda-isa-5-5-2-1
     mql: |
-      registrykey.property( path: 'HKEY_LOCAL_MACHINE\System\CurrentControlSet\Control\Lsa', name: 'ForceGuest' ).data == 0
+      windows.lsa.forceGuest == false
     docs:
       refs:
         - url: https://learn.microsoft.com/en-us/windows/security/threat-protection/security-policy-settings/account-policies
@@ -7353,7 +7380,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-4
       compliance/vda-isa-5: vda-isa-5-4-1-3
     mql: |
-      registrykey.property( path: 'HKEY_LOCAL_MACHINE\System\CurrentControlSet\Control\Lsa', name: 'UseMachineId' ).data == 1
+      windows.lsa.useMachineId == true
     docs:
       refs:
         - url: https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/
@@ -7475,7 +7502,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc7-1-1
       compliance/vda-isa-5: vda-isa-5-5-2-1
     mql: |
-      registrykey.property( path: 'HKEY_LOCAL_MACHINE\System\CurrentControlSet\Control\Lsa\MSV1_0', name: 'AllowNullSessionFallback' ).data == 0
+      windows.lsa.ntlm.allowNullSessionFallback == false
     docs:
       refs:
         - url: https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/
@@ -7597,7 +7624,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-4
       compliance/vda-isa-5: vda-isa-5-4-1-3
     mql: |
-      registrykey.property( path: 'HKEY_LOCAL_MACHINE\System\CurrentControlSet\Control\Lsa\pku2u', name: 'AllowOnlineID' ).data == 0
+      windows.lsa.ntlm.allowOnlineId == false
     docs:
       refs:
         - url: https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/
@@ -7719,7 +7746,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-4
       compliance/vda-isa-5: vda-isa-5-4-1-3
     mql: |
-      registrykey.property( path: 'HKEY_LOCAL_MACHINE\Software\Microsoft\Windows\CurrentVersion\Policies\System\Kerberos\Parameters', name: 'SupportedEncryptionTypes' ).data == 2147483640
+      windows.lsa.kerberosSupportedEncryptionTypes == 2147483640
     docs:
       refs:
         - url: https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/
@@ -7727,7 +7754,7 @@ queries:
       desc: |-
         This check verifies that Kerberos uses only AES encryption, with the legacy DES and RC4 types removed.
 
-        The check reads `SupportedEncryptionTypes` under `HKLM\Software\Microsoft\Windows\CurrentVersion\Policies\System\Kerberos\Parameters`, which must be `2147483640`. That value selects AES128, AES256, and future encryption types while clearing the bits for DES and RC4.
+        The check reads `SupportedEncryptionTypes` under `HKLM\Software\Microsoft\Windows\CurrentVersion\Policies\System\Kerberos\Parameters`, which must be `2147483640`. That value selects AES128, AES256, and future encryption types while clearing the bits for DES and RC4. When the policy value is absent, Windows Server 2022 and earlier still honor the same value under the legacy location `HKLM\SYSTEM\CurrentControlSet\Control\Lsa\Kerberos\Parameters`, so the check reads it there too. Windows Server 2025 ignores the legacy location, and so does the check.
 
         **Why this matters**
 
@@ -7746,19 +7773,26 @@ queries:
         1. Press **Windows + R**, type `regedit`, and press **Enter**.
         2. Navigate to `HKEY_LOCAL_MACHINE\Software\Microsoft\Windows\CurrentVersion\Policies\System\Kerberos\Parameters`.
         3. Inspect the `SupportedEncryptionTypes` value.
+        4. If the value is missing and the system runs Windows Server 2022 or earlier, navigate to `HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Lsa\Kerberos\Parameters` and inspect `SupportedEncryptionTypes` there.
 
-        The system passes when `SupportedEncryptionTypes` is set to `2147483640`. It fails if the value is missing or set differently.
+        The system passes when the first `SupportedEncryptionTypes` value found is set to `2147483640`. It fails if the value is missing from every location Windows honors or set differently.
 
         ### Audit via PowerShell
 
         1. Open an elevated PowerShell session.
-        2. Read the value:
+        2. Read the policy value:
 
            ```powershell
            Get-ItemProperty -Path 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Policies\System\Kerberos\Parameters' -Name 'SupportedEncryptionTypes'
            ```
 
-        The system passes when `SupportedEncryptionTypes` is set to `2147483640`. It fails if the value is missing or set differently.
+        3. If the policy value is missing and the system runs Windows Server 2022 or earlier, read the legacy value:
+
+           ```powershell
+           Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\Kerberos\Parameters' -Name 'SupportedEncryptionTypes'
+           ```
+
+        The system passes when the first `SupportedEncryptionTypes` value found is set to `2147483640`. It fails if the value is missing from every location Windows honors or set differently.
       remediation:
         - id: grouppolicy
           desc: |
@@ -7866,7 +7900,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-4
       compliance/vda-isa-5: vda-isa-5-4-1-3
     mql: |
-      registrykey.property( path: 'HKEY_LOCAL_MACHINE\System\CurrentControlSet\Control\Lsa', name: 'NoLMHash' ).data == 1
+      windows.lsa.noLmHash == true
     docs:
       refs:
         - url: https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/
@@ -7988,7 +8022,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-4
       compliance/vda-isa-5: vda-isa-5-4-1-3
     mql: |
-      registrykey.property( path: 'HKEY_LOCAL_MACHINE\System\CurrentControlSet\Control\Lsa', name: 'LmCompatibilityLevel' ).data == 5
+      windows.lsa.lmCompatibilityLevel == 5
     docs:
       refs:
         - url: https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/
@@ -8120,7 +8154,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-4
       compliance/vda-isa-5: vda-isa-5-4-1-3
     mql: |
-      registrykey.property( path: 'HKEY_LOCAL_MACHINE\System\CurrentControlSet\Services\LDAP', name: 'LDAPClientIntegrity' ).data >= 1
+      windows.lsa.ldapClientIntegrity >= 1
     docs:
       refs:
         - url: https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/
@@ -8245,7 +8279,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-4
       compliance/vda-isa-5: vda-isa-5-4-1-3
     mql: |
-      registrykey.property( path: 'HKEY_LOCAL_MACHINE\System\CurrentControlSet\Control\Lsa\MSV1_0', name: 'NTLMMinServerSec' ).data == 537395200
+      windows.lsa.ntlm.ntlmMinServerSec == 537395200
     docs:
       refs:
         - url: https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/
@@ -8376,7 +8410,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-4
       compliance/vda-isa-5: vda-isa-5-4-1-3
     mql: |
-      registrykey.property( path: 'HKEY_LOCAL_MACHINE\System\CurrentControlSet\Control\Lsa\MSV1_0', name: 'NTLMMinClientSec' ).data == 537395200
+      windows.lsa.ntlm.ntlmMinClientSec == 537395200
     docs:
       refs:
         - url: https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/
@@ -8571,7 +8605,7 @@ queries:
           desc: |
             **Using PowerShell**
 
-            To establish the recommended configuration via PowerShell, run the following commands:
+            To enable password complexity requirements using PowerShell, run the following commands. They export the local security policy, set `PasswordComplexity` to `1`, and apply the result. On a domain member, apply this through the Default Domain Policy GPO instead, because a local change is overwritten when Group Policy refreshes, and the `gpupdate /force` step at the end triggers that refresh immediately.
 
             ```powershell
             $Temp = [System.Environment]::GetEnvironmentVariable('TEMP','Machine')
@@ -8588,7 +8622,7 @@ queries:
           desc: |
             **Using Ansible**
 
-            Use `secedit` to enable password complexity requirements.
+            Use `secedit` to set `PasswordComplexity` to `1`, which enables password complexity requirements. On a domain member, apply this through the Default Domain Policy GPO instead, because a local change is overwritten when Group Policy refreshes, and the final `gpupdate /force` task triggers that refresh immediately.
 
             ```yaml
             - name: Set password complexity requirements
@@ -8653,7 +8687,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-9
       compliance/vda-isa-5: vda-isa-5-4-1-3
     mql: |
-      registrykey.property( path: 'HKEY_LOCAL_MACHINE\System\CurrentControlSet\Control\SAM', name: 'RelaxMinimumPasswordLengthLimits' ).data == 1
+      windows.lsa.relaxMinimumPasswordLengthLimits == true
     docs:
       refs:
         - url: https://learn.microsoft.com/en-us/windows/security/threat-protection/security-policy-settings/account-policies
@@ -8785,8 +8819,8 @@ queries:
       windows.rdp.secureRpcRequired
     docs:
       refs:
-        - url: https://learn.microsoft.com/en-us/windows-server/remote/remote-desktop-services/rds-plan-secure
-          title: Secure Remote Desktop Services
+        - url: https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-remotedesktopservices
+          title: RemoteDesktopServices Policy CSP
       desc: |-
         This check verifies that the Remote Desktop service requires secure RPC for its management interface.
 
@@ -8918,8 +8952,8 @@ queries:
       windows.rdp.securityLayer == 2
     docs:
       refs:
-        - url: https://learn.microsoft.com/en-us/windows-server/remote/remote-desktop-services/rds-plan-secure
-          title: Secure Remote Desktop Services
+        - url: https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-remotedesktopservices
+          title: RemoteDesktopServices Policy CSP
       desc: |-
         This check verifies that Remote Desktop connections use TLS as their security layer rather than the legacy RDP native protocol.
 
@@ -8971,10 +9005,10 @@ queries:
 
             **Impact:**
 
-            TLS 1.0 will be required to authenticate to the RD Session Host server. If TLS is not supported, the connection fails.
+            TLS is required to authenticate the RD Session Host server, and the connection fails if the client cannot negotiate TLS. The setting is named SSL and some consoles label it TLS 1.0, but the session uses the highest TLS version that both the client and the server have enabled, so TLS 1.0 does not need to stay enabled.
 
             **Note:**
-            By default, this setting will use a self-signed certificate for RDP connections. If your organization has established the use of a Public Key Infrastructure (PKI) for SSL/TLS encryption, then we recommend that you also configure the _Server authentication certificate template_setting to instruct RDP to use a certificate from your PKI instead of a self-signed one. Note that the certificate template used for this purpose must have “Client Authentication” configured as an Intended Purpose. Note also that a valid, non-expired certificate using the specified template must already be installed on the workstation for it to work.
+            By default, this setting will use a self-signed certificate for RDP connections. If your organization has established the use of a Public Key Infrastructure (PKI) for SSL/TLS encryption, then we recommend that you also configure the _Server authentication certificate template_ setting to instruct RDP to use a certificate from your PKI instead of a self-signed one. Note that the certificate template used for this purpose must have “Server Authentication” configured as an Intended Purpose. Note also that a valid, non-expired certificate using the specified template must already be installed on the workstation for it to work.
 
             **Note #2:**
             Some third party two-factor authentication solutions, such as RSA Authentication Agent, can be negatively affected by this setting, as the SSL/TLS security layer will expect the user's Windows password upon initial connection attempt (before the RDP logon screen), and once successfully authenticated, pass the credential along to that Windows session on the RDP host (to complete the login). If a two-factor agent is present and expecting a different credential at the RDP logon screen, this initial connection may result in a failed logon attempt, and also effectively cause a “double logon” requirement for each and every new RDP session.
@@ -9059,8 +9093,8 @@ queries:
       windows.rdp.networkLevelAuthentication
     docs:
       refs:
-        - url: https://learn.microsoft.com/en-us/windows-server/remote/remote-desktop-services/rds-plan-secure
-          title: Secure Remote Desktop Services
+        - url: https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-remotedesktopservices
+          title: RemoteDesktopServices Policy CSP
       desc: |-
         This check verifies that Remote Desktop requires Network Level Authentication, so that a user authenticates before a session is created on the server.
 
@@ -9257,7 +9291,7 @@ queries:
           desc: |
             **Using PowerShell**
 
-            To establish the recommended configuration via PowerShell, run the following commands:
+            To establish the recommended configuration via PowerShell, run the following commands. The Group Policy template stores `Retention` as a string, so these commands write it as `REG_SZ` with the value `0`, which makes the log overwrite its oldest events as needed instead of stopping when it is full:
 
             ```powershell
             $RegistryPath = 'HKLM:\Software\Policies\Microsoft\Windows\EventLog\Security'
@@ -9270,11 +9304,13 @@ queries:
             }
 
             # Now set the value
-            New-ItemProperty -Path $RegistryPath -Name $Name -Value $Value -PropertyType DWORD -Force
+            New-ItemProperty -Path $RegistryPath -Name $Name -Value $Value -PropertyType String -Force
             ```
         - id: ansible
           desc: |
             **Using Ansible**
+
+            The Group Policy template stores `Retention` as a string, so this task writes the string `0`, which makes the log overwrite its oldest events as needed instead of stopping when it is full.
 
             ```yaml
             - name: Set Security Event Log max size behavior
@@ -9285,20 +9321,20 @@ queries:
                     path: HKLM:\Software\Policies\Microsoft\Windows\EventLog\Security
                     name: Retention
                     data: "0"
-                    type: dword
+                    type: string
             ```
         - id: chef
           desc: |
             **Using Chef Infra**
 
-            Use this Chef Infra recipe code to set the `Retention` registry value that backs this policy to `0`:
+            Use this Chef Infra recipe code to set the `Retention` registry value that backs this policy to the string `0`. The Group Policy template stores `Retention` as a string, and `0` makes the log overwrite its oldest events as needed instead of stopping when it is full:
 
             ```ruby
             registry_key 'HKLM\Software\Policies\Microsoft\Windows\EventLog\Security' do
               values [{
                 name: 'Retention',
-                type: :dword,
-                data: 0,
+                type: :string,
+                data: '0',
               }]
               recursive true
               action :create
@@ -9458,8 +9494,8 @@ queries:
       windows.rdp.minEncryptionLevel == 3
     docs:
       refs:
-        - url: https://learn.microsoft.com/en-us/windows-server/remote/remote-desktop-services/rds-plan-secure
-          title: Secure Remote Desktop Services
+        - url: https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-remotedesktopservices
+          title: RemoteDesktopServices Policy CSP
       desc: |-
         This check verifies that Remote Desktop encrypts session traffic at the high level, using 128-bit encryption in both directions.
 
@@ -9598,8 +9634,8 @@ queries:
       windows.rdp.maxIdleTimeMs != 0
     docs:
       refs:
-        - url: https://learn.microsoft.com/en-us/windows-server/remote/remote-desktop-services/rds-plan-secure
-          title: Secure Remote Desktop Services
+        - url: https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-remotedesktopservices
+          title: RemoteDesktopServices Policy CSP
       desc: |-
         This check verifies that Remote Desktop disconnects sessions that have been idle beyond a time limit.
 
@@ -9726,8 +9762,8 @@ queries:
       windows.rdp.maxDisconnectionTimeMs == 60000
     docs:
       refs:
-        - url: https://learn.microsoft.com/en-us/windows-server/remote/remote-desktop-services/rds-plan-secure
-          title: Secure Remote Desktop Services
+        - url: https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-remotedesktopservices
+          title: RemoteDesktopServices Policy CSP
       desc: |-
         This check verifies that Remote Desktop ends disconnected sessions after one minute rather than leaving them running.
 
@@ -9910,7 +9946,7 @@ queries:
           desc: |
             **Using PowerShell**
 
-            To establish the recommended configuration via PowerShell, run the following commands:
+            To establish the recommended configuration via PowerShell, run the following commands. The Group Policy template stores `Retention` as a string, so these commands write it as `REG_SZ` with the value `0`, which makes the log overwrite its oldest events as needed instead of stopping when it is full:
 
             ```powershell
             $RegistryPath = 'HKLM:\Software\Policies\Microsoft\Windows\EventLog\Setup'
@@ -9923,11 +9959,13 @@ queries:
             }
 
             # Now set the value
-            New-ItemProperty -Path $RegistryPath -Name $Name -Value $Value -PropertyType DWORD -Force
+            New-ItemProperty -Path $RegistryPath -Name $Name -Value $Value -PropertyType String -Force
             ```
         - id: ansible
           desc: |
             **Using Ansible**
+
+            The Group Policy template stores `Retention` as a string, so this task writes the string `0`, which makes the log overwrite its oldest events as needed instead of stopping when it is full.
 
             ```yaml
             - name: Set Setup Event Log max size behavior
@@ -9938,20 +9976,20 @@ queries:
                     path: HKLM:\Software\Policies\Microsoft\Windows\EventLog\Setup
                     name: Retention
                     data: "0"
-                    type: dword
+                    type: string
             ```
         - id: chef
           desc: |
             **Using Chef Infra**
 
-            Use this Chef Infra recipe code to set the `Retention` registry value that backs this policy to `0`:
+            Use this Chef Infra recipe code to set the `Retention` registry value that backs this policy to the string `0`. The Group Policy template stores `Retention` as a string, and `0` makes the log overwrite its oldest events as needed instead of stopping when it is full:
 
             ```ruby
             registry_key 'HKLM\Software\Policies\Microsoft\Windows\EventLog\Setup' do
               values [{
                 name: 'Retention',
-                type: :dword,
-                data: 0,
+                type: :string,
+                data: '0',
               }]
               recursive true
               action :create
@@ -10166,7 +10204,7 @@ queries:
           desc: |
             **Using PowerShell**
 
-            To establish the recommended configuration via PowerShell, run the following commands:
+            To disable reversible password encryption using PowerShell, run the following commands. They export the local security policy, set `ClearTextPassword` to `0`, and apply the result. On a domain member, apply this through the Default Domain Policy GPO instead, because a local change is overwritten when Group Policy refreshes, and the `gpupdate /force` step at the end triggers that refresh immediately.
 
             ```powershell
             $Temp = [System.Environment]::GetEnvironmentVariable('TEMP','Machine')
@@ -10183,7 +10221,7 @@ queries:
           desc: |
             **Using Ansible**
 
-            Use `secedit` to disable storing passwords with reversible encryption.
+            Use `secedit` to set `ClearTextPassword` to `0`, which stops passwords being stored with reversible encryption. On a domain member, apply this through the Default Domain Policy GPO instead, because a local change is overwritten when Group Policy refreshes, and the final `gpupdate /force` task triggers that refresh immediately.
 
             ```yaml
             - name: Set reversible encryption policy
@@ -10310,7 +10348,7 @@ queries:
           desc: |
             **Using PowerShell**
 
-            To establish the recommended configuration via PowerShell, run the following commands:
+            To establish the recommended configuration via PowerShell, run the following commands. The Group Policy template stores `Retention` as a string, so these commands write it as `REG_SZ` with the value `0`, which makes the log overwrite its oldest events as needed instead of stopping when it is full:
 
             ```powershell
             $RegistryPath = 'HKLM:\Software\Policies\Microsoft\Windows\EventLog\System'
@@ -10323,11 +10361,13 @@ queries:
             }
 
             # Now set the value
-            New-ItemProperty -Path $RegistryPath -Name $Name -Value $Value -PropertyType DWORD -Force
+            New-ItemProperty -Path $RegistryPath -Name $Name -Value $Value -PropertyType String -Force
             ```
         - id: ansible
           desc: |
             **Using Ansible**
+
+            The Group Policy template stores `Retention` as a string, so this task writes the string `0`, which makes the log overwrite its oldest events as needed instead of stopping when it is full.
 
             ```yaml
             - name: Set System Event Log max size behavior
@@ -10338,20 +10378,20 @@ queries:
                     path: HKLM:\Software\Policies\Microsoft\Windows\EventLog\System
                     name: Retention
                     data: "0"
-                    type: dword
+                    type: string
             ```
         - id: chef
           desc: |
             **Using Chef Infra**
 
-            Use this Chef Infra recipe code to set the `Retention` registry value that backs this policy to `0`:
+            Use this Chef Infra recipe code to set the `Retention` registry value that backs this policy to the string `0`. The Group Policy template stores `Retention` as a string, and `0` makes the log overwrite its oldest events as needed instead of stopping when it is full:
 
             ```ruby
             registry_key 'HKLM\Software\Policies\Microsoft\Windows\EventLog\System' do
               values [{
                 name: 'Retention',
-                type: :dword,
-                data: 0,
+                type: :string,
+                data: '0',
               }]
               recursive true
               action :create
@@ -10506,9 +10546,12 @@ queries:
       compliance/owasp-top-10-2025: owasp-top-10-2025-a02
       compliance/pci-dss-4: pcidss-requirement-1-3-1
       compliance/soc2-2017: soc2-control-cc6-6-4
-      compliance/vda-isa-5: vda-isa-5-5-2-6
+      compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: |
-      registrykey.property( path: 'HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient', name: 'EnableMulticast' ).data == 0
+      registrykey.property(
+        path: 'HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient',
+        name: 'EnableMulticast'
+      ).data == 0
     docs:
       refs:
         - url: https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/
@@ -10634,7 +10677,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-4
       compliance/vda-isa-5: vda-isa-5-4-1-3
     mql: |
-      registrykey.property( path: 'HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest', name: 'UseLogonCredential' ).data == 0
+      windows.lsa.ntlm.useLogonCredential == false
     docs:
       refs:
         - url: https://learn.microsoft.com/en-us/windows/security/
@@ -10686,7 +10729,7 @@ queries:
             ```
 
             **Note:**
-            This Group Policy path does not exist by default. An additional Group Policy template ( `SecGuide.admx/adml` ) is required - it is available from Microsoft at [this link](https://blogs.technet.microsoft.com/secguide/2018/11/20/security-baseline-final-for-windows-10-v1809-and-windows-server-2019/)
+            This Group Policy path does not exist by default. An additional Group Policy template ( `SecGuide.admx/adml` ) is required - it is available from Microsoft at [this link](https://learn.microsoft.com/en-us/archive/blogs/secguide/security-baseline-final-for-windows-10-v1809-and-windows-server-2019)
 
             **Impact:**
 
@@ -10749,12 +10792,14 @@ queries:
     filters: |
       windows.computerInfo.OsProductType == 2
     mql: |
-      registrykey.property( path: 'HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\LanManServer\Parameters', name: 'NullSessionPipes' ).data.downcase == /lsarpc|netlogon|samr/
+      windows.smb.serverConfiguration.nullSessionPipes
+        .map(downcase)
+        .containsOnly(['lsarpc', 'netlogon', 'samr'])
   - uid: mondoo-windows-security-network-access-named-pipes-that-can-be-accessed-anonymously-is-set-to-none-ms
     filters: |
       windows.computerInfo.OsProductType != 2
     mql: |
-      registrykey.property( path: 'HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\LanManServer\Parameters', name: 'NullSessionPipes' ).data == empty
+      windows.smb.serverConfiguration.nullSessionPipes == empty
   - uid: mondoo-windows-security-memory-integrity-hvci-enabled
     filters: |
       asset.family.contains('windows')
@@ -10776,7 +10821,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc7-1-1
       compliance/vda-isa-5: vda-isa-5-5-2-3
     mql: |
-      [1, 2].contains( windows.deviceGuard.hypervisorEnforcedCodeIntegrity )
+      [1, 2].contains(windows.deviceGuard.hypervisorEnforcedCodeIntegrity)
     docs:
       desc: |-
         This check verifies that memory integrity, also called Hypervisor-Enforced Code Integrity, is enabled.
@@ -10824,7 +10869,7 @@ queries:
             1. Open the Group Policy Editor and go to **Computer Configuration** > **Administrative Templates** > **System** > **Device Guard** > **Turn on Virtualization Based Security**.
             2. Set the policy to **Enabled**.
             3. Set **Select Platform Security Level** to **Secure Boot**.
-            4. Set **Virtualization Based Protection of Code Integrity** to **Enabled with UEFI lock**.
+            4. Set **Virtualization Based Protection of Code Integrity** to **Enabled with UEFI lock**. **Enabled without lock** also passes the check. Choose it if you need to be able to turn Memory Integrity back off remotely or by a later policy change, because with a UEFI lock that requires access to the UEFI firmware menu. Test on a pilot group first, since an incompatible driver can fail to load or stop the system from booting.
             5. Apply the policy and restart the system.
         - id: powershell
           desc: |-
@@ -10832,47 +10877,62 @@ queries:
 
             ```powershell
             $p = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeviceGuard'
-            New-Item -Path $p -Force | Out-Null
+            if (-not (Test-Path $p)) {
+                New-Item -Path $p -Force | Out-Null
+            }
             New-ItemProperty -Path $p -Name 'EnableVirtualizationBasedSecurity' -Value 1 -PropertyType DWord -Force
             New-ItemProperty -Path $p -Name 'RequirePlatformSecurityFeatures' -Value 1 -PropertyType DWord -Force
             New-ItemProperty -Path $p -Name 'HypervisorEnforcedCodeIntegrity' -Value 1 -PropertyType DWord -Force
             ```
 
+            The key is created only when it is missing, because `New-Item -Force` on an existing registry key replaces it with an empty key and would delete every other Device Guard value already set there, such as `LsaCfgFlags`.
+
             `HypervisorEnforcedCodeIntegrity` takes `1` for enabled with UEFI lock and `2` for enabled without lock. Choose `2` if you need to be able to turn Memory Integrity back off remotely. `RequirePlatformSecurityFeatures` takes `1` for Secure Boot and `3` for Secure Boot with DMA protection; `3` leaves VBS off entirely on hardware without an IOMMU.
         - id: ansible
           desc: |-
-            To enable Memory Integrity with Ansible, set the three Device Guard policy values that the Group Policy setting writes:
+            To enable Memory Integrity using Ansible:
+
+            1. Set the three Device Guard policy values that the Group Policy setting writes. `EnableVirtualizationBasedSecurity` set to `1` turns on Virtualization-Based Security, `RequirePlatformSecurityFeatures` set to `1` requires Secure Boot, and `HypervisorEnforcedCodeIntegrity` set to `1` enables Memory Integrity with UEFI lock. Set `HypervisorEnforcedCodeIntegrity` to `2` instead, which also passes the check, if you need to be able to turn Memory Integrity back off remotely, because with a UEFI lock that requires access to the UEFI firmware menu.
+            2. Let the handler restart the host, which happens only when one of the values changed. Memory Integrity does not start until the system restarts, so plan for the reboot.
 
             ```yaml
-            - name: Enable Virtualization Based Security
-              ansible.windows.win_regedit:
-                path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeviceGuard
-                name: EnableVirtualizationBasedSecurity
-                data: 1
-                type: dword
-              notify: reboot
+            - name: Enable Memory Integrity
+              hosts: windows
+              tasks:
+                - name: Enable Virtualization Based Security
+                  ansible.windows.win_regedit:
+                    path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeviceGuard
+                    name: EnableVirtualizationBasedSecurity
+                    data: 1
+                    type: dword
+                  notify: Restart to apply Device Guard settings
 
-            - name: Require Secure Boot as the platform security level
-              ansible.windows.win_regedit:
-                path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeviceGuard
-                name: RequirePlatformSecurityFeatures
-                data: 1
-                type: dword
-              notify: reboot
+                - name: Require Secure Boot as the platform security level
+                  ansible.windows.win_regedit:
+                    path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeviceGuard
+                    name: RequirePlatformSecurityFeatures
+                    data: 1
+                    type: dword
+                  notify: Restart to apply Device Guard settings
 
-            - name: Enable HVCI (Memory Integrity)
-              ansible.windows.win_regedit:
-                path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeviceGuard
-                name: HypervisorEnforcedCodeIntegrity
-                data: 1
-                type: dword
-              notify: reboot
+                - name: Enable HVCI (Memory Integrity)
+                  ansible.windows.win_regedit:
+                    path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeviceGuard
+                    name: HypervisorEnforcedCodeIntegrity
+                    data: 1
+                    type: dword
+                  notify: Restart to apply Device Guard settings
+
+              handlers:
+                - name: Restart to apply Device Guard settings
+                  ansible.windows.win_reboot:
+                    msg: Restarting to apply Device Guard settings
             ```
         - id: chef
           desc: |
             **Using Chef Infra**
 
-            This setting takes effect after the next restart. Use this Chef Infra recipe code to set the Device Guard policy values that back this policy, including the Virtualization-Based Security values Memory Integrity depends on:
+            This setting takes effect after the next restart. Use this Chef Infra recipe code to set the Device Guard policy values that back this policy, including the Virtualization-Based Security values Memory Integrity depends on. `HypervisorEnforcedCodeIntegrity` set to `1` enables Memory Integrity with UEFI lock and `2` enables it without lock; both pass the check, but with a UEFI lock turning Memory Integrity back off requires access to the UEFI firmware menu, which matters if an incompatible driver stops the system from booting:
 
             ```ruby
             registry_key 'HKLM\SOFTWARE\Policies\Microsoft\Windows\DeviceGuard' do
@@ -10897,19 +10957,19 @@ queries:
       compliance/bsi-sys-1-5: false
       compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-02
       compliance/dora: dora-art-9
-      compliance/hipaa: hipaa-security-ss164-312-a-2-i-authorization
+      compliance/hipaa: hipaa-security-ss164-312-d-person-or-entity-authentication
       compliance/iso-27001-2022: iso-27001-2022-a-8-5
       compliance/nis-2: nis-2-21-2-i
       compliance/nist-csf-1: nist-csf-1-pr-ac-1
       compliance/nist-csf-2: nist-csf-2-pr-aa-01
       compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-5
-      compliance/nist-sp-800-171: nist-sp-800-171--3-5-10
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-7
       compliance/owasp-top-10-2025: owasp-top-10-2025-a07
       compliance/pci-dss-4: pcidss-requirement-8-3-1
       compliance/soc2-2017: soc2-control-cc6-1-4
       compliance/vda-isa-5: vda-isa-5-4-1-1
     mql: |
-      [1, 2].contains( windows.deviceGuard.credentialGuardConfig )
+      [1, 2].contains(windows.deviceGuard.credentialGuardConfig)
     docs:
       desc: |-
         This check verifies that Windows Defender Credential Guard is enabled.
@@ -10957,7 +11017,7 @@ queries:
             1. Open the Group Policy Editor and go to **Computer Configuration** > **Administrative Templates** > **System** > **Device Guard** > **Turn on Virtualization Based Security**.
             2. Set the policy to **Enabled**.
             3. Set **Select Platform Security Level** to **Secure Boot**.
-            4. Set **Credential Guard Configuration** to **Enabled with UEFI lock**.
+            4. Set **Credential Guard Configuration** to **Enabled with UEFI lock**. **Enabled without lock** also passes the check. Choose it if you need to be able to turn Credential Guard off remotely, because a UEFI lock is kept in firmware variables and removing it requires someone physically present at the machine.
             5. Apply the policy and restart the system.
         - id: powershell
           desc: |-
@@ -10965,47 +11025,62 @@ queries:
 
             ```powershell
             $p = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeviceGuard'
-            New-Item -Path $p -Force | Out-Null
+            if (-not (Test-Path $p)) {
+                New-Item -Path $p -Force | Out-Null
+            }
             New-ItemProperty -Path $p -Name 'EnableVirtualizationBasedSecurity' -Value 1 -PropertyType DWord -Force
             New-ItemProperty -Path $p -Name 'RequirePlatformSecurityFeatures' -Value 1 -PropertyType DWord -Force
             New-ItemProperty -Path $p -Name 'LsaCfgFlags' -Value 1 -PropertyType DWord -Force
             ```
 
+            The key is created only when it is missing, because `New-Item -Force` on an existing registry key replaces it with an empty key and would delete every other Device Guard value already set there, such as `HypervisorEnforcedCodeIntegrity`.
+
             `LsaCfgFlags` takes `1` for enabled with UEFI lock and `2` for enabled without lock. Choose `2` if you need to be able to turn Credential Guard back off remotely, because a UEFI lock can only be cleared from the firmware. Enable Credential Guard before the device joins a domain; if it is turned on afterwards, the user and device secrets may already have been exposed.
         - id: ansible
           desc: |-
-            To enable Credential Guard with Ansible, set the three Device Guard policy values that the Group Policy setting writes:
+            To enable Credential Guard using Ansible:
+
+            1. Set the three Device Guard policy values that the Group Policy setting writes. `EnableVirtualizationBasedSecurity` set to `1` turns on Virtualization-Based Security, `RequirePlatformSecurityFeatures` set to `1` requires Secure Boot, and `LsaCfgFlags` set to `1` enables Credential Guard with UEFI lock. Set `LsaCfgFlags` to `2` instead, which also passes the check, if you need to be able to turn Credential Guard back off remotely, because a UEFI lock is kept in firmware variables and removing it requires someone physically present at the machine.
+            2. Let the handler restart the host, which happens only when one of the values changed. Credential Guard does not start until the system restarts, so plan for the reboot.
 
             ```yaml
-            - name: Enable Virtualization Based Security
-              ansible.windows.win_regedit:
-                path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeviceGuard
-                name: EnableVirtualizationBasedSecurity
-                data: 1
-                type: dword
-              notify: reboot
-
-            - name: Require Secure Boot as the platform security level
-              ansible.windows.win_regedit:
-                path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeviceGuard
-                name: RequirePlatformSecurityFeatures
-                data: 1
-                type: dword
-              notify: reboot
-
             - name: Enable Credential Guard
-              ansible.windows.win_regedit:
-                path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeviceGuard
-                name: LsaCfgFlags
-                data: 1
-                type: dword
-              notify: reboot
+              hosts: windows
+              tasks:
+                - name: Enable Virtualization Based Security
+                  ansible.windows.win_regedit:
+                    path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeviceGuard
+                    name: EnableVirtualizationBasedSecurity
+                    data: 1
+                    type: dword
+                  notify: Restart to apply Device Guard settings
+
+                - name: Require Secure Boot as the platform security level
+                  ansible.windows.win_regedit:
+                    path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeviceGuard
+                    name: RequirePlatformSecurityFeatures
+                    data: 1
+                    type: dword
+                  notify: Restart to apply Device Guard settings
+
+                - name: Enable Credential Guard
+                  ansible.windows.win_regedit:
+                    path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeviceGuard
+                    name: LsaCfgFlags
+                    data: 1
+                    type: dword
+                  notify: Restart to apply Device Guard settings
+
+              handlers:
+                - name: Restart to apply Device Guard settings
+                  ansible.windows.win_reboot:
+                    msg: Restarting to apply Device Guard settings
             ```
         - id: chef
           desc: |
             **Using Chef Infra**
 
-            This setting takes effect after the next restart. Use this Chef Infra recipe code to set the Device Guard policy values that back this policy, including the Virtualization-Based Security values Credential Guard depends on:
+            This setting takes effect after the next restart. Use this Chef Infra recipe code to set the Device Guard policy values that back this policy, including the Virtualization-Based Security values Credential Guard depends on. `LsaCfgFlags` set to `1` enables Credential Guard with UEFI lock and `2` enables it without lock; both pass the check, but a UEFI lock is kept in firmware variables and removing it requires someone physically present at the machine:
 
             ```ruby
             registry_key 'HKLM\SOFTWARE\Policies\Microsoft\Windows\DeviceGuard' do

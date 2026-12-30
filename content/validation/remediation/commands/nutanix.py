@@ -8,7 +8,7 @@ import sys
 
 from pathlib import Path
 
-from common import DATA_DIR, FAILURES, CONTENT_DIR, extract_bash_blocks, policy_relpath, split_commands, truncate_cmd
+from common import DATA_DIR, FAILURES, CONTENT_DIR, extract_command_sources, policy_relpath, split_commands, truncate_cmd
 
 
 # ---------------------------------------------------------------------------
@@ -29,7 +29,7 @@ NCLI_COMMANDS_FILE = DATA_DIR / "ncli_commands.json"
 # KB articles.
 NCLI_ENTITY_ALIASES = {
     # `ncli ngt list` is the canonical NGT status check in Nutanix KBs,
-    # e.g. https://portal.nutanix.com/kb/3567
+    # e.g. https://portal.nutanix.com/page/documents/kbs/details?targetId=kA032000000PMaOCAW
     "ngt": "nutanix-guest-tools",
 }
 
@@ -133,13 +133,13 @@ def validate_nutanix() -> tuple[int, int]:
         sys.exit(1)
 
     content = NUTANIX_POLICY_FILE.read_text()
-    blocks = extract_bash_blocks(content, include_audit=True)
+    blocks = extract_command_sources(content, include_audit=True)
     relpath = policy_relpath(NUTANIX_POLICY_FILE)
 
     pass_count = 0
     fail_count = 0
 
-    for block_text, block_line, uid in blocks:
+    for block_text, block_line, uid, _ in blocks:
         commands = split_commands(block_text, "ncli", block_line)
         for cmd, line_num in commands:
             parsed = parse_ncli_command(cmd)

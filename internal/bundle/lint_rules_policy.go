@@ -8,6 +8,7 @@ import (
 	"regexp"
 
 	"github.com/Masterminds/semver"
+	"go.mondoo.com/cnspec/policy"
 )
 
 // reResourceID: lowercase letters, digits, dots or hyphens, fewer than 200 chars, more than 5 chars
@@ -59,6 +60,8 @@ const (
 	PolicyWrongVersionRuleID         = "policy-wrong-version"
 	PolicyRequiredTagsMissingRuleID  = "policy-required-tags-missing"
 	PolicyMissingRequireRuleID       = "policy-missing-require"
+	PolicyMissingStrictRuleID        = "policy-missing-strict"
+	PolicyCyclicDependencyRuleID     = "policy-cyclic-dependency"
 
 	QueryPackMissingRequireRuleID = "querypack-missing-require"
 )
@@ -104,7 +107,7 @@ func GetPolicyLintRules() []LintRule {
 		{
 			ID:          PolicyMissingChecksRuleID, // Covers empty groups and empty checks/queries in groups
 			Name:        "Policy Missing Checks or Groups",
-			Description: "Ensures policies have defined groups, and groups have checks or queries.",
+			Description: "Ensures policies define groups or risk factors, and groups have checks or queries.",
 			Severity:    LevelError,
 			Run:         runRulePolicyGroupsAndChecks,
 		},
@@ -121,6 +124,13 @@ func GetPolicyLintRules() []LintRule {
 			Description: "Ensures that queries assigned in policy groups exist globally or are valid embedded queries.",
 			Severity:    LevelError,
 			Run:         runRulePolicyAssignedQueriesExist,
+		},
+		{
+			ID:          PolicyCyclicDependencyRuleID,
+			Name:        "Policy Cyclic Dependency",
+			Description: "Ensures that a policy does not depend on itself through the policies of its groups.",
+			Severity:    LevelError,
+			Run:         runRulePolicyCyclicDependency,
 		},
 		{
 			ID:          PolicyMissingRequireRuleID,
@@ -255,6 +265,51 @@ func runRulePolicyMissingVersion(ctx *LintContext, item any) []*Entry {
 	return nil
 }
 
+// StrictDeclarationLintRule requires a policy to declare its MQL strict mode.
+//
+// Kept out of the default rule set for now: it fires on every policy written
+// before the field existed, so enabling it by default would bury real findings
+// under migration noise. Opt in with LintOptions.RequireStrictDeclaration; it
+// becomes the default in v14.
+func StrictDeclarationLintRule() LintRule {
+	return LintRule{
+		ID:          PolicyMissingStrictRuleID,
+		Name:        "Policy Strict Mode Declaration",
+		Description: "Ensures every policy states whether its MQL compiles in strict mode, so its result does not depend on the operator's configuration.",
+		Severity:    LevelWarning,
+		Run:         runRulePolicyMissingStrict,
+	}
+}
+
+// runRulePolicyMissingStrict requires a policy to state its MQL strict mode
+// (mql ADR 043) rather than inheriting whatever the operator has configured.
+//
+// An undeclared policy is one whose checks can pass on one machine and fail on
+// another purely because of a config file, which is the ambiguity the tri-state
+// exists to expose. Warning rather than error while content is being migrated;
+// it becomes an error in v14.
+func runRulePolicyMissingStrict(ctx *LintContext, item any) []*Entry {
+	p, ok := item.(*Policy)
+	if !ok {
+		return nil
+	}
+	if p.Strict != nil {
+		return nil
+	}
+	return []*Entry{{
+		RuleID: PolicyMissingStrictRuleID,
+		Message: fmt.Sprintf(
+			"%s does not declare `strict`. Set `strict: true` to require every link in an MQL chain to resolve (mark optional ones with `?`), or `strict: false` to keep the current behavior explicitly.",
+			policyIdentifier(p)),
+		Level: LevelWarning,
+		Location: []Location{{
+			File:   ctx.FilePath,
+			Line:   p.FileContext.Line,
+			Column: p.FileContext.Column,
+		}},
+	}}
+}
+
 func runRulePolicyWrongVersion(ctx *LintContext, item any) []*Entry {
 	p, ok := item.(*Policy)
 	if !ok {
@@ -284,10 +339,13 @@ func runRulePolicyGroupsAndChecks(ctx *LintContext, item any) []*Entry {
 		return nil
 	}
 	var entries []*Entry
-	if len(p.Groups) == 0 {
+	// A policy that only defines risk factors is complete without groups: its
+	// content is the risk factors and the checks they carry. Only a policy with
+	// neither has nothing to evaluate.
+	if len(p.Groups) == 0 && len(p.RiskFactors) == 0 {
 		entries = append(entries, &Entry{
 			RuleID:  PolicyMissingChecksRuleID, // Using this ID for missing groups too
-			Message: fmt.Sprintf("%s has no groups defined", policyIdentifier(p)),
+			Message: fmt.Sprintf("%s has no groups or risk factors defined", policyIdentifier(p)),
 			Level:   LevelError,
 			Location: []Location{{
 				File:   ctx.FilePath,
@@ -330,6 +388,10 @@ func runRulePolicyGroupAssetFilter(ctx *LintContext, item any) []*Entry {
 
 		// If group has no filter, all its checks must have filters or variants
 		for _, checkRef := range group.Checks {
+			// An override inherits the filters of the check it references.
+			if isOverrideEntry(group.Type, checkRef.Action) {
+				continue
+			}
 			// Check 1: Embedded query definition
 			if isQueryDefinitionComplete(checkRef) { // checkRef is an Mquery object
 				if hasVariantsOrFilters(checkRef) {
@@ -373,6 +435,9 @@ func runRulePolicyAssignedQueriesExist(ctx *LintContext, item any) []*Entry {
 
 	for _, group := range p.Groups {
 		for _, checkRef := range group.Checks { // checkRef is an Mquery struct (either a ref or embedded)
+			if isOverrideEntry(group.Type, checkRef.Action) {
+				continue
+			}
 			if !isQueryDefinitionComplete(checkRef) && checkRef.Uid != "" { // It's a reference
 				if _, exists := ctx.GlobalQueriesByUid[checkRef.Uid]; !exists {
 					entries = append(entries, &Entry{
@@ -390,6 +455,9 @@ func runRulePolicyAssignedQueriesExist(ctx *LintContext, item any) []*Entry {
 			}
 		}
 		for _, queryRef := range group.Queries { // data queries
+			if isOverrideEntry(group.Type, queryRef.Action) {
+				continue
+			}
 			if !isQueryDefinitionComplete(queryRef) && queryRef.Uid != "" { // It's a reference
 				if _, exists := ctx.GlobalQueriesByUid[queryRef.Uid]; !exists {
 					entries = append(entries, &Entry{
@@ -443,6 +511,20 @@ func queryRefIdentifier(q *Mquery) string {
 // A full definition would have MQL, Title, or Variants.
 func isQueryDefinitionComplete(q *Mquery) bool {
 	return q.Mql != "" || q.Title != "" || len(q.Variants) > 0 || (q.Docs != nil && q.Docs.Desc != "")
+}
+
+// isOverrideEntry reports whether a group entry adjusts content that belongs to
+// another policy rather than defining it. It mirrors the compiler's and the
+// resolver's isOverride so the three agree about what a group entry means.
+//
+// The rules below must not judge such an entry as though it were an embedded
+// query: the check it points at may live in a policy this bundle only imports,
+// and the linter has no Library and no cross-file context, so it has no way to
+// see that check. Treating an override as an incomplete definition is what made
+// `cnspec policy lint` bury the real problem under errors about a missing title
+// and a query that "does not exist as a global query" (mondoohq/server#20175).
+func isOverrideEntry(groupType GroupType, action Action) bool {
+	return policy.IsOverrideEntry(policy.Action(action), policy.GroupType(groupType))
 }
 
 // GetQueryPackLintRules returns a list of lint checks for querypacks.

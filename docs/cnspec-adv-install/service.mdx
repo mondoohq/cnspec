@@ -55,13 +55,27 @@ sudo systemctl status cnspec
 
 #### cnspec service logging
 
-cnspec service writes log events to the system logs. You can use this command to tail cnspec service logs on Linux hosts:
+By default, the cnspec service writes log events to the system journal. You can use this command to tail cnspec service logs on Linux hosts:
 
 ```bash title="Tail cnspec service logs"
 sudo journalctl -u cnspec -f
 ```
 
-The default log level is `info` but can be configured as defined in [cnspec Configuration options](#cnspec-configuration-options) below
+On many distributions, rsyslog copies journal messages into `/var/log/messages` or `/var/log/syslog`. To keep cnspec logs out of the system logs, set `log_file` in `/etc/opt/mondoo/mondoo.yml` and restart the service:
+
+```yaml title="mondoo.yml"
+log_file: /var/log/cnspec/cnspec.log
+```
+
+```bash title="Restart the cnspec service"
+sudo systemctl restart cnspec
+```
+
+The service then writes all of its output to that file, including output from providers and crash reports, and nothing to the journal. Only messages logged before the configuration is read, such as an unreadable configuration file, and systemd's own start and stop messages still go to the journal. cnspec creates the file and its directory if they don't exist, readable only by root and the `root` group.
+
+The cnspec packages install a logrotate rule, `/etc/logrotate.d/cnspec`, that rotates `/var/log/cnspec/*.log` weekly, or sooner once a file reaches 100 MB, and keeps four rotated files. If you set `log_file` to a path outside `/var/log/cnspec`, add your own logrotate rule for it.
+
+The default log level is `info` but can be configured with `log-level` as defined in [cnspec Configuration options](#cnspec-configuration-options) below.
 
 </Tab>
 <Tab value="Windows">
@@ -166,6 +180,29 @@ Use the `--timer` flag to set a scan interval in minutes. The default is 60. For
 cnspec serve --timer 15
 ```
 
+### Scan at a fixed time of day
+
+Use the `--start-time` flag to run scans at a fixed local time instead of counting from when the service started. Scans then run at the start time and every `--timer` minutes after it, restarting at the start time each day. `--splay` delays each scan by a random amount of up to that many minutes, so that a fleet of hosts doesn't scan all at once.
+
+For example, this scans once a day at a random time between 04:00 and 06:00:
+
+```bash
+cnspec serve --start-time 04:00 --timer 1440 --splay 120
+```
+
+To make it permanent, set the same values in the `scan_interval` section of `mondoo.yml`:
+
+```yaml title="mondoo.yml"
+scan_interval:
+  timer: 1440
+  splay: 120
+  start_time: "04:00"
+```
+
+With a start time, the service doesn't scan when it starts, so reboots and upgrades don't trigger a scan outside the window. A newly installed host reports its first results after the next start time. If the host is asleep when a scan is due, the scan runs when it wakes up.
+
+A `--timer` that doesn't divide 24 hours evenly leaves a shorter gap before the next start time. A `--timer` of 1440 or more scans once a day.
+
 ## cnspec configuration options
 
 cnspec configuration is stored on the host at this location:
@@ -180,7 +217,8 @@ Common cnspec service configuration options:
 | `agent_mrn`    | Agent Mondoo resource name, identifies the client                           |
 | `api_endpoint` | The URL of Mondoo Platform (`https://us.api.mondoo.com` is the default)     |
 | `certificate`  | Client's public certificate                                                 |
-| `loglevel`     | Service log level: error, warn, info, debug, trace (default is info)        |
+| `log-level`    | Service log level: error, warn, info, debug, trace (default is info)        |
+| `log_file`     | Linux only: write service logs to this file instead of the system journal   |
 | `mrn`          | Service Account Mondoo resource name, which identifies the service account  |
 | `private_key`  | Client's private key used to sign requests sent to Mondoo Platform          |
 | `space_mrn`    | Space Mondoo resource name, identifies the space that the client belongs to |
@@ -206,7 +244,9 @@ private_key: |
   ...
   -----END PRIVATE KEY-----
 # log level: error, warn, info, debug, trace
-loglevel: info
+log-level: info
+# Linux only: write service logs to a file instead of the system journal
+log_file: /var/log/cnspec/cnspec.log
 # tags
 annotations:
   - key1: value1
@@ -436,6 +476,21 @@ To execute cnspec with the inventory file, run this command:
 ```bash
 cnspec scan --inventory-file ./inventory.yml
 ```
+
+### Use an inventory with other commands
+
+`cnspec run`, `cnspec sbom`, `cnspec aibom`, and `cnspec shell` accept the same `--inventory-file` flag. `cnspec sbom`, `cnspec aibom`, and `cnspec shell` also accept `--inventory-format-ansible` and `--inventory-format-domainlist`. Each one connects to the assets in the inventory using the credentials the inventory defines, in its `credentials` section or in a vault. Because the credentials come from the file, passwords and keys never appear on the command line or in the process list.
+
+```bash
+cnspec sbom --inventory-file ./inventory.yml -o cyclonedx-json --output-target sbom.json
+cnspec aibom --inventory-file ./inventory.yml -o json --output-target aibom.json
+cnspec shell --inventory-file ./inventory.yml
+```
+
+What each command does with an inventory that defines several assets:
+
+- `cnspec sbom` and `cnspec aibom` generate one document per asset. With `--output-target sbom.json`, they write `sbom-0.json`, `sbom-1.json`, and so on, numbered in order of asset name. If an inventory defines a single asset, the document goes to `sbom.json` itself. Without `--output-target`, the documents print one after another. An asset that cannot be scanned, for example because it is unreachable, gets no document. The command lists it and exits with status 1 after writing the documents for the other assets.
+- `cnspec shell` opens a session on one asset, so the inventory must define exactly one. It exits with an error otherwise. Assets discovered below that asset, such as the instances in a cloud account, are still offered for selection once it is connected.
 
 ## cnspec inventory.yml template
 

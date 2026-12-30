@@ -3,13 +3,15 @@
 policies:
   - uid: mondoo-okta-security
     name: Mondoo Okta Organization Security
-    version: 2.3.6
+    version: 3.0.3
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
       mondoo.com/platform: okta-org,saas
+      mondoo.com/icon: okta
     require:
       - provider: okta
+      - provider: terraform
     authors:
       - name: Mondoo, Inc.
         email: hello@mondoo.com
@@ -33,36 +35,48 @@ policies:
         Have suggestions for new checks in this policy? Visit our [cnspec repository](https://github.com/mondoohq/cnspec).
     groups:
       - title: Access Control & Administration
+        filters: asset.platform == "okta-org"
         checks:
           - uid: mondoo-okta-security-limit-super-admins
           - uid: mondoo-okta-security-limit-org-admins
       - title: Threat Detection & Security Monitoring
+        filters: asset.platform == "okta-org" || asset.family.contains("terraform")
         checks:
           - uid: mondoo-okta-security-threatinsight-block-suspicious-ip-addresses
           - uid: mondoo-okta-security-threatinsight-action-block
           - uid: mondoo-okta-security-enable-suspicious-activity-reporting
       - title: Multi-Factor Authentication (MFA)
+        filters: asset.platform == "okta-org" || asset.family.contains("terraform")
         checks:
           - uid: mondoo-okta-security-okta-mfa-access
           - uid: mondoo-okta-security-disable-weaker-mfa-factors-in-factor-enrollment-policies
           - uid: mondoo-okta-security-enable-okta-verify-with-push-for-mfa
           - uid: mondoo-okta-security-signon-requires-mfa
       - title: Session Management
+        filters: asset.platform == "okta-org" || asset.family.contains("terraform")
         checks:
           - uid: mondoo-okta-security-okta-enforce-session-lifetime
       - title: Application Authentication
+        # Narrower than asset.family.contains("terraform") on purpose: the only
+        # variants in this group are terraform-hcl and terraform-plan. No check
+        # here has a terraform-state variant.
+        filters: asset.platform == "okta-org" || asset.platform == "terraform-hcl" || asset.platform == "terraform-plan"
         checks:
           - uid: mondoo-okta-security-okta-auth-openid-saml
+          - uid: mondoo-okta-security-app-refresh-tokens-short-lived
       - title: Trusted Origins
+        filters: asset.platform == "okta-org" || asset.family.contains("terraform")
         checks:
           - uid: mondoo-okta-security-trusted-origins-https
       - title: User Notifications
+        filters: asset.platform == "okta-org" || asset.family.contains("terraform")
         checks:
           - uid: mondoo-okta-security-sign-on-notifications-for-end-users
           - uid: mondoo-okta-security-factor-enrollment-notifications
           - uid: mondoo-okta-security-factor-reset-notifications-for-end-users
           - uid: mondoo-okta-security-password-changed-notifications-for-end-users
       - title: Password Policies
+        filters: asset.platform == "okta-org" || asset.family.contains("terraform")
         checks:
           - uid: mondoo-okta-security-password-settings-minimum-length
           - uid: mondoo-okta-security-password-settings-min-lowercase
@@ -158,7 +172,12 @@ queries:
 
             Super admin access in Okta can be granted to individual users and to groups. This check evaluates groups that hold the super admin role, so pay particular attention to group-based assignments. Keeping the super admin pool small limits the blast radius if one of those high-value accounts is phished or taken over.
 
-            Before you remove any super admin grant, confirm that at least one other verified super admin retains working access, and confirm your own continued access before revoking your own grant. Removing the last super admin, or revoking your own without a tested alternative, can leave the org without full administrative control.
+            Every group that carries the super admin role must meet both conditions:
+
+            - Fewer members than the configured maximum, which defaults to 15, so a group passes with at most 14 members.
+            - No group owners.
+
+            **Keep a working super admin before you remove any grant.** Confirm that at least one other verified super admin retains access, and confirm your own continued access before revoking your own grant. Removing the last super admin, or revoking your own without a tested alternative, can leave the org without full administrative control.
 
             1. In the Admin Console, go to **Security > Administrators**.
             2. Under **Admin Roles**, select the **Super** filter to display only super admins. The **Admin** tab lists grants by **Users** and by **Groups**, so review both.
@@ -179,7 +198,10 @@ queries:
         title: Super Administrators
   - uid: mondoo-okta-security-limit-super-admins-api
     filters: asset.platform == "okta-org"
-    mql: okta.groups.where(roles.one(type =="SUPER_ADMIN")).all(members.length < props.mondooOktaSecurityMaxOktaSuperAdmins && owners.length == 0)
+    mql: |
+      okta.groups
+        .where(roles.one(type == "SUPER_ADMIN"))
+        .all(members.length < props.mondooOktaSecurityMaxOktaSuperAdmins && owners.length == 0)
   - uid: mondoo-okta-security-threatinsight-block-suspicious-ip-addresses
     title: Enable Okta ThreatInsight to block suspicious IP addresses
     impact: 100
@@ -252,16 +274,24 @@ queries:
       remediation:
         - id: terraform
           desc: |
+            Create an IP network zone whose usage is a blocklist and give it at least one gateway entry. Okta rejects every sign-in request from an address the zone lists before any policy runs.
+
+            - `type = "IP"` makes the zone match explicit addresses. Dynamic zones match locations or proxy types and have no gateways, so they do not satisfy the check on their own.
+            - `usage = "BLOCKLIST"` denies the listed addresses. The default, `POLICY`, only makes the zone available to policy conditions and blocks nothing.
+            - `gateways` lists the addresses to deny, as single addresses, CIDR ranges, or `first-last` ranges. Replace the documentation ranges in the example with the addresses your threat intelligence or incident response has identified. The list must not be empty.
+
             ```hcl
             resource "okta_network_zone" "example_blocklist" {
-              name     = "myBlockList"
+              name     = "Blocked IP addresses"
               type     = "IP"
               usage    = "BLOCKLIST"
-              gateways = ["1.2.3.4/24", "2.3.4.5-2.3.4.15"]
+              gateways = ["192.0.2.0/24", "198.51.100.10-198.51.100.20"]
             }
             ```
 
-            Proxy entries describe trusted forwarding for policy zones and are not accepted on blocklist zones, so omit the proxies argument.
+            Proxy entries describe trusted forwarding for policy zones and are not accepted on blocklist zones, so omit the `proxies` argument.
+
+            **Check each range before you apply it.** A range that includes addresses your own users, offices, or VPN egress use locks those users out of every application behind Okta.
         - id: console
           desc: |
             ### Add blocked IP addresses to a blocklist network zone
@@ -278,27 +308,37 @@ queries:
     refs:
       - url: https://help.okta.com/en-us/content/topics/security/threat-insight/ti-index.htm
         title: Okta ThreatInsight
-      - url: https://help.okta.com/en-us/content/topics/security/security-home.htm
-        title: Okta Security Administration
+      - url: https://help.okta.com/en-us/content/topics/security/security_general.htm
+        title: General Security
   - uid: mondoo-okta-security-threatinsight-block-suspicious-ip-addresses-api
     filters: asset.platform == "okta-org"
     mql: |
-      okta.networks.any( usage == "BLOCKLIST" && gateways.length > 0 )
+      okta.networks.any(usage == "BLOCKLIST" && gateways.length > 0)
   - uid: mondoo-okta-security-threatinsight-block-suspicious-ip-addresses-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "okta_network_zone")
     mql: |
-      terraform.resources("okta_network_zone").one( arguments['usage'] == "BLOCKLIST" )
-      terraform.resources("okta_network_zone").where(arguments['usage'] == "BLOCKLIST" ).all( arguments['gateways'].length > 0 )
+      terraform.resources("okta_network_zone").one(arguments['usage'] == "BLOCKLIST")
+      terraform.resources("okta_network_zone")
+        .where(arguments['usage'] == "BLOCKLIST")
+        .all(arguments['gateways'].length > 0)
   - uid: mondoo-okta-security-threatinsight-block-suspicious-ip-addresses-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains( providerName == /okta/ )
     mql: |
-      terraform.plan.resourceChanges.where( type == "okta_network_zone" ).one( change.after['usage'] == "BLOCKLIST" )
-      terraform.plan.resourceChanges.where( type == "okta_network_zone" && change.after['usage'] == "BLOCKLIST" ).all( change.after['gateways'].length > 0 )
+      terraform.plan.resourceChanges
+        .where(type == "okta_network_zone")
+        .one(change.after['usage'] == "BLOCKLIST")
+      terraform.plan.resourceChanges
+        .where(type == "okta_network_zone" && change.after['usage'] == "BLOCKLIST")
+        .all(change.after['gateways'].length > 0)
   - uid: mondoo-okta-security-threatinsight-block-suspicious-ip-addresses-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains( type == /okta_network_zone/ )
     mql: |
-      terraform.state.resources.where( type == 'okta_network_zone' ).contains( values['usage'] == "BLOCKLIST" )
-      terraform.state.resources.where( type == 'okta_network_zone' ).contains( values['usage'] == "BLOCKLIST" && values['gateways'].length > 0 )
+      terraform.state.resources
+        .where(type == 'okta_network_zone')
+        .contains(values['usage'] == "BLOCKLIST")
+      terraform.state.resources
+        .where(type == 'okta_network_zone')
+        .contains(values['usage'] == "BLOCKLIST" && values['gateways'].length > 0)
   - uid: mondoo-okta-security-disable-weaker-mfa-factors-in-factor-enrollment-policies
     title: Disable weaker MFA factors in factor enrollment policies
     impact: 80
@@ -338,7 +378,12 @@ queries:
       desc: |
         This check verifies that phishable authentication factors are not offered to users when they enroll in multifactor authentication.
 
-        Email, SMS, and voice call all deliver a one-time code over a channel the user simply reads and retypes. Their availability is set per enrollment policy in the Admin Console under Security > Authenticators, on the enrollment tab, where each authenticator is required, optional, or disallowed for the people the policy covers. This check requires that email, SMS, and phone are neither required nor optional in any enrollment policy.
+        Email, SMS, and voice call all deliver a one-time code over a channel the user simply reads and retypes. Their availability is set per enrollment policy, where each one is required, optional, or disabled for the people the policy covers:
+
+        - On Okta Identity Engine, authenticator enrollment policies live under Security > Authenticators on the Enrollment tab. Email is the Email authenticator, and SMS and voice call are both methods of the single Phone authenticator.
+        - On Okta Classic Engine, factor enrollment policies live under Security > Multifactor on the Factor Enrollment tab. Email, SMS, and Voice Call are separate factors.
+
+        This check requires that email, SMS, and voice call are neither required nor optional in any enrollment policy, whichever of the two formats the policy uses.
 
         **Why this matters**
 
@@ -352,11 +397,11 @@ queries:
       audit: |
         ### Audit via Admin Console
 
-        1. In the Admin Console, go to **Security > Multifactor**.
-        2. Select **Factor Enrollment** and open each policy.
-        3. Confirm that email, SMS, and voice or phone factors are set to disabled rather than optional or required.
+        1. On Okta Identity Engine orgs, go to **Security > Authenticators** and select the **Enrollment** tab. On Okta Classic Engine orgs, go to **Security > Multifactor** and select **Factor Enrollment**.
+        2. Open each enrollment policy.
+        3. On Identity Engine, confirm that **Email** and **Phone** are set to **Disabled**. On Classic Engine, confirm that **Email**, **SMS**, and **Voice Call** are set to **Disabled**.
 
-        A passing result shows weak factors disabled in every factor enrollment policy; a failing result shows email, SMS, or phone factors set to optional or required.
+        A passing result shows these factors disabled in every enrollment policy; a failing result shows any of them set to optional or required.
 
         ### Audit via API
 
@@ -367,7 +412,12 @@ queries:
           "https://$OKTA_ORG.okta.com/api/v1/policies?type=MFA_ENROLL"
         ```
 
-        For each policy, inspect `settings.factors`. A passing response shows the `okta_email`, `okta_sms`, and `phone_number` factors with self-enrollment neither optional nor required; a failing response shows any of those factors available for self-enrollment.
+        Each policy stores its settings in one of two formats, and an org can hold both:
+
+        - Identity Engine policies set `settings.type` to `AUTHENTICATORS` and list an array under `settings.authenticators`. A passing policy has no entry whose `key` is `okta_email` or `phone_number` with `enroll.self` set to `OPTIONAL` or `REQUIRED`.
+        - Classic Engine policies, and default policies kept from a Classic Engine org that migrated to Identity Engine, list factors under `settings.factors`, keyed by factor name. A passing policy has no `okta_email`, `okta_sms`, `okta_call`, or `phone_number` factor with `enroll.self` set to `OPTIONAL` or `REQUIRED`.
+
+        A failing response has any of those authenticators or factors set to `OPTIONAL` or `REQUIRED` in any policy.
       remediation:
         - id: console
           desc: |
@@ -375,11 +425,17 @@ queries:
 
             1. On Okta Identity Engine orgs, go to **Security > Authenticators** and select the **Enrollment** tab. On Okta Classic Engine orgs, go to **Security > Multifactor** and select **Factor Enrollment**.
             2. For each enrollment policy, select **Edit**.
-            3. Set the **Email**, **SMS**, and **Phone** or **Voice Call** factors to **Disabled** so users cannot self-enroll them.
+            3. On Identity Engine, set **Email** and **Phone** to **Disabled**. On Classic Engine, set **Email**, **SMS**, and **Voice Call** to **Disabled**. Users can then no longer self-enroll them.
             4. Keep stronger factors such as Okta Verify and WebAuthn set to **Required** or **Optional**.
             5. Select **Update Policy**.
         - id: terraform
           desc: |
+            Set the `enroll` value of each weak factor to `NOT_ALLOWED`, so users can no longer register it. `OPTIONAL` and `REQUIRED` both fail the check. On Okta Identity Engine, disallow the `okta_email` and `phone_number` authenticators. On Okta Classic Engine, disallow the `okta_email`, `okta_sms`, and `okta_call` factors.
+
+            Use the example that matches the org. Set `is_oie = true` on Okta Identity Engine orgs, where enrollment is configured per authenticator, and `is_oie = false` on Okta Classic Engine orgs, where it is configured per factor.
+
+            `okta_policy_mfa_default` manages the org's default enrollment policy and `okta_policy_mfa` manages every other one. This check reads both resource types, so set the same values on each of them, and change policies created outside Terraform in the Admin Console.
+
             For orgs on Okta Identity Engine:
 
             ```hcl
@@ -421,6 +477,31 @@ queries:
               okta_sms = {
                 enroll = "NOT_ALLOWED"
               }
+
+              okta_call = {
+                enroll = "NOT_ALLOWED"
+              }
+            }
+            ```
+
+            For each enrollment policy other than the default one:
+
+            ```hcl
+            resource "okta_policy_mfa" "contractors" {
+              name   = "Contractors"
+              is_oie = true
+
+              okta_verify = {
+                enroll = "REQUIRED"
+              }
+
+              okta_email = {
+                enroll = "NOT_ALLOWED"
+              }
+
+              phone_number = {
+                enroll = "NOT_ALLOWED"
+              }
             }
             ```
     refs:
@@ -428,30 +509,74 @@ queries:
         title: Disable weaker MFA factors in factor enrollment policies
       - url: https://registry.terraform.io/providers/okta/okta/latest/docs/resources/policy_mfa_default
         title: Terraform Registry - okta_policy_mfa_default
+      - url: https://registry.terraform.io/providers/okta/okta/latest/docs/resources/policy_mfa
+        title: Terraform Registry - okta_policy_mfa
   - uid: mondoo-okta-security-disable-weaker-mfa-factors-in-factor-enrollment-policies-api
     filters: asset.platform == "okta-org"
     mql: |
-      okta.policies.mfaEnroll.all( _.settings['factors']['okta_email']['enroll']['self'] != /(OPTIONAL|REQUIRED)/ )
-      okta.policies.mfaEnroll.all( _.settings['factors']['okta_sms']['enroll']['self'] != /(OPTIONAL|REQUIRED)/ )
-      okta.policies.mfaEnroll.all( _.settings['factors']['phone_number']['enroll']['self'] != /(OPTIONAL|REQUIRED)/ )
+      okta.policies.mfaEnroll.all(
+        _.settings['factors']['okta_email']['enroll']['self'] != /(OPTIONAL|REQUIRED)/
+      )
+      okta.policies.mfaEnroll.all(
+        _.settings['factors']['okta_sms']['enroll']['self'] != /(OPTIONAL|REQUIRED)/
+      )
+      okta.policies.mfaEnroll.all(
+        _.settings['factors']['okta_call']['enroll']['self'] != /(OPTIONAL|REQUIRED)/
+      )
+      okta.policies.mfaEnroll.all(
+        _.settings['factors']['phone_number']['enroll']['self'] != /(OPTIONAL|REQUIRED)/
+      )
+      okta.policies.mfaEnroll.all(
+        _.settings['authenticators'] == null ||
+        _.settings['authenticators'].none(
+          _['key'] == /^(okta_email|phone_number)$/ && _['enroll']['self'] == /(OPTIONAL|REQUIRED)/
+        )
+      )
   - uid: mondoo-okta-security-disable-weaker-mfa-factors-in-factor-enrollment-policies-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.providers.any( nameLabel == "okta" )
     mql: |
-      terraform.resources("okta_policy_mfa_default").all( arguments['okta_sms']['enroll'] != /(OPTIONAL|REQUIRED)/)
-      terraform.resources("okta_policy_mfa_default").all( arguments['okta_email']['enroll'] != /(OPTIONAL|REQUIRED)/)
-      terraform.resources("okta_policy_mfa_default").all( arguments['phone_number']['enroll'] != /(OPTIONAL|REQUIRED)/)
+      terraform.resources(/^okta_policy_mfa(_default)?$/).all(
+        arguments['okta_sms']['enroll'] != /(OPTIONAL|REQUIRED)/
+      )
+      terraform.resources(/^okta_policy_mfa(_default)?$/).all(
+        arguments['okta_email']['enroll'] != /(OPTIONAL|REQUIRED)/
+      )
+      terraform.resources(/^okta_policy_mfa(_default)?$/).all(
+        arguments['okta_call']['enroll'] != /(OPTIONAL|REQUIRED)/
+      )
+      terraform.resources(/^okta_policy_mfa(_default)?$/).all(
+        arguments['phone_number']['enroll'] != /(OPTIONAL|REQUIRED)/
+      )
   - uid: mondoo-okta-security-disable-weaker-mfa-factors-in-factor-enrollment-policies-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains( providerName == /okta/ )
     mql: |
-      terraform.plan.resourceChanges.where( type == "okta_policy_mfa_default" ).all( change.after['okta_email']['enroll'] != /(OPTIONAL|REQUIRED)/ )
-      terraform.plan.resourceChanges.where( type == "okta_policy_mfa_default" ).all( change.after['okta_sms']['enroll'] != /(OPTIONAL|REQUIRED)/ )
-      terraform.plan.resourceChanges.where( type == "okta_policy_mfa_default" ).all( change.after['phone_number']['enroll'] != /(OPTIONAL|REQUIRED)/ )
+      terraform.plan.resourceChanges
+        .where(type == /^okta_policy_mfa(_default)?$/)
+        .all(change.after['okta_email']['enroll'] != /(OPTIONAL|REQUIRED)/)
+      terraform.plan.resourceChanges
+        .where(type == /^okta_policy_mfa(_default)?$/)
+        .all(change.after['okta_sms']['enroll'] != /(OPTIONAL|REQUIRED)/)
+      terraform.plan.resourceChanges
+        .where(type == /^okta_policy_mfa(_default)?$/)
+        .all(change.after['okta_call']['enroll'] != /(OPTIONAL|REQUIRED)/)
+      terraform.plan.resourceChanges
+        .where(type == /^okta_policy_mfa(_default)?$/)
+        .all(change.after['phone_number']['enroll'] != /(OPTIONAL|REQUIRED)/)
   - uid: mondoo-okta-security-disable-weaker-mfa-factors-in-factor-enrollment-policies-terraform-state
-    filters: asset.platform == "terraform-state" && terraform.state.resources.contains( type == /okta_policy_mfa_default/ )
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains( type == /^okta_policy_mfa(_default)?$/ )
     mql: |
-      terraform.state.resources.where( type == 'okta_policy_mfa_default' ).all( values['okta_sms']['enroll'] != /(OPTIONAL|REQUIRED)/ )
-      terraform.state.resources.where( type == 'okta_policy_mfa_default' ).all( values['okta_email']['enroll'] != /(OPTIONAL|REQUIRED)/ )
-      terraform.state.resources.where( type == 'okta_policy_mfa_default' ).all( values['phone_number']['enroll'] != /(OPTIONAL|REQUIRED)/ )
+      terraform.state.resources
+        .where(type == /^okta_policy_mfa(_default)?$/)
+        .all(values['okta_sms']['enroll'] != /(OPTIONAL|REQUIRED)/)
+      terraform.state.resources
+        .where(type == /^okta_policy_mfa(_default)?$/)
+        .all(values['okta_email']['enroll'] != /(OPTIONAL|REQUIRED)/)
+      terraform.state.resources
+        .where(type == /^okta_policy_mfa(_default)?$/)
+        .all(values['okta_call']['enroll'] != /(OPTIONAL|REQUIRED)/)
+      terraform.state.resources
+        .where(type == /^okta_policy_mfa(_default)?$/)
+        .all(values['phone_number']['enroll'] != /(OPTIONAL|REQUIRED)/)
   - uid: mondoo-okta-security-enable-okta-verify-with-push-for-mfa
     title: Enable Okta Verify (with Push if available) for MFA
     impact: 80
@@ -533,6 +658,8 @@ queries:
             5. Select **Update Policy**.
         - id: terraform
           desc: |
+            Set the `enroll` value for Okta Verify to `REQUIRED` in the default enrollment policy so users register it. On Okta Identity Engine, `OPTIONAL` also passes. Use the example that matches the org: `is_oie = false` for Okta Classic Engine, where Okta Verify is the `okta_otp` and `okta_push` factors, and `is_oie = true` for Okta Identity Engine, where it is the single `okta_verify` authenticator.
+
             For orgs on Okta Classic Engine:
 
             ```hcl
@@ -572,19 +699,36 @@ queries:
     mql: |
       okta.policies.mfaEnroll.any(
         _.settings['factors']['okta_otp']['enroll']['self'] == /(OPTIONAL|REQUIRED)/ ||
-        _.settings['authenticators'] != null && _.settings['authenticators'].any( _['key'] == "okta_verify" && _['enroll']['self'] == /(OPTIONAL|REQUIRED)/ )
+        _.settings['authenticators'] != null &&
+        _.settings['authenticators'].any(
+          _['key'] == "okta_verify" && _['enroll']['self'] == /(OPTIONAL|REQUIRED)/
+        )
       )
   - uid: mondoo-okta-security-enable-okta-verify-with-push-for-mfa-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "okta_policy_mfa_default")
-    mql: terraform.resources("okta_policy_mfa_default").any( arguments['okta_otp']['enroll'] == /REQUIRED/ || arguments['okta_verify']['enroll'] == /(REQUIRED|OPTIONAL)/ )
+    mql: |
+      terraform.resources("okta_policy_mfa_default").any(
+        arguments['okta_otp']['enroll'] == /REQUIRED/ ||
+        arguments['okta_verify']['enroll'] == /(REQUIRED|OPTIONAL)/
+      )
   - uid: mondoo-okta-security-enable-okta-verify-with-push-for-mfa-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains( providerName == /okta/ )
     mql: |
-      terraform.plan.resourceChanges.where( type == "okta_policy_mfa_default" ).any( change.after['okta_otp']['enroll'] == /REQUIRED/ || change.after['okta_verify']['enroll'] == /(REQUIRED|OPTIONAL)/ )
+      terraform.plan.resourceChanges
+        .where(type == "okta_policy_mfa_default")
+        .any(
+          change.after['okta_otp']['enroll'] == /REQUIRED/ ||
+          change.after['okta_verify']['enroll'] == /(REQUIRED|OPTIONAL)/
+        )
   - uid: mondoo-okta-security-enable-okta-verify-with-push-for-mfa-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains( type == /okta_policy_mfa_default/ )
     mql: |
-      terraform.state.resources.where( type == 'okta_policy_mfa_default' ).any( values['okta_otp']['enroll'] == /REQUIRED/ || values['okta_verify']['enroll'] == /(REQUIRED|OPTIONAL)/ )
+      terraform.state.resources
+        .where(type == 'okta_policy_mfa_default')
+        .any(
+          values['okta_otp']['enroll'] == /REQUIRED/ ||
+          values['okta_verify']['enroll'] == /(REQUIRED|OPTIONAL)/
+        )
   - uid: mondoo-okta-security-okta-mfa-access
     title: Require at least one factor in every MFA enrollment policy
     impact: 100
@@ -667,10 +811,10 @@ queries:
             4. Select **Update Policy**.
             5. To prompt users to enroll, edit the policy rule and choose to enroll users the first time they sign in or the first time they are challenged for MFA.
 
-            Before requiring a factor for everyone, account for service, break-glass, and API-only accounts that cannot complete interactive enrollment. Requiring a factor org-wide can lock those accounts out. Place them in a dedicated group and scope or exclude that group from the required-factor policy, and confirm at least one break-glass admin retains working access before you save.
+            **Requiring a factor org-wide can lock out accounts that cannot enroll.** Service, break-glass, and API-only accounts cannot complete interactive enrollment. Place them in a dedicated group, scope or exclude that group from the required-factor policy, and confirm at least one break-glass admin retains working access before you save.
         - id: terraform
           desc: |
-            The default MFA enrollment policy applies to all users in the org:
+            The default MFA enrollment policy is assigned to the Everyone group, so managing it covers every user. Set at least one strong factor's `enroll` value to `REQUIRED`; `OPTIONAL` leaves enrollment to the user. Set `is_oie = true` on Okta Identity Engine orgs, as in the example, and `is_oie = false` on Okta Classic Engine orgs, where Okta Verify is the `okta_otp` factor rather than `okta_verify`.
 
             ```hcl
             resource "okta_policy_mfa_default" "default" {
@@ -693,20 +837,44 @@ queries:
   - uid: mondoo-okta-security-okta-mfa-access-api
     filters: asset.platform == "okta-org"
     mql: |
-      everyoneGroupId = okta.groups.where( profile['name'] == "Everyone" ).map(id)[0]
-      okta.policies.mfaEnroll.any( status == "ACTIVE" && conditions['people']['groups']['include'].contains(everyoneGroupId) )
+      everyoneGroupId = okta.groups.where(profile['name'] == "Everyone").map(id)[0]
+      okta.policies.mfaEnroll.any(
+        status == "ACTIVE" && conditions['people']['groups']['include'].contains(everyoneGroupId)
+      )
   - uid: mondoo-okta-security-okta-mfa-access-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "okta_policy_mfa_default")
     mql: |
-      terraform.resources("okta_policy_mfa_default").any( arguments['okta_otp']['enroll'] == /REQUIRED/ || arguments['okta_verify']['enroll'] == /REQUIRED/ || arguments['fido_webauthn']['enroll'] == /REQUIRED/ || arguments['webauthn']['enroll'] == /REQUIRED/ || arguments['google_otp']['enroll'] == /REQUIRED/ )
+      terraform.resources("okta_policy_mfa_default").any(
+        arguments['okta_otp']['enroll'] == /REQUIRED/ ||
+        arguments['okta_verify']['enroll'] == /REQUIRED/ ||
+        arguments['fido_webauthn']['enroll'] == /REQUIRED/ ||
+        arguments['webauthn']['enroll'] == /REQUIRED/ ||
+        arguments['google_otp']['enroll'] == /REQUIRED/
+      )
   - uid: mondoo-okta-security-okta-mfa-access-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains( providerName == /okta/ )
     mql: |
-      terraform.plan.resourceChanges.where( type == "okta_policy_mfa_default" ).any( change.after['okta_otp']['enroll'] == /REQUIRED/ || change.after['okta_verify']['enroll'] == /REQUIRED/ || change.after['fido_webauthn']['enroll'] == /REQUIRED/ || change.after['webauthn']['enroll'] == /REQUIRED/ || change.after['google_otp']['enroll'] == /REQUIRED/ )
+      terraform.plan.resourceChanges
+        .where(type == "okta_policy_mfa_default")
+        .any(
+          change.after['okta_otp']['enroll'] == /REQUIRED/ ||
+          change.after['okta_verify']['enroll'] == /REQUIRED/ ||
+          change.after['fido_webauthn']['enroll'] == /REQUIRED/ ||
+          change.after['webauthn']['enroll'] == /REQUIRED/ ||
+          change.after['google_otp']['enroll'] == /REQUIRED/
+        )
   - uid: mondoo-okta-security-okta-mfa-access-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains( type == /okta_policy_mfa_default/ )
     mql: |
-      terraform.state.resources.where( type == "okta_policy_mfa_default" ).any( values['okta_otp']['enroll'] == /REQUIRED/ || values['okta_verify']['enroll'] == /REQUIRED/ || values['fido_webauthn']['enroll'] == /REQUIRED/ || values['webauthn']['enroll'] == /REQUIRED/ || values['google_otp']['enroll'] == /REQUIRED/ )
+      terraform.state.resources
+        .where(type == "okta_policy_mfa_default")
+        .any(
+          values['okta_otp']['enroll'] == /REQUIRED/ ||
+          values['okta_verify']['enroll'] == /REQUIRED/ ||
+          values['fido_webauthn']['enroll'] == /REQUIRED/ ||
+          values['webauthn']['enroll'] == /REQUIRED/ ||
+          values['google_otp']['enroll'] == /REQUIRED/
+        )
   - uid: mondoo-okta-security-okta-enforce-session-lifetime
     title: Enforce a limited session lifetime for all policies
     impact: 80
@@ -746,7 +914,7 @@ queries:
       desc: |
         This check verifies that Okta sessions expire on a bounded schedule instead of staying valid indefinitely.
 
-        The global session policy sets how long a signed-in session survives and how long it may sit unused before Okta ends it. Its rules are written in the Admin Console under Security > Global Session Policy, where each rule carries a maximum global session lifetime and a maximum global session idle time. This check requires every active rule to set both within the configured maximums, which default to 120 minutes idle and 1440 minutes total.
+        The global session policy sets how long a signed-in session survives and how long it may sit unused before Okta ends it. Its rules are written in the Admin Console under Security > Global Session Policy, where each rule carries a maximum global session lifetime and a maximum global session idle time. This check requires every active rule to set both within the configured maximums, which default to 120 minutes idle and 1440 minutes total. A lifetime of 0, which the Admin Console labels **No time limit**, disables the lifetime bound and fails the check.
 
         **Why this matters**
 
@@ -763,8 +931,9 @@ queries:
         1. In the Admin Console, go to **Security > Authentication**.
         2. Select **Sign On** and open each policy.
         3. Review each active rule and confirm the **Session expires after** value is within your approved limit.
+        4. On Identity Engine orgs, confirm **Maximum Okta global session lifetime** is **Set time limit** rather than **No time limit**.
 
-        A passing result shows every active sign-on rule with a bounded session lifetime and idle timeout; a failing result shows a rule with an excessive or unset session lifetime.
+        A passing result shows every active sign-on rule with a bounded session lifetime and idle timeout; a failing result shows a rule with an excessive or unset session lifetime, or a rule with no time limit on the session lifetime.
 
         ### Audit via API
 
@@ -775,7 +944,7 @@ queries:
           "https://$OKTA_ORG.okta.com/api/v1/policies?type=OKTA_SIGN_ON"
         ```
 
-        For each policy, fetch its rules with `GET /api/v1/policies/{policyId}/rules` and inspect `actions.signon.session`. A passing response shows `maxSessionIdleMinutes` and `maxSessionLifetimeMinutes` within the approved limits for every active rule; a failing response shows a rule exceeding those limits.
+        For each policy, fetch its rules with `GET /api/v1/policies/{policyId}/rules` and inspect `actions.signon.session`. A passing response shows `maxSessionIdleMinutes` and `maxSessionLifetimeMinutes` within the approved limits for every active rule, with `maxSessionLifetimeMinutes` greater than `0`; a failing response shows a rule exceeding those limits or a `maxSessionLifetimeMinutes` of `0`, which disables the lifetime limit.
       remediation:
         - id: console
           desc: |
@@ -783,15 +952,24 @@ queries:
 
             This check evaluates the global sign-on policy, which controls the Okta session itself. On Okta Identity Engine this is the Global Session Policy, the correct surface for session idle time and session lifetime. Shorter limits reduce the window in which a hijacked or abandoned session can be abused.
 
+            The check requires every active rule in every policy, including each policy's **Default Rule**, to set both limits. With the default thresholds, that means:
+
+            - Session idle time of 120 minutes or less.
+            - Session lifetime of 1440 minutes, which is 24 hours, or less.
+
             1. On Okta Identity Engine orgs, go to **Security > Global Session Policy**. On Okta Classic Engine orgs, go to **Security > Authentication** and select the **Sign On** tab.
             2. For each active policy rule, select **Edit**.
-            3. Set the maximum session idle time to 2 hours or less.
-            4. Set the maximum session lifetime to 24 hours or less.
-            5. Select **Update Rule**.
+            3. On Identity Engine, set **Maximum Okta global session idle time** to 2 hours or less. On Classic Engine, set the rule's session idle timeout to 2 hours or less.
+            4. On Identity Engine, set **Maximum Okta global session lifetime** to **Set time limit** with 24 hours or less. **No time limit** stores a lifetime of `0`, which removes the bound on stolen session cookies. On Classic Engine, set the rule's maximum session lifetime to 24 hours or less.
+            5. Save the rule, then repeat for the remaining active rules in every policy.
 
-            An aggressive idle timeout forces more frequent re-authentication and will interrupt active admin sessions, so choose a limit that balances exposure against operational friction.
+            **Short limits interrupt active work.** An aggressive idle timeout forces more frequent re-authentication and ends idle admin sessions, so choose a limit that balances exposure against operational friction.
         - id: terraform
           desc: |
+            `session_idle` and `session_lifetime` are in minutes. Set `session_idle` to 120 or less and `session_lifetime` to 1440 or less, but not `0`, which disables the lifetime limit. The `policy_id` refers to the global session policy the rule belongs to. The example also sets `mfa_required` and `mfa_prompt`, because a rule that does not require MFA fails the separate check for MFA in sign-on rules.
+
+            A new rule does not change the rules that already exist. The check evaluates every active rule in every global session policy, including each policy's **Default Rule**, so edit the existing rules that exceed the limits in the Admin Console as well.
+
             ```hcl
             resource "okta_policy_rule_signon" "default" {
               policy_id        = okta_policy_signon.default.id
@@ -799,11 +977,13 @@ queries:
               status           = "ACTIVE"
               session_idle     = 120
               session_lifetime = 1440
+              mfa_required     = true
+              mfa_prompt       = "ALWAYS"
             }
             ```
     refs:
       - url: https://help.okta.com/en-us/content/topics/security/policies/configure-signon-policies.htm
-        title: Okta Sign-On Policies
+        title: Configure an Okta sign-on policy
       - url: https://help.okta.com/en-us/content/topics/security/policies/policies-home.htm
         title: Okta Security Policies
   - uid: mondoo-okta-security-okta-enforce-session-lifetime-api
@@ -816,28 +996,59 @@ queries:
         title: Okta Security - Max session lifetime minutes
         mql: return 1440
     mql: |
-      okta.policies.signOn.where(_.rules.all(status == "ACTIVE")).all(_.rules.all(actions["signon"]["session"]["maxSessionIdleMinutes"] <= props.mondooOktaSecurityMaxSessionIdleMinutes ))
-      okta.policies.signOn.where(_.rules.all(status == "ACTIVE")).all(_.rules.all(actions["signon"]["session"]["maxSessionLifetimeMinutes"] <= props.mondooOktaSecurityMaxSessionLifetimeMinutes ))
+      okta.policies.signOn
+        .where(_.rules.all(status == "ACTIVE"))
+        .all(
+          _.rules.all(
+            actions["signon"]["session"]["maxSessionIdleMinutes"] <= props.mondooOktaSecurityMaxSessionIdleMinutes
+          )
+        )
+      okta.policies.signOn
+        .where(_.rules.all(status == "ACTIVE"))
+        .all(
+          _.rules.all(
+            actions["signon"]["session"]["maxSessionLifetimeMinutes"] > 0 &&
+            actions["signon"]["session"]["maxSessionLifetimeMinutes"] <= props.mondooOktaSecurityMaxSessionLifetimeMinutes
+          )
+        )
   # The HCL variant accepts a `var.something` reference for session_idle /
   # session_lifetime as a static-analysis pass-through — the resolved value
   # isn't known at HCL-parse time. Plan and state variants below evaluate the
   # resolved value, so they don't need the escape hatch and intentionally
-  # omit it.
+  # omit it. An omitted session_idle or session_lifetime takes the okta
+  # provider's schema default of 120, so HCL treats it as within bounds.
   - uid: mondoo-okta-security-okta-enforce-session-lifetime-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.providers.any( nameLabel == "okta" )
     mql: |
-      terraform.resources("okta_policy_rule_signon").all( arguments['session_idle'] == /^var\./ || arguments['session_idle'] <= 120 )
-      terraform.resources("okta_policy_rule_signon").all( arguments['session_lifetime'] == /^var\./ || arguments['session_lifetime'] <= 1440 )
+      terraform.resources("okta_policy_rule_signon").all(
+        arguments['session_idle'] == /^var\./ ||
+        arguments['session_idle'] == null ||
+        arguments['session_idle'] <= 120
+      )
+      terraform.resources("okta_policy_rule_signon").all(
+        arguments['session_lifetime'] == /^var\./ ||
+        arguments['session_lifetime'] == null ||
+        arguments['session_lifetime'] > 0 &&
+        arguments['session_lifetime'] <= 1440
+      )
   - uid: mondoo-okta-security-okta-enforce-session-lifetime-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains( providerName == /okta/ )
     mql: |
-      terraform.plan.resourceChanges.where( type == "okta_policy_rule_signon" ).all( change.after['session_idle'] <= 120 )
-      terraform.plan.resourceChanges.where( type == "okta_policy_rule_signon" ).all( change.after['session_lifetime'] <= 1440 )
+      terraform.plan.resourceChanges
+        .where(type == "okta_policy_rule_signon")
+        .all(change.after['session_idle'] <= 120)
+      terraform.plan.resourceChanges
+        .where(type == "okta_policy_rule_signon")
+        .all(change.after['session_lifetime'] > 0 && change.after['session_lifetime'] <= 1440)
   - uid: mondoo-okta-security-okta-enforce-session-lifetime-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains( type == /okta_policy_rule_signon/ )
     mql: |
-      terraform.state.resources.where( type == "okta_policy_rule_signon" ).all( values['session_idle'] <= 120 )
-      terraform.state.resources.where( type == "okta_policy_rule_signon" ).all( values['session_lifetime'] <= 1440 )
+      terraform.state.resources
+        .where(type == "okta_policy_rule_signon")
+        .all(values['session_idle'] <= 120)
+      terraform.state.resources
+        .where(type == "okta_policy_rule_signon")
+        .all(values['session_lifetime'] > 0 && values['session_lifetime'] <= 1440)
   - uid: mondoo-okta-security-okta-auth-openid-saml
     title: Enable SAML or OIDC authentication for supported apps
     impact: 100
@@ -912,9 +1123,22 @@ queries:
             2. For each such app, check the **Okta Integration Network** with **Browse App Catalog** for a SAML 2.0 or OIDC version of the integration, or select **Create App Integration** and choose **SAML 2.0** or **OIDC - OpenID Connect** for a custom app.
             3. Configure the new integration with the application vendor, assign the same users and groups, and verify sign-in works.
             4. Deactivate the old SWA integration once users have migrated.
+
+            Every active application other than bookmarks and the Active Directory integration must use SAML 2.0 or OIDC. Assigning a password-based application to a narrower group does not change its sign-on mode, so an application that cannot federate keeps failing until it is deactivated.
+
+            **Deactivating an integration removes access for everyone assigned to it.** Confirm that users have moved to the federated integration before you deactivate the old one.
         - id: terraform
           desc: |
+            Define the application as an `okta_app_saml` or `okta_app_oauth` resource so it federates, and remove the password-based resource it replaces, such as `okta_app_swa`, `okta_app_three_field`, `okta_app_secure_password_store`, `okta_app_auto_login`, or `okta_app_basic_auth`. Applications created in the Admin Console must be migrated there.
+
             ### Configure a SAML application with Terraform
+
+            Replace the `example.com` values with the endpoints the application vendor publishes for its SAML integration:
+
+            - `sso_url`, `recipient`, and `destination` are the vendor's assertion consumer service URL.
+            - `audience` is the vendor's service provider entity ID.
+            - `subject_name_id_template` and `subject_name_id_format` must match the identifier the vendor expects, such as the user's email address.
+            - Keep `response_signed = true` and the SHA-256 algorithms so assertions cannot be altered in transit.
 
             >Note: If you receive the error `You do not have permission to access the feature you are requesting`, contact support and request the feature flag `ADVANCED_SSO` for your org.
 
@@ -937,6 +1161,8 @@ queries:
 
             ### Configure an OIDC application with Terraform
 
+            Set `redirect_uris` to the callback URLs the application registers with its identity provider. `type = "web"` with the `authorization_code` grant and the `code` response type is the flow for a server-side web application.
+
             ```hcl
             resource "okta_app_oauth" "example" {
               label          = "example"
@@ -948,13 +1174,15 @@ queries:
             ```
     refs:
       - url: https://help.okta.com/en-us/content/topics/security/policies/configure-signon-policies.htm
-        title: Okta Sign-On Policies
-      - url: https://help.okta.com/en-us/content/topics/security/security-home.htm
-        title: Okta Security Administration
+        title: Configure an Okta sign-on policy
+      - url: https://help.okta.com/en-us/content/topics/security/security_general.htm
+        title: General Security
   - uid: mondoo-okta-security-okta-auth-openid-saml-api
     filters: asset.platform == "okta-org"
     mql: |
-      okta.applications.where(signOnMode != "BOOKMARK" && name != "active_directory" && status == "ACTIVE").all(_.signOnMode.in(["OPENID_CONNECT", "SAML_2_0"]))
+      okta.applications
+        .where(signOnMode != "BOOKMARK" && name != "active_directory" && status == "ACTIVE")
+        .all(_.signOnMode.in(["OPENID_CONNECT", "SAML_2_0"]))
     docs:
       desc: |
         This check verifies that every application in the live org uses SAML or OpenID Connect for sign-on, as read from the org itself rather than from infrastructure code.
@@ -971,11 +1199,113 @@ queries:
   - uid: mondoo-okta-security-okta-auth-openid-saml-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == /^okta_(app|idp)_/)
     mql: |
-      terraform.resources.any( nameLabel == "okta_idp_oidc" || nameLabel == "okta_app_saml" || nameLabel == "okta_app_oauth" )
+      terraform.resources.any(
+        nameLabel == "okta_idp_oidc" || nameLabel == "okta_app_saml" || nameLabel == "okta_app_oauth"
+      )
   - uid: mondoo-okta-security-okta-auth-openid-saml-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains( providerName == /okta/ )
     mql: |
-      terraform.plan.resourceChanges.any( type == /okta_idp_oidc/ || type == /okta_app_saml/ || type == /okta_app_oauth/ )
+      terraform.plan.resourceChanges.any(
+        type == /okta_idp_oidc/ || type == /okta_app_saml/ || type == /okta_app_oauth/
+      )
+  # No Terraform variants: outstanding OAuth 2.0 refresh tokens are runtime state
+  # minted by the authorization server, not a configurable resource, so Terraform
+  # HCL, plan, and state have no analog to assert against.
+  - uid: mondoo-okta-security-app-refresh-tokens-short-lived
+    title: Ensure application OAuth refresh tokens are short-lived
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-14
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-5-17
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-1
+      compliance/nist-csf-2: nist-csf-2-pr-aa-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-5
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-12
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-1-8
+      compliance/vda-isa-5: vda-isa-5-4-1-1
+    variants:
+      - uid: mondoo-okta-security-app-refresh-tokens-short-lived-api
+        tags:
+          mondoo.com/filter-title: Okta Organization
+          mondoo.com/filter-icon: okta
+    docs:
+      desc: |
+        This check ensures that outstanding OAuth 2.0 refresh tokens Okta has issued for applications carry an expiration and that the span between issue and expiry stays inside a bounded window, currently 90 days. The comparison is against the token's own creation time rather than the present moment, so what is measured is the lifetime the token was minted with: a five-year token is failed the day it is issued and every day after, instead of passing once it happens to drift within 90 days of expiring.
+
+        A refresh token is standing access. For as long as it lives, the application can silently mint new access tokens carrying the token's scopes with the user no longer present, so a token that never expires or is valid for years outlasts the session, the password change, and even the application assignment that produced it.
+
+        **Why this matters**
+
+        - **Refresh tokens are standing access:** A live refresh token keeps producing access tokens without any user interaction, so its lifetime is the real window of exposure if it leaks.
+        - **Long lifetimes defeat revocation hygiene:** A token valid for years survives password resets, offboarding, and access reviews, leaving access that no one remembers to revoke.
+        - **Scope is inherited silently:** The access tokens minted from a refresh token carry its OAuth scopes, so a broadly scoped standing token quietly reaches everything those scopes allow.
+
+        **Risk mitigation**
+
+        - **Bound refresh token lifetime:** Configure the authorization server so refresh tokens expire, and keep the maximum lifetime short.
+        - **Revoke standing tokens:** Revoke outstanding refresh tokens for applications that no longer need them, especially broadly scoped ones tied to departed users.
+      audit: |
+        ### Audit via Admin Console
+
+        1. In the Admin Console, go to **Security > API > Authorization Servers**.
+        2. Open each authorization server and review its **Access Policies** and token lifetime rules for refresh tokens.
+        3. For a given application, review the outstanding grants and tokens under the application's **Okta API Scopes** and sign-on activity.
+
+        A passing result shows refresh tokens configured with a bounded expiration; a failing result shows tokens that never expire or remain valid for very long periods.
+
+        ### Audit via API
+
+        Query the Okta API and inspect the result:
+
+        ```bash
+        curl -s -H "Authorization: SSWS $OKTA_API_TOKEN" \
+          "https://$OKTA_ORG.okta.com/api/v1/apps/{appId}/tokens"
+        ```
+
+        For each returned token, inspect `status`, `created`, `expiresAt`, and `scopes`, and compare `expiresAt` against `created` rather than against today. A passing response shows active tokens whose `expiresAt` falls within 90 days of their `created` timestamp; a failing response shows an active token with no `expiresAt`, or one whose `expiresAt` sits further than 90 days past the moment it was issued.
+      remediation:
+        - id: console
+          desc: |
+            ### Shorten refresh token lifetime and revoke standing tokens
+
+            1. In the Admin Console, go to **Security > API > Authorization Servers** and open the authorization server that issues the application's tokens.
+            2. Edit the access policy rule and set a bounded **Refresh token lifetime**, and require that refresh tokens expire if left unused.
+            3. Go to **Applications > Applications**, open the application, and revoke outstanding grants and tokens that are no longer needed, prioritizing broadly scoped tokens and tokens issued for departed users.
+            4. Review outstanding refresh tokens on a recurring schedule so long-lived grants are revoked promptly.
+        - id: api
+          desc: |
+            ### Revoke an outstanding refresh token through the API
+
+            Revoke a specific standing refresh token by its id:
+
+            ```bash
+            curl -s -X DELETE -H "Authorization: SSWS $OKTA_API_TOKEN" \
+              "https://$OKTA_ORG.okta.com/api/v1/apps/{appId}/tokens/{tokenId}"
+            ```
+    refs:
+      - url: https://developer.okta.com/docs/guides/refresh-tokens/main/
+        title: Refresh tokens and their lifetime
+      - url: https://help.okta.com/en-us/content/topics/security/security-home.htm
+        title: Okta Security Administration
+  # The 90-day maximum lifetime below is the threshold the check's docs and audit
+  # steps describe; change all three together.
+  - uid: mondoo-okta-security-app-refresh-tokens-short-lived-api
+    filters: asset.platform == "okta-org"
+    mql: |
+      okta.applications.all(
+        tokens.all(
+          status == "REVOKED" ||
+          expiresAt != empty &&
+          created != empty &&
+          expiresAt <= created + 90 * time.day
+        )
+      )
   - uid: mondoo-okta-security-enable-suspicious-activity-reporting
     title: Enable Suspicious Activity Reporting
     impact: 80
@@ -989,7 +1319,7 @@ queries:
       compliance/nist-csf-1: nist-csf-1-de-cm-3
       compliance/nist-csf-2: nist-csf-2-de-cm-09
       compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-au-6
-      compliance/nist-sp-800-171: nist-sp-800-171--3-14-7
+      compliance/nist-sp-800-171: nist-sp-800-171--3-14-6
       compliance/owasp-top-10-2025: owasp-top-10-2025-a09
       compliance/pci-dss-4: pcidss-requirement-10-2-1
       compliance/soc2-2017: soc2-control-cc7-2-1
@@ -1060,6 +1390,10 @@ queries:
             When an end user selects the button, Okta records a `user.account.report_suspicious_activity_by_enduser` event in the System Log and surfaces it in the Admin Console for review.
         - id: terraform
           desc: |
+            Set `report_suspicious_activity_enabled` to `true`, which adds the report link to security notification emails. `okta_security_notification_emails` manages all five security notification settings for the whole org as one object, so the example enables every one of them. Setting any of the others to `false` turns that notification off.
+
+            **The provider must authenticate with an SSWS API token.** This resource is incompatible with OAuth 2.0 provider authentication and calls an internal Okta API endpoint that can change without notice.
+
             ```hcl
             resource "okta_security_notification_emails" "example" {
               report_suspicious_activity_enabled       = true
@@ -1072,20 +1406,30 @@ queries:
     refs:
       - url: https://help.okta.com/en-us/content/topics/security/threat-insight/ti-index.htm
         title: Okta ThreatInsight
-      - url: https://help.okta.com/en-us/content/topics/security/security-home.htm
-        title: Okta Security Administration
+      - url: https://help.okta.com/en-us/content/topics/security/security_general.htm
+        title: General Security
   - uid: mondoo-okta-security-enable-suspicious-activity-reporting-api
     filters: asset.platform == "okta-org"
     mql: okta.organization.reportSuspiciousActivityEnabled == true
   - uid: mondoo-okta-security-enable-suspicious-activity-reporting-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.providers.any( nameLabel == "okta" )
-    mql: terraform.resources("okta_security_notification_emails").all( arguments['report_suspicious_activity_enabled'] == /var/ || arguments['report_suspicious_activity_enabled'] == true )
+    mql: |
+      terraform.resources("okta_security_notification_emails").all(
+        arguments['report_suspicious_activity_enabled'] == /var/ ||
+        arguments['report_suspicious_activity_enabled'] == true
+      )
   - uid: mondoo-okta-security-enable-suspicious-activity-reporting-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains( providerName == /okta/ )
-    mql: terraform.plan.resourceChanges.where( type == /okta_security_notification_emails/ ).all( change.after['report_suspicious_activity_enabled'] == true )
+    mql: |
+      terraform.plan.resourceChanges
+        .where(type == /okta_security_notification_emails/)
+        .all(change.after['report_suspicious_activity_enabled'] == true)
   - uid: mondoo-okta-security-enable-suspicious-activity-reporting-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains( type == /okta_security_notification_emails/ )
-    mql: terraform.state.resources.where( type == /okta_security_notification_emails/ ).all( values['report_suspicious_activity_enabled'] == true )
+    mql: |
+      terraform.state.resources
+        .where(type == /okta_security_notification_emails/)
+        .all(values['report_suspicious_activity_enabled'] == true)
   - uid: mondoo-okta-security-sign-on-notifications-for-end-users
     title: Enable sign-on notifications for end users
     impact: 80
@@ -1099,7 +1443,7 @@ queries:
       compliance/nist-csf-1: nist-csf-1-de-cm-1
       compliance/nist-csf-2: nist-csf-2-de-cm-09
       compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-9
-      compliance/nist-sp-800-171: nist-sp-800-171--3-14-7
+      compliance/nist-sp-800-171: nist-sp-800-171--3-14-6
       compliance/owasp-top-10-2025: owasp-top-10-2025-a09
       compliance/pci-dss-4: pcidss-requirement-10-2-1
       compliance/soc2-2017: soc2-control-cc7-2-1
@@ -1168,6 +1512,10 @@ queries:
             4. Select **Save**.
         - id: terraform
           desc: |
+            Set `send_email_for_new_device_enabled` to `true`, which emails users about sign-ins from a new device. `okta_security_notification_emails` manages all five security notification settings for the whole org as one object, so the example enables every one of them. Setting any of the others to `false` turns that notification off.
+
+            **The provider must authenticate with an SSWS API token.** This resource is incompatible with OAuth 2.0 provider authentication and calls an internal Okta API endpoint that can change without notice.
+
             ```hcl
             resource "okta_security_notification_emails" "example" {
               report_suspicious_activity_enabled       = true
@@ -1178,20 +1526,30 @@ queries:
             }
             ```
     refs:
-      - url: https://help.okta.com/en-us/content/topics/security/security-home.htm
-        title: Okta Security Administration
+      - url: https://help.okta.com/en-us/content/topics/security/security_general.htm
+        title: General Security
   - uid: mondoo-okta-security-sign-on-notifications-for-end-users-api
     filters: asset.platform == "okta-org"
     mql: okta.organization.sendEmailForNewDeviceEnabled == true
   - uid: mondoo-okta-security-sign-on-notifications-for-end-users-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.providers.any( nameLabel == "okta" )
-    mql: terraform.resources("okta_security_notification_emails").all( arguments['send_email_for_new_device_enabled'] == /var/ || arguments['send_email_for_new_device_enabled'] == true )
+    mql: |
+      terraform.resources("okta_security_notification_emails").all(
+        arguments['send_email_for_new_device_enabled'] == /var/ ||
+        arguments['send_email_for_new_device_enabled'] == true
+      )
   - uid: mondoo-okta-security-sign-on-notifications-for-end-users-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains( providerName == /okta/ )
-    mql: terraform.plan.resourceChanges.where( type == /okta_security_notification_emails/ ).all( change.after['send_email_for_new_device_enabled'] == true )
+    mql: |
+      terraform.plan.resourceChanges
+        .where(type == /okta_security_notification_emails/)
+        .all(change.after['send_email_for_new_device_enabled'] == true)
   - uid: mondoo-okta-security-sign-on-notifications-for-end-users-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains( type == /okta_security_notification_emails/ )
-    mql: terraform.state.resources.where( type == /okta_security_notification_emails/ ).all( values['send_email_for_new_device_enabled'] == true )
+    mql: |
+      terraform.state.resources
+        .where(type == /okta_security_notification_emails/)
+        .all(values['send_email_for_new_device_enabled'] == true)
   - uid: mondoo-okta-security-factor-enrollment-notifications
     title: Enable factor enrollment notifications for end users
     impact: 80
@@ -1205,7 +1563,7 @@ queries:
       compliance/nist-csf-1: nist-csf-1-de-cm-1
       compliance/nist-csf-2: nist-csf-2-de-cm-09
       compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-au-6
-      compliance/nist-sp-800-171: nist-sp-800-171--3-14-7
+      compliance/nist-sp-800-171: nist-sp-800-171--3-14-6
       compliance/owasp-top-10-2025: owasp-top-10-2025-a09
       compliance/pci-dss-4: pcidss-requirement-10-2-1
       compliance/soc2-2017: soc2-control-cc7-2-1
@@ -1274,6 +1632,10 @@ queries:
             4. Select **Save**.
         - id: terraform
           desc: |
+            Set `send_email_for_factor_enrollment_enabled` to `true`, which emails users when an authenticator is enrolled. `okta_security_notification_emails` manages all five security notification settings for the whole org as one object, so the example enables every one of them. Setting any of the others to `false` turns that notification off.
+
+            **The provider must authenticate with an SSWS API token.** This resource is incompatible with OAuth 2.0 provider authentication and calls an internal Okta API endpoint that can change without notice.
+
             ```hcl
             resource "okta_security_notification_emails" "example" {
               report_suspicious_activity_enabled       = true
@@ -1284,20 +1646,30 @@ queries:
             }
             ```
     refs:
-      - url: https://help.okta.com/en-us/content/topics/security/security-home.htm
-        title: Okta Security Administration
+      - url: https://help.okta.com/en-us/content/topics/security/security_general.htm
+        title: General Security
   - uid: mondoo-okta-security-factor-enrollment-notifications-api
     filters: asset.platform == "okta-org"
     mql: okta.organization.sendEmailForFactorEnrollmentEnabled == true
   - uid: mondoo-okta-security-factor-enrollment-notifications-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.providers.any( nameLabel == "okta" )
-    mql: terraform.resources("okta_security_notification_emails").all( arguments['send_email_for_factor_enrollment_enabled'] == /var/ || arguments['send_email_for_factor_enrollment_enabled'] == true )
+    mql: |
+      terraform.resources("okta_security_notification_emails").all(
+        arguments['send_email_for_factor_enrollment_enabled'] == /var/ ||
+        arguments['send_email_for_factor_enrollment_enabled'] == true
+      )
   - uid: mondoo-okta-security-factor-enrollment-notifications-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains( providerName == /okta/ )
-    mql: terraform.plan.resourceChanges.where( type == /okta_security_notification_emails/ ).all( change.after['send_email_for_factor_enrollment_enabled'] == true )
+    mql: |
+      terraform.plan.resourceChanges
+        .where(type == /okta_security_notification_emails/)
+        .all(change.after['send_email_for_factor_enrollment_enabled'] == true)
   - uid: mondoo-okta-security-factor-enrollment-notifications-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains( type == /okta_security_notification_emails/ )
-    mql: terraform.state.resources.where( type == /okta_security_notification_emails/ ).all( values['send_email_for_factor_enrollment_enabled'] == true )
+    mql: |
+      terraform.state.resources
+        .where(type == /okta_security_notification_emails/)
+        .all(values['send_email_for_factor_enrollment_enabled'] == true)
   - uid: mondoo-okta-security-factor-reset-notifications-for-end-users
     title: Enable factor reset notifications for end users
     impact: 80
@@ -1311,7 +1683,7 @@ queries:
       compliance/nist-csf-1: nist-csf-1-de-cm-1
       compliance/nist-csf-2: nist-csf-2-de-cm-09
       compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-au-6
-      compliance/nist-sp-800-171: nist-sp-800-171--3-14-7
+      compliance/nist-sp-800-171: nist-sp-800-171--3-14-6
       compliance/owasp-top-10-2025: owasp-top-10-2025-a09
       compliance/pci-dss-4: pcidss-requirement-10-2-1
       compliance/soc2-2017: soc2-control-cc7-2-1
@@ -1380,6 +1752,10 @@ queries:
             4. Select **Save**.
         - id: terraform
           desc: |
+            Set `send_email_for_factor_reset_enabled` to `true`, which emails users when an authenticator is reset. `okta_security_notification_emails` manages all five security notification settings for the whole org as one object, so the example enables every one of them. Setting any of the others to `false` turns that notification off.
+
+            **The provider must authenticate with an SSWS API token.** This resource is incompatible with OAuth 2.0 provider authentication and calls an internal Okta API endpoint that can change without notice.
+
             ```hcl
             resource "okta_security_notification_emails" "example" {
               report_suspicious_activity_enabled       = true
@@ -1390,20 +1766,30 @@ queries:
             }
             ```
     refs:
-      - url: https://help.okta.com/en-us/content/topics/security/security-home.htm
-        title: Okta Security Administration
+      - url: https://help.okta.com/en-us/content/topics/security/security_general.htm
+        title: General Security
   - uid: mondoo-okta-security-factor-reset-notifications-for-end-users-api
     filters: asset.platform == "okta-org"
     mql: okta.organization.sendEmailForFactorResetEnabled == true
   - uid: mondoo-okta-security-factor-reset-notifications-for-end-users-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.providers.any( nameLabel == "okta" )
-    mql: terraform.resources("okta_security_notification_emails").all( arguments['send_email_for_factor_reset_enabled'] == /var/ || arguments['send_email_for_factor_reset_enabled'] == true )
+    mql: |
+      terraform.resources("okta_security_notification_emails").all(
+        arguments['send_email_for_factor_reset_enabled'] == /var/ ||
+        arguments['send_email_for_factor_reset_enabled'] == true
+      )
   - uid: mondoo-okta-security-factor-reset-notifications-for-end-users-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains( providerName == /okta/ )
-    mql: terraform.plan.resourceChanges.where( type == /okta_security_notification_emails/ ).all( change.after['send_email_for_factor_reset_enabled'] == true )
+    mql: |
+      terraform.plan.resourceChanges
+        .where(type == /okta_security_notification_emails/)
+        .all(change.after['send_email_for_factor_reset_enabled'] == true)
   - uid: mondoo-okta-security-factor-reset-notifications-for-end-users-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains( type == /okta_security_notification_emails/ )
-    mql: terraform.state.resources.where( type == /okta_security_notification_emails/ ).all( values['send_email_for_factor_reset_enabled'] == true )
+    mql: |
+      terraform.state.resources
+        .where(type == /okta_security_notification_emails/)
+        .all(values['send_email_for_factor_reset_enabled'] == true)
   - uid: mondoo-okta-security-password-changed-notifications-for-end-users
     title: Enable password changed notification for end users
     impact: 80
@@ -1417,7 +1803,7 @@ queries:
       compliance/nist-csf-1: nist-csf-1-de-cm-1
       compliance/nist-csf-2: nist-csf-2-de-cm-09
       compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-au-6
-      compliance/nist-sp-800-171: nist-sp-800-171--3-14-7
+      compliance/nist-sp-800-171: nist-sp-800-171--3-14-6
       compliance/owasp-top-10-2025: owasp-top-10-2025-a09
       compliance/pci-dss-4: pcidss-requirement-10-2-1
       compliance/soc2-2017: soc2-control-cc7-2-1
@@ -1486,6 +1872,10 @@ queries:
             4. Select **Save**.
         - id: terraform
           desc: |
+            Set `send_email_for_password_changed_enabled` to `true`, which emails users when their password changes. `okta_security_notification_emails` manages all five security notification settings for the whole org as one object, so the example enables every one of them. Setting any of the others to `false` turns that notification off.
+
+            **The provider must authenticate with an SSWS API token.** This resource is incompatible with OAuth 2.0 provider authentication and calls an internal Okta API endpoint that can change without notice.
+
             ```hcl
             resource "okta_security_notification_emails" "example" {
               report_suspicious_activity_enabled       = true
@@ -1496,20 +1886,30 @@ queries:
             }
             ```
     refs:
-      - url: https://help.okta.com/en-us/content/topics/security/security-home.htm
-        title: Okta Security Administration
+      - url: https://help.okta.com/en-us/content/topics/security/security_general.htm
+        title: General Security
   - uid: mondoo-okta-security-password-changed-notifications-for-end-users-api
     filters: asset.platform == "okta-org"
     mql: okta.organization.sendEmailForPasswordChangedEnabled == true
   - uid: mondoo-okta-security-password-changed-notifications-for-end-users-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.providers.any( nameLabel == "okta" )
-    mql: terraform.resources("okta_security_notification_emails").all( arguments['send_email_for_password_changed_enabled'] == /var/ || arguments['send_email_for_password_changed_enabled'] == true )
+    mql: |
+      terraform.resources("okta_security_notification_emails").all(
+        arguments['send_email_for_password_changed_enabled'] == /var/ ||
+        arguments['send_email_for_password_changed_enabled'] == true
+      )
   - uid: mondoo-okta-security-password-changed-notifications-for-end-users-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains( providerName == /okta/ )
-    mql: terraform.plan.resourceChanges.where( type == /okta_security_notification_emails/ ).all( change.after['send_email_for_password_changed_enabled'] == true )
+    mql: |
+      terraform.plan.resourceChanges
+        .where(type == /okta_security_notification_emails/)
+        .all(change.after['send_email_for_password_changed_enabled'] == true)
   - uid: mondoo-okta-security-password-changed-notifications-for-end-users-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains( type == /okta_security_notification_emails/ )
-    mql: terraform.state.resources.where( type == /okta_security_notification_emails/ ).all( values['send_email_for_password_changed_enabled'] == true )
+    mql: |
+      terraform.state.resources
+        .where(type == /okta_security_notification_emails/)
+        .all(values['send_email_for_password_changed_enabled'] == true)
   - uid: mondoo-okta-security-password-settings-minimum-length
     title: Enable strong password settings for password policies - minimum length
     impact: 30
@@ -1530,6 +1930,7 @@ queries:
       compliance/vda-isa-5: vda-isa-5-4-1-3
     props:
       - uid: mondooOktaSecurityOktaPasswordLength
+        title: Minimum number of characters a password must contain
         mql: "15"
     variants:
       - uid: mondoo-okta-security-password-settings-minimum-length-api
@@ -1588,12 +1989,15 @@ queries:
             ### Set a strong minimum password length
 
             1. On Okta Identity Engine orgs, go to **Security > Authenticators** and select **Password**. On Okta Classic Engine orgs, go to **Security > Authentication** and select the **Password** tab.
-            2. Locate the policy and select **Edit**.
+            2. Select **Edit** on a password policy.
             3. Under **Password settings**, set **Minimum length** to at least 15 characters.
             4. Select **Update Policy**.
+            5. Repeat steps 2 to 4 for every other password policy. The check evaluates each policy separately, so one policy left unchanged keeps it failing.
         - id: terraform
           desc: |
-            Set this attribute inside your single, consolidated `okta_policy_password_default` resource alongside your other password settings. The snippet below shows only the attribute relevant to this check. Applying a standalone resource that defines just this one attribute resets every other password setting on the default policy back to the Terraform provider defaults, so merge it with your existing definition rather than applying it on its own.
+            Set the attribute on every password policy, because the check fails when any single policy falls short. The default policy is the `okta_policy_password_default` resource shown below, and every additional policy you manage as an `okta_policy_password` resource needs the same attribute. Password policies created outside Terraform must be changed in the Admin Console.
+
+            **Merge the attribute into your existing resource.** The snippet shows only the attribute this check reads. Applying a resource that defines just this one attribute resets every other setting on the policy to the provider defaults, such as a minimum length of 8.
 
             ```hcl
             resource "okta_policy_password_default" "default" {
@@ -1608,19 +2012,28 @@ queries:
   - uid: mondoo-okta-security-password-settings-minimum-length-api
     filters: asset.platform == "okta-org"
     mql: |
-      okta.policies.password.all( settings['password']['complexity']['minLength'] >= 15 )
+      okta.policies.password.all(
+        settings['password']['complexity']['minLength'] >= props.mondooOktaSecurityOktaPasswordLength
+      )
   - uid: mondoo-okta-security-password-settings-minimum-length-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.providers.any( nameLabel == "okta" )
     mql: |
-      terraform.resources(/okta_policy_password/).all( arguments['password_min_length'] == /var/ || arguments['password_min_length'] >= 15 )
+      terraform.resources(/okta_policy_password/).all(
+        arguments['password_min_length'] == /var/ ||
+        arguments['password_min_length'] >= props.mondooOktaSecurityOktaPasswordLength
+      )
   - uid: mondoo-okta-security-password-settings-minimum-length-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains( providerName == /okta/ )
     mql: |
-      terraform.plan.resourceChanges.where( type == /okta_policy_password/ ).all( change.after['password_min_length'] >= 15 )
+      terraform.plan.resourceChanges
+        .where(type == /okta_policy_password/)
+        .all(change.after['password_min_length'] >= props.mondooOktaSecurityOktaPasswordLength)
   - uid: mondoo-okta-security-password-settings-minimum-length-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains( type == /okta_policy_password/ )
     mql: |
-      terraform.state.resources.where( type == /okta_policy_password/ ).all( values['password_min_length'] >= 15 )
+      terraform.state.resources
+        .where(type == /okta_policy_password/)
+        .all(values['password_min_length'] >= props.mondooOktaSecurityOktaPasswordLength)
   - uid: mondoo-okta-security-password-settings-max-lockout-attempts
     title: Enforce strong password policy - max lockout attempts
     impact: 30
@@ -1641,6 +2054,7 @@ queries:
       compliance/vda-isa-5: vda-isa-5-4-1-3
     props:
       - uid: mondooOktaSecurityOktaPasswordMaxLockoutAttempts
+        title: Maximum number of failed sign-in attempts before an account is locked
         mql: "5"
     variants:
       - uid: mondoo-okta-security-password-settings-max-lockout-attempts-api
@@ -1699,12 +2113,15 @@ queries:
             ### Limit failed sign-in attempts before lockout
 
             1. On Okta Identity Engine orgs, go to **Security > Authenticators** and select **Password**. On Okta Classic Engine orgs, go to **Security > Authentication** and select the **Password** tab.
-            2. Locate the policy and select **Edit**.
+            2. Select **Edit** on a password policy.
             3. Under **Password settings**, in **Lock out**, enable the option to lock out users after unsuccessful attempts and set the limit to 5 or fewer. Do not leave the value at 0, which disables lockout entirely.
             4. Select **Update Policy**.
+            5. Repeat steps 2 to 4 for every other password policy. The check evaluates each policy separately, so one policy left unchanged keeps it failing.
         - id: terraform
           desc: |
-            Set this attribute inside your single, consolidated `okta_policy_password_default` resource alongside your other password settings. The snippet below shows only the attribute relevant to this check. Applying a standalone resource that defines just this one attribute resets every other password setting on the default policy back to the Terraform provider defaults, so merge it with your existing definition rather than applying it on its own.
+            Set the attribute on every password policy, because the check fails when any single policy falls short. The default policy is the `okta_policy_password_default` resource shown below, and every additional policy you manage as an `okta_policy_password` resource needs the same attribute. Password policies created outside Terraform must be changed in the Admin Console.
+
+            **Merge the attribute into your existing resource.** The snippet shows only the attribute this check reads. Applying a resource that defines just this one attribute resets every other setting on the policy to the provider defaults, such as a minimum length of 8.
 
             ```hcl
             resource "okta_policy_password_default" "default" {
@@ -1717,19 +2134,36 @@ queries:
   - uid: mondoo-okta-security-password-settings-max-lockout-attempts-api
     filters: asset.platform == "okta-org"
     mql: |
-      okta.policies.password.all( settings['password']['lockout']['maxAttempts'] > 0 && settings['password']['lockout']['maxAttempts'] <= 5 )
+      okta.policies.password.all(
+        settings['password']['lockout']['maxAttempts'] > 0 &&
+        settings['password']['lockout']['maxAttempts'] <= props.mondooOktaSecurityOktaPasswordMaxLockoutAttempts
+      )
   - uid: mondoo-okta-security-password-settings-max-lockout-attempts-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.providers.any( nameLabel == "okta" )
     mql: |
-      terraform.resources(/okta_policy_password/).all( arguments['password_max_lockout_attempts'] == /var/ || arguments['password_max_lockout_attempts'] > 0 && arguments['password_max_lockout_attempts'] <= 5 )
+      terraform.resources(/okta_policy_password/).all(
+        arguments['password_max_lockout_attempts'] == /var/ ||
+        arguments['password_max_lockout_attempts'] > 0 &&
+        arguments['password_max_lockout_attempts'] <= props.mondooOktaSecurityOktaPasswordMaxLockoutAttempts
+      )
   - uid: mondoo-okta-security-password-settings-max-lockout-attempts-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains( providerName == /okta/ )
     mql: |
-      terraform.plan.resourceChanges.where( type == /okta_policy_password/ ).all( change.after['password_max_lockout_attempts'] > 0 && change.after['password_max_lockout_attempts'] <= 5 )
+      terraform.plan.resourceChanges
+        .where(type == /okta_policy_password/)
+        .all(
+          change.after['password_max_lockout_attempts'] > 0 &&
+          change.after['password_max_lockout_attempts'] <= props.mondooOktaSecurityOktaPasswordMaxLockoutAttempts
+        )
   - uid: mondoo-okta-security-password-settings-max-lockout-attempts-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains( type == /okta_policy_password/ )
     mql: |
-      terraform.state.resources.where( type == /okta_policy_password/ ).all( values['password_max_lockout_attempts'] > 0 && values['password_max_lockout_attempts'] <= 5 )
+      terraform.state.resources
+        .where(type == /okta_policy_password/)
+        .all(
+          values['password_max_lockout_attempts'] > 0 &&
+          values['password_max_lockout_attempts'] <= props.mondooOktaSecurityOktaPasswordMaxLockoutAttempts
+        )
   - uid: mondoo-okta-security-password-settings-min-lowercase
     title: Enable strong password settings for password policies - minimum lowercase
     impact: 30
@@ -1750,6 +2184,7 @@ queries:
       compliance/vda-isa-5: vda-isa-5-4-1-3
     props:
       - uid: mondooOktaSecurityOktaPasswordminLowercase
+        title: Minimum number of lowercase characters a password must contain
         mql: "1"
     variants:
       - uid: mondoo-okta-security-password-settings-min-lowercase-api
@@ -1808,12 +2243,15 @@ queries:
             ### Require a lowercase character in passwords
 
             1. On Okta Identity Engine orgs, go to **Security > Authenticators** and select **Password**. On Okta Classic Engine orgs, go to **Security > Authentication** and select the **Password** tab.
-            2. Locate the policy and select **Edit**.
+            2. Select **Edit** on a password policy.
             3. Under **Password settings**, in the complexity requirements, enable **Lower case letter**.
             4. Select **Update Policy**.
+            5. Repeat steps 2 to 4 for every other password policy. The check evaluates each policy separately, so one policy left unchanged keeps it failing.
         - id: terraform
           desc: |
-            Set this attribute inside your single, consolidated `okta_policy_password_default` resource alongside your other password settings. The snippet below shows only the attribute relevant to this check. Applying a standalone resource that defines just this one attribute resets every other password setting on the default policy back to the Terraform provider defaults, so merge it with your existing definition rather than applying it on its own.
+            Set the attribute on every password policy, because the check fails when any single policy falls short. The default policy is the `okta_policy_password_default` resource shown below, and every additional policy you manage as an `okta_policy_password` resource needs the same attribute. Password policies created outside Terraform must be changed in the Admin Console.
+
+            **Merge the attribute into your existing resource.** The snippet shows only the attribute this check reads. Applying a resource that defines just this one attribute resets every other setting on the policy to the provider defaults, such as a minimum length of 8.
 
             ```hcl
             resource "okta_policy_password_default" "default" {
@@ -1826,19 +2264,28 @@ queries:
   - uid: mondoo-okta-security-password-settings-min-lowercase-api
     filters: asset.platform == "okta-org"
     mql: |
-      okta.policies.password.all( settings['password']['complexity']['minLowerCase'] >= 1 )
+      okta.policies.password.all(
+        settings['password']['complexity']['minLowerCase'] >= props.mondooOktaSecurityOktaPasswordminLowercase
+      )
   - uid: mondoo-okta-security-password-settings-min-lowercase-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.providers.any( nameLabel == "okta" )
     mql: |
-      terraform.resources(/okta_policy_password/).all( arguments['password_min_lowercase'] == /var/ || arguments['password_min_lowercase'] >= 1 )
+      terraform.resources(/okta_policy_password/).all(
+        arguments['password_min_lowercase'] == /var/ ||
+        arguments['password_min_lowercase'] >= props.mondooOktaSecurityOktaPasswordminLowercase
+      )
   - uid: mondoo-okta-security-password-settings-min-lowercase-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains( providerName == /okta/ )
     mql: |
-      terraform.plan.resourceChanges.where( type == /okta_policy_password/ ).all( change.after['password_min_lowercase'] >= 1 )
+      terraform.plan.resourceChanges
+        .where(type == /okta_policy_password/)
+        .all(change.after['password_min_lowercase'] >= props.mondooOktaSecurityOktaPasswordminLowercase)
   - uid: mondoo-okta-security-password-settings-min-lowercase-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains( type == /okta_policy_password/ )
     mql: |
-      terraform.state.resources.where( type == /okta_policy_password/ ).all( values['password_min_lowercase'] >= 1 )
+      terraform.state.resources
+        .where(type == /okta_policy_password/)
+        .all(values['password_min_lowercase'] >= props.mondooOktaSecurityOktaPasswordminLowercase)
   - uid: mondoo-okta-security-password-settings-min-number
     title: Enable strong password settings for password policies - minimum number
     impact: 30
@@ -1859,6 +2306,7 @@ queries:
       compliance/vda-isa-5: vda-isa-5-4-1-3
     props:
       - uid: mondooOktaSecurityOktaPasswordminNumber
+        title: Minimum number of digits a password must contain
         mql: "1"
     variants:
       - uid: mondoo-okta-security-password-settings-min-number-api
@@ -1917,12 +2365,15 @@ queries:
             ### Require a numeric character in passwords
 
             1. On Okta Identity Engine orgs, go to **Security > Authenticators** and select **Password**. On Okta Classic Engine orgs, go to **Security > Authentication** and select the **Password** tab.
-            2. Locate the policy and select **Edit**.
+            2. Select **Edit** on a password policy.
             3. Under **Password settings**, in the complexity requirements, enable **Number** so the policy requires at least one digit.
             4. Select **Update Policy**.
+            5. Repeat steps 2 to 4 for every other password policy. The check evaluates each policy separately, so one policy left unchanged keeps it failing.
         - id: terraform
           desc: |
-            Set this attribute inside your single, consolidated `okta_policy_password_default` resource alongside your other password settings. The snippet below shows only the attribute relevant to this check. Applying a standalone resource that defines just this one attribute resets every other password setting on the default policy back to the Terraform provider defaults, so merge it with your existing definition rather than applying it on its own.
+            Set the attribute on every password policy, because the check fails when any single policy falls short. The default policy is the `okta_policy_password_default` resource shown below, and every additional policy you manage as an `okta_policy_password` resource needs the same attribute. Password policies created outside Terraform must be changed in the Admin Console.
+
+            **Merge the attribute into your existing resource.** The snippet shows only the attribute this check reads. Applying a resource that defines just this one attribute resets every other setting on the policy to the provider defaults, such as a minimum length of 8.
 
             ```hcl
             resource "okta_policy_password_default" "default" {
@@ -1935,19 +2386,28 @@ queries:
   - uid: mondoo-okta-security-password-settings-min-number-api
     filters: asset.platform == "okta-org"
     mql: |
-      okta.policies.password.all( settings['password']['complexity']['minNumber'] >= 1 )
+      okta.policies.password.all(
+        settings['password']['complexity']['minNumber'] >= props.mondooOktaSecurityOktaPasswordminNumber
+      )
   - uid: mondoo-okta-security-password-settings-min-number-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.providers.any( nameLabel == "okta" )
     mql: |
-      terraform.resources(/okta_policy_password/).all( arguments['password_min_number'] == /var/ || arguments['password_min_number'] >= 1 )
+      terraform.resources(/okta_policy_password/).all(
+        arguments['password_min_number'] == /var/ ||
+        arguments['password_min_number'] >= props.mondooOktaSecurityOktaPasswordminNumber
+      )
   - uid: mondoo-okta-security-password-settings-min-number-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains( providerName == /okta/ )
     mql: |
-      terraform.plan.resourceChanges.where( type == /okta_policy_password/ ).all( change.after['password_min_number'] >= 1 )
+      terraform.plan.resourceChanges
+        .where(type == /okta_policy_password/)
+        .all(change.after['password_min_number'] >= props.mondooOktaSecurityOktaPasswordminNumber)
   - uid: mondoo-okta-security-password-settings-min-number-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains( type == /okta_policy_password/ )
     mql: |
-      terraform.state.resources.where( type == /okta_policy_password/ ).all( values['password_min_number'] >= 1 )
+      terraform.state.resources
+        .where(type == /okta_policy_password/)
+        .all(values['password_min_number'] >= props.mondooOktaSecurityOktaPasswordminNumber)
   - uid: mondoo-okta-security-password-settings-min-symbols
     title: Enable strong password settings for password policies - minimum symbols
     impact: 30
@@ -1968,6 +2428,7 @@ queries:
       compliance/vda-isa-5: vda-isa-5-4-1-3
     props:
       - uid: mondooOktaSecurityOktaPasswordminSymbol
+        title: Minimum number of symbols a password must contain
         mql: "1"
     variants:
       - uid: mondoo-okta-security-password-settings-min-symbols-api
@@ -2026,12 +2487,15 @@ queries:
             ### Require a symbol character in passwords
 
             1. On Okta Identity Engine orgs, go to **Security > Authenticators** and select **Password**. On Okta Classic Engine orgs, go to **Security > Authentication** and select the **Password** tab.
-            2. Locate the policy and select **Edit**.
+            2. Select **Edit** on a password policy.
             3. Under **Password settings**, in the complexity requirements, enable **Symbol** so the policy requires at least one special character.
             4. Select **Update Policy**.
+            5. Repeat steps 2 to 4 for every other password policy. The check evaluates each policy separately, so one policy left unchanged keeps it failing.
         - id: terraform
           desc: |
-            Set this attribute inside your single, consolidated `okta_policy_password_default` resource alongside your other password settings. The snippet below shows only the attribute relevant to this check. Applying a standalone resource that defines just this one attribute resets every other password setting on the default policy back to the Terraform provider defaults, so merge it with your existing definition rather than applying it on its own.
+            Set the attribute on every password policy, because the check fails when any single policy falls short. The default policy is the `okta_policy_password_default` resource shown below, and every additional policy you manage as an `okta_policy_password` resource needs the same attribute. Password policies created outside Terraform must be changed in the Admin Console.
+
+            **Merge the attribute into your existing resource.** The snippet shows only the attribute this check reads. Applying a resource that defines just this one attribute resets every other setting on the policy to the provider defaults, such as a minimum length of 8.
 
             ```hcl
             resource "okta_policy_password_default" "default" {
@@ -2044,19 +2508,28 @@ queries:
   - uid: mondoo-okta-security-password-settings-min-symbols-api
     filters: asset.platform == "okta-org"
     mql: |
-      okta.policies.password.all( settings['password']['complexity']['minSymbol'] >= 1 )
+      okta.policies.password.all(
+        settings['password']['complexity']['minSymbol'] >= props.mondooOktaSecurityOktaPasswordminSymbol
+      )
   - uid: mondoo-okta-security-password-settings-min-symbols-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.providers.any( nameLabel == "okta" )
     mql: |
-      terraform.resources(/okta_policy_password/).all( arguments['password_min_symbol'] == /var/ || arguments['password_min_symbol'] >= 1 )
+      terraform.resources(/okta_policy_password/).all(
+        arguments['password_min_symbol'] == /var/ ||
+        arguments['password_min_symbol'] >= props.mondooOktaSecurityOktaPasswordminSymbol
+      )
   - uid: mondoo-okta-security-password-settings-min-symbols-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains( providerName == /okta/ )
     mql: |
-      terraform.plan.resourceChanges.where( type == /okta_policy_password/ ).all( change.after['password_min_symbol'] >= 1 )
+      terraform.plan.resourceChanges
+        .where(type == /okta_policy_password/)
+        .all(change.after['password_min_symbol'] >= props.mondooOktaSecurityOktaPasswordminSymbol)
   - uid: mondoo-okta-security-password-settings-min-symbols-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains( type == /okta_policy_password/ )
     mql: |
-      terraform.state.resources.where( type == /okta_policy_password/ ).all( values['password_min_symbol'] >= 1 )
+      terraform.state.resources
+        .where(type == /okta_policy_password/)
+        .all(values['password_min_symbol'] >= props.mondooOktaSecurityOktaPasswordminSymbol)
   - uid: mondoo-okta-security-password-settings-min-age
     title: Enable strong password settings for password policies - minimum age
     impact: 30
@@ -2136,12 +2609,15 @@ queries:
             ### Enforce a minimum password age
 
             1. On Okta Identity Engine orgs, go to **Security > Authenticators** and select **Password**. On Okta Classic Engine orgs, go to **Security > Authentication** and select the **Password** tab.
-            2. Locate the policy and select **Edit**.
+            2. Select **Edit** on a password policy.
             3. Under **Password settings**, in **Age**, set the minimum password age to at least 1 hour so users cannot cycle through their password history immediately. The console expresses this value in hours, which corresponds to 60 minutes in the API.
             4. Select **Update Policy**.
+            5. Repeat steps 2 to 4 for every other password policy. The check evaluates each policy separately, so one policy left unchanged keeps it failing.
         - id: terraform
           desc: |
-            Set this attribute inside your single, consolidated `okta_policy_password_default` resource alongside your other password settings. The snippet below shows only the attribute relevant to this check. Applying a standalone resource that defines just this one attribute resets every other password setting on the default policy back to the Terraform provider defaults, so merge it with your existing definition rather than applying it on its own.
+            Set the attribute on every password policy, because the check fails when any single policy falls short. The default policy is the `okta_policy_password_default` resource shown below, and every additional policy you manage as an `okta_policy_password` resource needs the same attribute. Password policies created outside Terraform must be changed in the Admin Console.
+
+            **Merge the attribute into your existing resource.** The snippet shows only the attribute this check reads. Applying a resource that defines just this one attribute resets every other setting on the policy to the provider defaults, such as a minimum length of 8.
 
             ```hcl
             resource "okta_policy_password_default" "default" {
@@ -2154,19 +2630,28 @@ queries:
   - uid: mondoo-okta-security-password-settings-min-age-api
     filters: asset.platform == "okta-org"
     mql: |
-      okta.policies.password.all( settings['password']['age']['minAgeMinutes'] >= 60 )
+      okta.policies.password.all(
+        settings['password']['age']['minAgeMinutes'] >= props.mondooOktaSecurityOktaPasswordminAge
+      )
   - uid: mondoo-okta-security-password-settings-min-age-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.providers.any( nameLabel == "okta" )
     mql: |
-      terraform.resources(/okta_policy_password/).all( arguments['password_min_age_minutes'] == /var/ || arguments['password_min_age_minutes'] >= 60 )
+      terraform.resources(/okta_policy_password/).all(
+        arguments['password_min_age_minutes'] == /var/ ||
+        arguments['password_min_age_minutes'] >= props.mondooOktaSecurityOktaPasswordminAge
+      )
   - uid: mondoo-okta-security-password-settings-min-age-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains( providerName == /okta/ )
     mql: |
-      terraform.plan.resourceChanges.where( type == /okta_policy_password/ ).all( change.after['password_min_age_minutes'] >= 60 )
+      terraform.plan.resourceChanges
+        .where(type == /okta_policy_password/)
+        .all(change.after['password_min_age_minutes'] >= props.mondooOktaSecurityOktaPasswordminAge)
   - uid: mondoo-okta-security-password-settings-min-age-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains( type == /okta_policy_password/ )
     mql: |
-      terraform.state.resources.where( type == /okta_policy_password/ ).all( values['password_min_age_minutes'] >= 60 )
+      terraform.state.resources
+        .where(type == /okta_policy_password/)
+        .all(values['password_min_age_minutes'] >= props.mondooOktaSecurityOktaPasswordminAge)
   - uid: mondoo-okta-security-password-settings-exclude-username
     title: Enable strong password settings for password policies - exclude username
     impact: 30
@@ -2185,10 +2670,6 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-8-3-6
       compliance/soc2-2017: soc2-control-cc6-1-8
       compliance/vda-isa-5: vda-isa-5-4-1-3
-    props:
-      - uid: mondooOktaSecurityOktaPasswordexcludeUsername
-        title: Setting to enforce whether the username must be excluded from the password
-        mql: "true"
     variants:
       - uid: mondoo-okta-security-password-settings-exclude-username-api
         tags:
@@ -2246,12 +2727,15 @@ queries:
             ### Exclude the username from passwords
 
             1. On Okta Identity Engine orgs, go to **Security > Authenticators** and select **Password**. On Okta Classic Engine orgs, go to **Security > Authentication** and select the **Password** tab.
-            2. Locate the policy and select **Edit**.
+            2. Select **Edit** on a password policy.
             3. Under **Password settings**, in the complexity requirements, enable **Does not contain part of username**.
             4. Select **Update Policy**.
+            5. Repeat steps 2 to 4 for every other password policy. The check evaluates each policy separately, so one policy left unchanged keeps it failing.
         - id: terraform
           desc: |
-            Set this attribute inside your single, consolidated `okta_policy_password_default` resource alongside your other password settings. The snippet below shows only the attribute relevant to this check. Applying a standalone resource that defines just this one attribute resets every other password setting on the default policy back to the Terraform provider defaults, so merge it with your existing definition rather than applying it on its own.
+            Set the attribute on every password policy, because the check fails when any single policy falls short. The default policy is the `okta_policy_password_default` resource shown below, and every additional policy you manage as an `okta_policy_password` resource needs the same attribute. Password policies created outside Terraform must be changed in the Admin Console.
+
+            **Merge the attribute into your existing resource.** The snippet shows only the attribute this check reads. Applying a resource that defines just this one attribute resets every other setting on the policy to the provider defaults, such as a minimum length of 8.
 
             ```hcl
             resource "okta_policy_password_default" "default" {
@@ -2264,19 +2748,25 @@ queries:
   - uid: mondoo-okta-security-password-settings-exclude-username-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.providers.any( nameLabel == "okta" )
     mql: |
-      terraform.resources(/okta_policy_password/).all( arguments['password_exclude_username'] == /var/ || arguments['password_exclude_username'] == true )
+      terraform.resources(/okta_policy_password/).all(
+        arguments['password_exclude_username'] == /var/ || arguments['password_exclude_username'] == true
+      )
   - uid: mondoo-okta-security-password-settings-exclude-username-api
     filters: asset.platform == "okta-org"
     mql: |
-      okta.policies.password.all( settings['password']['complexity']['excludeUsername'] == true )
+      okta.policies.password.all(settings['password']['complexity']['excludeUsername'] == true)
   - uid: mondoo-okta-security-password-settings-exclude-username-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains( providerName == /okta/ )
     mql: |
-      terraform.plan.resourceChanges.where( type == /okta_policy_password/ ).all( change.after['password_exclude_username'] == true )
+      terraform.plan.resourceChanges
+        .where(type == /okta_policy_password/)
+        .all(change.after['password_exclude_username'] == true)
   - uid: mondoo-okta-security-password-settings-exclude-username-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains( type == /okta_policy_password/ )
     mql: |
-      terraform.state.resources.where( type == /okta_policy_password/ ).all( values['password_exclude_username'] == true )
+      terraform.state.resources
+        .where(type == /okta_policy_password/)
+        .all(values['password_exclude_username'] == true)
   - uid: mondoo-okta-security-password-settings-exclude-first-name
     title: Enable strong password settings for password policies - exclude first name
     impact: 30
@@ -2295,10 +2785,6 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-8-3-6
       compliance/soc2-2017: soc2-control-cc6-1-8
       compliance/vda-isa-5: vda-isa-5-4-1-3
-    props:
-      - uid: mondooOktaSecurityOktaPasswordexcludeFirstname
-        title: Setting to enforce whether the user's first name must be excluded from the password
-        mql: "true"
     variants:
       - uid: mondoo-okta-security-password-settings-exclude-first-name-api
         tags:
@@ -2356,12 +2842,15 @@ queries:
             ### Exclude the first name from passwords
 
             1. On Okta Identity Engine orgs, go to **Security > Authenticators** and select **Password**. On Okta Classic Engine orgs, go to **Security > Authentication** and select the **Password** tab.
-            2. Locate the policy and select **Edit**.
+            2. Select **Edit** on a password policy.
             3. Under **Password settings**, in the complexity requirements, enable **Does not contain first name**.
             4. Select **Update Policy**.
+            5. Repeat steps 2 to 4 for every other password policy. The check evaluates each policy separately, so one policy left unchanged keeps it failing.
         - id: terraform
           desc: |
-            Set this attribute inside your single, consolidated `okta_policy_password_default` resource alongside your other password settings. The snippet below shows only the attribute relevant to this check. Applying a standalone resource that defines just this one attribute resets every other password setting on the default policy back to the Terraform provider defaults, so merge it with your existing definition rather than applying it on its own.
+            Set the attribute on every password policy, because the check fails when any single policy falls short. The default policy is the `okta_policy_password_default` resource shown below, and every additional policy you manage as an `okta_policy_password` resource needs the same attribute. Password policies created outside Terraform must be changed in the Admin Console.
+
+            **Merge the attribute into your existing resource.** The snippet shows only the attribute this check reads. Applying a resource that defines just this one attribute resets every other setting on the policy to the provider defaults, such as a minimum length of 8.
 
             ```hcl
             resource "okta_policy_password_default" "default" {
@@ -2374,19 +2863,28 @@ queries:
   - uid: mondoo-okta-security-password-settings-exclude-first-name-api
     filters: asset.platform == "okta-org"
     mql: |
-      okta.policies.password.all( settings['password']['complexity']['excludeAttributes'].contains('firstName') )
+      okta.policies.password.all(
+        settings['password']['complexity']['excludeAttributes'].contains('firstName')
+      )
   - uid: mondoo-okta-security-password-settings-exclude-first-name-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.providers.any( nameLabel == "okta" )
     mql: |
-      terraform.resources(/okta_policy_password/).all( arguments['password_exclude_first_name'] == /var/ || arguments['password_exclude_first_name'] == true )
+      terraform.resources(/okta_policy_password/).all(
+        arguments['password_exclude_first_name'] == /var/ ||
+        arguments['password_exclude_first_name'] == true
+      )
   - uid: mondoo-okta-security-password-settings-exclude-first-name-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains( providerName == /okta/ )
     mql: |
-      terraform.plan.resourceChanges.where( type == /okta_policy_password/ ).all( change.after['password_exclude_first_name'] == true )
+      terraform.plan.resourceChanges
+        .where(type == /okta_policy_password/)
+        .all(change.after['password_exclude_first_name'] == true)
   - uid: mondoo-okta-security-password-settings-exclude-first-name-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains( type == /okta_policy_password/ )
     mql: |
-      terraform.state.resources.where( type == /okta_policy_password/ ).all( values['password_exclude_first_name'] == true )
+      terraform.state.resources
+        .where(type == /okta_policy_password/)
+        .all(values['password_exclude_first_name'] == true)
   - uid: mondoo-okta-security-password-settings-exclude-last-name
     title: Enable strong password settings for password policies - exclude last name
     impact: 30
@@ -2405,10 +2903,6 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-8-3-6
       compliance/soc2-2017: soc2-control-cc6-1-8
       compliance/vda-isa-5: vda-isa-5-4-1-3
-    props:
-      - uid: mondooOktaSecurityOktaPasswordexcludeLastName
-        title: Setting to enforce whether the user's last name must be excluded from the password
-        mql: "true"
     variants:
       - uid: mondoo-okta-security-password-settings-exclude-last-name-api
         tags:
@@ -2466,12 +2960,15 @@ queries:
             ### Exclude the last name from passwords
 
             1. On Okta Identity Engine orgs, go to **Security > Authenticators** and select **Password**. On Okta Classic Engine orgs, go to **Security > Authentication** and select the **Password** tab.
-            2. Locate the policy and select **Edit**.
+            2. Select **Edit** on a password policy.
             3. Under **Password settings**, in the complexity requirements, enable **Does not contain last name**.
             4. Select **Update Policy**.
+            5. Repeat steps 2 to 4 for every other password policy. The check evaluates each policy separately, so one policy left unchanged keeps it failing.
         - id: terraform
           desc: |
-            Set this attribute inside your single, consolidated `okta_policy_password_default` resource alongside your other password settings. The snippet below shows only the attribute relevant to this check. Applying a standalone resource that defines just this one attribute resets every other password setting on the default policy back to the Terraform provider defaults, so merge it with your existing definition rather than applying it on its own.
+            Set the attribute on every password policy, because the check fails when any single policy falls short. The default policy is the `okta_policy_password_default` resource shown below, and every additional policy you manage as an `okta_policy_password` resource needs the same attribute. Password policies created outside Terraform must be changed in the Admin Console.
+
+            **Merge the attribute into your existing resource.** The snippet shows only the attribute this check reads. Applying a resource that defines just this one attribute resets every other setting on the policy to the provider defaults, such as a minimum length of 8.
 
             ```hcl
             resource "okta_policy_password_default" "default" {
@@ -2484,19 +2981,28 @@ queries:
   - uid: mondoo-okta-security-password-settings-exclude-last-name-api
     filters: asset.platform == "okta-org"
     mql: |
-      okta.policies.password.all( settings['password']['complexity']['excludeAttributes'].contains('lastName') )
+      okta.policies.password.all(
+        settings['password']['complexity']['excludeAttributes'].contains('lastName')
+      )
   - uid: mondoo-okta-security-password-settings-exclude-last-name-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.providers.any( nameLabel == "okta" )
     mql: |
-      terraform.resources(/okta_policy_password/).all( arguments['password_exclude_last_name'] == /var/ || arguments['password_exclude_last_name'] == true )
+      terraform.resources(/okta_policy_password/).all(
+        arguments['password_exclude_last_name'] == /var/ ||
+        arguments['password_exclude_last_name'] == true
+      )
   - uid: mondoo-okta-security-password-settings-exclude-last-name-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains( providerName == /okta/ )
     mql: |
-      terraform.plan.resourceChanges.where( type == /okta_policy_password/ ).all( change.after['password_exclude_last_name'] == true )
+      terraform.plan.resourceChanges
+        .where(type == /okta_policy_password/)
+        .all(change.after['password_exclude_last_name'] == true)
   - uid: mondoo-okta-security-password-settings-exclude-last-name-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains( type == /okta_policy_password/ )
     mql: |
-      terraform.state.resources.where( type == /okta_policy_password/ ).all( values['password_exclude_last_name'] == true )
+      terraform.state.resources
+        .where(type == /okta_policy_password/)
+        .all(values['password_exclude_last_name'] == true)
   - uid: mondoo-okta-security-password-settings-dictionary-lookup
     title: Enable strong password settings for password policies - dictionary lookup
     impact: 30
@@ -2515,10 +3021,6 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-8-3-6
       compliance/soc2-2017: soc2-control-cc6-1-8
       compliance/vda-isa-5: vda-isa-5-4-1-3
-    props:
-      - uid: mondooOktaSecurityOktaPasswordDictionaryLookup
-        title: Setting to check passwords against common password dictionary
-        mql: "true"
     variants:
       - uid: mondoo-okta-security-password-settings-dictionary-lookup-api
         tags:
@@ -2576,12 +3078,15 @@ queries:
             ### Screen passwords against a common password dictionary
 
             1. On Okta Identity Engine orgs, go to **Security > Authenticators** and select **Password**. On Okta Classic Engine orgs, go to **Security > Authentication** and select the **Password** tab.
-            2. Locate the policy and select **Edit**.
+            2. Select **Edit** on a password policy.
             3. Under **Password settings**, in **Common password check**, enable **Restrict use of common passwords** so passwords are screened against a list of commonly used and breached passwords.
             4. Select **Update Policy**.
+            5. Repeat steps 2 to 4 for every other password policy. The check evaluates each policy separately, so one policy left unchanged keeps it failing.
         - id: terraform
           desc: |
-            Set this attribute inside your single, consolidated `okta_policy_password_default` resource alongside your other password settings. The snippet below shows only the attribute relevant to this check. Applying a standalone resource that defines just this one attribute resets every other password setting on the default policy back to the Terraform provider defaults, so merge it with your existing definition rather than applying it on its own.
+            Set the attribute on every password policy, because the check fails when any single policy falls short. The default policy is the `okta_policy_password_default` resource shown below, and every additional policy you manage as an `okta_policy_password` resource needs the same attribute. Password policies created outside Terraform must be changed in the Admin Console.
+
+            **Merge the attribute into your existing resource.** The snippet shows only the attribute this check reads. Applying a resource that defines just this one attribute resets every other setting on the policy to the provider defaults, such as a minimum length of 8.
 
             ```hcl
             resource "okta_policy_password_default" "default" {
@@ -2594,19 +3099,28 @@ queries:
   - uid: mondoo-okta-security-password-settings-dictionary-lookup-api
     filters: asset.platform == "okta-org"
     mql: |
-      okta.policies.password.all( settings['password']['complexity']['dictionary']['common']['exclude'] == true )
+      okta.policies.password.all(
+        settings['password']['complexity']['dictionary']['common']['exclude'] == true
+      )
   - uid: mondoo-okta-security-password-settings-dictionary-lookup-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.providers.any( nameLabel == "okta" )
     mql: |
-      terraform.resources(/okta_policy_password/).all( arguments['password_dictionary_lookup'] == /var/ || arguments['password_dictionary_lookup'] == true )
+      terraform.resources(/okta_policy_password/).all(
+        arguments['password_dictionary_lookup'] == /var/ ||
+        arguments['password_dictionary_lookup'] == true
+      )
   - uid: mondoo-okta-security-password-settings-dictionary-lookup-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains( providerName == /okta/ )
     mql: |
-      terraform.plan.resourceChanges.where( type == /okta_policy_password/ ).all( change.after['password_dictionary_lookup'] == true )
+      terraform.plan.resourceChanges
+        .where(type == /okta_policy_password/)
+        .all(change.after['password_dictionary_lookup'] == true)
   - uid: mondoo-okta-security-password-settings-dictionary-lookup-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains( type == /okta_policy_password/ )
     mql: |
-      terraform.state.resources.where( type == /okta_policy_password/ ).all( values['password_dictionary_lookup'] == true )
+      terraform.state.resources
+        .where(type == /okta_policy_password/)
+        .all(values['password_dictionary_lookup'] == true)
   - uid: mondoo-okta-security-password-settings-max-age
     title: Enable strong password settings for password policies - max age
     impact: 30
@@ -2686,12 +3200,15 @@ queries:
             ### Set a maximum password age
 
             1. On Okta Identity Engine orgs, go to **Security > Authenticators** and select **Password**. On Okta Classic Engine orgs, go to **Security > Authentication** and select the **Password** tab.
-            2. Locate the policy and select **Edit**.
+            2. Select **Edit** on a password policy.
             3. Under **Password settings**, in **Age**, enable **Password expires after** and set it to 90 days or fewer. A value of 0 disables expiry and leaves passwords valid indefinitely.
             4. Select **Update Policy**.
+            5. Repeat steps 2 to 4 for every other password policy. The check evaluates each policy separately, so one policy left unchanged keeps it failing.
         - id: terraform
           desc: |
-            Set this attribute inside your single, consolidated `okta_policy_password_default` resource alongside your other password settings. The snippet below shows only the attribute relevant to this check. Applying a standalone resource that defines just this one attribute resets every other password setting on the default policy back to the Terraform provider defaults, so merge it with your existing definition rather than applying it on its own.
+            Set the attribute on every password policy, because the check fails when any single policy falls short. The default policy is the `okta_policy_password_default` resource shown below, and every additional policy you manage as an `okta_policy_password` resource needs the same attribute. Password policies created outside Terraform must be changed in the Admin Console.
+
+            **Merge the attribute into your existing resource.** The snippet shows only the attribute this check reads. Applying a resource that defines just this one attribute resets every other setting on the policy to the provider defaults, such as a minimum length of 8.
 
             ```hcl
             resource "okta_policy_password_default" "default" {
@@ -2704,19 +3221,36 @@ queries:
   - uid: mondoo-okta-security-password-settings-max-age-api
     filters: asset.platform == "okta-org"
     mql: |
-      okta.policies.password.all( settings['password']['age']['maxAgeDays'] != 0 && settings['password']['age']['maxAgeDays'] <= 90 )
+      okta.policies.password.all(
+        settings['password']['age']['maxAgeDays'] != 0 &&
+        settings['password']['age']['maxAgeDays'] <= props.mondooOktaSecurityOktaPasswordMaxAge
+      )
   - uid: mondoo-okta-security-password-settings-max-age-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.providers.any( nameLabel == "okta" )
     mql: |
-      terraform.resources(/okta_policy_password/).all( arguments['password_max_age_days'] == /var/ || arguments['password_max_age_days'] != 0 && arguments['password_max_age_days'] <= 90 )
+      terraform.resources(/okta_policy_password/).all(
+        arguments['password_max_age_days'] == /var/ ||
+        arguments['password_max_age_days'] != 0 &&
+        arguments['password_max_age_days'] <= props.mondooOktaSecurityOktaPasswordMaxAge
+      )
   - uid: mondoo-okta-security-password-settings-max-age-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains( providerName == /okta/ )
     mql: |
-      terraform.plan.resourceChanges.where( type == /okta_policy_password/ ).all( change.after['password_max_age_days'] != 0 && change.after['password_max_age_days'] <= 90 )
+      terraform.plan.resourceChanges
+        .where(type == /okta_policy_password/)
+        .all(
+          change.after['password_max_age_days'] != 0 &&
+          change.after['password_max_age_days'] <= props.mondooOktaSecurityOktaPasswordMaxAge
+        )
   - uid: mondoo-okta-security-password-settings-max-age-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains( type == /okta_policy_password/ )
     mql: |
-      terraform.state.resources.where( type == /okta_policy_password/ ).all( values['password_max_age_days'] != 0 && values['password_max_age_days'] <= 90 )
+      terraform.state.resources
+        .where(type == /okta_policy_password/)
+        .all(
+          values['password_max_age_days'] != 0 &&
+          values['password_max_age_days'] <= props.mondooOktaSecurityOktaPasswordMaxAge
+        )
   - uid: mondoo-okta-security-password-settings-expire-warning
     title: Enable strong password settings for password policies - expiration warning
     impact: 30
@@ -2796,12 +3330,15 @@ queries:
             ### Warn users before password expiry
 
             1. On Okta Identity Engine orgs, go to **Security > Authenticators** and select **Password**. On Okta Classic Engine orgs, go to **Security > Authentication** and select the **Password** tab.
-            2. Locate the policy and select **Edit**.
+            2. Select **Edit** on a password policy.
             3. Under **Password settings**, in **Age**, set the prompt that warns users before their password expires to exactly 15 days.
             4. Select **Update Policy**.
+            5. Repeat steps 2 to 4 for every other password policy. The check evaluates each policy separately, so one policy left unchanged keeps it failing.
         - id: terraform
           desc: |
-            Set this attribute inside your single, consolidated `okta_policy_password_default` resource alongside your other password settings. The snippet below shows only the attribute relevant to this check. Applying a standalone resource that defines just this one attribute resets every other password setting on the default policy back to the Terraform provider defaults, so merge it with your existing definition rather than applying it on its own.
+            Set the attribute on every password policy, because the check fails when any single policy falls short. The default policy is the `okta_policy_password_default` resource shown below, and every additional policy you manage as an `okta_policy_password` resource needs the same attribute. Password policies created outside Terraform must be changed in the Admin Console.
+
+            **Merge the attribute into your existing resource.** The snippet shows only the attribute this check reads. Applying a resource that defines just this one attribute resets every other setting on the policy to the provider defaults, such as a minimum length of 8.
 
             ```hcl
             resource "okta_policy_password_default" "default" {
@@ -2814,19 +3351,36 @@ queries:
   - uid: mondoo-okta-security-password-settings-expire-warning-api
     filters: asset.platform == "okta-org"
     mql: |
-      okta.policies.password.all( settings['password']['age']['expireWarnDays'] != 0 && settings['password']['age']['expireWarnDays'] == 15 )
+      okta.policies.password.all(
+        settings['password']['age']['expireWarnDays'] != 0 &&
+        settings['password']['age']['expireWarnDays'] == props.mondooOktaSecurityOktaPasswordExpireWarning
+      )
   - uid: mondoo-okta-security-password-settings-expire-warning-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.providers.any( nameLabel == "okta" )
     mql: |
-      terraform.resources(/okta_policy_password/).all( arguments['password_expire_warn_days'] == /var/ || arguments['password_expire_warn_days'] != 0 && arguments['password_expire_warn_days'] == 15 )
+      terraform.resources(/okta_policy_password/).all(
+        arguments['password_expire_warn_days'] == /var/ ||
+        arguments['password_expire_warn_days'] != 0 &&
+        arguments['password_expire_warn_days'] == props.mondooOktaSecurityOktaPasswordExpireWarning
+      )
   - uid: mondoo-okta-security-password-settings-expire-warning-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains( providerName == /okta/ )
     mql: |
-      terraform.plan.resourceChanges.where( type == /okta_policy_password/ ).all( change.after['password_expire_warn_days'] != 0 && change.after['password_expire_warn_days'] == 15)
+      terraform.plan.resourceChanges
+        .where(type == /okta_policy_password/)
+        .all(
+          change.after['password_expire_warn_days'] != 0 &&
+          change.after['password_expire_warn_days'] == props.mondooOktaSecurityOktaPasswordExpireWarning
+        )
   - uid: mondoo-okta-security-password-settings-expire-warning-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains( type == /okta_policy_password/ )
     mql: |
-      terraform.state.resources.where( type == /okta_policy_password/ ).all( values['password_expire_warn_days'] != 0 && values['password_expire_warn_days'] == 15 )
+      terraform.state.resources
+        .where(type == /okta_policy_password/)
+        .all(
+          values['password_expire_warn_days'] != 0 &&
+          values['password_expire_warn_days'] == props.mondooOktaSecurityOktaPasswordExpireWarning
+        )
   - uid: mondoo-okta-security-password-settings-history-count
     title: Enable strong password settings for password policies - history count
     impact: 30
@@ -2840,7 +3394,7 @@ queries:
       compliance/nist-csf-1: nist-csf-1-pr-ac-1
       compliance/nist-csf-2: nist-csf-2-pr-aa-01
       compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-5
-      compliance/nist-sp-800-171: nist-sp-800-171--3-5-8
+      compliance/nist-sp-800-171: false
       compliance/owasp-top-10-2025: owasp-top-10-2025-a07
       compliance/pci-dss-4: pcidss-requirement-8-3-7
       compliance/soc2-2017: soc2-control-cc6-1-8
@@ -2906,12 +3460,15 @@ queries:
             ### Enforce password history
 
             1. On Okta Identity Engine orgs, go to **Security > Authenticators** and select **Password**. On Okta Classic Engine orgs, go to **Security > Authentication** and select the **Password** tab.
-            2. Locate the policy and select **Edit**.
+            2. Select **Edit** on a password policy.
             3. Under **Password settings**, in **Age**, set **Enforce password history for last** to 24 or more passwords.
             4. Select **Update Policy**.
+            5. Repeat steps 2 to 4 for every other password policy. The check evaluates each policy separately, so one policy left unchanged keeps it failing.
         - id: terraform
           desc: |
-            Set this attribute inside your single, consolidated `okta_policy_password_default` resource alongside your other password settings. The snippet below shows only the attribute relevant to this check. Applying a standalone resource that defines just this one attribute resets every other password setting on the default policy back to the Terraform provider defaults, so merge it with your existing definition rather than applying it on its own.
+            Set the attribute on every password policy, because the check fails when any single policy falls short. The default policy is the `okta_policy_password_default` resource shown below, and every additional policy you manage as an `okta_policy_password` resource needs the same attribute. Password policies created outside Terraform must be changed in the Admin Console.
+
+            **Merge the attribute into your existing resource.** The snippet shows only the attribute this check reads. Applying a resource that defines just this one attribute resets every other setting on the policy to the provider defaults, such as a minimum length of 8.
 
             ```hcl
             resource "okta_policy_password_default" "default" {
@@ -2924,19 +3481,28 @@ queries:
   - uid: mondoo-okta-security-password-settings-history-count-api
     filters: asset.platform == "okta-org"
     mql: |
-      okta.policies.password.all( settings['password']['age']['historyCount'] >= 24 )
+      okta.policies.password.all(
+        settings['password']['age']['historyCount'] >= props.mondooOktaSecurityOktaPasswordHistoryCount
+      )
   - uid: mondoo-okta-security-password-settings-history-count-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.providers.any( nameLabel == "okta" )
     mql: |
-      terraform.resources(/okta_policy_password/).all( arguments['password_history_count'] == /var/ || arguments['password_history_count'] >= 24 )
+      terraform.resources(/okta_policy_password/).all(
+        arguments['password_history_count'] == /var/ ||
+        arguments['password_history_count'] >= props.mondooOktaSecurityOktaPasswordHistoryCount
+      )
   - uid: mondoo-okta-security-password-settings-history-count-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains( providerName == /okta/ )
     mql: |
-      terraform.plan.resourceChanges.where( type == /okta_policy_password/ ).all( change.after['password_history_count'] >= 24 )
+      terraform.plan.resourceChanges
+        .where(type == /okta_policy_password/)
+        .all(change.after['password_history_count'] >= props.mondooOktaSecurityOktaPasswordHistoryCount)
   - uid: mondoo-okta-security-password-settings-history-count-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains( type == /okta_policy_password/ )
     mql: |
-      terraform.state.resources.where( type == /okta_policy_password/ ).all( values['password_history_count'] >= 24 )
+      terraform.state.resources
+        .where(type == /okta_policy_password/)
+        .all(values['password_history_count'] >= props.mondooOktaSecurityOktaPasswordHistoryCount)
   - uid: mondoo-okta-security-password-settings-password-auto-unlock-minutes
     title: Enable strong password settings for password policies - auto unlock
     impact: 30
@@ -2960,19 +3526,19 @@ queries:
         title: Number of minutes before a locked account is unlocked
         mql: "30"
     variants:
-      - uid: mondoo-okta-security-password-settings-auto-unlock-minutes-api
+      - uid: mondoo-okta-security-password-settings-password-auto-unlock-minutes-api
         tags:
           mondoo.com/filter-title: Okta Organization
           mondoo.com/filter-icon: okta
-      - uid: mondoo-okta-security-password-settings-auto-unlock-minutes-terraform-hcl
+      - uid: mondoo-okta-security-password-settings-password-auto-unlock-minutes-terraform-hcl
         tags:
           mondoo.com/filter-title: Terraform HCL
           mondoo.com/filter-icon: terraform
-      - uid: mondoo-okta-security-password-settings-auto-unlock-minutes-terraform-plan
+      - uid: mondoo-okta-security-password-settings-password-auto-unlock-minutes-terraform-plan
         tags:
           mondoo.com/filter-title: Terraform Plan
           mondoo.com/filter-icon: terraform
-      - uid: mondoo-okta-security-password-settings-auto-unlock-minutes-terraform-state
+      - uid: mondoo-okta-security-password-settings-password-auto-unlock-minutes-terraform-state
         tags:
           mondoo.com/filter-title: Terraform State
           mondoo.com/filter-icon: terraform
@@ -3016,12 +3582,15 @@ queries:
             ### Delay automatic account unlock
 
             1. On Okta Identity Engine orgs, go to **Security > Authenticators** and select **Password**. On Okta Classic Engine orgs, go to **Security > Authentication** and select the **Password** tab.
-            2. Locate the policy and select **Edit**.
+            2. Select **Edit** on a password policy.
             3. Under **Password settings**, in **Lock out**, enable automatic unlocking and set the unlock delay to at least 30 minutes.
             4. Select **Update Policy**.
+            5. Repeat steps 2 to 4 for every other password policy. The check evaluates each policy separately, so one policy left unchanged keeps it failing.
         - id: terraform
           desc: |
-            Set this attribute inside your single, consolidated `okta_policy_password_default` resource alongside your other password settings. The snippet below shows only the attribute relevant to this check. Applying a standalone resource that defines just this one attribute resets every other password setting on the default policy back to the Terraform provider defaults, so merge it with your existing definition rather than applying it on its own.
+            Set the attribute on every password policy, because the check fails when any single policy falls short. The default policy is the `okta_policy_password_default` resource shown below, and every additional policy you manage as an `okta_policy_password` resource needs the same attribute. Password policies created outside Terraform must be changed in the Admin Console.
+
+            **Merge the attribute into your existing resource.** The snippet shows only the attribute this check reads. Applying a resource that defines just this one attribute resets every other setting on the policy to the provider defaults, such as a minimum length of 8.
 
             ```hcl
             resource "okta_policy_password_default" "default" {
@@ -3031,22 +3600,33 @@ queries:
     refs:
       - url: https://help.okta.com/en-us/content/topics/security/policies/configure-password-policies.htm
         title: Okta Password Policies
-  - uid: mondoo-okta-security-password-settings-auto-unlock-minutes-api
+  - uid: mondoo-okta-security-password-settings-password-auto-unlock-minutes-api
     filters: asset.platform == "okta-org"
     mql: |
-      okta.policies.password.all( settings['password']['lockout']['autoUnlockMinutes'] >= 30 )
-  - uid: mondoo-okta-security-password-settings-auto-unlock-minutes-terraform-hcl
+      okta.policies.password.all(
+        settings['password']['lockout']['autoUnlockMinutes'] >= props.mondooOktaSecurityOktaPasswordAutoUnlock
+      )
+  - uid: mondoo-okta-security-password-settings-password-auto-unlock-minutes-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.providers.any( nameLabel == "okta" )
     mql: |
-      terraform.resources(/okta_policy_password/).all( arguments['password_auto_unlock_minutes'] == /var/ || arguments['password_auto_unlock_minutes'] >= 30 )
-  - uid: mondoo-okta-security-password-settings-auto-unlock-minutes-terraform-plan
+      terraform.resources(/okta_policy_password/).all(
+        arguments['password_auto_unlock_minutes'] == /var/ ||
+        arguments['password_auto_unlock_minutes'] >= props.mondooOktaSecurityOktaPasswordAutoUnlock
+      )
+  - uid: mondoo-okta-security-password-settings-password-auto-unlock-minutes-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains( providerName == /okta/ )
     mql: |
-      terraform.plan.resourceChanges.where( type == /okta_policy_password/ ).all( change.after['password_auto_unlock_minutes'] >= 30 )
-  - uid: mondoo-okta-security-password-settings-auto-unlock-minutes-terraform-state
+      terraform.plan.resourceChanges
+        .where(type == /okta_policy_password/)
+        .all(
+          change.after['password_auto_unlock_minutes'] >= props.mondooOktaSecurityOktaPasswordAutoUnlock
+        )
+  - uid: mondoo-okta-security-password-settings-password-auto-unlock-minutes-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains( type == /okta_policy_password/ )
     mql: |
-      terraform.state.resources.where( type == /okta_policy_password/ ).all( values['password_auto_unlock_minutes'] >= 30 )
+      terraform.state.resources
+        .where(type == /okta_policy_password/)
+        .all(values['password_auto_unlock_minutes'] >= props.mondooOktaSecurityOktaPasswordAutoUnlock)
   - uid: mondoo-okta-security-password-settings-password-show-lockout-failures
     title: Enforce strong password policy - show lockout failures
     impact: 30
@@ -3065,24 +3645,20 @@ queries:
       compliance/pci-dss-4: false
       compliance/soc2-2017: soc2-control-cc6-1-8
       compliance/vda-isa-5: vda-isa-5-4-1-3
-    props:
-      - uid: mondooOktaSecurityOktaPasswordShowLockoutFailures
-        title: If a user should be informed when their account is locked
-        mql: "true"
     variants:
-      - uid: mondoo-okta-security-password-settings-show-lockout-failures-api
+      - uid: mondoo-okta-security-password-settings-password-show-lockout-failures-api
         tags:
           mondoo.com/filter-title: Okta Organization
           mondoo.com/filter-icon: okta
-      - uid: mondoo-okta-security-password-settings-show-lockout-failures-terraform-hcl
+      - uid: mondoo-okta-security-password-settings-password-show-lockout-failures-terraform-hcl
         tags:
           mondoo.com/filter-title: Terraform HCL
           mondoo.com/filter-icon: terraform
-      - uid: mondoo-okta-security-password-settings-show-lockout-failures-terraform-plan
+      - uid: mondoo-okta-security-password-settings-password-show-lockout-failures-terraform-plan
         tags:
           mondoo.com/filter-title: Terraform Plan
           mondoo.com/filter-icon: terraform
-      - uid: mondoo-okta-security-password-settings-show-lockout-failures-terraform-state
+      - uid: mondoo-okta-security-password-settings-password-show-lockout-failures-terraform-state
         tags:
           mondoo.com/filter-title: Terraform State
           mondoo.com/filter-icon: terraform
@@ -3126,12 +3702,15 @@ queries:
             ### Inform users when their account is locked
 
             1. On Okta Identity Engine orgs, go to **Security > Authenticators** and select **Password**. On Okta Classic Engine orgs, go to **Security > Authentication** and select the **Password** tab.
-            2. Locate the policy and select **Edit**.
+            2. Select **Edit** on a password policy.
             3. Under **Password settings**, in **Lock out**, enable **Show lock out failures** so users see why sign-in is failing.
             4. Select **Update Policy**.
+            5. Repeat steps 2 to 4 for every other password policy. The check evaluates each policy separately, so one policy left unchanged keeps it failing.
         - id: terraform
           desc: |
-            Set this attribute inside your single, consolidated `okta_policy_password_default` resource alongside your other password settings. The snippet below shows only the attribute relevant to this check. Applying a standalone resource that defines just this one attribute resets every other password setting on the default policy back to the Terraform provider defaults, so merge it with your existing definition rather than applying it on its own.
+            Set the attribute on every password policy, because the check fails when any single policy falls short. The default policy is the `okta_policy_password_default` resource shown below, and every additional policy you manage as an `okta_policy_password` resource needs the same attribute. Password policies created outside Terraform must be changed in the Admin Console.
+
+            **Merge the attribute into your existing resource.** The snippet shows only the attribute this check reads. Applying a resource that defines just this one attribute resets every other setting on the policy to the provider defaults, such as a minimum length of 8.
 
             ```hcl
             resource "okta_policy_password_default" "default" {
@@ -3141,22 +3720,29 @@ queries:
     refs:
       - url: https://help.okta.com/en-us/content/topics/security/policies/configure-password-policies.htm
         title: Okta Password Policies
-  - uid: mondoo-okta-security-password-settings-show-lockout-failures-api
+  - uid: mondoo-okta-security-password-settings-password-show-lockout-failures-api
     filters: asset.platform == "okta-org"
     mql: |
-      okta.policies.password.all( settings['password']['lockout']['showLockoutFailures'] == true )
-  - uid: mondoo-okta-security-password-settings-show-lockout-failures-terraform-hcl
+      okta.policies.password.all(settings['password']['lockout']['showLockoutFailures'] == true)
+  - uid: mondoo-okta-security-password-settings-password-show-lockout-failures-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.providers.any( nameLabel == "okta" )
     mql: |
-      terraform.resources(/okta_policy_password/).all( arguments['password_show_lockout_failures'] == /var/ || arguments['password_show_lockout_failures'] == true )
-  - uid: mondoo-okta-security-password-settings-show-lockout-failures-terraform-plan
+      terraform.resources(/okta_policy_password/).all(
+        arguments['password_show_lockout_failures'] == /var/ ||
+        arguments['password_show_lockout_failures'] == true
+      )
+  - uid: mondoo-okta-security-password-settings-password-show-lockout-failures-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains( providerName == /okta/ )
     mql: |
-      terraform.plan.resourceChanges.where( type == /okta_policy_password/ ).all( change.after['password_show_lockout_failures'] == true )
-  - uid: mondoo-okta-security-password-settings-show-lockout-failures-terraform-state
+      terraform.plan.resourceChanges
+        .where(type == /okta_policy_password/)
+        .all(change.after['password_show_lockout_failures'] == true)
+  - uid: mondoo-okta-security-password-settings-password-show-lockout-failures-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains( type == /okta_policy_password/ )
     mql: |
-      terraform.state.resources.where( type == /okta_policy_password/ ).all( values['password_show_lockout_failures'] == true )
+      terraform.state.resources
+        .where(type == /okta_policy_password/)
+        .all(values['password_show_lockout_failures'] == true)
   - uid: mondoo-okta-security-password-settings-password-email-recovery
     title: Enable strong password settings for password policies - email recovery
     impact: 30
@@ -3175,24 +3761,20 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-8-3-3
       compliance/soc2-2017: soc2-control-cc6-1-8
       compliance/vda-isa-5: vda-isa-5-4-1-3
-    props:
-      - uid: mondooOktaSecurityOktaPasswordEmailRecovery
-        title: Enable or disable email password recovery - ACTIVE or INACTIVE
-        mql: return "ACTIVE"
     variants:
-      - uid: mondoo-okta-security-password-settings-email-recovery-api
+      - uid: mondoo-okta-security-password-settings-password-email-recovery-api
         tags:
           mondoo.com/filter-title: Okta Organization
           mondoo.com/filter-icon: okta
-      - uid: mondoo-okta-security-password-settings-email-recovery-terraform-hcl
+      - uid: mondoo-okta-security-password-settings-password-email-recovery-terraform-hcl
         tags:
           mondoo.com/filter-title: Terraform HCL
           mondoo.com/filter-icon: terraform
-      - uid: mondoo-okta-security-password-settings-email-recovery-terraform-plan
+      - uid: mondoo-okta-security-password-settings-password-email-recovery-terraform-plan
         tags:
           mondoo.com/filter-title: Terraform Plan
           mondoo.com/filter-icon: terraform
-      - uid: mondoo-okta-security-password-settings-email-recovery-terraform-state
+      - uid: mondoo-okta-security-password-settings-password-email-recovery-terraform-state
         tags:
           mondoo.com/filter-title: Terraform State
           mondoo.com/filter-icon: terraform
@@ -3200,7 +3782,7 @@ queries:
       desc: |
         This check verifies that users have a self-service path to recover a forgotten password through their verified email address.
 
-        Recovery factors are set per policy in the Admin Console under Security > Authentication, where a password policy lists which methods a user may use to reset a forgotten password. This check requires the email recovery factor to be active in every policy.
+        Where a password policy keeps its recovery methods depends on the org. Okta Classic Engine keeps them in the policy settings, and this check requires the email recovery factor to be active in every such policy. Okta Identity Engine keeps them in the rules of the policy, and there this check requires every rule that allows self-service password reset to offer email as a way to start recovery. A rule that defers its recovery requirements to the Okta account management policy carries no methods of its own, so this check does not score it. A password policy whose self-service reset rules all defer is read from neither its rules nor its settings, which leaves it unscored. Audit the Okta account management policy by hand for those policies.
 
         **Why this matters**
 
@@ -3214,34 +3796,59 @@ queries:
       audit: |
         ### Audit via Admin Console
 
+        On Okta Classic Engine orgs:
+
         1. In the Admin Console, go to **Security > Authentication**.
         2. Open the **Password** tab and select the password policy to review.
         3. Under **Recovery settings**, confirm that **Email** is enabled as a recovery factor.
 
-        A passing result shows email recovery active for every policy; a failing result shows it inactive.
+        On Okta Identity Engine orgs:
+
+        1. In the Admin Console, go to **Security > Authenticators** and open the **Password** authenticator's policies.
+        2. Select the password policy to review, then open each of its rules.
+        3. On every rule that allows password reset, confirm that **Users can initiate recovery with** includes **Email**.
+
+        A passing result shows email recovery offered by every policy; a failing result shows a policy or a rule that omits it.
 
         ### Audit via API
 
-        Query the Okta API and inspect the result:
+        List the password policies, then list the rules of each policy:
 
         ```bash
         curl -s -H "Authorization: SSWS $OKTA_API_TOKEN" \
           "https://$OKTA_ORG.okta.com/api/v1/policies?type=PASSWORD"
+        curl -s -H "Authorization: SSWS $OKTA_API_TOKEN" \
+          "https://$OKTA_ORG.okta.com/api/v1/policies/$POLICY_ID/rules"
         ```
 
-        A passing response has `settings.recovery.factors.okta_email.status` set to `ACTIVE` for every policy; a failing response shows it as `INACTIVE`.
+        A policy with at least one rule that carries `actions.selfServicePasswordReset.requirement` is read from its rules. A passing response lists `email` in `requirement.primary.methods` on every such rule whose `actions.selfServicePasswordReset.access` is `ALLOW`. Any other policy is read from its settings, where a passing response has `settings.recovery.factors.okta_email.status` set to `ACTIVE`.
+
+        A rule whose `requirement.accessControl` is `AUTH_POLICY` carries no `primary` or `stepUp` of its own, so it is skipped. A policy whose self-service reset rules all set `AUTH_POLICY` is therefore read from neither its rules nor its settings. Audit those policies against the Okta account management policy, which the Admin Console lists as **Okta account management** under **Security > Authentication Policies**. Its rules that match the `recover` operation decide which authenticators the reset accepts.
       remediation:
         - id: console
           desc: |
             ### Enable email as a recovery factor
 
-            1. On Okta Identity Engine orgs, go to **Security > Authenticators** and select **Password**. On Okta Classic Engine orgs, go to **Security > Authentication** and select the **Password** tab.
-            2. Locate the policy and select **Edit**.
-            3. In the **Account recovery** section, enable **Email** as a self-service recovery option.
+            Every password policy must offer email recovery, so repeat the steps for each policy.
+
+            On Okta Classic Engine orgs:
+
+            1. Go to **Security > Authentication** and select the **Password** tab.
+            2. Select **Edit** on a password policy.
+            3. In the **Account Recovery** section, enable **Email** as a self-service recovery option.
             4. Select **Update Policy**.
+
+            On Okta Identity Engine orgs, recovery methods are chosen in the rules of each password policy rather than in its password settings:
+
+            1. Go to **Security > Authenticators** and open the **Password** authenticator's policies.
+            2. Select a password policy, then select **Edit** on each of its rules.
+            3. Under **Users can initiate recovery with**, select **Email**.
+            4. Save the rule.
         - id: terraform
           desc: |
-            Set this attribute inside your single, consolidated `okta_policy_password_default` resource alongside your other password settings. The snippet below shows only the attribute relevant to this check. Applying a standalone resource that defines just this one attribute resets every other password setting on the default policy back to the Terraform provider defaults, so merge it with your existing definition rather than applying it on its own.
+            Set the attribute on every password policy, because the check fails when any single policy falls short. The default policy is the `okta_policy_password_default` resource shown below, and every additional policy you manage as an `okta_policy_password` resource needs the same attribute. Password policies created outside Terraform must be changed in the Admin Console.
+
+            **Merge the attribute into your existing resource.** The snippet shows only the attribute this check reads. Applying a resource that defines just this one attribute resets every other setting on the policy to the provider defaults, such as a minimum length of 8.
 
             ```hcl
             resource "okta_policy_password_default" "default" {
@@ -3251,22 +3858,38 @@ queries:
     refs:
       - url: https://help.okta.com/en-us/content/topics/security/policies/configure-password-policies.htm
         title: Okta Password Policies
-  - uid: mondoo-okta-security-password-settings-email-recovery-api
+      - url: https://developer.okta.com/docs/guides/okta-account-management-policy/main/
+        title: Configure an Okta account management policy
+  - uid: mondoo-okta-security-password-settings-password-email-recovery-api
     filters: asset.platform == "okta-org"
     mql: |
-      okta.policies.password.all( settings['recovery']['factors']['okta_email']['status'] == "ACTIVE" )
-  - uid: mondoo-okta-security-password-settings-email-recovery-terraform-hcl
+      okta.policies.password
+        .where(rules.none(actions['selfServicePasswordReset']['requirement'] != empty))
+        .all(settings['recovery']['factors']['okta_email']['status'] == "ACTIVE")
+      okta.policies.password.all(
+        rules.where(
+          actions['selfServicePasswordReset']['access'] == "ALLOW" &&
+          actions['selfServicePasswordReset']['requirement']['primary'] != empty
+        ).all(actions['selfServicePasswordReset']['requirement']['primary']['methods'].contains("email"))
+      )
+  - uid: mondoo-okta-security-password-settings-password-email-recovery-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.providers.any( nameLabel == "okta" )
     mql: |
-      terraform.resources(/okta_policy_password/).all( arguments['email_recovery'] == /var/ || arguments['email_recovery'] == "ACTIVE" )
-  - uid: mondoo-okta-security-password-settings-email-recovery-terraform-plan
+      terraform.resources(/okta_policy_password/).all(
+        arguments['email_recovery'] == /var/ || arguments['email_recovery'] == "ACTIVE"
+      )
+  - uid: mondoo-okta-security-password-settings-password-email-recovery-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains( providerName == /okta/ )
     mql: |
-      terraform.plan.resourceChanges.where( type == /okta_policy_password/ ).all( change.after['email_recovery'] == "ACTIVE" )
-  - uid: mondoo-okta-security-password-settings-email-recovery-terraform-state
+      terraform.plan.resourceChanges
+        .where(type == /okta_policy_password/)
+        .all(change.after['email_recovery'] == "ACTIVE")
+  - uid: mondoo-okta-security-password-settings-password-email-recovery-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains( type == /okta_policy_password/ )
     mql: |
-      terraform.state.resources.where( type == /okta_policy_password/ ).all( values['email_recovery'] == "ACTIVE" )
+      terraform.state.resources
+        .where(type == /okta_policy_password/)
+        .all(values['email_recovery'] == "ACTIVE")
   - uid: mondoo-okta-security-password-settings-password-sms-recovery
     title: Enable strong password settings for password policies - sms recovery
     impact: 30
@@ -3285,24 +3908,20 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-8-3-3
       compliance/soc2-2017: soc2-control-cc6-1-8
       compliance/vda-isa-5: vda-isa-5-4-1-3
-    props:
-      - uid: mondooOktaSecurityOktaPasswordSmsRecovery
-        title: Enable or disable sms password recovery - ACTIVE or INACTIVE
-        mql: return "ACTIVE"
     variants:
-      - uid: mondoo-okta-security-password-settings-sms-recovery-api
+      - uid: mondoo-okta-security-password-settings-password-sms-recovery-api
         tags:
           mondoo.com/filter-title: Okta Organization
           mondoo.com/filter-icon: okta
-      - uid: mondoo-okta-security-password-settings-sms-recovery-terraform-hcl
+      - uid: mondoo-okta-security-password-settings-password-sms-recovery-terraform-hcl
         tags:
           mondoo.com/filter-title: Terraform HCL
           mondoo.com/filter-icon: terraform
-      - uid: mondoo-okta-security-password-settings-sms-recovery-terraform-plan
+      - uid: mondoo-okta-security-password-settings-password-sms-recovery-terraform-plan
         tags:
           mondoo.com/filter-title: Terraform Plan
           mondoo.com/filter-icon: terraform
-      - uid: mondoo-okta-security-password-settings-sms-recovery-terraform-state
+      - uid: mondoo-okta-security-password-settings-password-sms-recovery-terraform-state
         tags:
           mondoo.com/filter-title: Terraform State
           mondoo.com/filter-icon: terraform
@@ -3310,7 +3929,7 @@ queries:
       desc: |
         This check verifies that text messages cannot be used to recover a forgotten password.
 
-        Recovery factors are set per policy in the Admin Console under Security > Authentication, where a password policy lists which methods a user may use to reset a forgotten password. This check requires the SMS recovery factor to be inactive in every policy.
+        Where a password policy keeps its recovery methods depends on the org. Okta Classic Engine keeps them in the policy settings, and this check requires the SMS recovery factor to be inactive in every such policy. Okta Identity Engine keeps them in the rules of the policy, and there this check requires that no rule allowing self-service password reset offers SMS as a way to start recovery. A rule that defers its recovery requirements to the Okta account management policy carries no methods of its own, so this check does not score it. A password policy whose self-service reset rules all defer is read from neither its rules nor its settings, which leaves it unscored. Audit the Okta account management policy by hand for those policies.
 
         **Why this matters**
 
@@ -3324,35 +3943,62 @@ queries:
       audit: |
         ### Audit via Admin Console
 
+        On Okta Classic Engine orgs:
+
         1. In the Admin Console, go to **Security > Authentication**.
         2. Open the **Password** tab and select the password policy to review.
         3. Under **Recovery settings**, confirm that **SMS** is not enabled as a recovery factor.
 
-        A passing result shows SMS recovery inactive for every policy; a failing result shows it active.
+        On Okta Identity Engine orgs:
+
+        1. In the Admin Console, go to **Security > Authenticators** and open the **Password** authenticator's policies.
+        2. Select the password policy to review, then open each of its rules.
+        3. On every rule that allows password reset, confirm that **Users can initiate recovery with** does not include the SMS option of **Phone**.
+
+        A passing result shows SMS recovery offered by no policy; a failing result shows a policy or a rule that offers it.
 
         ### Audit via API
 
-        Query the Okta API and inspect the result:
+        List the password policies, then list the rules of each policy:
 
         ```bash
         curl -s -H "Authorization: SSWS $OKTA_API_TOKEN" \
           "https://$OKTA_ORG.okta.com/api/v1/policies?type=PASSWORD"
+        curl -s -H "Authorization: SSWS $OKTA_API_TOKEN" \
+          "https://$OKTA_ORG.okta.com/api/v1/policies/$POLICY_ID/rules"
         ```
 
-        A passing response has `settings.recovery.factors.okta_sms.status` set to `INACTIVE` for every policy; a failing response shows it as `ACTIVE`.
+        A policy with at least one rule that carries `actions.selfServicePasswordReset.requirement` is read from its rules. A passing response omits `sms` from `requirement.primary.methods` on every such rule whose `actions.selfServicePasswordReset.access` is `ALLOW`. Any other policy is read from its settings, where a passing response has `settings.recovery.factors.okta_sms.status` set to `INACTIVE`.
+
+        A rule whose `requirement.accessControl` is `AUTH_POLICY` carries no `primary` or `stepUp` of its own, so it is skipped. A policy whose self-service reset rules all set `AUTH_POLICY` is therefore read from neither its rules nor its settings. Audit those policies against the Okta account management policy, which the Admin Console lists as **Okta account management** under **Security > Authentication Policies**. Its rules that match the `recover` operation decide which authenticators the reset accepts.
       remediation:
         - id: console
           desc: |
             ### Disable SMS as a recovery factor
 
-            1. On Okta Identity Engine orgs, go to **Security > Authenticators** and select **Password**. On Okta Classic Engine orgs, go to **Security > Authentication** and select the **Password** tab.
-            2. Locate the policy and select **Edit**.
-            3. In the **Account recovery** section, clear the **SMS** option so text messages cannot be used to recover a password.
-            4. Confirm a stronger recovery option such as email remains enabled so users are not locked out of self-service recovery.
+            SMS recovery must be off in every password policy, so repeat the steps for each policy.
+
+            **Keep another recovery method enabled.** Removing SMS from a policy that offers nothing else leaves its users without self-service recovery and sends every forgotten password to the help desk.
+
+            On Okta Classic Engine orgs:
+
+            1. Go to **Security > Authentication** and select the **Password** tab.
+            2. Select **Edit** on a password policy.
+            3. In the **Account Recovery** section, clear the **SMS** option so text messages cannot be used to recover a password.
+            4. Confirm that **Email** remains enabled.
             5. Select **Update Policy**.
+
+            On Okta Identity Engine orgs, recovery methods are chosen in the rules of each password policy rather than in its password settings:
+
+            1. Go to **Security > Authenticators** and open the **Password** authenticator's policies.
+            2. Select a password policy, then select **Edit** on each of its rules.
+            3. Under **Users can initiate recovery with**, clear the SMS option of **Phone** and keep **Email** or **Okta Verify** selected.
+            4. Save the rule.
         - id: terraform
           desc: |
-            Set this attribute inside your single, consolidated `okta_policy_password_default` resource alongside your other password settings. The snippet below shows only the attribute relevant to this check. Applying a standalone resource that defines just this one attribute resets every other password setting on the default policy back to the Terraform provider defaults, so merge it with your existing definition rather than applying it on its own.
+            Set the attribute on every password policy, because the check fails when any single policy falls short. The default policy is the `okta_policy_password_default` resource shown below, and every additional policy you manage as an `okta_policy_password` resource needs the same attribute. Password policies created outside Terraform must be changed in the Admin Console.
+
+            **Merge the attribute into your existing resource.** The snippet shows only the attribute this check reads. Applying a resource that defines just this one attribute resets every other setting on the policy to the provider defaults, such as a minimum length of 8.
 
             ```hcl
             resource "okta_policy_password_default" "default" {
@@ -3362,22 +4008,38 @@ queries:
     refs:
       - url: https://help.okta.com/en-us/content/topics/security/policies/configure-password-policies.htm
         title: Okta Password Policies
-  - uid: mondoo-okta-security-password-settings-sms-recovery-api
+      - url: https://developer.okta.com/docs/guides/okta-account-management-policy/main/
+        title: Configure an Okta account management policy
+  - uid: mondoo-okta-security-password-settings-password-sms-recovery-api
     filters: asset.platform == "okta-org"
     mql: |
-      okta.policies.password.all( settings['recovery']['factors']['okta_sms']['status'] == "INACTIVE" )
-  - uid: mondoo-okta-security-password-settings-sms-recovery-terraform-hcl
+      okta.policies.password
+        .where(rules.none(actions['selfServicePasswordReset']['requirement'] != empty))
+        .all(settings['recovery']['factors']['okta_sms']['status'] == "INACTIVE")
+      okta.policies.password.all(
+        rules.where(
+          actions['selfServicePasswordReset']['access'] == "ALLOW" &&
+          actions['selfServicePasswordReset']['requirement']['primary'] != empty
+        ).none(actions['selfServicePasswordReset']['requirement']['primary']['methods'].contains("sms"))
+      )
+  - uid: mondoo-okta-security-password-settings-password-sms-recovery-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.providers.any( nameLabel == "okta" )
     mql: |
-      terraform.resources(/okta_policy_password/).all( arguments['sms_recovery'] == /var/ || arguments['sms_recovery'] == "INACTIVE" )
-  - uid: mondoo-okta-security-password-settings-sms-recovery-terraform-plan
+      terraform.resources(/okta_policy_password/).all(
+        arguments['sms_recovery'] == /var/ || arguments['sms_recovery'] == "INACTIVE"
+      )
+  - uid: mondoo-okta-security-password-settings-password-sms-recovery-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains( providerName == /okta/ )
     mql: |
-      terraform.plan.resourceChanges.where( type == /okta_policy_password/ ).all( change.after['sms_recovery'] == "INACTIVE" )
-  - uid: mondoo-okta-security-password-settings-sms-recovery-terraform-state
+      terraform.plan.resourceChanges
+        .where(type == /okta_policy_password/)
+        .all(change.after['sms_recovery'] == "INACTIVE")
+  - uid: mondoo-okta-security-password-settings-password-sms-recovery-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains( type == /okta_policy_password/ )
     mql: |
-      terraform.state.resources.where( type == /okta_policy_password/ ).all( values['sms_recovery'] == "INACTIVE" )
+      terraform.state.resources
+        .where(type == /okta_policy_password/)
+        .all(values['sms_recovery'] == "INACTIVE")
   - uid: mondoo-okta-security-password-settings-password-question-recovery
     title: Enable strong password settings for password policies - question recovery
     impact: 30
@@ -3396,24 +4058,20 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-8-3-3
       compliance/soc2-2017: soc2-control-cc6-1-8
       compliance/vda-isa-5: vda-isa-5-4-1-3
-    props:
-      - uid: mondooOktaSecurityOktaPasswordQuestionRecovery
-        title: Enable or disable question password recovery - ACTIVE or INACTIVE
-        mql: return "ACTIVE"
     variants:
-      - uid: mondoo-okta-security-password-settings-question-recovery-api
+      - uid: mondoo-okta-security-password-settings-password-question-recovery-api
         tags:
           mondoo.com/filter-title: Okta Organization
           mondoo.com/filter-icon: okta
-      - uid: mondoo-okta-security-password-settings-question-recovery-terraform-hcl
+      - uid: mondoo-okta-security-password-settings-password-question-recovery-terraform-hcl
         tags:
           mondoo.com/filter-title: Terraform HCL
           mondoo.com/filter-icon: terraform
-      - uid: mondoo-okta-security-password-settings-question-recovery-terraform-plan
+      - uid: mondoo-okta-security-password-settings-password-question-recovery-terraform-plan
         tags:
           mondoo.com/filter-title: Terraform Plan
           mondoo.com/filter-icon: terraform
-      - uid: mondoo-okta-security-password-settings-question-recovery-terraform-state
+      - uid: mondoo-okta-security-password-settings-password-question-recovery-terraform-state
         tags:
           mondoo.com/filter-title: Terraform State
           mondoo.com/filter-icon: terraform
@@ -3421,7 +4079,7 @@ queries:
       desc: |
         This check verifies that security questions cannot be used to recover a forgotten password.
 
-        Recovery factors are set per policy in the Admin Console under Security > Authentication, where a password policy lists which methods a user may use to reset a forgotten password. This check requires the security question factor to be inactive in every policy.
+        Where a password policy keeps its recovery methods depends on the org. Okta Classic Engine keeps them in the policy settings, and this check requires the security question factor to be inactive in every such policy. Okta Identity Engine keeps them in the rules of the policy, and there this check requires that no rule allowing self-service password reset asks for a security question as its additional verification. A rule that defers its recovery requirements to the Okta account management policy carries no methods of its own, so this check does not score it. A password policy whose self-service reset rules all defer is read from neither its rules nor its settings, which leaves it unscored. Audit the Okta account management policy by hand for those policies.
 
         **Why this matters**
 
@@ -3435,35 +4093,62 @@ queries:
       audit: |
         ### Audit via Admin Console
 
+        On Okta Classic Engine orgs:
+
         1. In the Admin Console, go to **Security > Authentication**.
         2. Open the **Password** tab and select the password policy to review.
         3. Under **Recovery settings**, confirm that **Security Question** is not enabled as a recovery factor.
 
-        A passing result shows security question recovery inactive for every policy; a failing result shows it active.
+        On Okta Identity Engine orgs:
+
+        1. In the Admin Console, go to **Security > Authenticators** and open the **Password** authenticator's policies.
+        2. Select the password policy to review, then open each of its rules.
+        3. On every rule that allows password reset, confirm that **Additional verification is** does not require a security question.
+
+        A passing result shows security question recovery used by no policy; a failing result shows a policy or a rule that uses it.
 
         ### Audit via API
 
-        Query the Okta API and inspect the result:
+        List the password policies, then list the rules of each policy:
 
         ```bash
         curl -s -H "Authorization: SSWS $OKTA_API_TOKEN" \
           "https://$OKTA_ORG.okta.com/api/v1/policies?type=PASSWORD"
+        curl -s -H "Authorization: SSWS $OKTA_API_TOKEN" \
+          "https://$OKTA_ORG.okta.com/api/v1/policies/$POLICY_ID/rules"
         ```
 
-        A passing response has `settings.recovery.factors.recovery_question.status` set to `INACTIVE` for every policy; a failing response shows it as `ACTIVE`.
+        A policy with at least one rule that carries `actions.selfServicePasswordReset.requirement` is read from its rules. A passing response omits `security_question` from `requirement.stepUp.methods` on every such rule whose `actions.selfServicePasswordReset.access` is `ALLOW`. Any other policy is read from its settings, where a passing response has `settings.recovery.factors.recovery_question.status` set to `INACTIVE`.
+
+        A rule whose `requirement.accessControl` is `AUTH_POLICY` carries no `primary` or `stepUp` of its own, so it is skipped. A policy whose self-service reset rules all set `AUTH_POLICY` is therefore read from neither its rules nor its settings. Audit those policies against the Okta account management policy, which the Admin Console lists as **Okta account management** under **Security > Authentication Policies**. Its rules that match the `recover` operation decide which authenticators the reset accepts.
       remediation:
         - id: console
           desc: |
             ### Disable security questions as a recovery factor
 
-            1. On Okta Identity Engine orgs, go to **Security > Authenticators** and select **Password**. On Okta Classic Engine orgs, go to **Security > Authentication** and select the **Password** tab.
-            2. Locate the policy and select **Edit**.
-            3. In the **Account recovery** section, clear the **Security question** option so knowledge questions cannot be used to recover a password.
-            4. Confirm a stronger recovery option such as email remains enabled so users are not locked out of self-service recovery.
+            Security question recovery must be off in every password policy, so repeat the steps for each policy.
+
+            **Keep another recovery method enabled.** A policy with no working self-service recovery sends every forgotten password to the help desk.
+
+            On Okta Classic Engine orgs:
+
+            1. Go to **Security > Authentication** and select the **Password** tab.
+            2. Select **Edit** on a password policy.
+            3. In the **Account Recovery** section, clear the **Security question** option so knowledge questions cannot be used to recover a password. Classic Engine requires the security question during password reset unless Okta Support enables the Early Access feature that omits it, so request that feature first if the option cannot be cleared.
+            4. Confirm that **Email** remains enabled.
             5. Select **Update Policy**.
+
+            On Okta Identity Engine orgs, recovery methods are chosen in the rules of each password policy rather than in its password settings:
+
+            1. Go to **Security > Authenticators** and open the **Password** authenticator's policies.
+            2. Select a password policy, then select **Edit** on each of its rules.
+            3. Set **Additional verification is** to the option that accepts any enrolled authenticator, or to **Not required**, rather than **Security Question only**.
+            4. Confirm that **Users can initiate recovery with** still includes **Email** or **Okta Verify**, then save the rule.
         - id: terraform
           desc: |
-            Set this attribute inside your single, consolidated `okta_policy_password_default` resource alongside your other password settings. The snippet below shows only the attribute relevant to this check. Applying a standalone resource that defines just this one attribute resets every other password setting on the default policy back to the Terraform provider defaults, so merge it with your existing definition rather than applying it on its own.
+            Set the attribute on every password policy, because the check fails when any single policy falls short. The default policy is the `okta_policy_password_default` resource shown below, and every additional policy you manage as an `okta_policy_password` resource needs the same attribute. Password policies created outside Terraform must be changed in the Admin Console.
+
+            **Merge the attribute into your existing resource.** The snippet shows only the attribute this check reads. Applying a resource that defines just this one attribute resets every other setting on the policy to the provider defaults, such as a minimum length of 8.
 
             ```hcl
             resource "okta_policy_password_default" "default" {
@@ -3473,22 +4158,42 @@ queries:
     refs:
       - url: https://help.okta.com/en-us/content/topics/security/policies/configure-password-policies.htm
         title: Okta Password Policies
-  - uid: mondoo-okta-security-password-settings-question-recovery-api
+      - url: https://developer.okta.com/docs/guides/okta-account-management-policy/main/
+        title: Configure an Okta account management policy
+  - uid: mondoo-okta-security-password-settings-password-question-recovery-api
     filters: asset.platform == "okta-org"
     mql: |
-      okta.policies.password.all( settings['recovery']['factors']['recovery_question']['status'] == "INACTIVE" )
-  - uid: mondoo-okta-security-password-settings-question-recovery-terraform-hcl
+      okta.policies.password
+        .where(rules.none(actions['selfServicePasswordReset']['requirement'] != empty))
+        .all(settings['recovery']['factors']['recovery_question']['status'] == "INACTIVE")
+      okta.policies.password.all(
+        rules.where(
+          actions['selfServicePasswordReset']['access'] == "ALLOW" &&
+          actions['selfServicePasswordReset']['requirement']['stepUp'] != empty
+        ).none(
+          actions['selfServicePasswordReset']['requirement']['stepUp']['methods'].contains(
+            "security_question"
+          )
+        )
+      )
+  - uid: mondoo-okta-security-password-settings-password-question-recovery-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.providers.any( nameLabel == "okta" )
     mql: |
-      terraform.resources(/okta_policy_password/).all( arguments['question_recovery'] == /var/ || arguments['question_recovery'] == "INACTIVE" )
-  - uid: mondoo-okta-security-password-settings-question-recovery-terraform-plan
+      terraform.resources(/okta_policy_password/).all(
+        arguments['question_recovery'] == /var/ || arguments['question_recovery'] == "INACTIVE"
+      )
+  - uid: mondoo-okta-security-password-settings-password-question-recovery-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains( providerName == /okta/ )
     mql: |
-      terraform.plan.resourceChanges.where( type == /okta_policy_password/ ).all( change.after['question_recovery'] == "INACTIVE" )
-  - uid: mondoo-okta-security-password-settings-question-recovery-terraform-state
+      terraform.plan.resourceChanges
+        .where(type == /okta_policy_password/)
+        .all(change.after['question_recovery'] == "INACTIVE")
+  - uid: mondoo-okta-security-password-settings-password-question-recovery-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains( type == /okta_policy_password/ )
     mql: |
-      terraform.state.resources.where( type == /okta_policy_password/ ).all( values['question_recovery'] == "INACTIVE" )
+      terraform.state.resources
+        .where(type == /okta_policy_password/)
+        .all(values['question_recovery'] == "INACTIVE")
   - uid: mondoo-okta-security-threatinsight-action-block
     title: Ensure ThreatInsight is configured to block suspicious login attempts
     impact: 100
@@ -3570,6 +4275,8 @@ queries:
             5. Select **Save**. The change can take a few minutes to take effect.
         - id: terraform
           desc: |
+            Set `action` to `block`, which logs requests from IP addresses ThreatInsight scores as malicious and denies them. `audit` only logs those requests and `none` takes no action, so both fail the check. To keep ThreatInsight from blocking addresses you trust, list the IDs of those network zones in `exclude_zones`.
+
             ```hcl
             resource "okta_threat_insight_settings" "default" {
               action = "block"
@@ -3586,15 +4293,19 @@ queries:
   - uid: mondoo-okta-security-threatinsight-action-block-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.providers.any( nameLabel == "okta" )
     mql: |
-      terraform.resources("okta_threat_insight_settings").all( arguments['action'] == "block" )
+      terraform.resources("okta_threat_insight_settings").all(arguments['action'] == "block")
   - uid: mondoo-okta-security-threatinsight-action-block-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains( providerName == /okta/ )
     mql: |
-      terraform.plan.resourceChanges.where( type == "okta_threat_insight_settings" ).all( change.after['action'] == "block" )
+      terraform.plan.resourceChanges
+        .where(type == "okta_threat_insight_settings")
+        .all(change.after['action'] == "block")
   - uid: mondoo-okta-security-threatinsight-action-block-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains( type == /okta_threat_insight_settings/ )
     mql: |
-      terraform.state.resources.where( type == "okta_threat_insight_settings" ).all( values['action'] == "block" )
+      terraform.state.resources
+        .where(type == "okta_threat_insight_settings")
+        .all(values['action'] == "block")
   - uid: mondoo-okta-security-trusted-origins-https
     title: Ensure all active trusted origins use HTTPS
     impact: 90
@@ -3671,39 +4382,53 @@ queries:
 
             1. In the Admin Console, go to **Security > API**.
             2. Select the **Trusted Origins** tab.
-            3. Review each active trusted origin. For any origin using `http://`:
-               a. Select **Edit** next to the origin.
-               b. Update the **Origin URL** to use `https://` instead of `http://`.
-               c. Select **Save**.
-            4. If the underlying application does not yet support HTTPS, configure TLS on the application first, then update the trusted origin.
+            3. If the application behind an `http://` origin does not yet serve HTTPS, configure TLS on the application first. Otherwise the updated origin no longer matches the site and its cross-origin calls and redirects stop working.
+            4. For each active trusted origin whose URL starts with `http://`:
+               1. Select **Edit** next to the origin.
+               2. Update the **Origin URL** to use `https://` instead of `http://`.
+               3. Select **Save**.
+            5. Delete any `http://` origin that is no longer needed rather than leaving it in place.
         - id: terraform
           desc: |
+            Set `origin` to the `https://` URL of the site that calls Okta, with no path. Each `scopes` block grants one use: `CORS` lets the site call the Okta API from the browser, and `REDIRECT` lets the sign-in flow return to it. Keep only the scopes the site needs. Change every existing `okta_trusted_origin` whose `origin` starts with `http://` in the same way.
+
             ```hcl
             resource "okta_trusted_origin" "example" {
-              active = true
               name   = "Example Origin"
               origin = "https://app.example.com"
-              scopes = ["CORS", "REDIRECT"]
+              status = "ACTIVE"
+
+              scopes {
+                type = "CORS"
+              }
+
+              scopes {
+                type = "REDIRECT"
+              }
             }
             ```
     refs:
-      - url: https://help.okta.com/en-us/Content/Topics/Security/API_Trusted-Origins.htm
-        title: Trusted Origins
+      - url: https://help.okta.com/oie/en-us/content/topics/security/api-trusted-origins.htm
+        title: Configure Trusted Origins
   - uid: mondoo-okta-security-trusted-origins-https-api
     filters: asset.platform == "okta-org"
     mql: okta.trustedOrigins.where(status == "ACTIVE").all(origin == /^https:\/\//)
   - uid: mondoo-okta-security-trusted-origins-https-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.providers.any( nameLabel == "okta" )
     mql: |
-      terraform.resources("okta_trusted_origin").all( arguments['origin'] == /^https:\/\// )
+      terraform.resources("okta_trusted_origin").all(arguments['origin'] == /^https:\/\//)
   - uid: mondoo-okta-security-trusted-origins-https-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains( providerName == /okta/ )
     mql: |
-      terraform.plan.resourceChanges.where( type == "okta_trusted_origin" ).all( change.after['origin'] == /^https:\/\// )
+      terraform.plan.resourceChanges
+        .where(type == "okta_trusted_origin")
+        .all(change.after['origin'] == /^https:\/\//)
   - uid: mondoo-okta-security-trusted-origins-https-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains( type == /okta_trusted_origin/ )
     mql: |
-      terraform.state.resources.where( type == "okta_trusted_origin" ).all( values['origin'] == /^https:\/\// )
+      terraform.state.resources
+        .where(type == "okta_trusted_origin")
+        .all(values['origin'] == /^https:\/\//)
   - uid: mondoo-okta-security-signon-requires-mfa
     title: Ensure sign-on policy rules require MFA
     impact: 90
@@ -3743,7 +4468,9 @@ queries:
       desc: |
         This check verifies that signing in to the org actually requires a second factor, not merely that users have one enrolled.
 
-        Global session policy rules decide what a user must present to establish an Okta session. Each rule is written in the Admin Console under Security > Global Session Policy and independently states whether multifactor authentication is required for the people and conditions it matches. This check requires every active rule other than the catch-all to demand a factor.
+        Global session policy rules decide what a user must present to establish an Okta session. Each rule is written in the Admin Console under Security > Global Session Policy and independently states whether multifactor authentication is required for the people and conditions it matches. This check requires every active rule in every active policy that allows sign-in to demand a factor, including the Default Rule at the bottom of the default policy, which matches every sign-in that no other rule catches.
+
+        Rules that deny access are exempt. A deny rule blocks the sign-in outright, so it issues no session and never prompts for a factor, and Okta's own deny-rule example leaves the factor requirement off. Requiring a factor on a rule that grants nothing would report a defect where none exists.
 
         **Why this matters**
 
@@ -3757,11 +4484,11 @@ queries:
       audit: |
         ### Audit via Admin Console
 
-        1. In the Admin Console, go to **Security > Authentication**.
-        2. Open the **Sign On** tab and select each active sign-on policy.
-        3. Review each active rule other than the catch-all rule and confirm it requires a second factor.
+        1. In the Admin Console, go to **Security > Global Session Policy** on Okta Identity Engine orgs, or go to **Security > Authentication** and open the **Sign On** tab on Okta Classic Engine orgs.
+        2. Select each active policy.
+        3. Review each active rule that is set to **Allow** access, including the **Default Rule**, and confirm it requires a second factor. Rules set to **Deny** access need no factor.
 
-        A passing result shows every active rule requiring multi-factor authentication; a failing result shows at least one active rule that does not require a factor.
+        A passing result shows every active rule that allows access requiring multi-factor authentication; a failing result shows at least one active rule that allows access without requiring a factor.
 
         ### Audit via API
 
@@ -3772,7 +4499,7 @@ queries:
           "https://$OKTA_ORG.okta.com/api/v1/policies?type=OKTA_SIGN_ON"
         ```
 
-        For each active policy, retrieve its rules with `GET /api/v1/policies/{id}/rules`. A passing response has every active rule with `actions.signon.requireFactor` set to `true`; a failing response has at least one active rule with it set to `false`.
+        For each active policy, retrieve its rules with `GET /api/v1/policies/{id}/rules`. A passing response has every active rule either with `actions.signon.access` set to `DENY` or with `actions.signon.requireFactor` set to `true`; a failing response has at least one active rule whose `actions.signon.access` is `ALLOW` and whose `actions.signon.requireFactor` is `false`.
       remediation:
         - id: console
           desc: |
@@ -3783,7 +4510,7 @@ queries:
             On Okta Identity Engine orgs:
 
             1. Go to **Security > Global Session Policy**.
-            2. For each active rule, select **Edit** and set **Establish the user session with** to require a password and another factor, then select **Update Rule**.
+            2. For each active rule whose **Access** is set to **Allowed**, select **Edit**, set **Multifactor authentication (MFA) is** to **Required**, choose when **Users will be prompted for MFA**, and save the rule. **Establish the user session with** only picks the first factor and does not make a second factor required.
             3. Go to **Security > Authentication Policies** to enforce MFA at the point each application is accessed. Open each policy, edit its rules, and require a second factor for app access.
 
             On Okta Classic Engine orgs:
@@ -3792,38 +4519,64 @@ queries:
             2. For each active policy, review its rules and select **Edit** on each rule.
             3. Select **Prompt for Factor** and choose how often users are prompted, then select **Update Rule**.
 
-            Repeat for all active rules so no rule allows password-only sign-in. Requiring a second factor blocks an attacker who holds only a stolen or guessed password.
+            Repeat for all active rules that allow access in every active policy, including each policy's **Default Rule**, so no rule allows password-only sign-in. Leave rules that deny access alone, since they issue no session at all. Requiring a second factor blocks an attacker who holds only a stolen or guessed password.
+
+            **Confirm that users can complete MFA before you save.** Accounts with no enrolled authenticator cannot establish a session once their rule requires a factor, so enroll users first and keep a break-glass admin who can sign in.
         - id: terraform
           desc: |
+            Set `mfa_required = true` on every `okta_policy_rule_signon` resource, together with `mfa_prompt`, which Okta requires whenever MFA is required. `mfa_prompt` chooses when users are challenged: `ALWAYS` on every sign-in, `DEVICE` for a new device, or `SESSION` after the factor lifetime expires. The `policy_id` refers to the global session policy the rule belongs to.
+
+            A new rule does not change the rules that already exist. The check evaluates every active rule in every active global session policy except those that set `access = "DENY"`, so edit existing rules that allow password-only sign-in, including each policy's **Default Rule**, in the Admin Console as well.
+
             ```hcl
             resource "okta_policy_rule_signon" "require_mfa" {
               policy_id    = okta_policy_signon.default.id
               name         = "Require MFA"
               status       = "ACTIVE"
               mfa_required = true
+              mfa_prompt   = "ALWAYS"
             }
             ```
     refs:
-      - url: https://help.okta.com/en-us/Content/Topics/Security/policies/configure-signon-policy.htm
-        title: Configure Sign-On Policies
+      - url: https://help.okta.com/en-us/content/topics/security/policies/configure-signon-policies.htm
+        title: Configure an Okta sign-on policy
   - uid: mondoo-okta-security-signon-requires-mfa-api
     filters: asset.platform == "okta-org"
     mql: |
       okta.policies.signOn.where(status == "ACTIVE").all(
-        rules.where(status == "ACTIVE" && name != "Catch-all Rule").all(actions["signon"]["requireFactor"] == true)
+        rules.where(status == "ACTIVE").all(
+          actions["signon"]["access"] == "DENY" || actions["signon"]["requireFactor"] == true
+        )
       )
   - uid: mondoo-okta-security-signon-requires-mfa-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.providers.any( nameLabel == "okta" )
     mql: |
-      terraform.resources("okta_policy_rule_signon").all( arguments['mfa_required'] == /^var\./ || arguments['mfa_required'] == true || arguments['factor_required'] == true )
+      terraform.resources("okta_policy_rule_signon").all(
+        arguments['access'] == "DENY" ||
+        arguments['mfa_required'] == /^var\./ ||
+        arguments['mfa_required'] == true ||
+        arguments['factor_required'] == true
+      )
   - uid: mondoo-okta-security-signon-requires-mfa-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains( providerName == /okta/ )
     mql: |
-      terraform.plan.resourceChanges.where( type == "okta_policy_rule_signon" ).all( change.after['mfa_required'] == true || change.after['factor_required'] == true )
+      terraform.plan.resourceChanges
+        .where(type == "okta_policy_rule_signon")
+        .all(
+          change.after['access'] == "DENY" ||
+          change.after['mfa_required'] == true ||
+          change.after['factor_required'] == true
+        )
   - uid: mondoo-okta-security-signon-requires-mfa-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains( type == /okta_policy_rule_signon/ )
     mql: |
-      terraform.state.resources.where( type == "okta_policy_rule_signon" ).all( values['mfa_required'] == true || values['factor_required'] == true )
+      terraform.state.resources
+        .where(type == "okta_policy_rule_signon")
+        .all(
+          values['access'] == "DENY" ||
+          values['mfa_required'] == true ||
+          values['factor_required'] == true
+        )
   # No Terraform variants: counts ORG_ADMIN role assignments across the org.
   # Per-user `okta_user_admin_roles` HCL would only see TF-managed grants and
   # miss assignments made via the API or Admin Console — the runtime check
@@ -3896,7 +4649,10 @@ queries:
           desc: |
             ### Reduce the number of organization admins
 
-            Organization admin access in Okta can be granted to individual users and to groups. This check evaluates groups that hold the role, so pay particular attention to group-based assignments.
+            Organization admin access in Okta can be granted to individual users and to groups. This check evaluates groups that hold the role, so pay particular attention to group-based assignments. Every group that carries the org admin role must meet both conditions:
+
+            - Fewer members than the configured maximum, which defaults to 15, so a group passes with at most 14 members.
+            - No group owners.
 
             1. In the Admin Console, go to **Security > Administrators**.
             2. Under **Admin Roles**, filter the admin list by the org admin role to see every user and group that grants it. The **Admin** tab lists grants by **Users** and by **Groups**, so review both.
@@ -3911,4 +4667,7 @@ queries:
         title: Administrator Role Comparison
   - uid: mondoo-okta-security-limit-org-admins-api
     filters: asset.platform == "okta-org"
-    mql: okta.groups.where(roles.contains(type == "ORG_ADMIN")).all(members.length < props.maxOrgAdmins && owners.length == 0)
+    mql: |
+      okta.groups
+        .where(roles.contains(type == "ORG_ADMIN"))
+        .all(members.length < props.maxOrgAdmins && owners.length == 0)

@@ -3,11 +3,12 @@
 policies:
   - uid: mondoo-dns-security
     name: Mondoo DNS Security
-    version: 1.5.1
+    version: 1.6.4
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
       mondoo.com/platform: host
+      mondoo.com/icon: dns
     require:
       - provider: network
     authors:
@@ -35,6 +36,35 @@ policies:
       # The root cause is upstream (initDns substitutes an empty fqdn for an IP
       # target); this guard is what protects users until they pick that up, since
       # the network provider versions independently of cnspec.
+      #
+      # The four zone-wide checks are filtered on `dns.fqdn ==
+      # domainName.effectiveTLDPlusOne || dns.fqdn == dns.zone.fqdn`, which
+      # keeps them on the names able to answer them. DNSKEY, NS and SOA records
+      # exist at a zone apex and nowhere else inside the zone, so asking
+      # www.example.com whether its zone is signed, or how many nameservers
+      # serve it, reads empty and fails a name that has nothing to misconfigure.
+      # Scanning an apex surfaces the `www` host as an asset of its own, which
+      # is where those failures were reported.
+      #
+      # The apex is established by delegation (`dns.zone`) rather than by the
+      # public suffix list, so a delegated subdomain is audited as the zone it
+      # is: `cs.cmu.edu` has its own nameservers and its own signing state, and
+      # an eTLD+1 test alone would skip it as a subdomain of `cmu.edu`. This
+      # needs network provider 13.3.1 or newer, which is where `dns.zone` lands.
+      #
+      # The registrable-domain test comes first so the common case never makes
+      # the lookup. `dns.zone` walks the delegation over the network, and
+      # dnsshake reports a query failure as an error rather than a null zone —
+      # deliberately, so a resolver outage is not read as "this name has no
+      # zone". A filter that errors is not a filter that is false: the resolver
+      # drops the check from the resolved policy, so a timed-out lookup removes
+      # these four silently, with no failure and no error in the report. For a
+      # name whose zone apex is its registrable domain — every name this policy
+      # is normally pointed at — the first arm is true and `||` short-circuits
+      # before `dns.zone` is ever touched. A delegated apex such as `cs.cmu.edu`
+      # still needs the lookup, and remains exposed to that outage; the ordering
+      # shrinks the window rather than closing it. Closing it means teaching the
+      # resolver to tell a filter that errored from one that was false.
       - title: Networking
         filters: |
           asset.family.contains('network') && dns.fqdn != empty
@@ -52,7 +82,7 @@ queries:
   - uid: mondoo-dns-security-no-cname-for-root-domain
     title: Ensure no CNAME is used for root domain
     impact: 60
-    filters: domainName.fqdn == domainName.effectiveTLDPlusOne
+    filters: dns.fqdn == domainName.effectiveTLDPlusOne || dns.fqdn == dns.zone.fqdn
     tags:
       compliance/bsi-sys-1-5: false
       compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-log-08
@@ -137,12 +167,10 @@ queries:
               ttl     = 1
             }
             ```
-    refs:
-      - url: https://www.cisa.gov/dns-security
-        title: CISA DNS Security
   - uid: mondoo-dns-security-no-ip-for-ns-mx-records
     title: Ensure NS and MX records are not pointing to IP addresses
     impact: 75
+    filters: dns.fqdn == domainName.effectiveTLDPlusOne || dns.fqdn == dns.zone.fqdn
     tags:
       compliance/bsi-sys-1-5: false
       compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-log-08
@@ -159,13 +187,12 @@ queries:
       compliance/soc2-2017: soc2-control-cc7-2-1
       compliance/vda-isa-5: vda-isa-5-5-2-4
     mql: |
-      dns.mx != empty
       dns.mx.all(domainName != regex.ipv4 && domainName != regex.ipv6)
       dns.records.where(type == "NS") != empty
-      dns.records.where(type == "NS").all( rdata != regex.ipv4 && rdata != regex.ipv6 )
+      dns.records.where(type == "NS").all(rdata != regex.ipv4 && rdata != regex.ipv6)
     docs:
       desc: |
-        This check verifies that every `NS` and `MX` record in the zone names a host rather than a literal address, and that both record sets exist at all.
+        This check verifies that every `NS` and `MX` record in the zone names a host rather than a literal address, and that the zone publishes `NS` records. A domain that receives no mail needs no `MX` record, so one without any passes.
 
         Both record types are defined to carry a domain name in their data, and the address is resolved separately through that name's `A` or `AAAA` record. In your DNS provider's control panel that means an `NS` record reading `ns1.example.com` and an `MX` record reading `10 mail.example.com`, with each of those hostnames having an address record of its own.
 
@@ -231,9 +258,6 @@ queries:
             ```
 
             Route 53 creates the apex `NS` record as soon as the hosted zone exists, so a plain `aws_route53_record` of type `NS` at the apex fails to apply with a "but it already exists" error. `allow_overwrite = true` lets the same run manage the record. Reading the values from `name_servers` also keeps them the hostnames Route 53 assigned, which is what this check requires. Where you run your own nameservers, list their hostnames instead and publish an `A` or `AAAA` record for each.
-    refs:
-      - url: https://www.cisa.gov/dns-security
-        title: CISA DNS Security
   - uid: mondoo-dns-security-no-legacy-ms-365-mx-records
     title: Ensure legacy MX records are not used with Microsoft 365
     impact: 80
@@ -253,10 +277,10 @@ queries:
       compliance/soc2-2017: soc2-control-cc7-2-1
       compliance/vda-isa-5: vda-isa-5-5-2-4
     mql: |
-      dns.mx.all( domainName.downcase != "mail.outlook.com." )
-      dns.mx.all( domainName.downcase != "mail.messaging.microsoft.com." )
-      dns.mx.all( domainName.downcase != "mail.global.frontbridge.com." )
-      dns.mx.all( domainName.downcase != "mail.global.bigfish.com." )
+      dns.mx.all(domainName.downcase != "mail.outlook.com.")
+      dns.mx.all(domainName.downcase != "mail.messaging.microsoft.com.")
+      dns.mx.all(domainName.downcase != "mail.global.frontbridge.com.")
+      dns.mx.all(domainName.downcase != "mail.global.bigfish.com.")
     docs:
       desc: |
         This check verifies that the domain's `MX` records do not point at Microsoft's retired mail endpoints.
@@ -333,45 +357,45 @@ queries:
       compliance/soc2-2017: soc2-control-cc7-2-1
       compliance/vda-isa-5: vda-isa-5-5-2-4
     mql: |-
-      dns.mx.where(domainName == /l\.google\.com\./).
+      dns.mx.where(domainName.downcase == /(^|\.)google(mail)?\.com\.$/).
         map(domainName.downcase).
-        containsOnly(["aspmx.l.google.com.", "alt1.aspmx.l.google.com.", "alt2.aspmx.l.google.com.", "alt3.aspmx.l.google.com.", "alt4.aspmx.l.google.com."])
+        containsOnly(
+          [
+            "smtp.google.com.",
+            "aspmx.l.google.com.",
+            "alt1.aspmx.l.google.com.",
+            "alt2.aspmx.l.google.com.",
+            "alt3.aspmx.l.google.com.",
+            "alt4.aspmx.l.google.com."
+          ]
+        )
     docs:
       desc: |
-        This check verifies that a domain routing mail through Google Workspace publishes only the canonical Google mail endpoints, with no stale host left behind under the same suffix.
+        This check verifies that a domain routing mail through Google Workspace publishes only Google's current mail endpoints, with no older Google host left behind.
 
-        The records live at the zone apex in your DNS provider's control panel. Google Workspace expects five `MX` records: `aspmx.l.google.com` at preference 1, then `alt1.aspmx.l.google.com` and `alt2.aspmx.l.google.com` at 5, then `alt3.aspmx.l.google.com` and `alt4.aspmx.l.google.com` at 10. The check looks at every record whose target sits under `l.google.com` and requires that set to contain nothing but those five.
+        The records live at the zone apex in your DNS provider's control panel. Google Workspace currently asks for a single `MX` record, `smtp.google.com` at preference 1. Domains set up before 2023 may instead publish five records: `aspmx.l.google.com` at preference 1, then `alt1.aspmx.l.google.com` and `alt2.aspmx.l.google.com` at 5, then `alt3.aspmx.l.google.com` and `alt4.aspmx.l.google.com` at 10. Google still supports that set. The check looks at every record whose target sits under `google.com` or `googlemail.com` and requires each one to be among those six hosts. Older values such as `aspmx2.googlemail.com` and `aspmx3.googlemail.com` fail. A domain whose mail does not go to Google publishes no such record and passes.
 
         **Why this matters**
 
         An `MX` record decides where the internet delivers your mail, and anyone can read it. A record pointing at a host that is no longer yours hands mail to whoever controls that host: password resets, invoices, contract attachments, and anything else that arrives by email. The recipient never sees a failure, because delivery succeeded, and the sender has no way to know their message went somewhere else.
 
-        Stale endpoints under `l.google.com` are usually left behind by a migration, a decommissioned regional relay, or a zone file copied between domains. They keep receiving mail for as long as they resolve, and because the domain still works for everyone, nobody investigates.
+        Google hosts that Google no longer lists are usually left behind by a setup that predates the current values, or by a zone file copied between domains. They keep receiving mail for as long as they resolve, and because the domain still works for everyone, nobody investigates.
 
         Delivering through the canonical endpoints is also what makes Google Workspace's own protections apply. Spam and phishing filtering, transport encryption negotiation between sending servers, and the account-level controls over what happens to a message all sit behind those hosts. Mail that reaches a mailbox by some other path skipped every one of them.
 
-        Publish the five records, delete anything else pointing into Google's mail infrastructure, and confirm the result with a `dig MX` query rather than trusting the control panel view.
+        Publish `smtp.google.com`, delete every other `MX` record, and confirm the result with a `dig MX` query rather than trusting the control panel view.
       audit: |
         Run the `dig MX <domain>` command and inspect the answer section.
 
-        A passing result shows MX records pointing only to `aspmx.l.google.com` and its `alt1` through `alt4` variants. A failing result shows a record under `l.google.com` that points to any other host.
+        A passing result shows every Google MX record pointing to `smtp.google.com`, or to `aspmx.l.google.com` and its `alt1` through `alt4` variants. A failing result shows a record under `google.com` or `googlemail.com` that points to any other host, such as `aspmx2.googlemail.com`.
       remediation:
         - id: console
           desc: |
             To publish the Google Workspace MX records using your DNS provider's control panel:
 
             1. Sign in to the control panel for the provider that hosts the zone and open the DNS records for the domain.
-            2. Add `MX` records at the apex for the five Google endpoints, with these preference values:
-
-                | Preference | Mail server |
-                |---|---|
-                | 1 | `ASPMX.L.GOOGLE.COM` |
-                | 5 | `ALT1.ASPMX.L.GOOGLE.COM` |
-                | 5 | `ALT2.ASPMX.L.GOOGLE.COM` |
-                | 10 | `ALT3.ASPMX.L.GOOGLE.COM` |
-                | 10 | `ALT4.ASPMX.L.GOOGLE.COM` |
-
-            3. Delete any remaining MX records that point at a previous mail provider, so mail cannot be routed to a system nobody monitors.
+            2. Add one `MX` record at the apex with preference `1` and mail server `SMTP.GOOGLE.COM`.
+            3. Delete every other MX record, including older Google hosts such as `ASPMX2.GOOGLEMAIL.COM` and any record pointing at a previous mail provider, so mail cannot be routed to a system nobody monitors.
             4. Save the zone.
         - id: cli
           desc: |
@@ -383,8 +407,8 @@ queries:
                 dig +noall +answer example.com MX
                 ```
 
-            2. Publish the five `ASPMX`/`ALT*.ASPMX` records with the preferences above through your provider's API or CLI, and remove any others.
-            3. Re-run the command. A passing zone returns exactly the five Google endpoints and no third-party mail hosts.
+            2. Publish `1 SMTP.GOOGLE.COM` through your provider's API or CLI, and remove every other MX record.
+            3. Re-run the command. A passing zone returns `smtp.google.com` and no older Google or third-party mail hosts.
         - id: terraform
           desc: |
             To publish the Google Workspace MX records with Terraform:
@@ -395,21 +419,16 @@ queries:
               name    = "example.com"
               type    = "MX"
               ttl     = 3600
-              records = [
-                "1 ASPMX.L.GOOGLE.COM",
-                "5 ALT1.ASPMX.L.GOOGLE.COM",
-                "5 ALT2.ASPMX.L.GOOGLE.COM",
-                "10 ALT3.ASPMX.L.GOOGLE.COM",
-                "10 ALT4.ASPMX.L.GOOGLE.COM",
-              ]
+              records = ["1 SMTP.GOOGLE.COM"]
             }
             ```
     refs:
-      - url: https://support.google.com/a/answer/140034?hl=en
-        title: Set up MX records for Google Workspace email
+      - url: https://knowledge.workspace.google.com/admin/domains/set-up-mx-records-for-google-workspace?hl=en
+        title: Set up MX records for Google Workspace
   - uid: mondoo-dns-security-dnssec-enabled
     title: Ensure DNSSEC is enabled
     impact: 75
+    filters: dns.fqdn == domainName.effectiveTLDPlusOne || dns.fqdn == dns.zone.fqdn
     tags:
       compliance/bsi-sys-1-5: false
       compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-04
@@ -426,12 +445,14 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-4-2-1
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-2
-    mql: dns.dnssec.enabled
+    mql: |
+      dns.dnssec.enabled
+      dns.dnssec.dsRecords.any(matchesPublishedKey == true)
     docs:
       desc: |
-        This check verifies that the domain is signed with DNSSEC, by confirming that the zone publishes `DNSKEY` records.
+        This check verifies that the domain is signed with DNSSEC and that the parent zone vouches for the signature: the zone publishes `DNSKEY` records, and the parent publishes a `DS` record that matches one of them.
 
-        Signing is enabled at the DNS host, which generates the keys and starts serving `DNSKEY` and `RRSIG` records alongside the existing data. That is only half of it. The registrar must then publish a `DS` record in the parent zone, and until it does, resolvers have no trust anchor to validate against and the signatures are ignored. Where the host and the registrar are the same company, confirm it published the `DS` rather than assuming so, and verify from outside with a `dig DS` query.
+        Signing is enabled at the DNS host, which generates the keys and starts serving `DNSKEY` and `RRSIG` records alongside the existing data. That is only half of it. The registrar must then publish a `DS` record in the parent zone, and until it does, resolvers have no trust anchor to validate against and the signatures are ignored. A zone signed without that `DS` record fails this check, as does one whose `DS` records all name keys the zone no longer publishes, since resolvers can validate neither. Where the host and the registrar are the same company, confirm it published the `DS` rather than assuming so, and verify from outside with a `dig DS` query.
 
         **Why this matters**
 
@@ -443,9 +464,9 @@ queries:
 
         Watch signature expiry and key rollover after enabling it, since a zone whose signatures lapse fails closed for validating resolvers.
       audit: |
-        Run the `dig DNSKEY <domain>` command and inspect the answer section.
+        Run the `dig DNSKEY <domain>` and `dig DS <domain>` commands and inspect each answer section.
 
-        A passing result shows one or more DNSKEY records published for the domain. A failing result shows an empty answer section, indicating DNSSEC is not enabled.
+        A passing result shows one or more DNSKEY records published for the domain and a DS record whose key tag matches one of those keys. A failing result shows no DNSKEY records, meaning the zone is not signed, or no matching DS record, meaning the parent zone does not delegate to the signed zone and resolvers ignore its signatures.
       remediation:
         - id: console
           desc: |
@@ -504,8 +525,8 @@ queries:
 
             Terraform can sign the zone, but publishing the DS record at the registrar is a registrar operation. Where the registrar is not the DNS host, complete that step in the registrar's control panel or API.
     refs:
-      - url: https://www.icann.org/resources/pages/dnssec-what-is-it-why-is-it-important-2019-03-05-en
-        title: ICANN DNSSEC Overview
+      - url: https://www.icann.org/resources/pages/dnssec-what-is-it-why-important-2019-03-05-en
+        title: DNSSEC – What Is It and Why Is It Important?
   - uid: mondoo-dns-security-no-wildcard
     title: Ensure no wildcard DNS records are configured
     impact: 85
@@ -533,7 +554,7 @@ queries:
     # Uses dns.fqdn rather than domainName.fqdn: domainName errors with
     # "cannot derive eTLD+1" on a name that is itself a public suffix.
     mql: |
-      dns(fqdn: "mondoo-wildcard-probe-x7f3q9." + dns.fqdn).records.where(type == "A") == empty
+      dns(fqdn: "mondoo-wildcard-probe-x7f3q9." + dns.fqdn).records.where(type.in(["A", "AAAA"])) == empty
     docs:
       desc: |
         This check verifies that the zone publishes no wildcard record, meaning a record whose owner name is `*` and which therefore answers for every label nobody defined explicitly.
@@ -614,12 +635,10 @@ queries:
             ```
 
             Remove any `name = "*.example.com"` resource once the explicit records are in place.
-    refs:
-      - url: https://www.cisa.gov/dns-security
-        title: CISA DNS Security
   - uid: mondoo-dns-security-ns-redundancy
     title: Ensure at least two NS records exist
     impact: 60
+    filters: dns.fqdn == domainName.effectiveTLDPlusOne || dns.fqdn == dns.zone.fqdn
     tags:
       compliance/bsi-sys-1-5: false
       compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-bcr-08
@@ -738,12 +757,12 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-10-2-1
       compliance/soc2-2017: soc2-control-cc7-2-1
       compliance/vda-isa-5: vda-isa-5-5-2-4
-    mql: dns.records.where(type.in(["A", "AAAA"])).all(ttl == null || ttl >= 60)
+    mql: dns.authoritativeRecords.where(type.in(["A", "AAAA"])).all(ttl == null || ttl >= 60)
     docs:
       desc: |
         This check verifies that the `A` and `AAAA` records in the zone carry a TTL of at least 60 seconds.
 
-        The TTL is the per-record field telling resolvers how long they may cache an answer, set in the TTL column of your DNS provider's control panel. Production address records normally sit between 300 and 3600 seconds. The check accepts any value of 60 or above, and also accepts a record whose TTL the provider does not report.
+        The TTL is the per-record field telling resolvers how long they may cache an answer, set in the TTL column of your DNS provider's control panel. Production address records normally sit between 300 and 3600 seconds. The check accepts any value of 60 or above, and also accepts a record whose TTL the provider does not report. It reads the TTL from the zone's authoritative nameservers, because a caching resolver reports the time left on its cached copy, which counts down toward zero.
 
         **Why this matters**
 
@@ -753,7 +772,7 @@ queries:
 
         Raise the value once a cutover is finished, and treat a low TTL on a record with no migration in progress as a change to investigate rather than as a preference somebody expressed.
       audit: |
-        Run the `dig <domain>` command and inspect the TTL column of the A and AAAA records in the answer section.
+        Run the `dig @<authoritative nameserver> <domain>` command and inspect the TTL column of the A and AAAA records in the answer section. Ask an authoritative nameserver from `dig NS <domain>`: a caching resolver answers with the time left on its cached copy, not the configured TTL.
 
         A passing result shows every A and AAAA record with a TTL of 60 seconds or greater. A failing result shows an A or AAAA record with a TTL below 60 seconds.
       remediation:
@@ -798,6 +817,3 @@ queries:
             ```
 
             Where a short TTL is needed for a planned cutover, change `ttl` in a dedicated commit and revert it once the migration completes, so the low value does not silently become permanent.
-    refs:
-      - url: https://www.cisa.gov/dns-security
-        title: CISA DNS Security

@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"regexp"
 	"sort"
 	"strings"
@@ -58,12 +59,6 @@ func (l *BundleLoader) getResolver(path string) (BundleResolver, error) {
 		}
 	}
 	return nil, fmt.Errorf("no resolver found for path '%s'", path)
-}
-
-// Deprecated: Use BundleLoader.BundleFromPaths instead
-func BundleFromPaths(paths ...string) (*Bundle, error) {
-	defaultLoader := DefaultBundleLoader()
-	return defaultLoader.BundleFromPaths(paths...)
 }
 
 // iterates through all the resolvers until it finds an applicable one and then uses that to load the bundle
@@ -180,6 +175,9 @@ func (p *Bundle) ConvertQuerypacks() {
 			Props:    pack.Props,
 			Require:  pack.Require,
 			Groups:   convertQueryPackGroups(pack),
+			// packs declare strict mode the same way policies do; carry the
+			// tri-state across so "unset" keeps falling back to the config default
+			Strict: pack.Strict,
 			// we need this to indicate that the policy was converted from a querypack
 			ScoringSystem: ScoringSystem_DATA_ONLY,
 		}
@@ -515,6 +513,10 @@ func extractQueryDocs(query *Mquery, w docsPrinter, noIDs bool) {
 					w.Write("query remediation "+remediation.Id, remediation.Desc)
 				}
 			}
+			for _, secret := range query.Docs.Remediation.Secrets {
+				w.Write("query remediation secret question", secret.Question)
+				w.Write("query remediation secret help", secret.Help)
+			}
 		}
 	}
 }
@@ -527,6 +529,13 @@ func extractPropertyDocs(prop *Property, w docsPrinter, noIDs bool) {
 
 	w.Write("property title", prop.Title)
 	w.Write("property description", prop.Desc)
+	if prop.Prompt != nil {
+		w.Write("property question", prop.Prompt.Question)
+		w.Write("property help", prop.Prompt.Help)
+		for _, s := range prop.Prompt.Suggestions {
+			w.Write("property suggestion", s.Label)
+		}
+	}
 }
 
 func extractPolicyDocs(policy *Policy, w docsPrinter, noIDs bool) {
@@ -764,6 +773,11 @@ type BundleCompileConf struct {
 	RemoveFailing bool
 }
 
+// LocalExecutionOwnerMrn owns the policies and queries of a bundle compiled
+// without an owner, which is a bundle loaded from a local file. The MRNs under it
+// are made up by the scan that compiles the bundle, not assigned by the platform.
+const LocalExecutionOwnerMrn = "//local.cnspec.io/run/local-execution"
+
 // Compile PolicyBundle into a PolicyBundleMap
 // Does 4 things:
 // 1. turns policy bundle into a map for easier access
@@ -776,7 +790,7 @@ func (p *Bundle) CompileExt(ctx context.Context, conf BundleCompileConf) (*Polic
 	ownerMrn := p.OwnerMrn
 	if ownerMrn == "" {
 		// this only happens for local bundles where queries have no mrn yet
-		ownerMrn = "//local.cnspec.io/run/local-execution"
+		ownerMrn = LocalExecutionOwnerMrn
 	}
 
 	cache := &bundleCache{
@@ -789,6 +803,8 @@ func (p *Bundle) CompileExt(ctx context.Context, conf BundleCompileConf) (*Polic
 		lookupQuery:   map[string]*Mquery{},
 		codeBundles:   map[string]*llx.CodeBundle{},
 		parents:       map[string][]parent{},
+		overrideRefs:  map[*Mquery]struct{}{},
+		strictClaims:  map[string]strictClaim{},
 	}
 
 	// Process variants and inherit attributes filled from their parents
@@ -810,7 +826,7 @@ func (p *Bundle) CompileExt(ctx context.Context, conf BundleCompileConf) (*Polic
 		}
 	}
 
-	if err := cache.prepareMRNs(); err != nil {
+	if err := cache.prepareMRNs(ctx); err != nil {
 		return nil, err
 	}
 
@@ -826,6 +842,19 @@ func (p *Bundle) CompileExt(ctx context.Context, conf BundleCompileConf) (*Polic
 	for i := range p.Policies {
 		policy := p.Policies[i]
 		policyCache := cache.clone()
+
+		// Strict mode is declared by the policy and applies to all of its
+		// queries. An undeclared policy inherits the operator's default, which is
+		// why Policy.Strict is a tri-state (mql ADR 043 §6).
+		//
+		// Note this covers the policy's queries, checks and risk factors, but not
+		// its asset filters: those are compiled on the bundle-wide config above.
+		// Filters are deduplicated across policies by CodeId, so compiling the
+		// same filter two ways would split matching rather than just change the
+		// mode. Filters are predicates over asset metadata, not assertions, so
+		// they gain little from strictness.
+		policyCache.conf.Strict = policy.EffectiveStrict(conf.Strict)
+		policyCache.strictOwner = policy
 
 		// !this is very important to prevent user overrides! vv
 		policy.InvalidateAllChecksums()
@@ -957,6 +986,11 @@ func LiftPropertiesToPolicy(policy *Policy, lookupQuery map[string]*Mquery) erro
 				for _, q := range arr {
 					resolvedQuery := lookupQuery[q.Mrn]
 					if resolvedQuery == nil {
+						if isOverride(q.Action, g.Type) {
+							// See the same case below: an override does not
+							// define the content it points at.
+							continue
+						}
 						return fmt.Errorf("failed to resolve query %s in policy %s", q.Mrn, policy.Mrn)
 					}
 					for _, prop := range resolvedQuery.Props {
@@ -997,6 +1031,12 @@ func LiftPropertiesToPolicy(policy *Policy, lookupQuery map[string]*Mquery) erro
 			for _, q := range arr {
 				resolvedQuery := lookupQuery[q.Mrn]
 				if resolvedQuery == nil {
+					if isOverride(q.Action, g.Type) {
+						// An override references content another policy owns,
+						// so this bundle does not define it and has no props of
+						// its own to lift for it.
+						continue
+					}
 					return fmt.Errorf("failed to resolve query %s in policy %s", q.Mrn, policy.Mrn)
 				}
 				if len(resolvedQuery.Props) == 0 {
@@ -1097,6 +1137,25 @@ type bundleCache struct {
 	conf          BundleCompileConf
 	errors        []error
 	parents       map[string][]parent
+	// overrideRefs holds the group entries that only *reference* content owned
+	// by another policy and adjust it (action/impact/mql), as opposed to
+	// defining it. Keyed by pointer because the same MRN can legitimately be a
+	// definition in one policy and a reference in another. A reference is never
+	// published into bundle.Queries and is never substituted by the definition
+	// it points at; see prepareMRNs and precompileQuery.
+	overrideRefs map[*Mquery]struct{}
+	// strictOwner is the policy this (cloned) cache is compiling for, if any.
+	// Set only on the per-policy clones; the bundle-wide pass leaves it nil.
+	strictOwner *Policy
+	// strictClaims records which strict mode each query was compiled under and
+	// by which policy. Shared across clones on purpose - it is what detects two
+	// policies disagreeing about a query they both use.
+	strictClaims map[string]strictClaim
+}
+
+type strictClaim struct {
+	strict bool
+	policy string
 }
 
 func (c *bundleCache) clone() *bundleCache {
@@ -1109,16 +1168,15 @@ func (c *bundleCache) clone() *bundleCache {
 		bundle:        c.bundle,
 		errors:        c.errors,
 		conf:          c.conf,
+		// Shared, like removeQueries: prepareMRNs runs once on the parent and
+		// classifies every group entry in the bundle, so the per-policy clones
+		// must see the same classification.
+		overrideRefs: c.overrideRefs,
+		strictClaims: c.strictClaims,
 	}
-	for k, v := range c.lookupQuery {
-		res.lookupQuery[k] = v
-	}
-	for k, v := range c.lookupProps {
-		res.lookupProps[k] = v
-	}
-	for k, v := range c.uid2mrn {
-		res.uid2mrn[k] = v
-	}
+	maps.Copy(res.lookupQuery, c.lookupQuery)
+	maps.Copy(res.lookupProps, c.lookupProps)
+	maps.Copy(res.uid2mrn, c.uid2mrn)
 	return res
 }
 
@@ -1143,9 +1201,178 @@ func (c *bundleCache) error() error {
 	return errors.New(msg.String())
 }
 
+// policyOwnerScope strips the trailing policies/<id> pair off a policy MRN to
+// get the scope that owns it:
+//
+//	//policy.api.mondoo.app/policies/mondoo-aws-security
+//	  -> //policy.api.mondoo.app
+//	//captain.api.mondoo.app/spaces/acme/policies/overlay
+//	  -> //captain.api.mondoo.app/spaces/acme
+//
+// That scope is where the policy's own checks live, which is what an override
+// referencing one of them has to be resolved against.
+func policyOwnerScope(policyMrn string) (string, bool) {
+	m, err := mrn.NewMRN(policyMrn)
+	if err != nil {
+		return "", false
+	}
+	parts := strings.Split(m.RelativeResourceName, "/")
+	if len(parts) < 2 || parts[len(parts)-2] != MRN_RESOURCE_POLICY {
+		return "", false
+	}
+	m.RelativeResourceName = strings.Join(parts[:len(parts)-2], "/")
+	return m.String(), true
+}
+
+// importedPolicyScopes lists the owner scopes of every policy this one pulls in
+// through a group, deduplicated and in bundle order. Only refs that already
+// carry an MRN count: a uid-only ref names a policy inside this bundle, whose
+// checks are therefore in the bundle too and need no scope probing.
+func importedPolicyScopes(policy *Policy) []string {
+	var res []string
+	seen := map[string]struct{}{}
+	for _, group := range policy.Groups {
+		for _, ref := range group.Policies {
+			if ref.GetMrn() == "" {
+				continue
+			}
+			scope, ok := policyOwnerScope(ref.Mrn)
+			if !ok {
+				continue
+			}
+			if _, dup := seen[scope]; dup {
+				continue
+			}
+			seen[scope] = struct{}{}
+			res = append(res, scope)
+		}
+	}
+	return res
+}
+
+// defineCustomChecks turns each override entry of the group that modifies a
+// check of another policy into a custom check: a check that this policy
+// defines.
+//
+// A check with another query, impact or title is another check. If it kept the
+// MRN of the check it modifies, one MRN would have two contents: the stored
+// check shows the original while the scan runs and scores the modified one,
+// and compliance mappings and exceptions of the original check keep matching
+// a check they were not written for.
+//
+// The new check gets the fields that the entry does not state from the check
+// it modifies, once, here. Its uid has the uid of the policy and the uid of the
+// modified check, so two policies that modify the same check define two
+// checks. The modified check is deactivated in its place.
+//
+// Entries that only preview or deactivate a check, and entries whose target
+// this bundle defines, are not changed.
+func (cache *bundleCache) defineCustomChecks(ctx context.Context, policy *Policy, group *PolicyGroup) error {
+	if cache.conf.Library == nil {
+		return nil
+	}
+
+	var deactivated []*Mquery
+	for i, entry := range group.Checks {
+		if _, isRef := cache.overrideRefs[entry]; !isRef {
+			continue
+		}
+		if entry.Action != Action_MODIFY || entry.Mrn == "" {
+			continue
+		}
+
+		// A target that does not exist is reported by resolveOverrideRefs.
+		exists, err := cache.conf.Library.QueryExists(ctx, entry.Mrn)
+		if err != nil {
+			return fmt.Errorf("failed to look up check %s, which policy %s modifies: %w", entry.Mrn, policy.Mrn, err)
+		}
+		if !exists {
+			continue
+		}
+		base, err := cache.conf.Library.GetQuery(ctx, entry.Mrn)
+		if err != nil {
+			return fmt.Errorf("failed to read check %s, which policy %s modifies: %w", entry.Mrn, policy.Mrn, err)
+		}
+
+		policyUid, err := mrn.GetResource(policy.Mrn, MRN_RESOURCE_POLICY)
+		if err != nil {
+			return fmt.Errorf("failed to read the uid of policy %s: %w", policy.Mrn, err)
+		}
+		baseUid, err := mrn.GetResource(entry.Mrn, MRN_RESOURCE_QUERY)
+		if err != nil {
+			return fmt.Errorf("failed to read the uid of check %s: %w", entry.Mrn, err)
+		}
+		// The scope of the policy, not the owner of the bundle: a caller may
+		// have named the policy in another form of the owner's scope, and the
+		// check has to be in the scope that the policy is in.
+		scope, ok := policyOwnerScope(policy.Mrn)
+		if !ok {
+			return fmt.Errorf("failed to read the scope of policy %s", policy.Mrn)
+		}
+		checkMrn, err := mrn.NewChildMRN(scope, MRN_RESOURCE_QUERY, policyUid+"-"+baseUid)
+		if err != nil {
+			return fmt.Errorf("failed to name the custom check for %s in policy %s: %w", entry.Mrn, policy.Mrn, err)
+		}
+
+		check := entry.Merge(base)
+		check.Mrn = checkMrn.String()
+		check.Uid = ""
+		check.Action = Action_UNSPECIFIED
+		// An entry that states an implementation does not inherit the variants
+		// of the modified check. Another entry keeps them, as checks of this
+		// policy too.
+		if entry.Mql != "" || entry.Query != "" {
+			check.Variants = nil
+		} else if err := cache.copyVariants(ctx, check, scope, policyUid); err != nil {
+			return fmt.Errorf("failed to copy the variants of check %s to policy %s: %w", entry.Mrn, policy.Mrn, err)
+		}
+		group.Checks[i] = check
+
+		modified := &Mquery{Mrn: entry.Mrn, Action: Action_DEACTIVATE}
+		cache.overrideRefs[modified] = struct{}{}
+		deactivated = append(deactivated, modified)
+	}
+	group.Checks = append(group.Checks, deactivated...)
+	return nil
+}
+
+// copyVariants swaps each variant of the check for a copy that is in the
+// given scope, and adds the copies to the queries of the bundle. The variants
+// of a check of another policy are not in this bundle, and a check can only
+// have variants that are compiled with it.
+func (cache *bundleCache) copyVariants(ctx context.Context, check *Mquery, scope string, policyUid string) error {
+	variants := make([]*ObjectRef, len(check.Variants))
+	for i, ref := range check.Variants {
+		base, err := cache.conf.Library.GetQuery(ctx, ref.Mrn)
+		if err != nil {
+			return fmt.Errorf("failed to read variant %s: %w", ref.Mrn, err)
+		}
+		baseUid, err := mrn.GetResource(ref.Mrn, MRN_RESOURCE_QUERY)
+		if err != nil {
+			return fmt.Errorf("failed to read the uid of variant %s: %w", ref.Mrn, err)
+		}
+		variantMrn, err := mrn.NewChildMRN(scope, MRN_RESOURCE_QUERY, policyUid+"-"+baseUid)
+		if err != nil {
+			return fmt.Errorf("failed to name the copy of variant %s: %w", ref.Mrn, err)
+		}
+
+		variant := base.CloneVT()
+		variant.Mrn = variantMrn.String()
+		variant.Uid = ""
+		if err := cache.copyVariants(ctx, variant, scope, policyUid); err != nil {
+			return err
+		}
+		cache.bundle.Queries = append(cache.bundle.Queries, variant)
+		cache.lookupQuery[variant.Mrn] = variant
+		variants[i] = &ObjectRef{Mrn: variant.Mrn}
+	}
+	check.Variants = variants
+	return nil
+}
+
 // prepareMRNs is responsible for turning UIDs into MRNs. It also does the
 // lifting of properties to the policy level
-func (cache *bundleCache) prepareMRNs() error {
+func (cache *bundleCache) prepareMRNs(ctx context.Context) error {
 	refreshPropMrns := func(props []*Property, ownerMrn string) error {
 		for _, prop := range props {
 			var name string
@@ -1187,7 +1414,7 @@ func (cache *bundleCache) prepareMRNs() error {
 	refreshQueryMrns := func(queries []*Mquery, ownerMrn string) error {
 		for _, query := range queries {
 			uid := query.Uid
-			if err := query.RefreshMRN(cache.ownerMrn); err != nil {
+			if err := query.RefreshMRN(ownerMrn); err != nil {
 				return fmt.Errorf("failed to refresh MRN for query %s: %w", query.Uid, err)
 			}
 			if uid != "" {
@@ -1197,7 +1424,7 @@ func (cache *bundleCache) prepareMRNs() error {
 			for i := range query.Variants {
 				variant := query.Variants[i]
 				uid := variant.Uid
-				if err := variant.RefreshMRN(cache.ownerMrn); err != nil {
+				if err := variant.RefreshMRN(ownerMrn); err != nil {
 					return errors.New("failed to refresh MRN for variant in query " + query.Uid)
 				}
 				if uid != "" {
@@ -1214,6 +1441,135 @@ func (cache *bundleCache) prepareMRNs() error {
 		return nil
 	}
 
+	// resolveOverrideRefs assigns MRNs to group entries that do not define
+	// content but reference content owned by a policy this one imports, and
+	// adjust it (action / impact / mql).
+	//
+	// Without this, an overlay authored in a space can never name the check it
+	// wants to correct: the uid would be namespaced into the space, match
+	// nothing, and the adjustment would silently apply to no check at all
+	// (mondoohq/server#20175). The scopes to try come from the policies this
+	// policy imports, which is where the referenced check actually lives.
+	//
+	// Entries that resolve inside this bundle are left alone: the bundle owns
+	// both sides, and fillOutLookupQuery's merge path already folds them.
+	//
+	// Library lookups are memoized for the whole pass. An overlay typically
+	// overrides many checks from the same handful of imported policies, so
+	// without this every override re-asks for every scope it does not match,
+	// and the Library is usually a network call. Misses are cached too - they
+	// are the repetitive half, and the Library cannot change underneath us
+	// while we are compiling a bundle that has not been uploaded yet.
+	queryInLibrary := map[string]bool{}
+	libraryHasQuery := func(candidate string) bool {
+		if known, ok := queryInLibrary[candidate]; ok {
+			return known
+		}
+		exists, err := cache.conf.Library.QueryExists(ctx, candidate)
+		if err != nil {
+			// Don't remember a transient failure as an answer: the next
+			// override asking about the same MRN would inherit it and be
+			// reported as targeting a check nobody owns.
+			return false
+		}
+		queryInLibrary[candidate] = exists
+		return exists
+	}
+
+	resolveOverrideRefs := func(policy *Policy, group *PolicyGroup, queries []*Mquery, scopes []string) {
+		for _, query := range queries {
+			if query.Mrn == "" && query.Uid == "" {
+				continue
+			}
+			// Mirrors the resolver's isOverride: whatever compile treats as a
+			// reference the resolver must treat as an override, or we are back
+			// to producing orphans.
+			if !isOverride(query.Action, group.Type) {
+				continue
+			}
+
+			// An explicit mrn names the check directly - that is the form the
+			// docs use for content that lives outside the bundle, and it needs
+			// no resolving. It still has to be classified as a reference, or it
+			// gets published as a definition of the check it only meant to
+			// adjust and then fails to compile for having no MQL of its own.
+			if query.Mrn != "" {
+				if _, inBundle := cache.lookupQuery[query.Mrn]; inBundle {
+					// This bundle defines it; keep the in-bundle behavior.
+					continue
+				}
+				cache.overrideRefs[query] = struct{}{}
+				if cache.conf.Library != nil && !libraryHasQuery(query.Mrn) {
+					cache.errors = append(cache.errors, fmt.Errorf(
+						"policy %s, group '%s': override targets check '%s', which is not defined in this bundle and does not exist",
+						policy.Mrn, group.Title, query.Mrn))
+				}
+				continue
+			}
+
+			// Defined in this bundle - keep the existing in-bundle behavior:
+			// fillOutLookupQuery's merge path already folds it, and the bundle
+			// owns both sides so writing the merged query is legitimate.
+			if _, ok := cache.uid2mrn[query.Uid]; ok {
+				continue
+			}
+
+			// From here on this entry is a reference, whether or not we can
+			// work out which MRN it points at. That classification is what
+			// stops it being compiled as a definition and published as shared
+			// content, and it does not depend on the Library.
+			cache.overrideRefs[query] = struct{}{}
+
+			// If this policy imports nothing from outside the bundle, there is
+			// no other scope that could own the check, so an unresolved uid is
+			// a mistake we can name without asking anything - which is what
+			// keeps `cnspec policy lint` able to catch a typo'd override target
+			// in a self-contained bundle.
+			if len(scopes) == 0 {
+				cache.errors = append(cache.errors, fmt.Errorf(
+					"policy %s, group '%s': override targets check '%s', which this bundle does not define (the policy imports no other policy that could own it)",
+					policy.Mrn, group.Title, query.Uid))
+				continue
+			}
+
+			// Resolving against an imported scope needs the Library: only it
+			// can say whether a candidate exists. It is absent when linting and
+			// for self-contained local bundles, so there we can neither resolve
+			// nor complain - fall back to the owner scope as before.
+			if cache.conf.Library == nil {
+				continue
+			}
+
+			for _, scope := range scopes {
+				candidate, err := mrn.NewChildMRN(scope, MRN_RESOURCE_QUERY, query.Uid)
+				if err != nil {
+					continue
+				}
+				if !libraryHasQuery(candidate.String()) {
+					continue
+				}
+				query.Mrn = candidate.String()
+				query.Uid = ""
+				break
+			}
+
+			if query.Mrn != "" {
+				continue
+			}
+
+			// Nothing owns this uid. Saying so here is the whole point: the
+			// alternative is an override that uploads cleanly, attaches to
+			// assets, and adjusts nothing.
+			ownScope, err := mrn.NewChildMRN(cache.ownerMrn, MRN_RESOURCE_QUERY, query.Uid)
+			if err == nil && libraryHasQuery(ownScope.String()) {
+				continue
+			}
+			cache.errors = append(cache.errors, fmt.Errorf(
+				"policy %s, group '%s': override targets check '%s', which is not defined in this bundle and is not owned by any imported policy",
+				policy.Mrn, group.Title, query.Uid))
+		}
+	}
+
 	fillOutLookupQuery := func(queries []*Mquery, policy *Policy) {
 		for _, query := range queries {
 			if query.Mql == "" {
@@ -1228,6 +1584,14 @@ func (cache *bundleCache) prepareMRNs() error {
 			} else if existing, ok := cache.lookupQuery[query.Mrn]; ok {
 				query = query.Merge(existing)
 				cache.lookupQuery[query.Mrn] = query
+			} else if _, isRef := cache.overrideRefs[query]; isRef {
+				// A reference to another policy's check. Publishing it here
+				// would make SetBundleMap write it to that MRN's row, which is
+				// shared by every policy - and every tenant - that uses the
+				// check. An upload only ever writes what it defines, so the
+				// adjustment stays on this group entry and is folded in at
+				// resolve time instead.
+				continue
 			} else {
 				// Any other query that is in a pack, that does not exist globally,
 				// we share out to be available in the bundle.
@@ -1259,13 +1623,23 @@ func (cache *bundleCache) prepareMRNs() error {
 			return fmt.Errorf("failed to refresh MRNs for properties in policy %s: %w", policy.Mrn, err)
 		}
 
+		// The scopes an override in this policy may reach into. A policy
+		// usually imports in one group and overrides in another, so this is
+		// gathered per policy rather than per group.
+		importedScopes := importedPolicyScopes(policy)
+
 		for _, group := range policy.Groups {
 			// ensure MRNs for queries
+			resolveOverrideRefs(policy, group, group.Queries, importedScopes)
 			if err := refreshQueryMrns(group.Queries, cache.ownerMrn); err != nil {
 				return fmt.Errorf("failed to refresh MRNs for queries in group %s: %w", group.Title, err)
 			}
 			fillOutLookupQuery(group.Queries, policy)
 
+			resolveOverrideRefs(policy, group, group.Checks, importedScopes)
+			if err := cache.defineCustomChecks(ctx, policy, group); err != nil {
+				return err
+			}
 			if err := refreshQueryMrns(group.Checks, cache.ownerMrn); err != nil {
 				return fmt.Errorf("failed to refresh MRNs for checks in group %s: %w", group.Title, err)
 			}
@@ -1344,6 +1718,16 @@ func (c *bundleCache) buildParents() error {
 func (c *bundleCache) compileQueries(queries []*Mquery, policy *Policy) error {
 	mergedQueries := make([]*Mquery, len(queries))
 	for i := range queries {
+		if _, isRef := c.overrideRefs[queries[i]]; isRef && queries[i].GetMql() == "" {
+			// A reference that carries only adjustments - action, impact, a
+			// validity window - has no MQL of its own to compile, and must not
+			// be substituted by the definition it points at. Leaving it out
+			// here is what lets an override say "just lower the impact"
+			// without inventing an implementation it never wanted.
+			// The nil entry is tolerated by the cycle check, the topological
+			// sort and the write-back loop below.
+			continue
+		}
 		mergedQueries[i] = c.precompileQuery(queries[i], policy)
 	}
 
@@ -1379,6 +1763,7 @@ func (c *bundleCache) compileQueries(queries []*Mquery, policy *Policy) error {
 				queries[i].Checksum = query.Checksum
 				queries[i].CodeId = query.CodeId
 				queries[i].Type = query.Type
+				queries[i].Providers = query.Providers
 				// Compilation turns implicit properties (eg: a query that uses
 				// props.name, where name is only defined on the policy) into
 				// explicit properties on the query. Shared queries are compiled
@@ -1433,12 +1818,19 @@ func (c *bundleCache) precompileQuery(query *Mquery, policy *Policy) *Mquery {
 	query.Sanitize()
 
 	queryMrn := query.Mrn
-	query, ok := c.lookupQuery[query.Mrn]
-	if !ok {
-		// The query should be in the bundle
-		c.errors = append(c.errors, fmt.Errorf("query %s not found in bundle", queryMrn))
-		return nil
+	if _, isRef := c.overrideRefs[query]; !isRef {
+		var ok bool
+		query, ok = c.lookupQuery[query.Mrn]
+		if !ok {
+			// The query should be in the bundle
+			c.errors = append(c.errors, fmt.Errorf("query %s not found in bundle", queryMrn))
+			return nil
+		}
 	}
+	// A reference is deliberately NOT swapped for c.lookupQuery[mrn]: it is not
+	// in there (fillOutLookupQuery does not publish it), and its MQL is this
+	// policy's own replacement, which must be compiled on the group entry so
+	// the adjustment stays local to the policy that declared it.
 
 	// filters have no dependencies, so we can compile them early
 	if err := query.Filters.Compile(c.ownerMrn, c.conf.CompilerConfig); err != nil {
@@ -1613,6 +2005,10 @@ func (r *QueryPropsResolver) walkParents(f func(p hasProps) bool) {
 // dependencies have been processed. Properties must be compiled. Connected
 // queries may not be ready yet, but we have to have precompiled them.
 func (c *bundleCache) compileQuery(query *Mquery) {
+	if !c.claimStrictMode(query) {
+		return
+	}
+
 	props, err := newQueryPropsResolver(query, c.parents)
 	if err != nil {
 		c.errors = append(c.errors, errors.New("failed to prepare property resolver for query "+query.Mrn))
@@ -1633,7 +2029,48 @@ func (c *bundleCache) compileQuery(query *Mquery) {
 	}
 }
 
+// claimStrictMode records the strict mode this query is being compiled under and
+// reports whether compilation should proceed.
+//
+// Queries live at bundle level and are shared by MRN, so the same object is
+// compiled once per policy that references it, each time overwriting its
+// checksum and code id. That is harmless while every policy agrees on the mode
+// and silently wrong the moment they do not - the last policy compiled would
+// decide the semantics for all of them. Rather than pick a winner, refuse.
+//
+// Only policy-driven compiles stake a claim. The bundle-wide pass runs first
+// over every query with the operator's default and is expected to be superseded.
+func (c *bundleCache) claimStrictMode(query *Mquery) bool {
+	if c.strictOwner == nil {
+		return true
+	}
+
+	claim := strictClaim{strict: c.conf.Strict, policy: c.strictOwner.Mrn}
+	prev, ok := c.strictClaims[query.Mrn]
+	if ok && prev.strict != claim.strict {
+		c.errors = append(c.errors, fmt.Errorf(
+			"query %s is used by policies that disagree about strict mode: %s wants strict=%v, %s wants strict=%v. "+
+				"Strict mode applies to a whole policy, so a shared query cannot be compiled both ways",
+			query.Mrn, prev.policy, prev.strict, claim.policy, claim.strict))
+		return false
+	}
+
+	c.strictClaims[query.Mrn] = claim
+
+	// Record the mode on the query so every later recompile agrees with the code
+	// id this compilation is about to publish. See Mquery.Compile.
+	strict := claim.strict
+	query.Strict = &strict
+
+	return true
+}
+
 func (c *bundleCache) compileRisk(risk *RiskFactor, policy *Policy) error {
+	if _, err := risk.DetectionWindowDuration(); err != nil {
+		c.errors = append(c.errors, err)
+		return nil
+	}
+
 	if err := risk.Filters.Compile(c.ownerMrn, c.conf.CompilerConfig); err != nil {
 		c.errors = append(c.errors, errors.New("failed to compile filters for risk factor "+risk.Mrn))
 		return nil

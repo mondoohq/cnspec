@@ -7,9 +7,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"maps"
 	"strings"
 
 	"go.mondoo.com/cnspec/policy"
+	"go.mondoo.com/cnspec/reports/reportdoc"
 	cr "go.mondoo.com/mql/cli/reporter"
 	"go.mondoo.com/mql/utils/iox"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -28,20 +30,21 @@ func ConvertToProto(data *policy.ReportCollection) (*Report, error) {
 		return protoReport, nil
 	}
 
-	var qid2mrn map[string]string
+	protoReport.Exceptions = convertExceptionDecisions(data.ExceptionDecisions)
+
+	// Queries with identical MQL compile to the same code id and run once, so a
+	// code id can stand for several queries; each of them gets an entry.
+	qid2mrns := map[string][]string{}
 	aggregateQueries := []string{}
 	if data.Bundle != nil {
-		qid2mrn = make(map[string]string, len(data.Bundle.Queries))
 		for i := range data.Bundle.Queries {
 			query := data.Bundle.Queries[i]
 			if query.CodeId == "" {
 				aggregateQueries = append(aggregateQueries, query.Mrn)
 			} else {
-				qid2mrn[query.CodeId] = query.Mrn
+				qid2mrns[query.CodeId] = append(qid2mrns[query.CodeId], query.Mrn)
 			}
 		}
-	} else {
-		qid2mrn = make(map[string]string, 0)
 	}
 
 	// fill in assets
@@ -74,54 +77,89 @@ func ConvertToProto(data *policy.ReportCollection) (*Report, error) {
 			reportingJobByQrId[job.QrId] = job
 		}
 
+		// Code id to MRN, recovered from the resolved policy.
+		//
+		// qid2mrn above is built from bundle.Queries, which only helps when those
+		// queries carry a code id. A query pack's do not: the pack defines its
+		// queries inline in groups and they are compiled during resolution, so
+		// the bundle attached to the report holds definitions with an empty
+		// CodeId. Every data query then mapped to an empty MRN and was dropped,
+		// which is why a query pack produced scores and no data -- `cnspec sbom`
+		// emitted an SBOM with no packages and "no data points found".
+		//
+		// The resolved policy has both halves: an EXECUTION_QUERY job is keyed by
+		// code id, and the DATA_QUERY job that owns it is keyed by MRN and names
+		// it as a child.
+		execCodeIdByUuid := map[string]string{}
+		for _, job := range resolved.CollectorJob.ReportingJobs {
+			if job.Type == policy.ReportingJob_EXECUTION_QUERY {
+				execCodeIdByUuid[job.Uuid] = job.QrId
+			}
+		}
+		resolvedQid2Mrns := map[string][]string{}
+		for _, job := range resolved.CollectorJob.ReportingJobs {
+			if job.Type != policy.ReportingJob_DATA_QUERY && job.Type != policy.ReportingJob_CHECK_AND_DATA_QUERY {
+				continue
+			}
+			for childUuid := range job.ChildJobs {
+				if codeId, ok := execCodeIdByUuid[childUuid]; ok {
+					resolvedQid2Mrns[codeId] = append(resolvedQid2Mrns[codeId], job.QrId)
+				}
+			}
+		}
+
 		results := report.RawResults()
 		if resolved.ExecutionJob == nil {
 			continue
 		}
 		for qid, query := range resolved.ExecutionJob.Queries {
-			mrn := qid2mrn[qid]
-
-			// policies and other stuff
-			if mrn == "" {
-				continue
+			mrns := queryMrns(qid2mrns[qid], reportingJobByQrId)
+			if len(mrns) == 0 {
+				// a query pack's queries are only identifiable through the
+				// resolved policy; see resolvedQid2Mrns above
+				mrns = resolvedQid2Mrns[qid]
 			}
-			// checks
-			if rj, ok := reportingJobByQrId[mrn]; ok {
-				if rj.Type != policy.ReportingJob_DATA_QUERY && rj.Type != policy.ReportingJob_CHECK_AND_DATA_QUERY {
-					continue
+
+			// policies and other stuff have no query mrn
+			for _, mrn := range mrns {
+				// checks
+				if rj, ok := reportingJobByQrId[mrn]; ok {
+					if rj.Type != policy.ReportingJob_DATA_QUERY && rj.Type != policy.ReportingJob_CHECK_AND_DATA_QUERY {
+						continue
+					}
 				}
-			}
 
-			buf := &bytes.Buffer{}
-			w := iox.IOWriter{Writer: buf}
-			err := cr.CodeBundleToJSON(query.Code, results, &w)
-			if err != nil {
-				return nil, err
-			}
-
-			var v *structpb.Value
-			var jsonStruct map[string]any
-			err = json.Unmarshal([]byte(buf.Bytes()), &jsonStruct)
-			if err == nil {
-				v, err = structpb.NewValue(jsonStruct)
+				buf := &bytes.Buffer{}
+				w := iox.IOWriter{Writer: buf}
+				err := cr.CodeBundleToJSON(query.Code, results, &w)
 				if err != nil {
 					return nil, err
 				}
-			} else {
-				v, err = structpb.NewValue(buf.String())
-				if err != nil {
-					return nil, err
-				}
-			}
 
-			if protoReport.Data[assetMrn] == nil {
-				protoReport.Data[assetMrn] = &cr.DataValues{
-					Values: map[string]*cr.DataValue{},
+				var v *structpb.Value
+				var jsonStruct map[string]any
+				err = json.Unmarshal([]byte(buf.Bytes()), &jsonStruct)
+				if err == nil {
+					v, err = structpb.NewValue(jsonStruct)
+					if err != nil {
+						return nil, err
+					}
+				} else {
+					v, err = structpb.NewValue(buf.String())
+					if err != nil {
+						return nil, err
+					}
 				}
-			}
 
-			protoReport.Data[assetMrn].Values[mrn] = &cr.DataValue{
-				Content: v,
+				if protoReport.Data[assetMrn] == nil {
+					protoReport.Data[assetMrn] = &cr.DataValues{
+						Values: map[string]*cr.DataValue{},
+					}
+				}
+
+				protoReport.Data[assetMrn].Values[mrn] = &cr.DataValue{
+					Content: v,
+				}
 			}
 		}
 	}
@@ -144,16 +182,27 @@ func ConvertToProto(data *policy.ReportCollection) (*Report, error) {
 			return nil, errors.New("cannot find resolved pack for " + mrn + " in report")
 		}
 
-		for qid := range resolved.ExecutionJob.Queries {
-			qmrn := qid2mrn[qid]
-			// policies and other stuff
-			if qmrn == "" {
-				continue
-			}
+		reportingJobByQrId := map[string]*policy.ReportingJob{}
+		for _, job := range resolved.GetCollectorJob().GetReportingJobs() {
+			reportingJobByQrId[job.QrId] = job
+		}
+		excepted := reportdoc.AssetExceptions(data, mrn)
 
-			score := gatherScoreValue(report.Scores[qid])
-			if score != nil {
-				protoReport.Scores[mrn].Values[qmrn] = score
+		// Getters, not field access: a ResolvedPolicy with no ExecutionJob is a
+		// nil pointer dereference here, and this runs on the `-o json` path, so
+		// the failure is a panic in the middle of writing a report rather than
+		// an error. Reached with a resolved policy that carries only a
+		// CollectorJob.
+		for qid := range resolved.GetExecutionJob().GetQueries() {
+			// policies and other stuff have no query mrn
+			for _, qmrn := range queryMrns(qid2mrns[qid], reportingJobByQrId) {
+				score := gatherScoreValue(reportdoc.CheckRating(report.Scores, qmrn, report.Scores[qid]))
+				if score != nil {
+					var exception reportdoc.Exception
+					exception, score.Excepted = excepted[qmrn]
+					score.Exception = string(exception)
+					protoReport.Scores[mrn].Values[qmrn] = score
+				}
 			}
 		}
 
@@ -205,9 +254,7 @@ func (r *Report) ToCnqueryReport() *cr.Report {
 		}
 	}
 
-	for id, err := range r.Errors {
-		report.Errors[id] = err
-	}
+	maps.Copy(report.Errors, r.Errors)
 
 	return report
 }
@@ -239,7 +286,6 @@ func gatherScoreValue(score *policy.Score) *ScoreValue {
 	}
 
 	return &ScoreValue{
-		Score:     score.Value,
 		Status:    status,
 		RiskScore: 100 - score.Value,
 	}

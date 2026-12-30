@@ -42,7 +42,7 @@ from common import (
     FAILURES,
     CONTENT_DIR,
     DUMP_DIR,
-    extract_bash_blocks,
+    extract_command_sources,
     policy_relpath,
     split_commands,
 )
@@ -53,10 +53,11 @@ from common import (
 
 # None of these upstream repos ship releases — `main`/`master` is the only
 # branch and it moves — so each raw URL pins a known-good commit SHA.
-CLOUDFLARE_OPENAPI_SHA = "2ac8369e9b63dccacee1a2284e95bb819f05b307"
+CLOUDFLARE_OPENAPI_SHA = "af8642a19274fa0433c04b412c1144eb6d77ba13"
 SLACK_OPENAPI_SHA = "bc08db49625630e3585bf2f1322128ea04f2a7f3"
-GRAFANA_OPENAPI_SHA = "2003eb038520c8afa7dbd88d48a448e49241c724"
-MONGODBATLAS_OPENAPI_SHA = "c92dcf26a481d6eda80f051bf4daf548b0c2ba9b"
+GRAFANA_OPENAPI_SHA = "340a2f16a7b3d5b7f28552be0051d5c4416201cc"
+MONGODBATLAS_OPENAPI_SHA = "bf4aad079ff1f8c8980ace26b8183baff713f02d"
+MERAKI_OPENAPI_SHA = "fb8015cc0f90d2c687af9ff0a7b2d13a672a4db6"
 
 
 def _spec_cache_path(name: str, pin: str) -> Path:
@@ -130,7 +131,13 @@ def _spec_mount(spec: dict) -> str:
         return spec["basePath"].rstrip("/")
     servers = spec.get("servers") or []
     if servers and servers[0].get("url"):
-        return urlparse(servers[0]["url"]).path.rstrip("/")
+        # A server URL may be templated, such as Meraki's
+        # `https://api.meraki.com/{basePath}`; OpenAPI resolves each
+        # variable to its `default` unless the client picks another value.
+        url = servers[0]["url"]
+        for name, var in (servers[0].get("variables") or {}).items():
+            url = url.replace("{" + name + "}", str(var.get("default", "")))
+        return urlparse(url).path.rstrip("/")
     return ""
 
 
@@ -650,6 +657,15 @@ API_PROVIDERS = {
             # that requires the server's own timestamps is a modelling
             # artifact, not a payload anyone sends.
             ("PUT", "/accounts/{account_id}"): "required",
+            # Creating a ruleset reuses the response schema too: its `required`
+            # is ['id', 'version', 'last_updated'], and the spec marks all
+            # three readOnly.
+            ("POST", "/zones/{zone_id}/rulesets"): "required",
+            # The rule is a union expressed only as a discriminator mapping
+            # on `action`, with no oneOf listing the members. This validator
+            # does not read mappings, so the one property it knows is
+            # `position`.
+            ("POST", "/zones/{zone_id}/rulesets/{ruleset_id}/rules"): "body",
         },
         "path_hook": _cloudflare_path_hook,
     },
@@ -745,6 +761,19 @@ API_PROVIDERS = {
             "pin": GRAFANA_OPENAPI_SHA,
         }],
     },
+    "codesphere": {
+        # The Codesphere policy documents its non-console fixes as `curl`
+        # calls under `- id: api` and its audit steps use the same API, so
+        # both are validated (remediation_ids + the default include_audit).
+        # Codesphere serves its spec from a live, unversioned endpoint
+        # (https://cloud.codesphere.com/api/docs), so it is checked in via
+        # upstream/dump/api_specs.py. Its `cs` CLI commands are validated
+        # separately, by the codesphere entry in cobra.py.
+        "policies": ["mondoo-codesphere-security.mql.yaml"],
+        "host": "https://cloud.codesphere.com",
+        "specs": [{"name": "codesphere", "file": "codesphere_openapi.json"}],
+        "remediation_ids": ("api",),
+    },
     "vercel": {
         # The Vercel policy documents its non-CLI fixes as `curl` calls
         # against the REST API under `- id: api`, and its audit steps use
@@ -774,6 +803,19 @@ API_PROVIDERS = {
         # the policy, so it needs evidence like this or it is hiding a bug.
         "path_exemptions": {"/storage/stores"},
     },
+    "supabase": {
+        # The Supabase policy documents its non-console fixes as `curl`
+        # calls against the Management API under `- id: api`, and its audit
+        # steps use the same API, so both are validated (remediation_ids +
+        # the default include_audit). Supabase serves its spec from a live,
+        # unversioned endpoint (https://api.supabase.com/api/v1-json), so it
+        # is checked in via upstream/dump/api_specs.py. Every path template
+        # already carries the `/v1` prefix the policy's curl URLs use.
+        "policies": ["mondoo-supabase-security.mql.yaml"],
+        "host": "https://api.supabase.com",
+        "specs": [{"name": "supabase", "file": "supabase_openapi.json"}],
+        "remediation_ids": ("api",),
+    },
     "mongodbatlas": {
         # The MongoDB Atlas policy documents its non-console fixes as
         # `curl` calls against the Atlas Administration API under
@@ -796,6 +838,27 @@ API_PROVIDERS = {
         }],
         "remediation_ids": ("api",),
     },
+    "meraki": {
+        # The Meraki policy documents its non-console fixes as `curl` calls
+        # against the Dashboard API under `- id: api`, and its audit steps
+        # use the same API, so both are validated (remediation_ids + the
+        # default include_audit). Meraki publishes the Dashboard API spec in
+        # the meraki/openapi git repo, so it is downloaded at validation time
+        # from a raw URL pinned to a commit SHA. Its servers[0].url is the
+        # templated `https://api.meraki.com/{basePath}`, whose `basePath`
+        # defaults to `api/v1`, the prefix the policy's curl URLs carry.
+        "policies": ["mondoo-meraki-security.mql.yaml"],
+        "host": "https://api.meraki.com",
+        "specs": [{
+            "name": "meraki",
+            "url": (
+                "https://raw.githubusercontent.com/meraki/openapi/"
+                f"{MERAKI_OPENAPI_SHA}/openapi/spec3.json"
+            ),
+            "pin": MERAKI_OPENAPI_SHA,
+        }],
+        "remediation_ids": ("api",),
+    },
 }
 
 
@@ -809,6 +872,7 @@ def validate_api_curl(
     body: str | None,
     provider: dict,
     loaded_specs: list[tuple[dict, str, dict[str, set[str]]]],
+    check_required: bool = True,
 ) -> tuple[bool, list[str]]:
     """Validate one parsed curl call against a provider's specs.
 
@@ -874,7 +938,7 @@ def validate_api_curl(
     schema, body_required = _request_body_schema(matched_spec, matched, method)
 
     if body is None:
-        if schema is not None and body_required:
+        if schema is not None and body_required and check_required:
             errors.append(
                 f"'{method} {matched}' requires a request body, "
                 "but the command sends none"
@@ -901,7 +965,7 @@ def validate_api_curl(
 
     _validate_body(
         value, schema, matched_spec, "body", errors,
-        check_required=(exemption != "required"),
+        check_required=check_required and exemption != "required",
     )
     return (not errors), errors
 
@@ -926,7 +990,7 @@ def validate_api_provider(key: str) -> tuple[int, int]:
         # audit blocks are validated alongside remediation blocks. A
         # provider may document its fix under `- id: api` instead of the
         # default `- id: cli` (see remediation_ids).
-        blocks = extract_bash_blocks(
+        blocks = extract_command_sources(
             content,
             include_audit=True,
             remediation_ids=provider.get("remediation_ids", ("cli",)),
@@ -934,7 +998,7 @@ def validate_api_provider(key: str) -> tuple[int, int]:
 
         # Skip loading specs entirely if the policy has no curl calls
         # against this provider's API.
-        if not any(host in b for b, _, _ in blocks):
+        if not any(host in b for b, _, _, _ in blocks):
             continue
 
         if loaded_specs is None:
@@ -947,7 +1011,7 @@ def validate_api_provider(key: str) -> tuple[int, int]:
 
         relpath = policy_relpath(policy_file)
 
-        for block_text, block_line, uid in blocks:
+        for block_text, block_line, uid, from_prose in blocks:
             commands = split_commands(block_text, "curl", block_line)
             for cmd, line_num in commands:
                 parsed = parse_api_curl(cmd, host)
@@ -956,7 +1020,11 @@ def validate_api_provider(key: str) -> tuple[int, int]:
                 method, path, body = parsed
 
                 is_valid, errors = validate_api_curl(
-                    method, path, body, provider, loaded_specs
+                    method, path, body, provider, loaded_specs,
+                    # A curl call quoted in prose is a fragment; it names
+                    # the endpoint, not a payload the reader sends as
+                    # written. The path and method are still checked.
+                    check_required=not from_prose,
                 )
 
                 if is_valid:

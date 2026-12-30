@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/muesli/termenv"
 	"github.com/rs/zerolog/log"
@@ -25,7 +26,6 @@ import (
 	"go.mondoo.com/mql/providers-sdk/v1/upstream"
 	"go.mondoo.com/mql/providers-sdk/v1/upstream/gql"
 	"gopkg.in/yaml.v3"
-	"k8s.io/utils/ptr"
 )
 
 const (
@@ -54,6 +54,7 @@ func init() {
 	policyLintCmd.Flags().StringP("output", "o", "cli", "Set the output format: compact, sarif")
 	policyLintCmd.Flags().String("output-file", "", "Set the output file")
 	policyLintCmd.Flags().StringSlice("strict-rule", nil, "Treat warnings from these rule IDs as errors (repeatable). Use 'all' to promote every warning to an error.")
+	policyLintCmd.Flags().Bool("require-strict-declaration", false, "Warn about policies that don't declare `strict`. Off by default while content is migrated; becomes the default in v14.")
 	policyCmd.AddCommand(policyLintCmd)
 
 	// fmt
@@ -93,6 +94,9 @@ var policyListCmd = &cobra.Command{
 		return nil
 	},
 	RunE: func(cmd *cobra.Command, args []string) error {
+		// From here on a failure is the bundle's or the server's, not a
+		// mistyped command: do not print the usage after it.
+		cmd.SilenceUsage = true
 		bundleFile := viper.GetString("file")
 		var policies []*cnspec_upstream.UpstreamPolicy
 		if bundleFile != "" {
@@ -117,9 +121,9 @@ var policyListCmd = &cobra.Command{
 
 			assignedOnly := !viper.GetBool("all")
 			policies, err = cnspec_upstream.SearchPolicy(
-				context.Background(), mondooClient, opts.GetParentMrn(), ptr.To(assignedOnly), ptr.To(true), ptr.To(true))
+				context.Background(), mondooClient, opts.GetParentMrn(), new(assignedOnly), new(true), new(true))
 			if err != nil {
-				return err
+				return loginSessionOf(opts).explain(err, time.Now())
 			}
 		}
 		for _, policy := range policies {
@@ -185,10 +189,7 @@ var policyUploadCmd = &cobra.Command{
 				log.Fatal().Err(err).Msg("could not find bundle files")
 			}
 
-			autoUpdate := true
-			if viper.IsSet("auto-update") {
-				autoUpdate = viper.GetBool("auto-update")
-			}
+			autoUpdate := AutoUpdateEnabled()
 
 			runtime := providers.DefaultRuntime()
 			result, err := bundle.Lint(runtime.Schema(), bundle.LintOptions{
@@ -327,6 +328,13 @@ var policyDeleteCmd = &cobra.Command{
 	},
 }
 
+func policyInfoIdentifier(mrn, uid string) string {
+	if mrn != "" {
+		return mrn
+	}
+	return uid
+}
+
 var policyInfoCmd = &cobra.Command{
 	Use:     "info UID/MRN",
 	Short:   "Show more info about a policy from the connected space",
@@ -345,6 +353,9 @@ var policyInfoCmd = &cobra.Command{
 			log.Error().Msgf("either a policy mrn or a bundle file is required")
 			return cmd.Help()
 		}
+		// From here on a failure is the bundle's or the server's, not a
+		// mistyped command: do not print the usage after it.
+		cmd.SilenceUsage = true
 
 		var policies []*policy.Policy
 		if bundleFile != "" {
@@ -376,7 +387,7 @@ var policyInfoCmd = &cobra.Command{
 			ctx := context.Background()
 			p, err := policyHub.GetPolicy(ctx, &policy.Mrn{Mrn: policyMrn})
 			if err != nil {
-				log.Error().Msgf("failed to get policy: %s", err)
+				log.Error().Msgf("failed to get policy: %s", loginSessionOf(opts).explain(err, time.Now()))
 				os.Exit(1)
 			}
 			policies = append(policies, p)
@@ -392,13 +403,13 @@ var policyInfoCmd = &cobra.Command{
 					sections = append(sections, g)
 				}
 				for _, c := range g.Checks {
-					checks[c.Mrn] = struct{}{}
+					checks[policyInfoIdentifier(c.Mrn, c.Uid)] = struct{}{}
 				}
 				for _, q := range g.Queries {
-					queries[q.Mrn] = struct{}{}
+					queries[policyInfoIdentifier(q.Mrn, q.Uid)] = struct{}{}
 				}
 				for _, p := range g.Policies {
-					referenced[p.Mrn] = struct{}{}
+					referenced[policyInfoIdentifier(p.Mrn, p.Uid)] = struct{}{}
 				}
 			}
 
@@ -619,10 +630,7 @@ var policyFmtCmd = &cobra.Command{
 func runPolicyFmt(cmd *cobra.Command, args []string) {
 	sort, _ := cmd.Flags().GetBool("sort")
 
-	autoUpdate := true
-	if viper.IsSet("auto-update") {
-		autoUpdate = viper.GetBool("auto-update")
-	}
+	autoUpdate := AutoUpdateEnabled()
 
 	for _, path := range args {
 		err := bundle.FormatRecursive(path, bundle.FormatOptions{
@@ -660,10 +668,7 @@ var policyLintCmd = &cobra.Command{
 func runPolicyLint(cmd *cobra.Command, args []string) {
 	log.Info().Strs("files", args).Msg("lint policy bundle(s)")
 
-	autoUpdate := true
-	if viper.IsSet("auto-update") {
-		autoUpdate = viper.GetBool("auto-update")
-	}
+	autoUpdate := AutoUpdateEnabled()
 
 	files, err := policy.WalkPolicyBundleFiles(args...)
 	if err != nil {
@@ -671,8 +676,10 @@ func runPolicyLint(cmd *cobra.Command, args []string) {
 	}
 
 	runtime := providers.DefaultRuntime()
+	requireStrict, _ := cmd.Flags().GetBool("require-strict-declaration")
 	result, err := bundle.Lint(runtime.Schema(), bundle.LintOptions{
-		SkipProviderDownload: autoUpdate,
+		SkipProviderDownload:     autoUpdate,
+		RequireStrictDeclaration: requireStrict,
 	}, files...)
 	if err != nil {
 		log.Fatal().Err(err).Msg("could not lint bundle files")

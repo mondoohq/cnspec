@@ -11,6 +11,9 @@ The policies are the product. A check that compiles but never matches an asset, 
 | **Lint** | Does every check compile against the provider schema? | `cnspec policy lint` | no files here |
 | **[`scans/`](scans)** | When this check meets this input, does it reach the verdict we claim? | Go, provider-backed | `scans/*_test.go` |
 | **[`compliance/`](compliance)** | Are the framework tags internally coherent? | Go, static | `compliance/*_test.go` |
+| **[`filters/`](filters)** | Is every multi-condition filter written so it means what it says? | Go, static | `filters/*_test.go` |
+| **[`icons/`](icons)** | Does every policy and query pack name the icon the console shows for it? | Go, static | `icons/*_test.go` |
+| **[`usage/`](usage)** | Can a usage check pass when its usage source is off? | Go, static | `usage/*_test.go` |
 | **[`remediation/code/`](remediation/code)** | Is the fix we ship well-formed in its own language? | Python + each language's linter | `remediation/code/*.py` |
 | **[`remediation/commands/`](remediation/commands)** | Do the CLI and API calls we ship actually exist? | Python + CLI grammars / OpenAPI specs | `remediation/commands/*.py` |
 | **[`upstream/`](upstream)** | Is what we validate *against* still current? | Python, network | `upstream/*.py` |
@@ -37,6 +40,15 @@ content/validation/
 │
 ├── compliance/                static Go suites, no providers
 │   └── owasp_mapping_test.go
+│
+├── filters/                   static Go suite over filters: shape, no providers
+│   └── filters_test.go
+│
+├── icons/                     static Go suite over the mondoo.com/icon tag, no providers
+│   └── icons_test.go
+│
+├── usage/                     static Go suite over usage checks, no providers
+│   └── usage_test.go
 │
 ├── remediation/
 │   ├── code/                  one validator per remediation language
@@ -83,6 +95,9 @@ Run the one that covers what you touched.
 | `make test/content/lint` | `cnspec policy lint` over `content/` and `content/querypacks` | `cnspec` on PATH |
 | `make test/content/scans` | whole-bundle smoke scans | Go |
 | `make test/content/compliance` | compliance-tag mappings | Go |
+| `make test/content/filters` | `filters:` shape | Go |
+| `make test/content/icons` | every policy and query pack carries `mondoo.com/icon` | Go |
+| `make test/content/usage` | usage checks never pass when their source is off | Go |
 | `make test/content/iac` | all five IaC fixture suites | Go, ~30 min |
 | `make test/content/iac/terraform` | one IaC suite (also `/cloudformation`, `/bicep`, `/dockerfile`, `/kubernetes`) | Go |
 | `make test/content/iac/coverage` | every IaC variant has pass+fail fixtures | Go, no scans |
@@ -90,6 +105,9 @@ Run the one that covers what you touched.
 | `make test/content/remediation` | all seven remediation code-block validators | see below |
 | `make test/content/remediation/terraform` | one of them (also `/cloudformation`, `/bicep`, `/ansible`, `/powershell`, `/bash`, `/chef`) | that language's linter |
 | `make test/content/commands` | CLI and API calls; `CLOUD=aws` scopes it | that cloud's CLI |
+| `make test/content/commands/unit` | how those validators read a policy | none |
+| `make test/content/commands/exoscale` | `exo` commands in the Exoscale policy; local only, CI skips it | `exo` |
+| `make test/content/commands/codesphere` | `cs` commands in the Codesphere policy; local only, CI skips it | `cs` |
 | `make test/content/upstream` | which pins are behind | network |
 | `make test/content/upstream/unit` | the pin resolvers, against recorded payloads | none |
 | `make test/content/spelling` | `typos` over the repo | `brew install typos-cli` |
@@ -120,7 +138,7 @@ python3 content/validation/remediation/commands/validate.py ?     # any unknown 
 | Workflow | Trigger | Runs | Blocking |
 |---|---|---|---|
 | `policies_lint.yaml` | PR + push to main, `content/**` | `cnspec policy lint`, uploaded as SARIF | yes, on `error` findings |
-| `pr-test-lint.yml` (Code Test) | PR + push | `go test ./...`, which includes `scans` (untagged) and `compliance` | yes |
+| `pr-test-lint.yml` (Code Test) | PR + push | `go test ./...`, which includes `scans` (untagged), `compliance`, `filters`, `icons` and `usage` | yes |
 | `content-iac-tests.yaml` | PR + push to main, `content/**` | the five IaC suites, the coverage gate, and the closed loop, as a matrix | yes |
 | `validate-remediation.yaml` | PR + push to main, `content/**` | all seven code-block validators and the command validator, one job each | yes |
 | `spell-check.yaml` | PR | `crate-ci/typos` | yes |
@@ -146,6 +164,60 @@ make test/content/lint                                     # everything
 ```
 
 Deprecated-symbol reporting splits by site: `query-deprecated-symbol` covers `mql:` only, and `filter-deprecated-symbol` fires separately for every `filters:` block at its own line.
+
+`query-standalone-where` and `filter-standalone-where` name the check whose `where`, `all`, `any`, `none`, `one` or `contains` on a resource list uses a condition that never reads the list element, such as `terraform.resources("a").all(terraform.resources("b") != empty)`. The condition has the same value for every element, so the check passes or fails without looking at any of them.
+
+`require-missing-provider` and `require-unused-provider` compare the `require:` list of a policy or query pack with the providers that its MQL reads. The MQL of a policy is its checks, data queries and variants, the filters at every level, the properties and the risk factors. A scan installs the providers of the `require:` list, so the list must be accurate:
+
+Each rule gives at most one finding for a policy, with all its providers.
+
+- `require-missing-provider` (error): the policy reads resources of providers that are not in the list. Add them. The message gives, for each provider, a sample of the MQL that reads it. A policy with Terraform variants reads the `terraform` provider, and a field that a provider adds to a built-in resource counts too: `asset.purl` reads the `os` provider.
+- `require-unused-provider` (warning): the list has providers that the policy does not read. Remove them. A policy that reads only built-in resources is the exception: it keeps the provider of the assets it is for.
+
+A check that a policy only overrides belongs to the policy that defines it. The rule uses the schemas of the installed providers, and MQL that reads a provider which is neither required nor installed fails to compile first (`bundle-compile-error`).
+
+`filter-matches-no-platform` (error) names a filter with a comparison that can never pass: it compares `asset.platform` or `asset.family` with a value that none of the installed providers sets. A family that is used as a platform is the usual cause: the tailscale provider sets `tailscale-org`, `tailscale-device` and `tailscale-user`, and `tailscale` is only their family, so `asset.platform == "tailscale"` is never true. The rule reports it also when it is one side of an `||`.
+
+- The rule compiles each filter again, with the platform names and the families of the installed providers as the only values of `asset.platform` and `asset.family`. The compiler then fails a comparison with another value: `"tailscale" is not a value of asset.platform`.
+- The values come from the installed providers. These are the providers whose schema the lint compiles the bundle with: it installs the providers that a bundle requires first. Each provider declares the platforms that it can set, in the field `Platforms` of its config file (`<providers directory>/<provider>/<provider>.json`). A platform is known to the rule only after the provider that sets it is released and installed.
+- The compiler checks each raw string and each raw regular expression that the filter uses with the field: in an operator with the field on the left, in `contains`, `in` and `notIn`, and in `asset.family.contains(...)`, `containsOnly`, `containsAll` and `containsNone`. For `asset.platform.contains("x")` the string must be a whole platform name. It does not check a value from a variable or a property, or the fields `asset.kind` and `asset.runtime`.
+- Each item of a `filters:` list is a filter of its own.
+- When the value is a family that is used as a platform, or a platform that is used as a family, the finding says so and names the right form.
+- When the value is correct, there are three causes: the provider that sets it is not installed, the installed provider is older than the content, or the provider does not declare the platform in its catalog.
+
+`group-filter-non-core-resource` (error) names a group filter that reads a resource of a provider other than core, `os` and `network`, such as `aws`, `k8s` or `cassandra`. A client runs the group filters first, on every asset, and a group filter that reads the resources of a provider makes each client install that provider. `asset` is allowed with all its fields, also with a field that another provider adds to it, such as `asset.cpes`. Keep the conditions on the asset in the group filter, and move the other conditions to the filters of the checks and queries.
+
+- The rule allows the resources of the `os` and `network` providers, such as `file` or `dns`. Content still has many group filters that read them, for example Windows groups that need the domain membership, which is not on the asset.
+- The group filters are the `filters:` of a policy group, of a query pack and of a query pack group.
+- The rule compiles each group filter again, with a schema that has only the core, `os` and `network` resources. The finding names the resource that the schema hid, and its provider: `reads cassandra.cluster (cassandra provider)`. The compile stops at the first such resource, so a filter that reads more of them names the next one after the first is fixed.
+
+#### Ignore a finding
+
+A comment `# lint:ignore <rule-id> <reason>` drops the findings of one rule in the YAML node that has the comment, and in the nodes inside it. The node covers its own line and the lines up to the next node at the same level.
+
+```yaml
+policies:
+  # lint:ignore require-missing-provider every group runs only on an asset of its own platform
+  - uid: asset-overview
+    require:
+      - provider: os
+  - uid: next-release # lint:ignore require-unused-provider the next version reads it
+    require:
+      - provider: network
+```
+
+The `require` rules give their finding on the line of the policy, so an ignore for them goes on the policy.
+
+- Put the comment above the item (`- uid:`, `- provider:`) or at the end of its first line. `cnspec policy fmt` keeps a comment in these places.
+- One rule for each line. A comment can have several `lint:ignore` lines.
+- The reason is required.
+- A comment at the top of the file applies to the whole file. Only such a comment drops a finding of the whole file, which is on line 1 (for example `bundle-unknown-field`).
+- An ignored finding is not printed, is not in the SARIF output and does not change the exit code.
+
+Two rules check the comments:
+
+- `lint-ignore-invalid` (warning): the comment has no reason, or names a rule that does not exist. It drops nothing, so the finding it was for stays.
+- `lint-ignore-unused` (warning): the comment drops no finding. Remove it.
 
 ### Bundle smoke scans (`scans/bundles_test.go`)
 
@@ -214,6 +286,35 @@ Static checks over the `compliance/<framework>: <control-uid>` tags the policies
 
 These guard the mapping against silent drift. They do not and cannot tell you whether a given tag is *correct* — that means reading the framework text for the control. Never copy a `compliance/*` tag from a neighbouring check.
 
+### Filter shape (`filters/`)
+
+A `filters:` written as a list of `- mql:` items is an OR: the resolver applies the check or query as soon as any one item matches. The list form reads like an AND, "this asset type, and this condition", so the broad item matches on its own and the narrowing one never takes effect. `TestNoMultiItemFilterLists` rejects any list with two or more items; write an AND as one expression joined with `&&`, and a real OR with `||`.
+
+Every multi-item list in `content/` was an AND written as a list when the test was added, twelve of them, all in query packs. Workstation-only inventory ran on container images, and an incident-response pack listed every S3 bucket as public and every IAM user as an administrator.
+
+Static, like `compliance/`: it reads the bundle files and needs no providers.
+
+### Icon tag (`icons/`)
+
+The Mondoo console shows a vendor mark next to every policy and query pack. Following ADR 0042, each bundle names that mark in its own tags as `mondoo.com/icon`, the same key the compliance frameworks use. A bundle without the tag gets its mark from keyword matching on its title, and a title the console doesn't recognise gets the generic icon.
+
+`TestEveryBundleNamesItsIcon` requires the tag on every top-level policy and pack, and requires the value to be a lowercase kebab-case icon name. `TestIconTagOnlyOnBundles` rejects the key anywhere below that level: a check variant names its mark with `mondoo.com/filter-icon`.
+
+The test checks the shape of the value, not that the console ships an icon by that name. The vocabulary belongs to the console, and a name it doesn't know falls back to title matching rather than failing, so a misspelling shows up as the wrong icon on screen.
+
+### Usage checks (`usage/`)
+
+A usage check's verdict depends on a last-used timestamp from a usage source the account may not have switched on. Several readers answer a disabled or refused source with an empty list or a null, the same value as "nothing is unused", so a check written the obvious way passes exactly when it knows nothing. The authoring rule is in [`../AGENTS.md`](../AGENTS.md#usage-checks-unknown-is-never-a-pass); this suite enforces it for every check whose uid contains `-security-usage-`:
+
+- **Window prop.** The check, or its parent when it is a variant, declares a `mondoo<Provider>SecurityUsageWindowDays` prop, and its `mql:` reads it.
+- **Filter shape.** `filters:` reads only `asset.platform` and `asset.runtime`. A source predicate there would score the check `skip` when the source is off, which reports like a pass.
+- **Null-safe comparison.** No `== empty ||` or `== null ||` guard on a last-use field (`lastUsedAt`, `accessKey1LastUsedDate`), which passes every principal whose source reported nothing.
+- **Source gate.** A check reading a reader listed in `silentSources` (Access Analyzer `findings`, GCP `recommendations`, GitHub `personalAccessTokens` and `oauthApps`) starts with that source's gate statement, on a line of its own, so it fails when the source is off.
+
+`TestRulesRejectEachViolation` runs the same rules over synthetic bundles, one per rule, so a rule that stops matching fails the suite even while no shipped check would trip it. When a reader in `silentSources` gains a classified error in mql, remove the entry and the gates in the same change.
+
+Static, like `filters/`: it reads the bundle files and needs no providers.
+
 ### Remediation code blocks (`remediation/code/`)
 
 Remediation that is *code* rather than a CLI invocation gets linted with the tool its ecosystem already uses. Each validator extracts the fenced blocks from one `- id:` and lints each snippet in isolation, so a snippet has to stand on its own.
@@ -252,14 +353,19 @@ The Bicep job takes several minutes: the CLI reloads the ARM type index on every
 
 Verifies that every CLI command and REST call in a remediation section names a real subcommand, a real flag, and a real endpoint. It reads `id: cli` and `id: api` blocks **and `audit:` blocks** — a wrong audit command misleads an auditor exactly as a wrong remediation misleads an operator.
 
-For `aws` it also checks that the command supplies every parameter the operation **requires**. Naming only real flags is not enough: a snippet missing a required one is rejected by argument parsing before it reaches AWS, so the documented fix cannot run at all. Members carrying `idempotencyToken` are excluded, because botocore fills those in, and `AWS_CLI_DEFAULTED_PARAMS` in `commands/aws.py` lists the few the CLI itself defaults. Confirm a command really is rejected before adding an entry there — argument validation is client-side, so dummy credentials are enough to tell a `ParamValidation` error from one that means the command parsed.
+It also reads commands written as **inline code spans in `desc:` and `audit:` prose**, not only fenced blocks. Prose that names a flag is making the same claim a snippet makes, and until this existed it was the one place a wrong flag could ship with every gate green: both Swift container ACL checks told readers to run `openstack container set --read-acl`, which OpenStackClient has never accepted, and `validate.py openstack` reported 0 failures on either side of the fix. Two rules keep the prose reader from flooding a run with things that were never commands:
+
+- A span qualifies only when it reads as `<program> <word>` **and** names at least one `--flag`. Prose names command *paths* constantly, usually a group ("the `doctl compute firewall` commands"), and a group is indistinguishable from a misspelled leaf. Nobody writes `--read-acl` to gesture at a family of commands.
+- Completeness is not checked on a prose span. A sentence quoting `aws s3api put-bucket-policy --policy ...` is naming the call, not writing it out, so AWS required parameters and required request-body properties are skipped there. The flags it does name are still checked.
+
+For `aws` it also checks that the command supplies every parameter the operation **requires**. Naming only real flags is not enough: a snippet missing a required one is rejected by argument parsing before it reaches AWS, so the documented fix cannot run at all. Which parameters are required comes from the CLI's own command index, so a parameter that the CLI fills in itself, such as the counts of `ec2 run-instances`, is not reported.
 
 ```bash
 python3 content/validation/remediation/commands/validate.py            # everything
 python3 content/validation/remediation/commands/validate.py aws        # one target
 ```
 
-Targets: `aws`, `azure`, `oci`, `gcp`, `digitalocean`, `nutanix`, `alicloud`, `openstack`, `proxmox`, `vercel`, the Cobra CLIs (`kubernetes`, `github`, `gitlab`, `hetzner`, `databricks`, `stackit`), and the REST APIs (`cloudflare`, `tailscale`, `slack`, `atlassian`, `grafana`, `mongodbatlas`, `okta`, `portainer`).
+Targets: `aws`, `azure`, `oci`, `gcp`, `digitalocean`, `nutanix`, `alicloud`, `openstack`, `proxmox`, `vercel`, the Cobra CLIs (`kubernetes`, `github`, `gitlab`, `hetzner`, `databricks`, `stackit`), and the REST APIs (`cloudflare`, `codesphere`, `tailscale`, `slack`, `atlassian`, `grafana`, `meraki`, `mongodbatlas`, `okta`, `portainer`).
 
 A provider whose fixes are all UI click-through still belongs here. `okta` and `portainer` have no CLI for the settings their checks target, so their entire API surface is `audit:` steps — and a wrong audit command is exactly as misleading as a wrong remediation.
 
@@ -271,10 +377,10 @@ Two parsing details follow from reading audit blocks, which are shaped different
 
 **Where the command data comes from** decides what you need installed and how it goes stale:
 
-- **Introspected live** (`aws`, `oci`, `gcp`, `digitalocean`, `openstack`, and the Cobra CLIs) — the grammar is built in memory at validation time from the installed CLI, so that CLI must be on PATH. `aws` reads the botocore service models, `oci` walks the Click command tree, `gcp` reads the SDK's static completion tree, `digitalocean` walks `doctl --help`, `openstack` reads the completion script `openstack complete` prints, and the Cobra CLIs walk the hidden `__complete` command with credentials stripped so positional-value completions stay empty.
+- **Introspected live** (`aws`, `oci`, `gcp`, `digitalocean`, `openstack`, and the Cobra CLIs) — the grammar is built in memory at validation time from the installed CLI, so that CLI must be on PATH. `aws` reads the command index that AWS CLI v2 ships for its autocompletion, `awscli/data/ac.index`, `oci` walks the Click command tree, `gcp` reads the SDK's static completion tree, `digitalocean` walks `doctl --help`, `openstack` reads the completion script `openstack complete` prints, and the Cobra CLIs walk the hidden `__complete` command with credentials stripped so positional-value completions stay empty.
 - **Checked-in grammar** (`azure`, `alicloud`, `vercel`, `nutanix`, `proxmox`) — in `data/`, regenerated by `upstream/dump/`. Azure CLI metadata is too slow to refresh every run; `vercel` is a Node.js CLI with no completion surface at all. `proxmox` is the one target that needs no CLI installed anywhere: Proxmox VE generates its API, its API viewer and its CLI tools from one JSON Schema, and `pvesh` takes API paths directly, so the published schema validates it outright.
-- **Pinned OpenAPI download** (`cloudflare`, `slack`, `grafana`, `mongodbatlas`) — fetched at validation time from a raw URL pinned to a commit SHA, cached under `~/.cache/cnspec-validation/`.
-- **Checked-in OpenAPI spec** (`tailscale`, `atlassian`, `vercel`, `okta`, `portainer`) — checked into `data/` and refreshed with `upstream/dump/api_specs.py`, for one of two reasons. The first three are *unpinnable*: the vendor serves the spec from a live unversioned endpoint that can change without notice. The last two are *YAML*: the spec is pinned to an exact upstream revision, but the validators are stdlib-only and cannot parse YAML at validation time, so it is converted once and the revision recorded in the file's `_meta`.
+- **Pinned OpenAPI download** (`cloudflare`, `slack`, `grafana`, `meraki`, `mongodbatlas`) — fetched at validation time from a raw URL pinned to a commit SHA, cached under `~/.cache/cnspec-validation/`.
+- **Checked-in OpenAPI spec** (`tailscale`, `atlassian`, `vercel`, `codesphere`, `okta`, `portainer`) — checked into `data/` and refreshed with `upstream/dump/api_specs.py`, for one of two reasons. The first four are *unpinnable*: the vendor serves the spec from a live unversioned endpoint that can change without notice. The last two are *YAML*: the spec is pinned to an exact upstream revision, but the validators are stdlib-only and cannot parse YAML at validation time, so it is converted once and the revision recorded in the file's `_meta`.
 
 For REST providers the validator checks the path, the HTTP method, and the `--data` JSON payload against the operation's `requestBody` schema: field names, types, enums, and required properties. Angle-bracket (`<account-name>`) and environment-variable (`$ORG_ID`) placeholders act as wildcards. Known spec-versus-docs divergences are listed per provider under `body_exemptions`; `path_exemptions` allowlists endpoints the API serves but omits from its spec; `strip_api_version` normalizes a leading `/vN` segment for API-first products like Vercel that keep several versions live while the spec documents one per operation.
 
@@ -310,14 +416,16 @@ Every validator above is only as good as the thing it checks against, and each o
 
 | Pin | Declared in |
 |---|---|
-| linter releases (`cfn-lint`, `ansible-lint`, `cookstyle`, `tflint`) | `.github/workflows/validate-remediation.yaml` |
-| CLI release artifacts (`bicep`, `doctl`, `glab`, `hcloud`, `databricks`) — version **and** SHA-256 | `.github/workflows/validate-remediation.yaml` |
+| linter releases (`cfn-lint`, `ansible-lint`, `cookstyle`, `tflint`) | `upstream/tool-pins.env` |
+| CLI release artifacts (`bicep`, `doctl`, `glab`, `hcloud`, `databricks`, `stackit`) — version **and** SHA-256 | `upstream/tool-pins.env` |
 | tflint ruleset plugins, Terraform provider `~>` constraints | `remediation/code/terraform.py` (`TFLINT_PLUGIN_MAP`, `PROVIDER_MAP`) |
 | OpenAPI specs pinned to a commit | `remediation/commands/openapi.py` (`*_OPENAPI_SHA`) |
 | YAML-only OpenAPI specs, converted and checked in | `upstream/dump/api_specs.py` (`OKTA_SPEC_VERSION`, `PORTAINER_SPEC_SHA`) |
 | checked-in CLI grammars | the `_meta` block of each `data/*.json` |
 
-Dependabot watches `gomod` and `github-actions`. It watches none of the above. `upstream/pins.py` is the single registry: it reads each pin out of the file that declares it, so there is no second copy to go stale. Adding an entry to `PROVIDER_MAP` or `TFLINT_PLUGIN_MAP` puts it under watch automatically; a new linter or CLI needs a line in `WORKFLOW_TOOLS` or `WORKFLOW_CHECKSUMMED`.
+Dependabot watches `gomod` and `github-actions`. It watches none of the above. `upstream/pins.py` is the single registry: it reads each pin out of the file that declares it, so there is no second copy to go stale. Adding an entry to `PROVIDER_MAP` or `TFLINT_PLUGIN_MAP` puts it under watch automatically; a new linter or CLI needs a line in `WORKFLOW_TOOLS` or `WORKFLOW_CHECKSUMMED` *and* a `KEY=value` line in `upstream/tool-pins.env`.
+
+`tool-pins.env` is a data file rather than the `env:` block of the step that installs the tool, which is where these pins started. A GitHub App installation token is refused any push whose diff touches `.github/workflows/`, so once the weekly bumper started rewriting them it could never land them: `bump linter` and `bump cli` failed on exactly the weeks a linter or CLI had moved, while every other kind merged. `validate-remediation.yaml` appends the file's `KEY=value` lines to `$GITHUB_ENV` and reads them as environment variables; the download URLs stay in the workflow, and `pins.py` reads them back out of it so the digest it records is of the bytes CI fetches.
 
 ```bash
 python3 content/validation/upstream/check.py                  # what has moved
@@ -377,18 +485,24 @@ A policy in `PROVIDER_MAP` needs a real provider source and a version constraint
 
 `remediation/code/bash.py` and `remediation/code/powershell.py` are the exceptions on purpose and need no entry — both glob every policy in `content/`, because a `TARGETS` list is a standing invitation to exactly this failure, and the comment on each one's `TARGETS` says so. The compliance suites glob too (`../../mondoo-*.mql.yaml`), so tag coherence is covered from the first commit.
 
-### Group filters and variants do not mix
+### Group filters in a policy with variants
 
-A policy whose groups carry `filters: asset.platform == "<api-platform>"` cannot have IaC variants. The group filter is evaluated before the check's own filter, so a Terraform asset never reaches the variant and every fixture reports as *skipped* rather than pass or fail. Policies with variants leave their groups unfiltered and let each variant's `filters:` select its asset — that is why `mondoo-tailscale-security` and `mondoo-snowflake-security` declare no group filters.
+A group filter runs before the filter of a check or variant. A group that holds IaC variants therefore needs a group filter that matches every platform of the group. Write it as the OR of the asset conditions of all filters in the group, the variant platforms included:
 
-The failure mode is loud once you have fixtures (`check did not run against …`) and invisible before that, so convert the groups in the same change that adds the first variant.
+```yaml
+filters: asset.platform == "datadog" || asset.family.contains("terraform")
+```
+
+A group filter that names only the API platform (`filters: asset.platform == "<api-platform>"`) hides the variants. A Terraform asset never reaches the variant, and every fixture reports as *skipped* rather than pass or fail.
+
+The failure mode is loud once you have fixtures (`check did not run against …`) and invisible before that. When you add the first variant to a group, add the platform of the variant to the group filter in the same change.
 
 ### Registering with the command validators
 
 Which registry depends on how the vendor's interface is reached, and anything that introduces a new binary needs a CI change too:
 
 - **A new REST API** — add an entry to `API_PROVIDERS` in `commands/openapi.py` with the policy file, host, and spec source. A spec pinned to a commit SHA also needs its constant registered in `upstream/pins.py`; a YAML-only spec is converted once by `upstream/dump/api_specs.py` and checked into `data/`.
-- **A new Cobra CLI** — add an entry to `COBRA_CLIS` in `commands/cobra.py` (CLI name, policy list, `include_audit`, install hint). The CLI must also be installed by the `validate-remediation.yaml` commands job, pinned by version **and** SHA-256.
+- **A new Cobra CLI** — add an entry to `COBRA_CLIS` in `commands/cobra.py` (CLI name, policy list, `include_audit`, install hint). The CLI must also be installed by the `validate-remediation.yaml` commands job, pinned by version **and** SHA-256 in `upstream/tool-pins.env`.
 - **A new cloud CLI with its own grammar source** — a module beside `aws.py`/`azure.py`/`gcloud.py` plus an entry in `CLI_VALIDATORS` in `commands/validate.py`, and the same CI install step.
 - **An existing validator gaining a second policy** — some validators name their policies in module constants rather than a registry (`azure.py` validates both `mondoo-azure-security` and `mondoo-m365-security`, because the M365 policy's CLI remediations also use `az`). Add the file there.
 
@@ -402,8 +516,9 @@ When no registry fits because the vendor has no non-interactive surface at all, 
 4. `make test/content/iac/terraform -run` scoped to your check — the fixture asserts what you think it does, and is not silently *skipped*.
 5. If the check recommends an IaC fix, the closed loop will scan that snippet and require the check to pass. Run it before you find out in CI.
 6. Delete any `KNOWN_BUG.md` marker your change fixes, in the same change. A stale marker fails the build.
+7. If its verdict depends on a last-used or last-sign-in timestamp, give it `-security-usage-` in its uid and run `make test/content/usage`. Prove the source-off case on a real account: the check must be `[failed]` or `error` there, never `[ok]`.
 
-See [`../CLAUDE.md`](../CLAUDE.md) for the authoring rules: bundle structure, variants, compliance tags, and MQL idioms.
+See [`../AGENTS.md`](../AGENTS.md) for the authoring rules: bundle structure, variants, compliance tags, and MQL idioms.
 
 ## Adding a new validator
 

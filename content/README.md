@@ -33,10 +33,12 @@ Our comprehensive collection of security policies covers major platforms and ser
 
 ### Cloud Providers
 
-- **Alibaba Cloud** - `mondoo-alibaba-security.mql.yaml` - Secure Alibaba Cloud identity, storage, compute, database, registry, serverless, key management, and network resources
+- **Alibaba Cloud** - `mondoo-alibaba-security.mql.yaml` - Secure Alibaba Cloud identity, storage, compute, database, registry, serverless, AI, key management, and network resources
 - **AWS** - `mondoo-aws-security.mql.yaml` - Comprehensive AWS security baseline and best practices
+- **AWS Resilience** - `mondoo-aws-resilience.mql.yaml` - AWS availability, backup, and recovery checks for databases, compute, networking, and storage
 - **Azure** - `mondoo-azure-security.mql.yaml` - Microsoft Azure security configuration and compliance checks
 - **DigitalOcean** - `mondoo-digitalocean-security.mql.yaml` - DigitalOcean Droplets, Databases, Load Balancers, DOKS, Spaces, and App Platform security
+- **Exoscale** - `mondoo-exoscale-security.mql.yaml` - Exoscale security groups, compute instances, SKS clusters, managed databases, KMS keys, and IAM security
 - **GCP** - `mondoo-gcp-security.mql.yaml` - Google Cloud Platform security assessment and hardening
 - **Hetzner Cloud** - `mondoo-hetzner-security.mql.yaml` - Hetzner Cloud servers, firewalls, load balancers, certificates, and IP address security
 - **OCI** - `mondoo-oci-security.mql.yaml` - Oracle Cloud Infrastructure security assessment
@@ -50,10 +52,12 @@ Our comprehensive collection of security policies covers major platforms and ser
 - **Linux Operational** - `mondoo-linux-operational-policy.mql.yaml` - Linux operational best practices
 - **Linux SNMP** - `mondoo-linux-snmp-policy.mql.yaml` - SNMP security configuration for Linux systems
 - **FreeBSD** - `mondoo-freebsd-security.mql.yaml` - FreeBSD security hardening and configuration
+- **Oracle Solaris** - `mondoo-solaris-security.mql.yaml` - Oracle Solaris 11.4 security hardening and configuration
 - **macOS** - `mondoo-macos-security.mql.yaml` - macOS security baseline and configuration management
 - **Windows Server** - `mondoo-windows-security.mql.yaml` - Windows security hardening and compliance validation
 - **Windows Workstation** - `mondoo-windows-workstation-security.mql.yaml` - Security baseline for Windows desktop and workstation environments
 - **Windows 11 Compatibility** - `mondoo-windows-11-compatibility.mql.yaml` - Windows 11 upgrade readiness checks
+- **IIS NemesIIS Exploitation Traces** - `mondoo-iis-nemesiis-exploitation.mql.yaml` - Detect traces of NemesIIS (CVE-2026-142748) exploitation in compiled ASP.NET pages and IIS logs
 
 ### Container & Infrastructure
 
@@ -71,20 +75,27 @@ Our comprehensive collection of security policies covers major platforms and ser
 ### Network Devices
 
 - **Arista EOS** - `mondoo-arista-eos-security.mql.yaml` - Arista EOS network device security hardening
+- **Check Point** - `mondoo-checkpoint-security.mql.yaml` - Check Point Security Management servers, access policy, gateways, VPN communities, and Gaia hardening
+- **Cisco APIC** - `mondoo-cisco-apic-security.mql.yaml` - Cisco ACI fabric security configuration through the APIC controllers
+- **Cisco Meraki** - `mondoo-meraki-security.mql.yaml` - Secure Cisco Meraki Dashboard access, wireless, security appliances, and switches
 - **Cisco IOS-XE** - `mondoo-cisco-iosxe-security.mql.yaml` - Cisco IOS-XE security configuration and hardening
 - **Cisco IOS-XR** - `mondoo-cisco-iosxr-security.mql.yaml` - Cisco IOS-XR security configuration and hardening
 - **Cisco NX-OS** - `mondoo-cisco-nxos-security.mql.yaml` - Cisco NX-OS security configuration and hardening
 - **F5 BIG-IP** - `mondoo-bigip-security.mql.yaml` - F5 BIG-IP security configuration assessment
 - **Fortinet FortiOS** - `mondoo-fortios-security.mql.yaml` - Fortinet FortiOS firewall and FortiGate appliance security
+- **HPE Aruba Networking AOS-CX** - `mondoo-aoscx-security.mql.yaml` - Secure HPE Aruba Networking AOS-CX switch management access, AAA, SSH, SNMP, NTP, and logging
 - **Juniper JunOS** - `mondoo-junos-security.mql.yaml` - Juniper JunOS network device security hardening
 - **MikroTik RouterOS** - `mondoo-mikrotik-security.mql.yaml` - Secure MikroTik RouterOS routers, switches, and access points
+- **NetScaler ADC** - `mondoo-netscaler-security.mql.yaml` - Harden NetScaler ADC and Gateway firmware, management access, authentication, TLS, and logging
 - **Palo Alto PAN-OS** - `mondoo-panos-security.mql.yaml` - Palo Alto Networks PAN-OS security assessment
 - **Ubiquiti UniFi** - `mondoo-unifi-security.mql.yaml` - Ubiquiti UniFi network security assessment
 
 ### SaaS & Collaboration
 
 - **Atlassian** - `mondoo-atlassian-security.mql.yaml` - Detect high and critical security issues in Atlassian Cloud organizations, Jira projects, and Confluence spaces
+- **Azure DevOps** - `mondoo-azure-devops-security.mql.yaml` - Secure Azure DevOps Git repositories against unreviewed, forced, and exposed changes
 - **Databricks** - `mondoo-databricks-security.mql.yaml` - Secure Databricks accounts, workspaces, clusters, and access controls
+- **Datadog** - `mondoo-datadog-security.mql.yaml` - Harden Datadog organization single sign-on, membership allowlisting, and sharing
 - **GitHub Security** - `mondoo-github-security.mql.yaml` - GitHub repository and organization security
 - **GitHub Best Practices** - `mondoo-github-best-practices.mql.yaml` - GitHub repository best practices
 - **GitLab** - `mondoo-gitlab-security.mql.yaml` - GitLab security configuration assessment
@@ -94,6 +105,7 @@ Our comprehensive collection of security policies covers major platforms and ser
 - **Okta** - `mondoo-okta-security.mql.yaml` - Identity provider security assessment
 - **Slack** - `mondoo-slack-security.mql.yaml` - Slack workspace security configuration
 - **Snowflake** - `mondoo-snowflake-security.mql.yaml` - Snowflake data platform security assessment
+- **Codesphere** - `mondoo-codesphere-security.mql.yaml` - Secure Codesphere workspaces, resource groups, and organizations by enforcing access restrictions, credential hygiene, membership, and domain controls
 - **Cloudflare** - `mondoo-cloudflare-security.mql.yaml` - Cloudflare security configuration assessment
 - **Tailscale** - `mondoo-tailscale-security.mql.yaml` - Tailscale network security configuration
 - **Vercel** - `mondoo-vercel-security.mql.yaml` - Secure Vercel projects and teams by enforcing deployment protection, firewall, secret hygiene, and credential controls
@@ -103,15 +115,22 @@ Our comprehensive collection of security policies covers major platforms and ser
 - **MariaDB** - `mondoo-mariadb-security.mql.yaml` - Harden MariaDB server networking, authentication, encryption, and audit logging
 - **MongoDB Atlas** - `mondoo-mongodbatlas-security.mql.yaml` - Secure MongoDB Atlas access control, network exposure, encryption, backup, and audit logging across organizations and projects
 - **MySQL** - `mondoo-mysql-security.mql.yaml` - Harden MySQL server networking, authentication, privileges, and audit logging
+- **OpenSearch** - `mondoo-opensearch-security.mql.yaml` - Harden OpenSearch access control, demo users and certificates, TLS, authentication realms, and audit logging
 - **PostgreSQL** - `mondoo-postgresql-security.mql.yaml` - Harden PostgreSQL server transport, host-based authentication, and audit logging
+- **Supabase** - `mondoo-supabase-security.mql.yaml` - Secure Supabase row-level security, storage, auth, API keys, and database network exposure across projects
 
 ### Network & Infrastructure Services
 
 - **DNS** - `mondoo-dns-security.mql.yaml` - DNS security and configuration checks
 - **HTTP** - `mondoo-http-security.mql.yaml` - Web service security and header validation
 - **TLS** - `mondoo-tls-security.mql.yaml` - SSL/TLS configuration and certificate validation
+- **TLS CA Compromise** - `mondoo-tls-ca-compromise.mql.yaml` - Detect TLS certificates issued by certificate authorities whose signing keys are publicly known to be compromised
 - **Email** - `mondoo-email-security.mql.yaml` - Email security configuration assessment
+- **HAProxy** - `mondoo-haproxy-security.mql.yaml` - Harden HAProxy process isolation, TLS on listeners and backend connections, admin interfaces, connection limits, and logging
+- **HashiCorp Vault** - `mondoo-vault-security.mql.yaml` - Secure HashiCorp Vault listeners, seal, audit logging, secrets engines, auth roles, and PKI certificate authorities
 - **NextDNS** - `mondoo-nextdns-security.mql.yaml` - Secure NextDNS profiles by enforcing threat protection, filtering integrity, and query logging
+- **Traefik** - `mondoo-traefik-security.mql.yaml` - Secure the Traefik API and dashboard, TLS, backend verification, client address trust, plugins, middlewares, and logging
+- **WordPress** - `mondoo-wordpress-security.mql.yaml` - Harden WordPress wp-config.php, transport security, users and registration, updates, installed software, and PHP
 
 ### Specialized Systems
 
@@ -288,6 +307,7 @@ policies:
     tags:
       mondoo.com/category: security
       mondoo.com/platform: linux
+      mondoo.com/icon: linux
     require:
       - provider: os
     authors:
@@ -296,7 +316,7 @@ policies:
     summary: Secure example Linux accounts and shell configuration
     groups:
       - title: Security Configuration
-        filters: asset.platform == "linux"
+        filters: asset.family.contains("linux")
         checks:
           - uid: example-check
             title: Example Security Check
@@ -311,9 +331,9 @@ policies:
 
 - **Metadata**: Unique identifier, version, license, and authorship
 - **`summary`**: A one-line description, 130 characters or fewer, shown in policy listings
-- **`tags`**: `mondoo.com/category` and `mondoo.com/platform` are required; `cnspec policy lint` warns without them
+- **`tags`**: `mondoo.com/category` and `mondoo.com/platform` are required; `cnspec policy lint` warns without them. `mondoo.com/icon` names the mark the Mondoo console shows for the policy, and every policy shipped in this directory sets it
 - **`require`**: The providers the policy needs, so cnspec can install them on demand
-- **Platform Filters**: Which assets a check applies to (`asset.platform == "linux"`). This is asset selection, not check logic
+- **Platform Filters**: Which assets a check applies to. `linux` is a family, so the filter for every Linux distribution is `asset.family.contains("linux")`. `asset.platform` is the name of one platform, such as `asset.platform == "ubuntu"`. This is asset selection, not check logic
 - **Security Checks**: MQL queries that validate security configurations and compliance requirements
 - **Impact Scoring**: Risk assessment scoring from 0-100 to prioritize findings
 - **Documentation**: Descriptions, audit steps, remediation guidance, and compliance-framework tags
@@ -383,7 +403,7 @@ make test/content                                   # lint + bundle scans + comp
 
 Two documents cover the rest:
 
-- **[`CLAUDE.md`](CLAUDE.md)** — the authoring rules: bundle structure, impact bands, UID conventions, the shape of `desc`/`audit`/`remediation`, compliance tagging, IaC variants, and the MQL behaviors that return a wrong verdict without erroring.
+- **[`AGENTS.md`](AGENTS.md)** — the authoring rules: bundle structure, impact bands, UID conventions, the shape of `desc`/`audit`/`remediation`, compliance tagging, IaC variants, and the MQL behaviors that return a wrong verdict without erroring.
 - **[`validation/README.md`](validation/README.md)** — every check that runs against this directory, what each one proves, when CI runs it, and how to run it yourself.
 
 ## Join the community!

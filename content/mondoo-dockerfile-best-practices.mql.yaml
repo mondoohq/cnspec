@@ -3,11 +3,12 @@
 policies:
   - uid: mondoo-docker-best-practices
     name: Mondoo Dockerfile Best Practices
-    version: 1.2.2
+    version: 2.0.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: best-practices
       mondoo.com/platform: dockerfile
+      mondoo.com/icon: docker
     require:
       - provider: os
     authors:
@@ -51,7 +52,6 @@ policies:
         filters: |
           asset.platform == "dockerfile"
         checks:
-          - uid: mondoo-docker-best-practice-healthcheck-defined
           - uid: mondoo-docker-best-practice-no-healthcheck-none
           - uid: mondoo-docker-best-practice-workdir-absolute-path
           - uid: mondoo-docker-best-practice-use-workdir-not-cd
@@ -69,7 +69,13 @@ queries:
     title: Use `apt-get` instead of `apt` for consistent package management
     impact: 40
     mql: |
-      docker.file.stages.all(run.all(commands.none(binary == "apt" && subcommand.in(["install", "update", "upgrade", "remove", "purge"]))))
+      docker.file.stages.all(
+        run.all(
+          commands.none(
+            binary == "apt" && subcommand.in(["install", "update", "upgrade", "remove", "purge"])
+          )
+        )
+      )
     docs:
       desc: |
         This check verifies that package operations in `RUN` instructions call `apt-get` rather than the bare `apt` command.
@@ -118,13 +124,27 @@ queries:
     title: Don't use package update instructions alone in a RUN statement
     impact: 60
     mql: |
-      docker.file.stages.all(run.where(commands.any(binary == "apt-get" && subcommand == "update")).all(commands.any(binary == "apt-get" && subcommand == "install")))
-      docker.file.stages.all(run.where(commands.any(binary == "apk" && subcommand == "update")).all(commands.any(binary == "apk" && subcommand == "add")))
+      docker.file.stages.all(
+        run.where(
+          commands.any(
+            binary == "apt-get" && subcommand == "update" || binary == "apt" && subcommand == "update"
+          )
+        ).all(
+          commands.any(
+            binary == "apt-get" && subcommand.in(["install", "upgrade", "dist-upgrade", "full-upgrade"]) || binary == "apt" && subcommand.in(["install", "upgrade", "dist-upgrade", "full-upgrade"])
+          )
+        )
+      )
+      docker.file.stages.all(
+        run.where(
+          commands.any(binary == "apk" && subcommand == "update")
+        ).all(commands.any(binary == "apk" && subcommand.in(["add", "upgrade"])))
+      )
     docs:
       desc: |
-        This check verifies that a package index refresh runs in the same `RUN` instruction as the install that depends on it.
+        This check verifies that a package index refresh runs in the same `RUN` instruction as the install or upgrade that depends on it.
 
-        Every `RUN` instruction becomes its own image layer, and Docker caches layers independently, keyed on the instruction text and on the layers beneath it. Splitting `apt-get update` into one instruction and the install into the next makes them two separately cached units. The check requires that any `RUN` containing `apt-get update` also run an apt-get install in the same instruction, and that any `RUN` containing `apk update` also run an apk add in the same instruction.
+        Every `RUN` instruction becomes its own image layer, and Docker caches layers independently, keyed on the instruction text and on the layers beneath it. Splitting `apt-get update` into one instruction and the install into the next makes them two separately cached units. The check requires that any `RUN` containing `apt-get update` or `apt update` also run an install or upgrade with `apt-get` or `apt` (`install`, `upgrade`, `dist-upgrade` or `full-upgrade`) in the same instruction, and that any `RUN` containing `apk update` also run `apk add` or `apk upgrade` in the same instruction.
 
         **Why this matters**
 
@@ -139,10 +159,10 @@ queries:
         Inspect the Dockerfile to confirm update and install are combined:
 
         1. Open the Dockerfile in a text editor or print it with `cat Dockerfile`.
-        2. Locate every `RUN` instruction containing `apt-get update` or `apk update`: `grep -nE 'RUN.*(apt-get update|apk update)' Dockerfile`.
-        3. Confirm each matched instruction also runs the install command (`apt-get install` or `apk add`) in the same `RUN` statement.
+        2. Locate every `RUN` instruction containing `apt-get update`, `apt update`, or `apk update`: `grep -nE 'RUN.*(apt-get update|apt update|apk update)' Dockerfile`.
+        3. Confirm each matched instruction also runs an install or upgrade command (`apt-get install`, `apt install`, `apt-get upgrade`, `apt-get dist-upgrade`, `apk add`, or `apk upgrade`) in the same `RUN` statement.
 
-        If every update is paired with an install in the same instruction, the check passes. If an update runs alone, the check fails.
+        If every update is paired with an install or upgrade in the same instruction, the check passes. If an update runs alone, the check fails.
       remediation:
         - id: dockerfile
           desc: |
@@ -174,7 +194,9 @@ queries:
     title: Use --no-cache with apk add
     impact: 40
     mql: |
-      docker.file.stages.all(run.all(commands.where(binary == "apk" && subcommand == "add").all(flags.contains("--no-cache"))))
+      docker.file.stages.all(
+        run.all(commands.where(binary == "apk" && subcommand == "add").all(flags.contains("--no-cache")))
+      )
     docs:
       desc: |
         This check verifies that every `apk add` in a `RUN` instruction avoids leaving Alpine's package index in the image.
@@ -219,7 +241,12 @@ queries:
     title: Clean apt-get cache after installing packages
     impact: 40
     mql: |
-      docker.file.stages.all(run.where(commands.any(binary == "apt-get" && subcommand == "install")).all(mounts.any(type == "cache" && target == /^\/var\/lib\/apt\/lists\/?$/) || commands.any(binary == "rm" && args.any(_ == /\/var\/lib\/apt\/lists/))))
+      docker.file.stages.all(
+        run.where(commands.any(binary == "apt-get" && subcommand == "install")).all(
+          mounts.any(type == "cache" && target == /^\/var\/lib\/apt\/lists\/?$/) ||
+          commands.any(binary == "rm" && args.any(_ == /\/var\/lib\/apt\/lists/))
+        )
+      )
     docs:
       desc: |
         This check verifies that a `RUN` instruction which installs Debian packages does not leave the apt package lists in the image layer.
@@ -277,7 +304,12 @@ queries:
     title: Clean yum cache after installing packages
     impact: 40
     mql: |
-      docker.file.stages.all(run.where(commands.any(binary == "yum" && subcommand == "install")).all(mounts.any(type == "cache" && target == /^\/var\/cache\/yum\/?$/) || commands.any(binary == "yum" && subcommand == "clean" && args.contains("all"))))
+      docker.file.stages.all(
+        run.where(commands.any(binary == "yum" && subcommand == "install")).all(
+          mounts.any(type == "cache" && target == /^\/var\/cache\/yum\/?$/) ||
+          commands.any(binary == "yum" && subcommand == "clean" && args.contains("all"))
+        )
+      )
     docs:
       desc: |
         This check verifies that a `RUN` instruction which installs packages with `yum` does not leave the package cache in the image layer.
@@ -329,7 +361,12 @@ queries:
     title: Clean dnf cache after installing packages
     impact: 40
     mql: |
-      docker.file.stages.all(run.where(commands.any(binary == "dnf" && subcommand == "install")).all(mounts.any(type == "cache" && target == /^\/var\/cache\/dnf\/?$/) || commands.any(binary == "dnf" && subcommand == "clean" && args.contains("all"))))
+      docker.file.stages.all(
+        run.where(commands.any(binary == "dnf" && subcommand == "install")).all(
+          mounts.any(type == "cache" && target == /^\/var\/cache\/dnf\/?$/) ||
+          commands.any(binary == "dnf" && subcommand == "clean" && args.contains("all"))
+        )
+      )
     docs:
       desc: |
         This check verifies that a `RUN` instruction which installs packages with `dnf` does not leave the package cache in the image layer.
@@ -381,7 +418,12 @@ queries:
     title: Clean zypper cache after installing packages
     impact: 40
     mql: |
-      docker.file.stages.all(run.where(commands.any(binary == "zypper" && subcommand == "install")).all(mounts.any(type == "cache" && target == /^\/var\/cache\/zypp\/?$/) || commands.any(binary == "zypper" && subcommand == "clean")))
+      docker.file.stages.all(
+        run.where(commands.any(binary == "zypper" && subcommand == "install")).all(
+          mounts.any(type == "cache" && target == /^\/var\/cache\/zypp\/?$/) ||
+          commands.any(binary == "zypper" && subcommand == "clean")
+        )
+      )
     docs:
       desc: |
         This check verifies that a `RUN` instruction which installs packages with `zypper` does not leave the package cache in the image layer.
@@ -432,7 +474,12 @@ queries:
     title: Use --no-cache-dir with pip install
     impact: 40
     mql: |
-      docker.file.stages.all(run.where(commands.any(binary == "pip" && subcommand == "install")).all(mounts.any(type == "cache" && target == /pip/) || commands.where(binary == "pip" && subcommand == "install").all(flags.contains("--no-cache-dir"))))
+      docker.file.stages.all(
+        run.where(commands.any(binary == "pip" && subcommand == "install")).all(
+          mounts.any(type == "cache" && target == /pip/) ||
+          commands.where(binary == "pip" && subcommand == "install").all(flags.contains("--no-cache-dir"))
+        )
+      )
     docs:
       desc: |
         This check verifies that a `RUN` instruction which installs Python packages with pip does not leave pip's download cache in the image layer.
@@ -487,7 +534,12 @@ queries:
     title: Clean yarn cache after installing packages
     impact: 40
     mql: |
-      docker.file.stages.all(run.where(commands.any(binary == "yarn" && subcommand == "install")).all(mounts.any(type == "cache" && target == /yarn/) || commands.any(binary == "yarn" && subcommand == "cache" && args.contains("clean"))))
+      docker.file.stages.all(
+        run.where(commands.any(binary == "yarn" && subcommand == "install")).all(
+          mounts.any(type == "cache" && target == /yarn/) ||
+          commands.any(binary == "yarn" && subcommand == "cache" && args.contains("clean"))
+        )
+      )
     docs:
       desc: |
         This check verifies that a `RUN` instruction which installs JavaScript dependencies with yarn does not leave the yarn cache in the image layer.
@@ -539,8 +591,18 @@ queries:
     title: Clean npm cache after installing packages
     impact: 40
     mql: |
-      docker.file.stages.all(run.where(commands.any(binary == "npm" && subcommand == "install")).all(mounts.any(type == "cache" && target == /npm/) || commands.any(binary == "npm" && subcommand == "cache" && args.contains("clean"))))
-      docker.file.stages.all(run.where(commands.any(binary == "npm" && subcommand == "ci")).all(mounts.any(type == "cache" && target == /npm/) || commands.any(binary == "npm" && subcommand == "cache" && args.contains("clean"))))
+      docker.file.stages.all(
+        run.where(commands.any(binary == "npm" && subcommand == "install")).all(
+          mounts.any(type == "cache" && target == /npm/) ||
+          commands.any(binary == "npm" && subcommand == "cache" && args.contains("clean"))
+        )
+      )
+      docker.file.stages.all(
+        run.where(commands.any(binary == "npm" && subcommand == "ci")).all(
+          mounts.any(type == "cache" && target == /npm/) ||
+          commands.any(binary == "npm" && subcommand == "cache" && args.contains("clean"))
+        )
+      )
     docs:
       desc: |
         This check verifies that a `RUN` instruction which installs JavaScript dependencies with npm does not leave the npm cache in the image layer.
@@ -600,7 +662,13 @@ queries:
     title: Use --no-install-recommends with apt-get install
     impact: 60
     mql: |
-      docker.file.stages.all(run.all(commands.where(binary == "apt-get" && subcommand == "install").all(flags.contains("--no-install-recommends"))))
+      docker.file.stages.all(
+        run.all(
+          commands.where(
+            binary == "apt-get" && subcommand == "install"
+          ).all(flags.contains("--no-install-recommends"))
+        )
+      )
     docs:
       desc: |
         This check verifies that every `apt-get install` in a `RUN` instruction declines Debian's recommended packages.
@@ -647,7 +715,13 @@ queries:
     title: Use -y flag with apt-get install
     impact: 40
     mql: |
-      docker.file.stages.all(run.all(commands.where(binary == "apt-get" && subcommand == "install").all(flags.any(_ == "--yes" || _ == "--assume-yes" || _ == /^-[a-z]*y/))))
+      docker.file.stages.all(
+        run.all(
+          commands.where(binary == "apt-get" && subcommand == "install").all(
+            flags.any(_ == "--yes" || _ == "--assume-yes" || _ == /^-[a-z]*y/)
+          )
+        )
+      )
     docs:
       desc: |
         This check verifies that every `apt-get install` in a `RUN` instruction runs without waiting for confirmation.
@@ -692,7 +766,13 @@ queries:
     title: Use -y flag with yum install
     impact: 40
     mql: |
-      docker.file.stages.all(run.all(commands.where(binary == "yum" && subcommand == "install").all(flags.any(_ == "--assumeyes" || _ == /^-[a-z]*y/))))
+      docker.file.stages.all(
+        run.all(
+          commands.where(binary == "yum" && subcommand == "install").all(
+            flags.any(_ == "--assumeyes" || _ == /^-[a-z]*y/)
+          )
+        )
+      )
     docs:
       desc: |
         This check verifies that every `yum install` in a `RUN` instruction runs without waiting for confirmation.
@@ -735,7 +815,13 @@ queries:
     title: Use -y flag with dnf install
     impact: 40
     mql: |
-      docker.file.stages.all(run.all(commands.where(binary == "dnf" && subcommand == "install").all(flags.any(_ == "--assumeyes" || _ == /^-[a-z]*y/))))
+      docker.file.stages.all(
+        run.all(
+          commands.where(binary == "dnf" && subcommand == "install").all(
+            flags.any(_ == "--assumeyes" || _ == /^-[a-z]*y/)
+          )
+        )
+      )
     docs:
       desc: |
         This check verifies that every `dnf install` in a `RUN` instruction runs without waiting for confirmation.
@@ -778,7 +864,13 @@ queries:
     title: Use --non-interactive flag with zypper install
     impact: 40
     mql: |
-      docker.file.stages.all(run.all(commands.where(binary == "zypper" && subcommand == "install").all(flags.contains("--non-interactive"))))
+      docker.file.stages.all(
+        run.all(
+          commands.where(
+            binary == "zypper" && subcommand == "install"
+          ).all(flags.contains("--non-interactive"))
+        )
+      )
     docs:
       desc: |
         This check verifies that every `zypper install` in a `RUN` instruction runs without waiting for confirmation.
@@ -817,61 +909,6 @@ queries:
     refs:
       - url: https://docs.docker.com/build/building/best-practices/#run
         title: Dockerfile Best Practices - RUN
-  - uid: mondoo-docker-best-practice-healthcheck-defined
-    title: Ensure a HEALTHCHECK instruction is defined
-    impact: 60
-    mql: |
-      docker.file.finalStage.hasHealthcheck
-    docs:
-      desc: |
-        This check verifies that the final build stage of the Dockerfile defines a `HEALTHCHECK` instruction.
-
-        `HEALTHCHECK` records a command the container runtime runs on a schedule, together with an interval, a timeout, and a retry count. Its exit status sets the container's health state, which Docker, Docker Compose, and Docker Swarm all read. The check requires the final stage to declare one, since only the final stage's configuration is carried into the published image.
-
-        **Why this matters**
-
-        Without it, the only signal the runtime has is whether the main process is still alive, and that is a weak proxy for whether the application works. A process that has deadlocked on a lock, exhausted its connection pool, lost its database and is retrying forever, or wedged its event loop stays alive and reports as running. Compose keeps it in service, Swarm keeps routing to it, and dependent containers configured to wait for it start against a service that cannot answer.
-
-        The absence also breaks orchestration ordering. A Compose dependency that waits for a service to become healthy has nothing to wait on when no health check is defined, so the dependent container starts immediately and fails on its first request, producing a startup race that reproduces on some machines and not others.
-
-        Health history is useful after the fact as well. When a container is investigated, the record of when it last passed narrows the window to look at; without a check, the timeline starts wherever a human first noticed.
-
-        Define a check that exercises the application rather than the process, and make sure the command it runs exists in the final image, because minimal and distroless bases often ship without an HTTP client and a probe that cannot execute reports unhealthy forever. Kubernetes ignores this instruction entirely and uses its own liveness, readiness, and startup probes, so define those separately on that platform.
-      audit: |
-        Inspect the Dockerfile to confirm a HEALTHCHECK is defined:
-
-        1. Open the Dockerfile in a text editor or print it with `cat Dockerfile`.
-        2. Search for a HEALTHCHECK instruction in the final build stage: `grep -nE '^HEALTHCHECK' Dockerfile`.
-        3. Confirm the final stage declares a HEALTHCHECK with a `CMD` that verifies the application responds.
-
-        If the final stage defines a HEALTHCHECK, the check passes. If no HEALTHCHECK is present, the check fails.
-      remediation:
-        - id: dockerfile
-          desc: |
-            Add a HEALTHCHECK instruction to the final stage of your Dockerfile that verifies the application is responding, not just that the process exists:
-
-            ```dockerfile
-            # For a web application:
-            HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
-              CMD curl -f http://localhost:8080/health || exit 1
-
-            # For a non-HTTP service:
-            HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
-              CMD pg_isready -U postgres || exit 1
-            ```
-
-            The health check command must exist inside the final image. Minimal bases such as slim, Alpine, and distroless images often ship without `curl`. If the test command is missing, every probe fails and the container reports unhealthy even when the application works correctly. Either install the tool in the image, use one the base already provides, or build a small health command into the application itself:
-
-            ```dockerfile
-            # Alpine and other BusyBox-based images provide wget:
-            HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
-              CMD wget -q --spider http://localhost:8080/health || exit 1
-            ```
-    refs:
-      - url: https://docs.docker.com/reference/dockerfile/#healthcheck
-        title: Dockerfile Reference - HEALTHCHECK
-      - url: https://docs.docker.com/build/building/best-practices/
-        title: Dockerfile Best Practices
   - uid: mondoo-docker-best-practice-no-healthcheck-none
     title: Don't explicitly disable HEALTHCHECK
     impact: 60
@@ -1021,7 +1058,12 @@ queries:
     title: Clean microdnf cache after installing packages
     impact: 40
     mql: |
-      docker.file.stages.all(run.where(commands.any(binary == "microdnf" && subcommand == "install")).all(mounts.any(type == "cache" && target == /^\/var\/cache\/(dnf|yum)\/?$/) || commands.any(binary == "microdnf" && subcommand == "clean" && args.contains("all"))))
+      docker.file.stages.all(
+        run.where(commands.any(binary == "microdnf" && subcommand == "install")).all(
+          mounts.any(type == "cache" && target == /^\/var\/cache\/(dnf|yum)\/?$/) ||
+          commands.any(binary == "microdnf" && subcommand == "clean" && args.contains("all"))
+        )
+      )
     docs:
       desc: |
         This check verifies that a `RUN` instruction which installs packages with `microdnf` does not leave the package cache in the image layer.

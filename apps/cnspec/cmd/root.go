@@ -34,12 +34,6 @@ const (
 	rootCmdDesc = "cnspec is a cloud-native security testing tool for your entire infrastructure\n"
 )
 
-const cnspecLogo = "  ___ _ __  ___ _ __   ___  ___ \n" +
-	" / __| '_ \\/ __| '_ \\ / _ \\/ __|\n" +
-	"| (__| | | \\__ \\ |_) |  __/ (__ \n" +
-	" \\___|_| |_|___/ .__/ \\___|\\___|\n" +
-	"   mondoo™     |_|              "
-
 const (
 	errorMessageServiceAccount = "invalid service account configuration"
 )
@@ -51,10 +45,10 @@ func init() {
 func landing() string {
 	// windows
 	if runtime.GOOS == "windows" {
-		return termenv.String(cnspecLogo + "\n").Foreground(colors.DefaultColorTheme.Primary).String()
+		return termenv.String(cnspec.Logo + "\n").Foreground(colors.DefaultColorTheme.Primary).String()
 	}
 	// unix
-	return termenv.String(cnspecLogo).Foreground(colors.DefaultColorTheme.Primary).String()
+	return termenv.String(cnspec.Logo).Foreground(colors.DefaultColorTheme.Primary).String()
 }
 
 // rootCmd represents the base command when called without any subcommands
@@ -149,7 +143,8 @@ func init() {
 	rootCmd.PersistentFlags().String("log-level", "info", "Set the log level: error, warn, info, debug, trace")
 	rootCmd.PersistentFlags().String("logging-config", "", "Path to a logging configuration file (YAML or JSON) that selects the log writer, level, and writer-specific options")
 	rootCmd.PersistentFlags().String("api-proxy", "", "Set the proxy for communications with Mondoo Platform API")
-	rootCmd.PersistentFlags().Bool("auto-update", true, "Enable automatic provider installation and update")
+	rootCmd.PersistentFlags().Bool("auto-update", true, "Enable automatic updates of cnspec and its providers; overrides auto_update in the config file")
+	rootCmd.PersistentFlags().Bool("strict", false, "Default MQL strict mode for policies that do not declare one: every link in an MQL chain must resolve")
 	// Set NoOptDefVal to allow space-separated bool values (--auto-update false)
 	// Without this, "false" would be treated as a positional argument instead of the flag value
 	rootCmd.PersistentFlags().Lookup("auto-update").NoOptDefVal = "true"
@@ -157,9 +152,18 @@ func init() {
 	_ = viper.BindPFlag("log-level", rootCmd.PersistentFlags().Lookup("log-level"))
 	_ = viper.BindPFlag("logging-config", rootCmd.PersistentFlags().Lookup("logging-config"))
 	_ = viper.BindPFlag("api_proxy", rootCmd.PersistentFlags().Lookup("api-proxy"))
+	// Bound under both spellings, because viper's key delimiter is disabled
+	// and neither normalizes to the other. Read the setting through
+	// AutoUpdateEnabled, which also honors both spellings in mondoo.yml.
 	_ = viper.BindPFlag("auto-update", rootCmd.PersistentFlags().Lookup("auto-update"))
+	_ = viper.BindPFlag("auto_update", rootCmd.PersistentFlags().Lookup("auto-update"))
+	_ = viper.BindPFlag("strict", rootCmd.PersistentFlags().Lookup("strict"))
 	_ = viper.BindEnv("features")
-	_ = viper.BindEnv("providers_url")
+	_ = viper.BindEnv("strict")
+	// updates_url, not providers_url: the latter was removed in v14, so this
+	// bound an env var nothing reads and left MONDOO_UPDATES_URL unbound.
+	_ = viper.BindEnv("updates_url")
+	_ = viper.BindEnv(config.KeyUpdateChannel)
 
 	config.Init(rootCmd)
 

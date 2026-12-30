@@ -13,6 +13,7 @@ import (
 	"github.com/rs/zerolog/log"
 	"go.mondoo.com/cnspec"
 	"go.mondoo.com/cnspec/internal/datalakes/inmemory"
+	"go.mondoo.com/cnspec/internal/scandump"
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/cnspec/policy/scandb"
 	"go.mondoo.com/cnspec/policy/scanstats"
@@ -127,7 +128,7 @@ func WithServices(ctx context.Context, runtime llx.Runtime, asset *inventory.Ass
 			cs := scanDataStore.WriteChecksumStats()
 			stats.AddDuration(scanstats.MetricChecksumDuration, cs.Duration)
 			stats.AddInt(scanstats.MetricChecksumErrors, "count", cs.Errors)
-			evt := log.Info()
+			evt := log.Debug()
 			if cs.Errors > 0 {
 				evt = log.Warn()
 			}
@@ -143,6 +144,9 @@ func WithServices(ctx context.Context, runtime llx.Runtime, asset *inventory.Ass
 		// snapshot instead of hiding behind it. The values are process-wide,
 		// not this asset's cost — see ADR-0004.
 		recordResourceStats(scanCtx, stats)
+		// The support bundle keeps the statistics this asset would upload,
+		// including for a scan with no upstream that uploads nothing.
+		scandump.JSON(scanCtx, "scan-stats", stats.ToProto())
 
 		if upstream != nil {
 			scanDataPath, err := scanDataStore.Finalize()
@@ -276,7 +280,11 @@ func uploadScanDataStore(ctx context.Context, services *policy.Services, assetMr
 			uploadOutcomeTags(uploadReportKindRecovered, out, assetMrn))
 	}
 
-	log.Info().
+	if receipt := uploadReceiptFromCtx(ctx); receipt != nil {
+		receipt.SessionID = out.sessionID
+	}
+
+	log.Debug().
 		Str("session", out.sessionID).
 		Int64("bytes", out.okRes.BytesSent).
 		Dur("duration", out.okRes.Duration).

@@ -1,0 +1,28 @@
+// Copyright Mondoo, Inc. 2024, 2026
+// SPDX-License-Identifier: BUSL-1.1
+
+package policy_test
+
+import (
+	"errors"
+	"fmt"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"go.mondoo.com/cnspec/policy"
+)
+
+func TestIsNotApplicable(t *testing.T) {
+	none := policy.NewAssetMatchError("//assets/x", "policies", "no-matching-policy", nil, nil)
+	assert.True(t, policy.IsNotApplicable(none), "no filter of the asset matched")
+	assert.True(t, policy.IsNotApplicable(fmt.Errorf("ResolveAndUpdateJobs (after 1 attempt(s)): %w", none)), "wrapped by the retry")
+
+	// The asset has filters, but no policy supports them: a mismatch to fix,
+	// not an asset nothing applies to.
+	mismatch := policy.NewAssetMatchError("//assets/x", "policies", "no-matching-policy",
+		[]*policy.Mquery{{Mql: "asset.platform == 'host'"}}, &policy.Filters{})
+	assert.False(t, policy.IsNotApplicable(mismatch))
+
+	assert.False(t, policy.IsNotApplicable(errors.New("connection refused")))
+	assert.False(t, policy.IsNotApplicable(nil))
+}

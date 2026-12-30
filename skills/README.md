@@ -32,7 +32,7 @@ cnspec skills are compatible with Claude Code, Codex, Gemini CLI, and Cursor.
 
 ### Codex
 
-1. Copy or symlink skill directories from `skills/` into one of Codex's standard `.agents/skills` locations (e.g., `$REPO_ROOT/.agents/skills` or `$HOME/.agents/skills`) as described in the [Codex Skills guide](https://developers.openai.com/codex/skills/).
+1. Copy or symlink skill directories from `skills/` into one of Codex's standard `.agents/skills` locations (e.g., `$REPO_ROOT/.agents/skills` or `$HOME/.agents/skills`) as described in the [Codex Skills guide](https://learn.chatgpt.com/docs/build-skills).
 
 2. Once available, Codex will discover the skill and load the `SKILL.md` instructions automatically.
 
@@ -76,7 +76,7 @@ The MQL skill provides comprehensive guidance for writing MQL queries and securi
 
 - **MQL Reference** — Complete syntax documentation, best practices, and anti-patterns
 - **Platform Samples** — Ready-to-use patterns for AWS, Azure, Linux, Windows, and Microsoft 365
-- **Schema Discovery** — Real-time schema lookup via the `cnspec` CLI
+- **Schema Discovery** — Real-time schema lookup via `cnspec` CLI or Mondoo MCP tools
 - **Query Validation** — Compile-time syntax and semantic checking
 - **Policy Management** — Linting, formatting, and scaffolding policy bundles
 

@@ -12,6 +12,7 @@ import (
 	"go.mondoo.com/mql/llx"
 	"go.mondoo.com/mql/providers-sdk/v1/inventory"
 	"go.mondoo.com/mql/providers-sdk/v1/upstream"
+	"go.mondoo.com/mql/providers-sdk/v1/upstream/fex"
 )
 
 // Db is the ent-based Database backend for Mondoo services
@@ -38,6 +39,11 @@ type DataStore interface {
 	// no-op; the SQLite scandb wrapper persists the code_ids so a
 	// captured scan db carries enough state for offline replay.
 	SetAssetFilters(ctx context.Context, assetMrn string, filters *policy.Mqueries) error
+	// SetResolvedPolicy records the resolved policy the scanner received
+	// from ResolveAndUpdateJobs for the asset. The default in-memory cache
+	// treats it as a no-op; the SQLite scandb wrapper persists its checksums
+	// as metadata so the upload names the policy it actually ran.
+	SetResolvedPolicy(ctx context.Context, assetMrn string, resolvedPolicy *policy.ResolvedPolicy) error
 }
 
 type cacheDataWriter struct {
@@ -126,6 +132,12 @@ func (n *cacheDataWriter) SetAssetFilters(_ context.Context, _ string, _ *policy
 	return nil
 }
 
+// SetResolvedPolicy is a no-op for the cache writer — the resolved policy's
+// checksums only matter when the scan database is being persisted.
+func (n *cacheDataWriter) SetResolvedPolicy(_ context.Context, _ string, _ *policy.ResolvedPolicy) error {
+	return nil
+}
+
 func (n *cacheDataWriter) WriteResource(ctx context.Context, assetMrn string, resource *llx.ResourceRecording) error {
 	return nil
 }
@@ -208,6 +220,44 @@ func (db *Db) SetAssetFilters(ctx context.Context, assetMrn string, filters *pol
 		return nil
 	}
 	return db.writer.SetAssetFilters(ctx, assetMrn, filters)
+}
+
+// findingsWriter is the optional part of a DataStore that keeps findings
+// (the scandb wrapper). It is not part of DataStore so that a writer that
+// keeps no findings, like the default cache, needs no change.
+type findingsWriter interface {
+	KeepsFindings(assetMrn string) bool
+	WriteFindings(ctx context.Context, assetMrn string, findings []*fex.FindingDocument) error
+	WriteFindingSources(ctx context.Context, assetMrn string, sources []policy.FindingSource) error
+}
+
+var _ policy.FindingsStore = (*Db)(nil)
+
+// KeepsFindings reports whether the underlying writer keeps findings for
+// assetMrn. The default cache keeps none, so a scan without a scan database
+// converts nothing.
+func (db *Db) KeepsFindings(assetMrn string) bool {
+	w, ok := db.writer.(findingsWriter)
+	return ok && w.KeepsFindings(assetMrn)
+}
+
+// WriteFindings delegates to the underlying writer, when it keeps findings.
+func (db *Db) WriteFindings(ctx context.Context, assetMrn string, findings []*fex.FindingDocument) error {
+	w, ok := db.writer.(findingsWriter)
+	if !ok {
+		return nil
+	}
+	return w.WriteFindings(ctx, assetMrn, findings)
+}
+
+// WriteFindingSources delegates to the underlying writer, when it keeps
+// findings.
+func (db *Db) WriteFindingSources(ctx context.Context, assetMrn string, sources []policy.FindingSource) error {
+	w, ok := db.writer.(findingsWriter)
+	if !ok {
+		return nil
+	}
+	return w.WriteFindingSources(ctx, assetMrn, sources)
 }
 
 func (db *Db) SetNowProvider(f func() time.Time) {

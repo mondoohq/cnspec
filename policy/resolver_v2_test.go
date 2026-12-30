@@ -19,6 +19,7 @@ import (
 	"go.mondoo.com/mql/mqlc"
 	"go.mondoo.com/mql/providers"
 	"go.mondoo.com/mql/providers-sdk/v1/testutils"
+	"go.mondoo.com/mql/types"
 )
 
 func collectQueriesFromRiskFactors(p *policy.Policy, query map[string]*policy.Mquery) {
@@ -649,6 +650,60 @@ policies:
 
 		rpTester.doTest(t, rp)
 	})
+}
+
+// A policy assigned with action IGNORE (preview) is excepted as a whole: the
+// checks only it includes are excepted too, even though the IGNORE_SCORE edge
+// sits on the policy and not on them. A check that an active policy also
+// includes still counts.
+func TestResolveV2_PolicyActionIgnore_ExceptsItsChecks(t *testing.T) {
+	ctx := context.Background()
+	b := parseBundle(t, `
+owner_mrn: //test.sth
+policies:
+- owner_mrn: //test.sth
+  mrn: //test.sth
+  groups:
+  - policies:
+    - uid: policy-active
+    - uid: policy-ignored
+      action: 4
+- uid: policy-active
+  owner_mrn: //test.sth
+  groups:
+  - type: chapter
+    filters: "true"
+    checks:
+    - uid: check-shared
+      mql: asset.name == "definitely not the asset name"
+- uid: policy-ignored
+  owner_mrn: //test.sth
+  groups:
+  - type: chapter
+    filters: "true"
+    checks:
+    - uid: check-shared
+      mql: asset.name == "definitely not the asset name"
+    - uid: check-ignored-only
+      mql: asset.arch == "definitely not the asset arch"
+`)
+
+	srv := initResolver(t, []*testAsset{
+		{asset: "asset1", policies: []string{policyMrn("policy-active"), policyMrn("policy-ignored")}},
+	}, []*policy.Bundle{b})
+
+	rp, err := srv.Resolve(ctx, &policy.ResolveReq{
+		PolicyMrn:    "//test.sth",
+		AssetFilters: []*policy.Mquery{{Mql: "true"}},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, rp)
+
+	excepted := rp.ExceptedQrIds()
+	require.Contains(t, excepted, policyMrn("policy-ignored"))
+	require.Contains(t, excepted, queryMrn("check-ignored-only"))
+	require.NotContains(t, excepted, queryMrn("check-shared"))
+	require.NotContains(t, excepted, policyMrn("policy-active"))
 }
 
 func TestResolveV2_PolicyActionScoringSystem(t *testing.T) {
@@ -2025,6 +2080,51 @@ queries:
 	rpTester.doTest(t, rp)
 }
 
+// A variant is not listed in any group, so the impact of its check has to be
+// carried down to it. Without it the variant's own score rates every failure
+// as critical.
+func TestResolveV2_VariantCarriesCheckImpact(t *testing.T) {
+	ctx := context.Background()
+	b := parseBundle(t, `
+owner_mrn: //test.sth
+policies:
+- uid: policy1
+  groups:
+  - filters: "true"
+    checks:
+    - uid: check-medium
+queries:
+- uid: check-medium
+  impact: 60
+  variants:
+  - uid: check-medium-variant
+- uid: check-medium-variant
+  filters: "true"
+  mql: true == false
+`)
+
+	srv := initResolver(t, []*testAsset{
+		{asset: "asset1", policies: []string{policyMrn("policy1")}},
+	}, []*policy.Bundle{b})
+
+	rp, err := srv.Resolve(ctx, &policy.ResolveReq{
+		PolicyMrn:    policyMrn("policy1"),
+		AssetFilters: []*policy.Mquery{{Mql: "true"}},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, rp)
+
+	rpTester := newResolvedPolicyTester(b, srv.NewCompilerConfig())
+	rpTester.CodeIdReportingJobForMrn(queryMrn("check-medium-variant")).Notifies(queryMrn("check-medium-variant")).
+		WithImpact(&policy.Impact{Value: &policy.ImpactValue{Value: 60}})
+	rpTester.ReportingJobByMrn(queryMrn("check-medium-variant")).Notifies(queryMrn("check-medium")).
+		WithImpact(&policy.Impact{Value: &policy.ImpactValue{Value: 60}})
+	rpTester.ReportingJobByMrn(queryMrn("check-medium")).Notifies("root").
+		WithImpact(&policy.Impact{Value: &policy.ImpactValue{Value: 60}})
+
+	rpTester.doTest(t, rp)
+}
+
 // TestResolveV2_BandedScoringUsesCheckImpact runs the full pipeline for a
 // policy scored with BANDED. Each failing check has to land in the band that
 // matches its own impact: a single failing MEDIUM check must not drag the
@@ -2381,6 +2481,63 @@ policies:
 	})
 }
 
+// An exception can outlive the check it names, when the check is removed
+// from its policy afterwards.
+func TestResolveV2_PolicyExceptionOnRemovedCheck(t *testing.T) {
+	ctx := context.Background()
+	b := parseBundle(t, `
+owner_mrn: //test.sth
+policies:
+- uid: policy1
+  groups:
+  - type: chapter
+    filters: "true"
+    checks:
+    - uid: check1
+      mql: 1 == 1
+- owner_mrn: //test.sth
+  mrn: //test.sth
+  groups:
+  - policies:
+    - uid: policy1
+`)
+
+	srv := initResolver(t, []*testAsset{
+		{asset: "asset1", policies: []string{policyMrn("policy1")}},
+	}, []*policy.Bundle{b})
+
+	withException := func(checkUID string) *policy.Policy {
+		scope, err := srv.DataLake.GetRawPolicy(ctx, "//test.sth")
+		require.NoError(t, err)
+		scope = scope.CloneVT()
+		scope.Groups = append(scope.Groups, &policy.PolicyGroup{
+			Uid:    "exceptions-1",
+			Type:   policy.GroupType_IGNORED,
+			Checks: []*policy.Mquery{{Mrn: queryMrn(checkUID)}},
+		})
+		scope.InvalidateAllChecksums()
+		return scope
+	}
+	updateChecksums := func(p *policy.Policy) error {
+		_, err := p.UpdateChecksums(ctx, time.Now(),
+			srv.DataLake.GetValidatedPolicy, srv.DataLake.GetQuery, nil, srv.NewCompilerConfig())
+		return err
+	}
+
+	removed := withException("removed-check")
+	require.NoError(t, updateChecksums(removed))
+	require.NotEmpty(t, removed.GraphExecutionChecksum)
+
+	existing := withException("check1")
+	require.NoError(t, updateChecksums(existing))
+	assert.NotEqual(t, existing.GraphExecutionChecksum, removed.GraphExecutionChecksum)
+
+	// a check that is not an override entry must still exist
+	scope := withException("removed-check")
+	scope.Groups[len(scope.Groups)-1].Type = policy.GroupType_CHAPTER
+	require.ErrorContains(t, updateChecksums(scope), "failed to get checksum for check")
+}
+
 func TestResolveV2_PolicyExceptionDisabled(t *testing.T) {
 	ctx := context.Background()
 	b := parseBundle(t, `
@@ -2655,4 +2812,263 @@ policies:
 		rpTester.ReportingJobByMrn(queryMrn("check-01")).Notifies("root")
 		rpTester.doTest(t, rp)
 	})
+}
+
+// uncompilableCheckMql fails to compile: `\(` is not a valid escape sequence in
+// a double-quoted MQL string. Older parsers accepted it, so content written for
+// them can still be stored with a code id even though it no longer compiles.
+const uncompilableCheckMql = `files.find(from: "/etc/ssl", regex: "\(.*\.crt\)\|\(.*\.pem\)").list.length >= 0`
+
+// setupUncompilableCheck stores a policy with one valid check and one check
+// whose stored MQL no longer compiles, and assigns it to the given asset. The
+// bundle is compiled while both checks are valid and the MQL is swapped
+// afterwards, which is what a stored bundle looks like once the compiler has
+// become stricter than the one it was compiled with.
+func setupUncompilableCheck(t *testing.T, assetMrns ...string) (*policy.LocalServices, llx.Runtime, *policy.PolicyBundleMap) {
+	ctx := context.Background()
+	runtime := testutils.LinuxMock()
+	_, srv, err := inmemory.NewServices(runtime)
+	require.NoError(t, err)
+
+	b := parseBundle(t, `
+owner_mrn: //test.sth
+policies:
+- uid: policy1
+  groups:
+  - filters: "true"
+    checks:
+    - uid: check-good
+      mql: 1 == 1
+    - uid: check-bad
+      mql: 2 == 2
+`)
+	bundleMap, err := b.Compile(ctx, runtime.Schema(), nil)
+	require.NoError(t, err)
+	bundleMap.Queries[queryMrn("check-bad")].Mql = uncompilableCheckMql
+	_, err = bundleMap.Queries[queryMrn("check-bad")].Compile(nil, srv.NewCompilerConfig())
+	require.ErrorContains(t, err, "invalid escape sequence")
+
+	require.NoError(t, srv.SetBundleMap(ctx, bundleMap))
+	for _, assetMrn := range assetMrns {
+		_, err = srv.Assign(ctx, &policy.PolicyAssignment{
+			AssetMrn:   assetMrn,
+			PolicyMrns: []string{policyMrn("policy1")},
+		})
+		require.NoError(t, err)
+	}
+	return srv, runtime, bundleMap
+}
+
+func TestResolveV2_UncompilableCheck(t *testing.T) {
+	ctx := context.Background()
+	srv, runtime, bundleMap := setupUncompilableCheck(t, "asset1")
+
+	rp, err := srv.ResolveAndUpdateJobs(ctx, &policy.UpdateAssetJobsReq{
+		AssetMrn:     "asset1",
+		AssetFilters: []*policy.Mquery{{Mql: "true"}},
+	})
+	require.NoError(t, err, "one uncompilable check must not fail the whole resolve")
+	require.NotNil(t, rp)
+
+	goodQuery := rp.ExecutionJob.Queries[bundleMap.Queries[queryMrn("check-good")].CodeId]
+	require.NotNil(t, goodQuery)
+	assert.Empty(t, goodQuery.CompileError)
+
+	badCodeId := bundleMap.Queries[queryMrn("check-bad")].CodeId
+	badQuery := rp.ExecutionJob.Queries[badCodeId]
+	require.NotNil(t, badQuery, "the uncompilable check must stay in the execution job")
+	assert.Contains(t, badQuery.CompileError, "invalid escape sequence")
+	assert.Equal(t, badCodeId, badQuery.Code.CodeV2.Id)
+
+	err = executor.ExecuteResolvedPolicy(ctx, runtime, srv, "asset1", rp, mql.DefaultFeatures, nil)
+	require.NoError(t, err)
+	_, err = policy.WaitUntilDone(srv, "asset1", "asset1", 1*time.Second)
+	require.NoError(t, err)
+
+	report, err := srv.GetReport(ctx, &policy.EntityScoreReq{EntityMrn: "asset1", ScoreMrn: "asset1"})
+	require.NoError(t, err)
+
+	good := report.Scores[queryMrn("check-good")]
+	require.NotNil(t, good)
+	assert.Equal(t, policy.ScoreType_Result, good.Type)
+	assert.Equal(t, uint32(100), good.Value)
+
+	bad := report.Scores[queryMrn("check-bad")]
+	require.NotNil(t, bad, "the uncompilable check must still be scored")
+	assert.Equal(t, policy.ScoreType_Error, bad.Type)
+	assert.Contains(t, bad.Message, "invalid escape sequence")
+}
+
+// TestResolveV2_UncompilableCheck_OldClient runs the resolved policy the way a
+// client that predates ExecutionQuery.CompileError would: it ignores the field
+// and runs the stand-in code. The scan must finish, and the check is skipped.
+func TestResolveV2_UncompilableCheck_OldClient(t *testing.T) {
+	ctx := context.Background()
+	srv, runtime, _ := setupUncompilableCheck(t, "asset1")
+
+	rp, err := srv.ResolveAndUpdateJobs(ctx, &policy.UpdateAssetJobsReq{
+		AssetMrn:     "asset1",
+		AssetFilters: []*policy.Mquery{{Mql: "true"}},
+	})
+	require.NoError(t, err)
+
+	rp = rp.CloneVT()
+	for _, eq := range rp.ExecutionJob.Queries {
+		eq.CompileError = ""
+	}
+
+	err = executor.ExecuteResolvedPolicy(ctx, runtime, srv, "asset1", rp, mql.DefaultFeatures, nil)
+	require.NoError(t, err)
+	_, err = policy.WaitUntilDone(srv, "asset1", "asset1", 1*time.Second)
+	require.NoError(t, err)
+
+	report, err := srv.GetReport(ctx, &policy.EntityScoreReq{EntityMrn: "asset1", ScoreMrn: "asset1"})
+	require.NoError(t, err)
+
+	good := report.Scores[queryMrn("check-good")]
+	require.NotNil(t, good)
+	assert.Equal(t, policy.ScoreType_Result, good.Type)
+	assert.Equal(t, uint32(100), good.Value)
+
+	bad := report.Scores[queryMrn("check-bad")]
+	require.NotNil(t, bad)
+	assert.Equal(t, policy.ScoreType_Skip, bad.Type)
+}
+
+const uncompilablePropertyMql = `return "\(.*\.crt\)"`
+
+// The bundle is compiled while valid; the property's MQL is swapped afterwards.
+func setupUncompilableProperty(t *testing.T, assetMrns ...string) (*policy.LocalServices, llx.Runtime, *policy.PolicyBundleMap) {
+	ctx := context.Background()
+	runtime := testutils.LinuxMock()
+	_, srv, err := inmemory.NewServices(runtime)
+	require.NoError(t, err)
+
+	b := parseBundle(t, `
+owner_mrn: //test.sth
+policies:
+- uid: policy1
+  groups:
+  - filters: "true"
+    checks:
+    - uid: check-good
+      mql: 1 == 1
+    - uid: check-bad
+      mql: props.pattern == "x"
+      props:
+      - uid: pattern
+        mql: return "x"
+`)
+	bundleMap, err := b.Compile(ctx, runtime.Schema(), nil)
+	require.NoError(t, err)
+
+	props := bundleMap.Queries[queryMrn("check-bad")].Props
+	require.Len(t, props, 1)
+	props[0].Mql = uncompilablePropertyMql
+	_, err = props[0].Compile(nil, srv.NewCompilerConfig())
+	require.ErrorContains(t, err, "invalid escape sequence")
+
+	require.NoError(t, srv.SetBundleMap(ctx, bundleMap),
+		"a stored property that no longer compiles must not fail the checksums of the policy")
+	for _, assetMrn := range assetMrns {
+		_, err = srv.Assign(ctx, &policy.PolicyAssignment{
+			AssetMrn:   assetMrn,
+			PolicyMrns: []string{policyMrn("policy1")},
+		})
+		require.NoError(t, err)
+	}
+	return srv, runtime, bundleMap
+}
+
+func TestResolveV2_UncompilableProperty(t *testing.T) {
+	ctx := context.Background()
+	srv, runtime, bundleMap := setupUncompilableProperty(t, "asset1")
+
+	rp, err := srv.ResolveAndUpdateJobs(ctx, &policy.UpdateAssetJobsReq{
+		AssetMrn:     "asset1",
+		AssetFilters: []*policy.Mquery{{Mql: "true"}},
+	})
+	require.NoError(t, err, "one uncompilable property must not fail the whole resolve")
+	require.NotNil(t, rp)
+
+	goodQuery := rp.ExecutionJob.Queries[bundleMap.Queries[queryMrn("check-good")].CodeId]
+	require.NotNil(t, goodQuery)
+	assert.Empty(t, goodQuery.CompileError)
+
+	badQuery := rp.ExecutionJob.Queries[bundleMap.Queries[queryMrn("check-bad")].CodeId]
+	require.NotNil(t, badQuery, "the check with the uncompilable property must stay in the execution job")
+	assert.Contains(t, badQuery.CompileError, "invalid escape sequence")
+
+	err = executor.ExecuteResolvedPolicy(ctx, runtime, srv, "asset1", rp, mql.DefaultFeatures, nil)
+	require.NoError(t, err)
+	_, err = policy.WaitUntilDone(srv, "asset1", "asset1", 1*time.Second)
+	require.NoError(t, err)
+
+	report, err := srv.GetReport(ctx, &policy.EntityScoreReq{EntityMrn: "asset1", ScoreMrn: "asset1"})
+	require.NoError(t, err)
+
+	good := report.Scores[queryMrn("check-good")]
+	require.NotNil(t, good)
+	assert.Equal(t, policy.ScoreType_Result, good.Type)
+	assert.Equal(t, uint32(100), good.Value)
+
+	bad := report.Scores[queryMrn("check-bad")]
+	require.NotNil(t, bad, "the check with the uncompilable property must still be scored")
+	assert.Equal(t, policy.ScoreType_Error, bad.Type)
+	assert.Contains(t, bad.Message, "invalid escape sequence")
+}
+
+func TestUncompilableProperty_Checksum(t *testing.T) {
+	ctx := context.Background()
+	conf := mqlc.NewConfig(testutils.LinuxMock().Schema(), mql.DefaultFeatures)
+
+	newQuery := func() *policy.Mquery {
+		return &policy.Mquery{
+			Mrn:    queryMrn("check"),
+			Mql:    `props.pattern == "x"`,
+			CodeId: "code-id",
+			Props: []*policy.Property{{
+				Mrn:    queryMrn("check") + "/props/pattern",
+				Mql:    `return "x"`,
+				CodeId: "stored-code-id",
+				Type:   string(types.String),
+			}},
+		}
+	}
+
+	compiles := newQuery()
+	require.NoError(t, compiles.RefreshChecksum(ctx, conf, nil))
+
+	broken := newQuery()
+	broken.Props[0].Mql = uncompilablePropertyMql
+	require.NoError(t, broken.RefreshChecksum(ctx, conf, nil))
+	assert.NotEmpty(t, broken.Checksum)
+	assert.Equal(t, "stored-code-id", broken.Props[0].CodeId, "the property keeps what it was stored with")
+
+	assert.NotEqual(t, compiles.Checksum, broken.Checksum)
+
+	// only a compile failure is tolerated
+	empty := newQuery()
+	empty.Props[0].Mql = ""
+	empty.Props[0].Type = ""
+	require.Error(t, empty.RefreshChecksum(ctx, conf, nil))
+}
+
+func TestUncompilableProperty_UploadRefused(t *testing.T) {
+	b := parseBundle(t, `
+owner_mrn: //test.sth
+policies:
+- uid: policy1
+  groups:
+  - filters: "true"
+    checks:
+    - uid: check-bad
+      mql: props.pattern == "x"
+      props:
+      - uid: pattern
+        mql: return "\(.*\.crt\)"
+`)
+	_, err := b.Compile(context.Background(), testutils.LinuxMock().Schema(), nil)
+	require.ErrorContains(t, err, "failed to compile property")
+	require.ErrorContains(t, err, "invalid escape sequence")
 }

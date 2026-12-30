@@ -3,11 +3,12 @@
 policies:
   - uid: mondoo-email-security
     name: Mondoo Email Security
-    version: 1.4.1
+    version: 1.4.6
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
       mondoo.com/platform: host
+      mondoo.com/icon: mail
     require:
       - provider: network
     authors:
@@ -48,14 +49,14 @@ policies:
       # which errors on an IP target and on a name that is itself a public suffix.
       - title: DNS Configuration
         filters: |
-          asset.platform == "host" && dns.mx.where(domainName != ".") != empty
+          asset.platform == "host" && dns.mx.where(domainName != ".") != empty || asset.platform == "domain" && dns.mx.where(domainName != ".") != empty
         checks:
           - uid: mondoo-email-security-txt-record
           - uid: mondoo-email-security-a-record
           - uid: mondoo-email-security-reverse-ip-ptr-record-set
       - title: SPF (Sender Policy Framework)
         filters: |
-          asset.platform == "host" && dns.fqdn != empty && domainName.fqdn == domainName.effectiveTLDPlusOne
+          asset.platform == "host" && dns.fqdn != empty && domainName.fqdn == domainName.effectiveTLDPlusOne || asset.platform == "domain" && dns.fqdn != empty && domainName.fqdn == domainName.effectiveTLDPlusOne
         checks:
           - uid: mondoo-email-security-spf
           - uid: mondoo-email-security-single-spf
@@ -66,12 +67,12 @@ policies:
           - uid: mondoo-email-security-spf-dns-record
       - title: DKIM (DomainKeys Identified Mail)
         filters: |
-          asset.platform == "host" && dns.mx.where(domainName != ".") != empty
+          asset.platform == "host" && dns.mx.where(domainName != ".") != empty || asset.platform == "domain" && dns.mx.where(domainName != ".") != empty
         checks:
           - uid: mondoo-email-security-dkim
       - title: DMARC (Domain-based Message Authentication)
         filters: |
-          asset.platform == "host" && dns.fqdn != empty && domainName.fqdn == domainName.effectiveTLDPlusOne
+          asset.platform == "host" && dns.fqdn != empty && domainName.fqdn == domainName.effectiveTLDPlusOne || asset.platform == "domain" && dns.fqdn != empty && domainName.fqdn == domainName.effectiveTLDPlusOne
         checks:
           - uid: mondoo-email-security-dmarc
           - uid: mondoo-email-security-dmarc-version
@@ -193,7 +194,7 @@ queries:
         title: Reverse DNS Lookup
       - url: https://en.wikipedia.org/wiki/Forward-confirmed_reverse_DNS
         title: Forward-confirmed reverse DNS
-      - url: https://support.google.com/a/answer/81126?hl=en#ip
+      - url: https://support.google.com/mail/answer/81126?hl=en#ip
         title: Google Email sender guidelines - IP Addresses
   - uid: mondoo-email-security-txt-record
     title: Domain Apex should have a TXT record
@@ -350,7 +351,7 @@ queries:
             }
             ```
     refs:
-      - url: https://www.easyredir.com/blog/what-is-an-apex-domain/
+      - url: https://www.urllo.com/resources/learn/what-is-an-apex-domain
         title: A Record
   - uid: mondoo-email-security-spf
     title: Ensure SPF record is set
@@ -370,7 +371,7 @@ queries:
       compliance/owasp-top-10-2025: owasp-top-10-2025-a02
       compliance/pci-dss-4: pcidss-requirement-1-3-1
       compliance/soc2-2017: soc2-control-cc6-6-4
-      compliance/vda-isa-5: vda-isa-5-5-2-6
+      compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: |
       dns.spf.length >= 1
     docs:
@@ -445,7 +446,7 @@ queries:
       compliance/owasp-top-10-2025: owasp-top-10-2025-a02
       compliance/pci-dss-4: pcidss-requirement-1-3-1
       compliance/soc2-2017: soc2-control-cc6-6-4
-      compliance/vda-isa-5: vda-isa-5-5-2-6
+      compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: dns.spf.length <= 1
     docs:
       desc: |
@@ -518,7 +519,7 @@ queries:
       compliance/owasp-top-10-2025: owasp-top-10-2025-a02
       compliance/pci-dss-4: pcidss-requirement-1-3-1
       compliance/soc2-2017: soc2-control-cc6-6-4
-      compliance/vda-isa-5: vda-isa-5-5-2-6
+      compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: dns.spf.all(dnsTxt.length <= 255)
     docs:
       desc: |
@@ -591,7 +592,7 @@ queries:
       compliance/owasp-top-10-2025: owasp-top-10-2025-a02
       compliance/pci-dss-4: pcidss-requirement-1-3-1
       compliance/soc2-2017: soc2-control-cc6-6-4
-      compliance/vda-isa-5: vda-isa-5-5-2-6
+      compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: dns.spf.none(dnsTxt == /\s{2,}/)
     docs:
       desc: |
@@ -664,14 +665,22 @@ queries:
       compliance/owasp-top-10-2025: owasp-top-10-2025-a02
       compliance/pci-dss-4: pcidss-requirement-1-3-1
       compliance/soc2-2017: soc2-control-cc6-6-4
-      compliance/vda-isa-5: vda-isa-5-5-2-6
+      compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: |
-      dns.spf.all(allQualifier == "-" || allQualifier == "~")
+      dns.spf.all(
+        allQualifier == "-" || allQualifier == "~" ||
+        (allQualifier == "" && mechanisms.where(_ == /^redirect=/i).length == 1 &&
+          mechanisms.where(_ == /^redirect=/i).all(
+            dns(fqdn: _.split("=").last).spf.length == 1 &&
+            dns(fqdn: _.split("=").last).spf.all(allQualifier == "-" || allQualifier == "~")))
+      )
     docs:
       desc: |
         This check verifies that the SPF record ends with an enforcing `all` mechanism.
 
         The final mechanism tells receivers what to do with mail from servers the record does not list. The check requires `-all`, which is a hard fail, or `~all`, which is a soft fail. It fails on `?all`, which is neutral, and on a record with no `all` mechanism at all.
+
+        A record without an `all` mechanism can instead hand evaluation to another domain with a `redirect=` modifier, for example `v=spf1 redirect=_spf.example.net`, which mail providers commonly publish so customers do not have to copy their sender list. Receivers then apply the target domain's record, so the check follows the redirect one level and requires the target's single SPF record to end with `-all` or `~all`. A `redirect=` next to an `all` mechanism is ignored, as receivers ignore it.
 
         **Why this matters**
 
@@ -685,7 +694,7 @@ queries:
       audit: |
         Run the `dig +short TXT <domain>` command and inspect the end of the record beginning with `v=spf1`.
 
-        If the SPF record ends with `-all` (hard fail) or `~all` (soft fail), the check passes. If it ends with any other mechanism or omits an `all` mechanism, the check fails.
+        If the SPF record ends with `-all` (hard fail) or `~all` (soft fail), the check passes. If the record has no `all` mechanism but a `redirect=<target>` modifier, run `dig +short TXT <target>` and apply the same test to the target's record. If neither record ends with `-all` or `~all`, the check fails.
       remediation:
         - id: console
           desc: |
@@ -719,7 +728,7 @@ queries:
             }
             ```
     refs:
-      - url: https://www.m3aawg.org/sites/default/files/m3aawg-email-authentication-recommended-best-practices-09-2020.pdf
+      - url: https://www.m3aawg.org/sites/default/files/legacy/m3aawg-email-authentication-recommended-best-practices-09-2020.pdf
         title: M3AAWG Email Authentication Recommended Best Practices (2020)
   - uid: mondoo-email-security-spf-no-permit-all
     title: Ensure SPF does not use permissive +all
@@ -739,7 +748,7 @@ queries:
       compliance/owasp-top-10-2025: owasp-top-10-2025-a02
       compliance/pci-dss-4: pcidss-requirement-1-3-1
       compliance/soc2-2017: soc2-control-cc6-6-4
-      compliance/vda-isa-5: vda-isa-5-5-2-6
+      compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: dns.spf.none(allQualifier == "+")
     docs:
       desc: |
@@ -806,7 +815,7 @@ queries:
     refs:
       - url: https://datatracker.ietf.org/doc/html/rfc7208#section-5.1
         title: 'RFC 7208: Sender Policy Framework - "all" Mechanism'
-      - url: https://www.m3aawg.org/sites/default/files/m3aawg-email-authentication-recommended-best-practices-09-2020.pdf
+      - url: https://www.m3aawg.org/sites/default/files/legacy/m3aawg-email-authentication-recommended-best-practices-09-2020.pdf
         title: M3AAWG Email Authentication Recommended Best Practices (2020)
   - uid: mondoo-email-security-spf-dns-record
     title: Do not use deprecated SPF DNS Record Type
@@ -825,7 +834,7 @@ queries:
       compliance/owasp-top-10-2025: owasp-top-10-2025-a02
       compliance/pci-dss-4: pcidss-requirement-1-3-1
       compliance/soc2-2017: soc2-control-cc6-6-4
-      compliance/vda-isa-5: vda-isa-5-5-2-6
+      compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: dns.records.none(type == "SPF")
     docs:
       desc: |
@@ -899,7 +908,7 @@ queries:
       compliance/owasp-top-10-2025: owasp-top-10-2025-a02
       compliance/pci-dss-4: pcidss-requirement-1-3-1
       compliance/soc2-2017: soc2-control-cc6-6-4
-      compliance/vda-isa-5: vda-isa-5-5-2-6
+      compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: dns.dmarc.dnsTxt != empty
     docs:
       desc: |
@@ -959,7 +968,7 @@ queries:
             }
             ```
     refs:
-      - url: https://www.m3aawg.org/sites/default/files/m3aawg-email-authentication-recommended-best-practices-09-2020.pdf
+      - url: https://www.m3aawg.org/sites/default/files/legacy/m3aawg-email-authentication-recommended-best-practices-09-2020.pdf
         title: M3AAWG Email Authentication Recommended Best Practices (2020)
       - url: https://en.wikipedia.org/wiki/DMARC
         title: DMARC
@@ -981,7 +990,7 @@ queries:
       compliance/owasp-top-10-2025: owasp-top-10-2025-a02
       compliance/pci-dss-4: pcidss-requirement-1-3-1
       compliance/soc2-2017: soc2-control-cc6-6-4
-      compliance/vda-isa-5: vda-isa-5-5-2-6
+      compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: dns.dmarc.version == "DMARC1"
     docs:
       desc: |
@@ -1038,7 +1047,7 @@ queries:
             }
             ```
     refs:
-      - url: https://www.m3aawg.org/sites/default/files/m3aawg-email-authentication-recommended-best-practices-09-2020.pdf
+      - url: https://www.m3aawg.org/sites/default/files/legacy/m3aawg-email-authentication-recommended-best-practices-09-2020.pdf
         title: M3AAWG Email Authentication Recommended Best Practices (2020)
       - url: https://en.wikipedia.org/wiki/DMARC
         title: DMARC
@@ -1060,7 +1069,7 @@ queries:
       compliance/owasp-top-10-2025: owasp-top-10-2025-a02
       compliance/pci-dss-4: pcidss-requirement-1-3-1
       compliance/soc2-2017: soc2-control-cc6-6-4
-      compliance/vda-isa-5: vda-isa-5-5-2-6
+      compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: dns.dmarc.policy == /quarantine|reject/
     docs:
       desc: |
@@ -1114,7 +1123,7 @@ queries:
             }
             ```
     refs:
-      - url: https://www.m3aawg.org/sites/default/files/m3aawg-email-authentication-recommended-best-practices-09-2020.pdf
+      - url: https://www.m3aawg.org/sites/default/files/legacy/m3aawg-email-authentication-recommended-best-practices-09-2020.pdf
         title: M3AAWG Email Authentication Recommended Best Practices (2020)
       - url: https://en.wikipedia.org/wiki/DMARC
         title: DMARC
@@ -1135,7 +1144,7 @@ queries:
       compliance/owasp-top-10-2025: owasp-top-10-2025-a09
       compliance/pci-dss-4: pcidss-requirement-1-3-1
       compliance/soc2-2017: soc2-control-cc6-6-4
-      compliance/vda-isa-5: vda-isa-5-5-2-6
+      compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: dns.dmarc.aggregateReportUris != empty
     docs:
       desc: |
@@ -1188,7 +1197,7 @@ queries:
             }
             ```
     refs:
-      - url: https://www.m3aawg.org/sites/default/files/m3aawg-email-authentication-recommended-best-practices-09-2020.pdf
+      - url: https://www.m3aawg.org/sites/default/files/legacy/m3aawg-email-authentication-recommended-best-practices-09-2020.pdf
         title: M3AAWG Email Authentication Recommended Best Practices (2020)
       - url: https://en.wikipedia.org/wiki/DMARC
         title: DMARC
@@ -1209,7 +1218,7 @@ queries:
       compliance/owasp-top-10-2025: owasp-top-10-2025-a09
       compliance/pci-dss-4: pcidss-requirement-1-3-1
       compliance/soc2-2017: soc2-control-cc6-6-4
-      compliance/vda-isa-5: vda-isa-5-5-2-6
+      compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: dns.dmarc.forensicReportUris != empty
     docs:
       desc: |
@@ -1262,7 +1271,7 @@ queries:
             }
             ```
     refs:
-      - url: https://www.m3aawg.org/sites/default/files/m3aawg-email-authentication-recommended-best-practices-09-2020.pdf
+      - url: https://www.m3aawg.org/sites/default/files/legacy/m3aawg-email-authentication-recommended-best-practices-09-2020.pdf
         title: M3AAWG Email Authentication Recommended Best Practices (2020)
   - uid: mondoo-email-security-dkim
     title: Ensure DKIM is configured
@@ -1294,11 +1303,18 @@ queries:
             "k1",
             "dkim",
             "mx",
-            "mailjet"
+            "mailjet",
+            "protonmail",
+            "protonmail2",
+            "protonmail3"
           ]
     mql: |
-      props.mondooEmailSecurityDkimSelectors.contains(dns(_+"._domainkey."+domainName.fqdn).params['TXT']['rData'].first == /p=/)
-      props.mondooEmailSecurityDkimSelectors.contains(dns(_+"._domainkey."+domainName.fqdn).params['TXT']['rData'].first == /k=rsa/)
+      props.mondooEmailSecurityDkimSelectors.contains(
+        dns(_ + "._domainkey." + domainName.fqdn).params['TXT']['rData'].first == /p=/
+      )
+      props.mondooEmailSecurityDkimSelectors.contains(
+        dns(_ + "._domainkey." + domainName.fqdn).params['TXT']['rData'].first == /k=rsa/
+      )
     docs:
       desc: |
         This check verifies that the domain publishes a DKIM public key for at least one of the selectors this policy checks.
@@ -1327,7 +1343,7 @@ queries:
             2. Copy the `TXT` record the provider displays. It is published at `<selector>._domainkey.<domain>` and carries `v=DKIM1`, a `k=` key type, and the base64 public key in `p=`. The private key stays with the provider and signs outgoing mail.
             3. Sign in to the control panel for the provider that hosts the zone and publish that record.
             4. Return to the mail provider's console and turn on DKIM signing. Publishing the record alone does not sign anything.
-            5. If your provider uses a selector other than the common defaults (`google`, `selector1`, `selector2`, `k1`, `dkim`, `mx`, `mailjet`), add it to the `mondooEmailSecurityDkimSelectors` property so this check queries the right name.
+            5. If your provider uses a selector other than the common defaults (`google`, `selector1`, `selector2`, `k1`, `dkim`, `mx`, `mailjet`, `protonmail`, `protonmail2`, `protonmail3`), add it to the `mondooEmailSecurityDkimSelectors` property so this check queries the right name.
         - id: cli
           desc: |
             To confirm the DKIM public key is published for a selector:
@@ -1353,7 +1369,7 @@ queries:
 
             The `p=` value comes from the mail provider and is a long base64 string, truncated here. Terraform publishes the public half only; enabling signing remains a console or API action against the mail provider.
     refs:
-      - url: https://www.m3aawg.org/sites/default/files/m3aawg-email-authentication-recommended-best-practices-09-2020.pdf
+      - url: https://www.m3aawg.org/sites/default/files/legacy/m3aawg-email-authentication-recommended-best-practices-09-2020.pdf
         title: M3AAWG Email Authentication Recommended Best Practices (2020)
       - url: https://en.wikipedia.org/wiki/DomainKeys_Identified_Mail
         title: DomainKeys Identified Mail

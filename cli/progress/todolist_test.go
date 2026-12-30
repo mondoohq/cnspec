@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -310,4 +311,34 @@ func TestTodoListDiscoveredAndSkipped(t *testing.T) {
 	assert.Contains(t, output, "100 discovered")
 	assert.Contains(t, output, "2 scanned")
 	assert.Contains(t, output, "3 filtered")
+}
+
+// macOS computer names often contain non-ASCII characters. The os provider passes
+// them through as the asset name, so the progress output must render them intact.
+func TestTodoListNonASCIIAssetName(t *testing.T) {
+	var in bytes.Buffer
+	var buf bytes.Buffer
+
+	tl, err := newTodoListProgram(&in, &buf, WithScore())
+	require.NoError(t, err)
+
+	go func() {
+		time.Sleep(1 * time.Millisecond)
+		tl.AddTask("1", testAsset("André’s MacBook Pro", "macos"))
+		tl.AddTask("2", testAsset("東京のMac", "macos"))
+		tl.OnProgress("1", 0.5)
+		tl.OnProgress("1", 1.0)
+		tl.Score("1", "A")
+		tl.Completed("1")
+		tl.Completed("2")
+		tl.Close()
+	}()
+	err = tl.Open()
+	require.NoError(t, err)
+
+	output := buf.String()
+	assert.True(t, utf8.ValidString(output), "output must stay valid UTF-8")
+	assert.Contains(t, output, "André’s MacBook Pro")
+	assert.Contains(t, output, "東京のMac")
+	assert.Contains(t, output, "2/2 completed")
 }

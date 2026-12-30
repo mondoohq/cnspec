@@ -5,6 +5,7 @@ package policy
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path"
 	"time"
@@ -41,8 +42,6 @@ func (s *LocalServices) ValidateBundle(ctx context.Context, bundle *Bundle) (*Em
 
 // SetBundle stores a bundle of policies and queries in this marketplace
 func (s *LocalServices) SetBundle(ctx context.Context, bundle *Bundle) (*Empty, error) {
-	// See https://gitlab.com/mondoolabs/mondoo/-/issues/595
-
 	bundleMap, err := bundle.Compile(ctx, s.Runtime.Schema(), s.DataLake)
 	if err != nil {
 		return globalEmpty, err
@@ -319,6 +318,33 @@ func (s *LocalServices) GetPolicyFilters(ctx context.Context, mrn *Mrn) (*Mqueri
 	return &Mqueries{Items: filters}, nil
 }
 
+// GetPolicyFiltersV2 retrieves the asset filter queries for a given policy
+// and the dependencies between them.
+func (s *LocalServices) GetPolicyFiltersV2(ctx context.Context, req *GetPolicyFiltersV2Req) (*GetPolicyFiltersV2Resp, error) {
+	if len(req.GetMrn()) == 0 {
+		return nil, status.Error(codes.InvalidArgument, "GetPolicyFiltersV2> policy mrn is required")
+	}
+
+	// If there is an upstream set, we should prefer using that always.
+	if s.Upstream != nil {
+		return s.Upstream.GetPolicyFiltersV2(ctx, req)
+	}
+
+	filters, err := s.DataLake.GetPolicyFilters(ctx, req.Mrn)
+	if err != nil {
+		return nil, errors.New("failed to get policy filters: " + err.Error())
+	}
+	bundle, err := s.DataLake.GetValidatedBundle(ctx, req.Mrn)
+	if err != nil {
+		return nil, errors.New("failed to get the bundle of the policy filters: " + err.Error())
+	}
+
+	return &GetPolicyFiltersV2Resp{
+		Filters:      filters,
+		Dependencies: bundle.AssetFilterDependencies(filters),
+	}, nil
+}
+
 // List all policies for a given owner
 func (s *LocalServices) List(ctx context.Context, filter *ListReq) (*Policies, error) {
 	if filter == nil {
@@ -544,9 +570,7 @@ func (s *LocalServices) computePolicyBundle(ctx context.Context, bundleMap *Poli
 				}
 			}
 
-			for k, v := range nuPolicy.ComputedFilters.Items {
-				mpolicyObj.ComputedFilters.Items[k] = v
-			}
+			maps.Copy(mpolicyObj.ComputedFilters.Items, nuPolicy.ComputedFilters.Items)
 		}
 	}
 

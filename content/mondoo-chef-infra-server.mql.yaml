@@ -3,11 +3,12 @@
 policies:
   - uid: chef-infra-server
     name: Mondoo Chef Infra Server Security
-    version: 1.3.4
+    version: 1.3.6
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
       mondoo.com/platform: linux
+      mondoo.com/icon: chef
     require:
       - provider: os
     authors:
@@ -163,15 +164,8 @@ queries:
       file("/etc/opscode/pivotal.pem") {
         user.name == 'opscode'
         group.name == 'root'
-        permissions.user_readable == true
-        permissions.user_writeable == true
-        permissions.user_executable == false
-        permissions.group_readable == false
-        permissions.group_writeable == false
-        permissions.group_executable == false
-        permissions.other_readable == false
-        permissions.other_writeable == false
-        permissions.other_executable == false
+        permissions.atLeast(0600)
+        permissions.atMost(0600)
       }
     docs:
       desc: |
@@ -252,15 +246,8 @@ queries:
       file("/etc/opscode/private-chef-secrets.json") {
         user.name == 'root'
         group.name == 'root'
-        permissions.user_readable == true
-        permissions.user_writeable == true
-        permissions.user_executable == false
-        permissions.group_readable == false
-        permissions.group_writeable == false
-        permissions.group_executable == false
-        permissions.other_readable == false
-        permissions.other_writeable == false
-        permissions.other_executable == false
+        permissions.atLeast(0600)
+        permissions.atMost(0600)
       }
     docs:
       desc: |
@@ -344,15 +331,8 @@ queries:
         file("/etc/opscode/webui_priv.pem") {
           user.name == 'opscode'
           group.name == 'root'
-          permissions.user_readable == true
-          permissions.user_writeable == true
-          permissions.user_executable == false
-          permissions.group_readable == false
-          permissions.group_writeable == false
-          permissions.group_executable == false
-          permissions.other_readable == false
-          permissions.other_writeable == false
-          permissions.other_executable == false
+          permissions.atLeast(0600)
+          permissions.atMost(0600)
         }
       }
     docs:
@@ -433,15 +413,8 @@ queries:
       file("/etc/opscode/chef-server.rb") {
         user.name == 'root'
         group.name == 'root'
-        permissions.user_readable == true
-        permissions.user_writeable == true
-        permissions.user_executable == false
-        permissions.group_readable == true
-        permissions.group_writeable == false
-        permissions.group_executable == false
-        permissions.other_readable == false
-        permissions.other_writeable == false
-        permissions.other_executable == false
+        permissions.atLeast(0640)
+        permissions.atMost(0640)
       }
     docs:
       desc: |
@@ -518,13 +491,18 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-6-3-3
       compliance/soc2-2017: soc2-control-cc7-1-1
       compliance/vda-isa-5: vda-isa-5-5-2-5
+    # Supported major releases and their end-of-life dates, last checked on 26 September 2026
+    # against https://docs.chef.io/versions/. Chef Infra Server 14 reached end of life on
+    # 31 December 2025, and 15 is deprecated with the Chef 360 Platform named as its replacement.
+    # A major release Chef adds fails here until it gets a clause.
     mql: |
-      file("/opt/opscode/version-manifest.txt").content == /^chef-server (14|15|16|17)/
+      file("/opt/opscode/version-manifest.txt").content == /^chef-server 15\./ &&
+      time.now < parse.date("2026-11-30")
     docs:
       desc: |
         This check verifies that Chef Infra Server is a release that still receives security maintenance.
 
-        Chef Infra Server follows a continuous release model in which only the current major version is maintained. The check reads `/opt/opscode/version-manifest.txt`, which the omnibus package writes at install time, and requires a supported major release.
+        Chef publishes an end-of-life date for each major release of Chef Infra Server on its supported versions page, and has named the Chef 360 Platform as the replacement for the product line. The check reads `/opt/opscode/version-manifest.txt`, which the omnibus package writes at install time, and requires a major release whose end-of-life date is still ahead, so a server fails from the published date onward, and a major release that is not yet in that comparison fails until it is added.
 
         **Why this matters**
 
@@ -540,7 +518,7 @@ queries:
         head -1 /opt/opscode/version-manifest.txt
         ```
 
-        Compare the reported major version against the [Chef Supported Versions documentation](https://docs.chef.io/versions/). If the output reports a currently supported major version (for example `chef-server 15.x.x`), the check passes. If it reports an end-of-life major version, the check fails.
+        Compare the reported major version against the [Chef Supported Versions documentation](https://docs.chef.io/versions/). If the reported major version is listed as supported and its end-of-life date is still ahead, the check passes. If it is listed as end of life, or its end-of-life date has passed, the check fails.
       remediation:
         - id: cli
           desc: |
@@ -554,7 +532,7 @@ queries:
 
             2. Review the [Chef Infra Server upgrade documentation](https://docs.chef.io/server/upgrades/) for your upgrade path.
 
-            3. Download and install the latest supported version from the [Chef Downloads page](https://www.chef.io/downloads/tools/infra-server).
+            3. Download and install the latest supported version from the [Chef Downloads page](https://www.chef.io/downloads).
 
             **Upgrade Planning Considerations**:
 
@@ -999,7 +977,9 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: |
-      file("/var/opt/opscode/nginx/etc/chef_https_lb.conf").content.contains(/ssl_protocols TLSv1\.2( TLSv1\.3)?;/)
+      file(
+        "/var/opt/opscode/nginx/etc/chef_https_lb.conf"
+      ).content.contains(/ssl_protocols TLSv1\.2( TLSv1\.3)?;/)
     docs:
       desc: |
         This check verifies that Chef Infra Server accepts only TLS 1.2 or later.
@@ -1187,7 +1167,7 @@ queries:
       compliance/owasp-top-10-2025: owasp-top-10-2025-a01
       compliance/pci-dss-4: pcidss-requirement-1-3-1
       compliance/soc2-2017: soc2-control-cc6-6-1
-      compliance/vda-isa-5: vda-isa-5-5-2-6
+      compliance/vda-isa-5: vda-isa-5-5-2-7
     mql: |
       // An absent setting means the Chef Infra Server default applies, which binds to
       // loopback, so a config that never names the key passes. Any line that does set it
@@ -1274,7 +1254,7 @@ queries:
       compliance/owasp-top-10-2025: owasp-top-10-2025-a01
       compliance/pci-dss-4: pcidss-requirement-1-3-1
       compliance/soc2-2017: soc2-control-cc6-6-1
-      compliance/vda-isa-5: vda-isa-5-5-2-6
+      compliance/vda-isa-5: vda-isa-5-5-2-7
     mql: |
       // An absent setting means the Chef Infra Server default applies, which binds to
       // loopback, so a config that never names the key passes. Any line that does set it
@@ -1437,5 +1417,5 @@ queries:
 
             Note: Chef Infra Server 15.7 and later automatically set the configuration backup path to `600` permissions on each `chef-server-ctl` execution.
     refs:
-      - url: https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2023-28864
+      - url: https://www.cve.org/CVERecord?id=CVE-2023-28864
         title: CVE-2023-28864

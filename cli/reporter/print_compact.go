@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/mergestat/timediff"
 	"github.com/muesli/termenv"
+	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	cnspecComponents "go.mondoo.com/cnspec/cli/components"
 	"go.mondoo.com/cnspec/policy"
@@ -35,9 +37,6 @@ type defaultReporter struct {
 	*Reporter
 	output io.Writer
 	data   *policy.ReportCollection
-
-	// indicates if the StoreResourcesData MQL feature is enabled
-	isStoreResourcesEnabled bool
 
 	// tracks whether any section of the current asset's body (controls,
 	// queries, checks, risks, vulnerabilities) has already printed content
@@ -64,71 +63,6 @@ func (r *defaultReporter) beginAssetSection() {
 		r.out(NewLineCharacter)
 	}
 	r.assetBodyPrinted = true
-}
-
-// hasQueryPacks returns true if the bundle contains any
-// data-only policies (i.e. converted querypacks).
-func (r *defaultReporter) hasQueryPacks() bool {
-	if r.bundle == nil {
-		return false
-	}
-	for _, p := range r.bundle.Policies {
-		if p.ScoringSystem == policy.ScoringSystem_DATA_ONLY {
-			return true
-		}
-	}
-	return false
-}
-
-// querypackDataQueryIDs returns the set of execution query IDs (CodeIds) that
-// belong to querypack policies (DATA_ONLY scoring system). It walks from
-// DATA_ONLY policy reporting jobs down through ChildJobs to find all
-// EXECUTION_QUERY reporting jobs and collects their QrIds.
-func (r *defaultReporter) querypackDataQueryIDs(resolved *policy.ResolvedPolicy) map[string]bool {
-	if r.bundle == nil || resolved == nil || resolved.CollectorJob == nil {
-		return nil
-	}
-
-	rjobs := resolved.CollectorJob.ReportingJobs
-
-	// Find all POLICY reporting jobs with DATA_ONLY scoring system
-	var dataOnlyUUIDs []string
-	for uuid, rj := range rjobs {
-		if rj.Type == policy.ReportingJob_POLICY && rj.ScoringSystem == policy.ScoringSystem_DATA_ONLY {
-			dataOnlyUUIDs = append(dataOnlyUUIDs, uuid)
-		}
-	}
-	if len(dataOnlyUUIDs) == 0 {
-		return nil
-	}
-
-	// Walk down from DATA_ONLY policy jobs through ChildJobs to collect
-	// EXECUTION_QUERY QrIds (which are CodeIds used as keys in ExecutionJob.Queries)
-	result := map[string]bool{}
-	visited := map[string]bool{}
-	var walk func(uuid string)
-	walk = func(uuid string) {
-		if visited[uuid] {
-			return
-		}
-		visited[uuid] = true
-		rj := rjobs[uuid]
-		if rj == nil {
-			return
-		}
-		if rj.Type == policy.ReportingJob_EXECUTION_QUERY {
-			result[rj.QrId] = true
-			return
-		}
-		for childUUID := range rj.ChildJobs {
-			walk(childUUID)
-		}
-	}
-	for _, uuid := range dataOnlyUUIDs {
-		walk(uuid)
-	}
-
-	return result
 }
 
 // styled returns a termenv.Style with faint applied if faint is true.
@@ -216,6 +150,14 @@ func (r *defaultReporter) printSummary(orderedAssets []assetMrnName) {
 	// print assets by platform
 	r.printAssetsByPlatform(assetsByPlatform)
 
+	// what could not be assessed, and why
+	if lines := newCoverageReport(r.data).lines(); len(lines) != 0 {
+		r.out(NewLineCharacter)
+		for _, line := range lines {
+			r.out(termenv.String(line).Foreground(r.Colors.Disabled).String() + NewLineCharacter)
+		}
+	}
+
 	// print distributions
 	if len(orderedAssets) > 1 {
 		r.printSummaryHeader()
@@ -249,7 +191,10 @@ func (r *defaultReporter) printSummary(orderedAssets []assetMrnName) {
 			r.out("See more scan results and asset relationships on the Mondoo App: ")
 			r.out(url + NewLineCharacter)
 
-			if len(orderedAssets) == 1 && orderedAssets[0].Mrn != "" && r.isStoreResourcesEnabled {
+			// The MRN is the handle for follow-up queries against the
+			// platform (resources, findings, exports). It is an internal
+			// identifier, so it only prints at debug log level.
+			if len(orderedAssets) == 1 && orderedAssets[0].Mrn != "" && zerolog.GlobalLevel() <= zerolog.DebugLevel {
 				r.out("Asset MRN: " + orderedAssets[0].Mrn + NewLineCharacter)
 			}
 		}
@@ -282,7 +227,12 @@ func (r *defaultReporter) printAssetsByPlatform(assetsByPlatform map[string][]*i
 			if r.data.Reports[assetsByPlatform[platform][i].Mrn] != nil {
 				score := r.data.Reports[assetsByPlatform[platform][i].Mrn].Score
 				assetScoreRating = score.Rating()
-				assetScore = assetScoreRating.Text() + " (" + strconv.Itoa(100-int(score.Value)) + "):"
+				if assetScoreRating == policy.ScoreRating_unrated {
+					// an unrated score has no risk value; its Value of 0 is not a result
+					assetScore = assetScoreRating.Text() + ":"
+				} else {
+					assetScore = assetScoreRating.Text() + " (" + strconv.Itoa(100-int(score.Value)) + "):"
+				}
 			} else {
 				assetScoreRating = policy.ScoreRating_error
 				assetScore = string(policy.ScoreRatingTextError)
@@ -330,7 +280,17 @@ func (r *defaultReporter) printAssetSections(orderedAssets []assetMrnName) {
 		r.assetBodyPrinted = false
 
 		errorMsg, ok := r.data.Errors[assetMrn]
+		if ok && policy.IsNotApplicableMessage(errorMsg) {
+			// Not a failure: the scan has other assets, or it says so itself.
+			r.out("No policy applies to this asset, so it was not scanned.")
+			r.out(NewLineCharacter + NewLineCharacter)
+			continue
+		}
 		if ok {
+			// A classified failure leads with its kind, the way mql prints one.
+			if d := r.data.ErrorDetails[assetMrn]; d != nil {
+				errorMsg = describeErrorDetail(d) + ": " + errorMsg
+			}
 			r.out(r.Printer.Error(errorMsg))
 			r.out(NewLineCharacter + NewLineCharacter)
 			continue
@@ -356,8 +316,12 @@ func (r *defaultReporter) printAssetSections(orderedAssets []assetMrnName) {
 			r.printAssetControls(resolved, report, controls, assetMrn, asset)
 		}
 
-		if r.Conf.printData || r.Conf.printChecks || r.hasQueryPacks() {
+		if r.Conf.printData || r.Conf.printChecks {
 			r.printAssetQueries(resolved, report, queries, previewChecks, assetMrn, asset)
+		}
+
+		if r.Conf.printChecks {
+			r.printExceptionDecisions(assetMrn)
 		}
 
 		if r.Conf.printRisks {
@@ -365,8 +329,7 @@ func (r *defaultReporter) printAssetSections(orderedAssets []assetMrnName) {
 		}
 
 		if r.Conf.printVulnerabilities {
-			// TODO: we should re-use the report results
-			r.printVulns(report, assetMrn)
+			r.printVulns(assetMrn)
 		}
 
 	}
@@ -464,6 +427,9 @@ type simpleScore struct {
 	Message string
 	Success bool
 	Rating  policy.ScoreRating
+	// What the check's data is missing, or why it could not be assessed
+	// (mql ADR-46).
+	ErrorDetails []*llx.ErrorDetail
 }
 
 type previewGroup struct {
@@ -474,21 +440,9 @@ type previewGroup struct {
 func (r *defaultReporter) printAssetQueries(resolved *policy.ResolvedPolicy, report *policy.Report, queries map[string]*policy.Mquery, checkToPreview map[string]*policy.PolicyGroup, assetMrn string, asset *inventory.Asset) {
 	results := report.RawResults()
 
-	// Determine which data queries to print:
-	// - If printData is true (explicit user opt-in): print ALL data queries
-	// - If printData is false (default): print only data queries from querypacks (DATA_ONLY policies)
-	printAllData := r.Conf.printData
-	var querypackIDs map[string]bool
-	if !printAllData {
-		querypackIDs = r.querypackDataQueryIDs(resolved)
-	}
-
-	if printAllData || len(querypackIDs) > 0 {
+	if r.Conf.printData {
 		dataQueriesOutput := ""
 		resolved.WithDataQueries(func(id string, query *policy.ExecutionQuery) {
-			if !printAllData && !querypackIDs[id] {
-				return
-			}
 			data := query.Code.FilterResults(results)
 			result := r.Printer.Datas(query.Code, data)
 			if result == "" {
@@ -519,7 +473,7 @@ func (r *defaultReporter) printAssetQueries(resolved *policy.ResolvedPolicy, rep
 	}
 
 	if r.Conf.printChecks {
-		exceptionSet := buildExceptionSet(resolved)
+		exceptionSet := reportdoc.AssetExceptions(r.data, assetMrn)
 
 		// Build a map of matched queries keyed by MRN. We use the resolved
 		// policy's CHECK reporting jobs to determine which queries actually
@@ -547,6 +501,9 @@ func (r *defaultReporter) printAssetQueries(resolved *policy.ResolvedPolicy, rep
 		sortedWarnings := []string{}
 		sortedFailed := []string{}
 		sortedExceptions := []string{}
+		sortedPreview := []string{}
+		sortedErrors := []string{}
+		sortedSkipped := []string{}
 
 		for mrn, query := range matchedByMrn {
 			pscore, ok := report.Scores[mrn]
@@ -565,25 +522,40 @@ func (r *defaultReporter) printAssetQueries(resolved *policy.ResolvedPolicy, rep
 			}
 
 			score := simpleScore{
-				Value:   pscore.Value,
-				Type:    pscore.Type,
-				Message: pscore.Message,
-				Rating:  pscore.Rating(),
+				Value:        pscore.Value,
+				Type:         pscore.Type,
+				Message:      pscore.Message,
+				Rating:       pscore.Rating(),
+				ErrorDetails: pscore.ErrorDetails,
 				// FIXME v12: this is incorrect because the score value is 100 for failing checks whose impact is 0
 				Success: isSuccess,
 			}
 			foundChecks[mrn] = score
 
-			if _, isException := exceptionSet[mrn]; isException {
-				sortedExceptions = append(sortedExceptions, mrn)
-				continue
+			// A check in preview gets a section of its own; the other
+			// excepted checks share Exceptions.
+			exception, isException := exceptionSet[mrn]
+			if !isException {
+				exception, isException = exceptionSet[query.CodeId]
 			}
-			if _, isException := exceptionSet[query.CodeId]; isException {
-				sortedExceptions = append(sortedExceptions, mrn)
+			if isException {
+				if exception == reportdoc.ExceptionPreview {
+					sortedPreview = append(sortedPreview, mrn)
+				} else {
+					sortedExceptions = append(sortedExceptions, mrn)
+				}
 				continue
 			}
 
-			if score.Success {
+			// Only a rated result has a risk the threshold can judge, the same
+			// rule policy.WorstCheckScore applies to the exit code. An error,
+			// a skip or an unfinished check carries a value of 0, which would
+			// otherwise list it as a failure at risk 100.
+			if pscore.Type == policy.ScoreType_Error {
+				sortedErrors = append(sortedErrors, mrn)
+			} else if pscore.Type != policy.ScoreType_Result || score.Rating == policy.ScoreRating_unrated {
+				sortedSkipped = append(sortedSkipped, mrn)
+			} else if score.Success {
 				sortedPassed = append(sortedPassed, mrn)
 			} else if r.RiskThreshold != DEFAULT_RISK_THRESHOLD && (100-score.Value) < uint32(r.RiskThreshold) {
 				sortedWarnings = append(sortedWarnings, mrn)
@@ -636,10 +608,24 @@ func (r *defaultReporter) printAssetQueries(resolved *policy.ResolvedPolicy, rep
 			}
 		}
 
+		byTitle := func(mrns []string) {
+			sort.Slice(mrns, func(i, j int) bool {
+				return matchedByMrn[mrns[i]].Title < matchedByMrn[mrns[j]].Title
+			})
+		}
+
+		if len(sortedSkipped) != 0 {
+			byTitle(sortedSkipped)
+			r.beginAssetSection()
+			r.out("Skipped:" + NewLineCharacter)
+			for _, mrn := range sortedSkipped {
+				r.printCheck(foundChecks[mrn], matchedByMrn[mrn], resolved, report, results, false)
+			}
+		}
+
 		if len(sortedWarnings) != 0 {
 			r.beginAssetSection()
-			// FIXME v12: rename to risk threshold
-			r.out("Warnings (below risk threshold):" + NewLineCharacter)
+			r.out("Warnings (below risk threshold " + strconv.Itoa(r.RiskThreshold) + "):" + NewLineCharacter)
 			for _, mrn := range sortedWarnings {
 				r.printCheck(foundChecks[mrn], matchedByMrn[mrn], resolved, report, results, false)
 			}
@@ -652,10 +638,9 @@ func (r *defaultReporter) printAssetQueries(resolved *policy.ResolvedPolicy, rep
 			}
 		}
 		sort.Ints(times)
-		for i := len(times) - 1; i >= 0; i-- {
+		for _, unixTime := range slices.Backward(times) {
 			r.beginAssetSection()
 
-			unixTime := times[i]
 			deadline := time.Unix(int64(unixTime), 0)
 			diff := timediff.TimeDiff(deadline)
 			r.out("Remediation deadline: " + deadline.Format("2006/01/02") + " (" + diff + ")\n")
@@ -683,6 +668,15 @@ func (r *defaultReporter) printAssetQueries(resolved *policy.ResolvedPolicy, rep
 			}
 		}
 
+		if len(sortedPreview) > 0 {
+			r.beginAssetSection()
+			byTitle(sortedPreview)
+			r.out("Preview:" + NewLineCharacter)
+			for _, mrn := range sortedPreview {
+				r.printCheck(foundChecks[mrn], matchedByMrn[mrn], resolved, report, results, true)
+			}
+		}
+
 		if len(sortedExceptions) > 0 {
 			r.beginAssetSection()
 
@@ -696,10 +690,23 @@ func (r *defaultReporter) printAssetQueries(resolved *policy.ResolvedPolicy, rep
 			}
 		}
 
+		if len(sortedErrors) != 0 {
+			byTitle(sortedErrors)
+			r.beginAssetSection()
+			if r.RiskThreshold != DEFAULT_RISK_THRESHOLD {
+				r.out("Errors (not judged by the risk threshold):" + NewLineCharacter)
+			} else {
+				r.out("Errors:" + NewLineCharacter)
+			}
+			for _, mrn := range sortedErrors {
+				r.printCheck(foundChecks[mrn], matchedByMrn[mrn], resolved, report, results, false)
+			}
+		}
+
 		if len(sortedFailed) != 0 {
 			r.beginAssetSection()
 			if r.RiskThreshold != DEFAULT_RISK_THRESHOLD {
-				r.out("Failures (above risk threshold):" + NewLineCharacter)
+				r.out("Failures (at or above risk threshold " + strconv.Itoa(r.RiskThreshold) + "):" + NewLineCharacter)
 			} else {
 				r.out("Failing:" + NewLineCharacter)
 			}
@@ -823,6 +830,12 @@ func (r *defaultReporter) printCheck(score simpleScore, query *policy.Mquery, re
 
 	case policy.ScoreType_Result:
 		r.out(r.printScore(title, score, query, faint))
+		// A result assessed on incomplete data says so right below it, or it
+		// reads as complete (mql ADR-46 §8).
+		for _, line := range coverageGapLines(score.ErrorDetails) {
+			r.out(r.styled("  "+line, faint).Foreground(r.Colors.Disabled).String())
+			r.out(NewLineCharacter)
+		}
 
 		// additional information about the failed query
 		if !r.Conf.isCompact && score.Value != 100 {
@@ -856,63 +869,42 @@ func (r *defaultReporter) printCheck(score simpleScore, query *policy.Mquery, re
 
 // ============================= ^^ ============================================
 
-// buildExceptionSet builds a set of check MRNs that have exceptions applied,
-// by inspecting the ReportingJob.ChildJobs edges in the resolved policy for
-// IGNORE_SCORE or DISABLED impacts.
-//
-// A check is considered excepted if any parent reporting job marks it with
-// IGNORE_SCORE or DISABLED. This means that if the same check appears under
-// multiple policies and only one policy excepts it, the check will still be
-// treated as an exception in the output. This is intentional: exceptions are
-// configured per-policy and the presence of any exception signals that the
-// check should appear in the exceptions section rather than pass/fail.
-func buildExceptionSet(resolved *policy.ResolvedPolicy) map[string]struct{} {
-	if resolved == nil || resolved.CollectorJob == nil {
-		return nil
-	}
-
-	uuidToQrId := make(map[string]string, len(resolved.CollectorJob.ReportingJobs))
-	for _, rj := range resolved.CollectorJob.ReportingJobs {
-		uuidToQrId[rj.Uuid] = rj.QrId
-	}
-
-	exceptions := map[string]struct{}{}
-	for _, rj := range resolved.CollectorJob.ReportingJobs {
-		for childUuid, impact := range rj.ChildJobs {
-			if impact == nil {
-				continue
-			}
-			if impact.Scoring == policy.ScoringSystem_IGNORE_SCORE ||
-				impact.Scoring == policy.ScoringSystem_DISABLED {
-				if qrId, ok := uuidToQrId[childUuid]; ok {
-					exceptions[qrId] = struct{}{}
-				}
-			}
-		}
-	}
-	return exceptions
-}
-
-func (r *defaultReporter) printVulns(report *policy.Report, assetMrn string) {
+func (r *defaultReporter) printVulns(assetMrn string) {
 	print := r.Printer
 
+	assessment := r.data.VulnAssessments[assetMrn]
 	vulnReport := r.data.VulnReports[assetMrn]
-
-	if vulnReport == nil {
+	if assessment == nil && vulnReport == nil {
 		return
 	}
 	r.beginAssetSection()
 	r.out(print.Primary("Vulnerabilities:" + NewLineCharacter))
 
-	score := report.Scores[advisoryPolicyMrn]
-	_ = score
+	if vulnReport == nil || vulnReport.GetStats() == nil {
+		r.printVulnsNotAssessed(assessment, r.data.Assets[assetMrn].GetUrl())
+		return
+	}
 
 	r.printVulnList(vulnReport)
 	r.printVulnSummary(vulnReport)
 }
 
+// printVulnsNotAssessed says why there are no vulnerability results. It never
+// prints a score: no data is not zero findings.
+func (r *defaultReporter) printVulnsNotAssessed(assessment *policy.VulnAssessment, assetUrl string) {
+	line := ". Not assessed: " + vulnNotAssessedReason(assessment)
+	r.out(termenv.String(line).Foreground(r.Colors.Disabled).String())
+	r.out(NewLineCharacter)
+	// An unsupported platform has no results in the platform either.
+	if assetUrl != "" && assessment.GetState() != policy.VulnResultState_VULN_RESULT_STATE_UNSUPPORTED {
+		r.out("  See the results in Mondoo Platform: " + assetUrl)
+		r.out(NewLineCharacter)
+	}
+	r.out(NewLineCharacter)
+}
+
 func (r *defaultReporter) printVulnList(report *mvd.VulnReport) {
-	if report.GetStats() == nil || report.Stats.Advisories.Total == 0 {
+	if report.Stats.Advisories.GetTotal() == 0 {
 		color := cnspecComponents.DefaultRatingColors.Color(policy.ScoreRating_aPlus)
 		indicatorChar := '■'
 		title := "No advisories found"

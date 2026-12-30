@@ -58,6 +58,7 @@ func init() {
 		"github", "digitalocean", "unifi", "portainer", "snowflake",
 		"hetzner", "tailscale", "ms365", "databricks", "vercel",
 		"clickhousecloud", "hcp", "neon", "netlify", "stackit",
+		"datadog", "exoscale", "azuredevops", "vault",
 	)
 }
 
@@ -79,6 +80,7 @@ type tfVariantPolicy struct {
 
 var tfVariantPolicies = []tfVariantPolicy{
 	{"mondoo-aws-security-", "mondoo-aws-security.mql.yaml", "//policy.api.mondoo.app/policies/mondoo-aws-security"},
+	{"mondoo-aws-resilience-", "mondoo-aws-resilience.mql.yaml", "//policy.api.mondoo.app/policies/mondoo-aws-resilience"},
 	{"mondoo-gcp-security-", "mondoo-gcp-security.mql.yaml", "//policy.api.mondoo.app/policies/mondoo-gcp-security"},
 	{"mondoo-azure-security-", "mondoo-azure-security.mql.yaml", "//policy.api.mondoo.app/policies/mondoo-azure-security"},
 	// Other policies with terraform variants. Empty policyMrn scans the single
@@ -106,6 +108,10 @@ var tfVariantPolicies = []tfVariantPolicy{
 	{"mondoo-vercel-security-", "mondoo-vercel-security.mql.yaml", ""},
 	{"mondoo-netlify-security-", "mondoo-netlify-security.mql.yaml", ""},
 	{"mondoo-stackit-security-", "mondoo-stackit-security.mql.yaml", ""},
+	{"mondoo-exoscale-security-", "mondoo-exoscale-security.mql.yaml", ""},
+	{"mondoo-datadog-security-", "mondoo-datadog-security.mql.yaml", ""},
+	{"mondoo-azure-devops-security-", "mondoo-azure-devops-security.mql.yaml", ""},
+	{"mondoo-vault-security-", "mondoo-vault-security.mql.yaml", ""},
 }
 
 // checkOutcome distinguishes a check that ran and passed, ran and failed, or was
@@ -145,16 +151,19 @@ func checkResult(report *policy.Report, mrn string) (checkOutcome, uint32) {
 }
 
 // tfAssetForVariant builds a scan asset for a variant fixture, picking the
-// connection type from the variant-uid suffix. terraform-hcl fixtures are a
-// directory of .tf files; cloudformation fixtures point at a single template
-// file (.yaml/.yml/.json) in the scenario dir.
+// connection type from the variant-uid suffix. terraform-hcl is the only
+// connection that takes the scenario dir itself, because an HCL fixture is a
+// directory of .tf files. Every other connection here takes a single file
+// inside that dir and is resolved down to it.
 func tfAssetForVariant(uid, path string) *inventory.Asset {
 	connType := "terraform-hcl"
 	switch {
 	case strings.HasSuffix(uid, "-terraform-plan"):
 		connType = "terraform-plan"
+		path = tfDocumentPath(path)
 	case strings.HasSuffix(uid, "-terraform-state"):
 		connType = "terraform-state"
+		path = tfDocumentPath(path)
 	case strings.HasSuffix(uid, "-cloudformation"):
 		connType = "cloudformation"
 		path = cfnTemplatePath(path)
@@ -168,6 +177,26 @@ func tfAssetForVariant(uid, path string) *inventory.Asset {
 			Options: map[string]string{"path": path},
 		}},
 	}
+}
+
+// tfDocumentPath returns the single JSON document inside a scenario dir. The
+// terraform plan and state connections take a file PATH, not a dir:
+// NewPlanConnection reads it with os.ReadFile, so a dir fails the scan with
+// "is a directory" before any check runs.
+func tfDocumentPath(dir string) string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return dir
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		if strings.HasSuffix(e.Name(), ".json") {
+			return filepath.Join(dir, e.Name())
+		}
+	}
+	return dir
 }
 
 // cfnTemplatePath returns the single CloudFormation template file inside a

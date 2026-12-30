@@ -150,3 +150,9 @@ func cpuFromMetrics(s []metrics.Sample) CPUSample {
 
 	return cpu
 }
+
+// ReadSample reads this process's Go runtime resource state now: memory
+// footprint, goroutines and cumulative CPU. It does not stop the world.
+func ReadSample() Sample {
+	return defaultSample()
+}

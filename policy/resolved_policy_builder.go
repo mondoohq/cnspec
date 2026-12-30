@@ -7,11 +7,13 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/cockroachdb/errors"
 	"github.com/rs/zerolog/log"
+	"go.mondoo.com/mql"
 	"go.mondoo.com/mql/llx"
 	"go.mondoo.com/mql/mqlc"
 )
@@ -42,6 +44,7 @@ func buildResolvedPolicy(ctx context.Context, bundleMrn string, bundle *Bundle, 
 		bundleMrn:            bundleMrn,
 		bundleMap:            bundleMap,
 		assetFilters:         assetFilterMap,
+		policyFiltersV2:      mql.GetFeatures(ctx).IsActive(mql.PolicyFiltersV2),
 		nodes:                map[string]rpBuilderNode{},
 		reportsToEdges:       map[string][]string{},
 		reportsFromEdges:     map[string][]edgeImpact{},
@@ -54,6 +57,7 @@ func buildResolvedPolicy(ctx context.Context, bundleMrn string, bundle *Bundle, 
 		now:                  now,
 		disabledQuery:        disabledQuery,
 		riskDataQueryInfos:   map[string][]riskDataQueryRef{},
+		foldedOverrideMql:    map[string]string{},
 	}
 
 	builder.gatherGlobalInfoFromPolicy(policyObj)
@@ -240,6 +244,9 @@ type resolvedPolicyBuilder struct {
 	// assetFilters is the asset filters that are used to select the policies and queries that are
 	// run
 	assetFilters map[string]struct{}
+	// policyFiltersV2 chooses the V2 filter rules: addPolicy looks at every
+	// policy and keeps the ones in which something applies (filter_rules.go)
+	policyFiltersV2 bool
 	// policyScoringSystems is a map of the scoring systems for each policy
 	policyScoringSystems map[string]ScoringSystem
 	// actionOverrides is a map of the actions that are overridden by the policies
@@ -266,6 +273,11 @@ type resolvedPolicyBuilder struct {
 	// riskDataQueryInfos maps risk factor MRN → list of data query refs.
 	// Populated during addRiskFactor, consumed after graph walk to build RiskDataQueries.
 	riskDataQueryInfos map[string][]riskDataQueryRef
+	// foldedOverrideMql records the replacement MQL each override folded onto a
+	// check, keyed by check MRN. Only used to spot two overlays replacing the
+	// same check's implementation, which is last-writer-wins and otherwise
+	// silent. See the fold in gatherGlobalInfoFromPolicy.
+	foldedOverrideMql map[string]string
 }
 
 type riskDataQueryRef struct {
@@ -417,16 +429,20 @@ func (n *rpBuilderExecutionQueryNode) isPrunable() bool {
 }
 
 func (n *rpBuilderExecutionQueryNode) build(rp *ResolvedPolicy, data *rpBuilderData) error {
-	// Compile the properties
-	propTypes, propToChecksums, err := compileProps(n.query, rp, data)
+	executionQuery, err := n.compile(rp, data)
 	if err != nil {
-		return err
+		// One query that does not compile must not fail the whole policy. It is
+		// reported as an error instead, and everything else still runs.
+		log.Warn().Err(err).
+			Str("mrn", n.query.Mrn).
+			Str("code_id", n.query.CodeId).
+			Msg("query failed to compile, it will be reported as an error")
+		executionQuery, err = uncompilableExecutionQuery(n.query, err, rp.CollectorJob, data.compilerConf)
+		if err != nil {
+			return err
+		}
 	}
-	// Add the compiled query to the execution job. This also collects the datapoints into the collector job
-	executionQuery, _, err := mquery2executionQuery(n.query, propTypes, propToChecksums, rp.CollectorJob, false, data.compilerConf)
-	if err != nil {
-		return err
-	}
+	// Add the query to the execution job
 	rp.ExecutionJob.Queries[n.query.CodeId] = executionQuery
 
 	codeIdReportingJobUUID := data.relativeChecksum(n.query.CodeId)
@@ -440,6 +456,44 @@ func (n *rpBuilderExecutionQueryNode) build(rp *ResolvedPolicy, data *rpBuilderD
 	}
 
 	return nil
+}
+
+// compile compiles the properties and the query. The compiled properties are
+// added to the execution job and the datapoints of the query are collected into
+// the collector job
+func (n *rpBuilderExecutionQueryNode) compile(rp *ResolvedPolicy, data *rpBuilderData) (*ExecutionQuery, error) {
+	propTypes, propToChecksums, err := compileProps(n.query, rp, data)
+	if err != nil {
+		return nil, err
+	}
+	executionQuery, _, err := mquery2executionQuery(n.query, propTypes, propToChecksums, rp.CollectorJob, false, data.compilerConf)
+	if err != nil {
+		return nil, err
+	}
+	return executionQuery, nil
+}
+
+// uncompilableExecutionQuery builds the execution query for a query that failed
+// to compile. Clients that know CompileError don't run it and report the error
+// for each of its datapoints. Older clients run the stand-in code, which returns
+// nothing, so the query ends up skipped instead of being waited on forever.
+//
+// The stand-in keeps the code id of the original query, because the reporting
+// jobs and reporting queries refer to the query by it. Its code embeds that code
+// id, so that its datapoints are not shared with any other query.
+func uncompilableExecutionQuery(query *Mquery, compileErr error, collectorJob *CollectorJob, conf mqlc.CompilerConfig) (*ExecutionQuery, error) {
+	standIn := &Mquery{
+		Mql: "if(false) { return " + strconv.Quote(query.CodeId) + " }",
+	}
+	executionQuery, _, err := mquery2executionQuery(standIn, nil, nil, collectorJob, false, conf)
+	if err != nil {
+		return nil, err
+	}
+	executionQuery.Code.CodeV2.Id = query.CodeId
+	executionQuery.Query = query.Mql
+	executionQuery.Checksum = checksumStrings(query.Checksum, "uncompilable")
+	executionQuery.CompileError = compileErr.Error()
+	return executionQuery, nil
 }
 
 // rpBuilderFrameworkNode is a node that represents a framework in the graph. It will add a reporting job to the resolved policy
@@ -526,11 +580,8 @@ func (b *resolvedPolicyBuilder) addEdge(from, to string, impact *Impact) {
 	if _, ok := b.reportsToEdges[from]; !ok {
 		b.reportsToEdges[from] = make([]string, 0, 1)
 	}
-	for _, e := range b.reportsToEdges[from] {
-		// If the edge already exists, don't add it
-		if e == to {
-			return
-		}
+	if slices.Contains(b.reportsToEdges[from], to) {
+		return
 	}
 	b.reportsToEdges[from] = append(b.reportsToEdges[from], to)
 
@@ -695,6 +746,49 @@ func (b *resolvedPolicyBuilder) gatherGlobalInfoFromPolicy(policy *Policy) {
 		}
 
 		for _, c := range g.Checks {
+			// Fold an override's own content onto the check it references.
+			// Mquery.Merge is already overlay-on-base - set fields win, unset
+			// ones fall back - and gatherLocalAssetFilters and UpdateChecksums
+			// both apply it to group checks already. addPolicy is the one place
+			// that used to throw the group entry away and run the referenced
+			// check verbatim, which is why an override supplying replacement
+			// MQL had no effect (mondoohq/server#20175).
+			//
+			// Folding here rather than in addPolicy keeps it ahead of
+			// collectQueryTypes and addQuery, which both read bundleMap.
+			//
+			// The merged result goes back into bundleMap, which is shared by
+			// the whole resolution tree, so several overlays overriding the
+			// same check compound in policy-visit order: the second one folds
+			// onto the first one's result, not onto the original base. For
+			// impact that is a no-op, since AddBase only fills unset fields;
+			// for replacement MQL the later overlay inherits the earlier
+			// replacement rather than the base implementation. Isolating them
+			// would mean giving each policy its own view of the query map.
+			if base, ok := b.bundleMap.Queries[c.Mrn]; ok && base != nil && isOverride(c.Action, g.Type) {
+				merged := c.Merge(base)
+				if c.Mql != "" {
+					// The override states an implementation, so the base's
+					// variants must not be inherited: addQuery prefers variants
+					// over MQL and would pick a variant's code id instead of
+					// the replacement the author wrote.
+					merged.Variants = nil
+
+					// Two overlays replacing the same implementation is
+					// last-writer-wins, and the loser leaves no trace in the
+					// report. Say so, since the only other symptom is a check
+					// running MQL its author did not write.
+					if prev, ok := b.foldedOverrideMql[c.Mrn]; ok && prev != c.Mql {
+						log.Warn().
+							Str("mrn", c.Mrn).
+							Str("policy", policy.Mrn).
+							Msg("multiple overrides replace the same check's mql, only the last one applies")
+					}
+					b.foldedOverrideMql[c.Mrn] = c.Mql
+				}
+				b.bundleMap.Queries[c.Mrn] = merged
+			}
+
 			impact := c.Impact
 			if qBundle, ok := b.bundleMap.Queries[c.Mrn]; ok {
 				// Check the impact defined on the query
@@ -812,9 +906,10 @@ func (b *resolvedPolicyBuilder) addPolicy(policy *Policy) bool {
 		return false
 	}
 
-	if !b.anyFilterMatches(policy.ComputedFilters) {
+	if !b.policyFiltersV2 && !b.anyFilterMatches(policy.ComputedFilters) {
 		return false
 	}
+	propsBefore := b.propsBeforePolicy()
 
 	b.propsCache.Add(policy.Props...)
 
@@ -927,6 +1022,9 @@ func (b *resolvedPolicyBuilder) addPolicy(policy *Policy) bool {
 		}
 	}
 
+	if b.policyFiltersV2 {
+		return b.keepIfSomethingApplies(policy, propsBefore)
+	}
 	return hasMatchingGroup || hasMatchingRiskFactor
 }
 
@@ -960,6 +1058,15 @@ func (b *resolvedPolicyBuilder) addQuery(query *Mquery) (string, bool) {
 			if !ok {
 				log.Warn().Str("mrn", v.Mrn).Msg("variant not found in bundle")
 				continue
+			}
+			// A variant is not listed in any group, so gatherGlobalInfoFromPolicy
+			// never records an impact for it, and its own score would rate a
+			// failing variant as critical whatever its check says. Carry the
+			// check's impact value down, as on the check -> policy edge. Scoring
+			// and weight stay on the variant -> check edge, where they are
+			// already applied.
+			if impact.GetValue() != nil && b.impactOverrides[q.Mrn].GetValue() == nil {
+				b.impactOverrides[q.Mrn] = &Impact{Value: &ImpactValue{Value: impact.Value.Value}}
 			}
 			if codeId, added := b.addQuery(q); added {
 				// The first matching variant is selected
@@ -1279,6 +1386,27 @@ func normalizeAction(groupType GroupType, action Action, impact *Impact) Action 
 }
 
 func isOverride(action Action, groupType GroupType) bool {
+	return IsOverrideEntry(action, groupType)
+}
+
+// IsOverrideEntry reports whether a group entry only adjusts content that
+// belongs to another policy instead of defining it.
+//
+// Compile, resolve and lint all have to agree on this. When they disagree an
+// override either gets published as a definition of the check it meant to
+// adjust, or gets dropped from the graph with nothing pulling it back in - both
+// of which look like an overlay that silently does nothing
+// (mondoohq/server#20175). It is exported because nexus needs the same
+// predicate in its own pre-pass over bundle MRNs.
+//
+// GroupType_OVERRIDE is deliberately absent. The group type alone does not make
+// an entry a reference - an entry with no action in an override group overrides
+// nothing (normalizeAction returns UNSPECIFIED for it), so treating it as a
+// reference would only strip it of the ability to define content while giving
+// it nothing in return, and would reject it outright when no imported policy
+// owns the uid. Overrides state their intent with an action; every override
+// group in content and in the tests pairs the type with `action: modify`.
+func IsOverrideEntry(action Action, groupType GroupType) bool {
 	return action != Action_UNSPECIFIED ||
 		groupType == GroupType_DISABLE ||
 		groupType == GroupType_OUT_OF_SCOPE_GROUP ||

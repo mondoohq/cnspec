@@ -5,22 +5,30 @@ package cmd
 
 import (
 	"context"
+	"errors"
+	"fmt"
 
 	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 	"go.mondoo.com/cnspec/cli/reporter"
-	"go.mondoo.com/cnspec/internal/sbom/generator"
 	"go.mondoo.com/cnspec/internal/sbom/pack"
 	"go.mondoo.com/cnspec/internal/scandump"
+	"go.mondoo.com/cnspec/upload"
+	"go.mondoo.com/mql/cli/config"
 	"go.mondoo.com/mql/providers"
 	"go.mondoo.com/mql/providers-sdk/v1/plugin"
-	"go.mondoo.com/mql/providers-sdk/v1/upstream/mvd"
+	"go.mondoo.com/mql/providers-sdk/v1/upstream/fex"
+	"go.mondoo.com/mql/sbom/generator"
 )
+
+// vulnUploadSource identifies cnspec-produced vulnerability findings uploaded to
+// Mondoo Platform.
+const vulnUploadSource = "cnspec"
 
 func init() {
 	rootCmd.AddCommand(vulnCmd)
-	vulnCmd.Flags().StringP("output", "o", "full", "Set the output format: "+reporter.AllFormats())
+	vulnCmd.Flags().StringP("output", "o", "full", "Set the output format: "+reporter.VulnFormats())
 	vulnCmd.Flags().String("platform-id", "", "Select a specific target asset by providing its platform ID")
 
 	// we need this for config parsing but it should not be exposed to the user
@@ -30,6 +38,11 @@ func init() {
 	vulnCmd.Flags().String("inventory-file", "", "Set the path to the inventory file")
 	vulnCmd.Flags().Bool("inventory-ansible", false, "Set the inventory format to Ansible")
 	vulnCmd.Flags().Bool("inventory-domainlist", false, "Set the inventory format to domain list")
+
+	// Experimental: also emit the discovered vulnerabilities to Mondoo Platform
+	// as findings. Hidden until it has been validated in production.
+	vulnCmd.Flags().Bool("upload", false, "Experimental: upload discovered vulnerabilities to Mondoo Platform as findings")
+	_ = vulnCmd.Flags().MarkHidden("upload")
 }
 
 var vulnCmd = &cobra.Command{
@@ -43,6 +56,7 @@ var vulnCmd = &cobra.Command{
 		_ = viper.BindPFlag("inventory-ansible", cmd.Flags().Lookup("inventory-ansible"))
 		_ = viper.BindPFlag("inventory-domainlist", cmd.Flags().Lookup("inventory-domainlist"))
 	},
+	Run: noDefaultTarget,
 }
 
 var vulnCmdRun = func(cmd *cobra.Command, runtime *providers.Runtime, cliRes *plugin.ParseCLIRes) {
@@ -67,6 +81,9 @@ var vulnCmdRun = func(cmd *cobra.Command, runtime *providers.Runtime, cliRes *pl
 	if err != nil {
 		log.Fatal().Err(err).Msg("failed to parse config for reporter")
 	}
+	if printConf.Target() != "" {
+		log.Fatal().Msg("cnspec vuln prints to stdout only; the " + reporter.OptionFile + "= and " + reporter.OptionTarget + "= output options are not supported")
+	}
 
 	report, err := RunScan(dumpCtx, conf)
 	if err != nil {
@@ -88,58 +105,61 @@ var vulnCmdRun = func(cmd *cobra.Command, runtime *providers.Runtime, cliRes *pl
 	bom := boms[0]
 
 	ctx := cmd.Context()
-	upstreamConf := conf.runtime.UpstreamConfig
-	if upstreamConf == nil {
-		log.Fatal().Err(err).Msg("run `cnspec login` to authenticate with Mondoo Platform")
-	}
-	client, err := upstreamConf.InitClient(ctx)
+
+	// Scan the locally-generated SBOM against Mondoo Platform. This is the
+	// PURL-native path: the SBOM (which carries package PURLs) is uploaded to
+	// ExtendedVulnMgmt.ScanUploadedSbom, which returns VEX (Vulnerability
+	// Exchange) documents. The scan is ephemeral — nothing is persisted upstream.
+	// Pass the config path the CLI resolved. upload.LoadCredentials falls back to
+	// the default location for an empty path, so an empty Opts silently reads
+	// ~/.config/mondoo/mondoo.yml and ignores --config -- which surfaces as an
+	// auth failure blaming the user's key rather than as "wrong config".
+	opts := upload.Opts{ConfigPath: config.UserProvidedPath}
+	vex, err := upload.ScanSBOM(ctx, opts, bom)
 	if err != nil {
-		log.Fatal().Err(err).Msg("failed to initialize authentication with Mondoo Platform")
+		log.Fatal().Msg(vulnAnalysisError(err).Error())
 	}
 
-	scannerClient, err := mvd.NewAdvisoryScannerClient(client.ApiEndpoint, client.HttpClient, client.Plugins...)
-	if err != nil {
-		log.Fatal().Err(err).Msg("failed to initialize advisory scanner client")
-	}
-
-	var runningKernel string
-	if bom.Asset.Labels != nil {
-		runningKernel = bom.Asset.Labels[generator.LABEL_KERNEL_RUNNING]
-	}
-
-	req := &mvd.AnalyseAssetRequest{
-		Platform: &mvd.Platform{
-			Name:    bom.Asset.Platform.Name,
-			Arch:    bom.Asset.Platform.Arch,
-			Build:   bom.Asset.Platform.Build,
-			Release: bom.Asset.Platform.Version,
-			Labels:  bom.Asset.Platform.Labels,
-			Title:   bom.Asset.Platform.Title,
-		},
-		Packages:      make([]*mvd.Package, 0),
-		KernelVersion: runningKernel,
-	}
-
-	for i := range bom.Packages {
-		pkg := bom.Packages[i]
-		req.Packages = append(req.Packages, &mvd.Package{
-			Name:    pkg.Name,
-			Version: pkg.Version,
-			Arch:    pkg.Architecture,
-			Format:  pkg.Type,
-			Origin:  pkg.Origin,
-		})
-	}
-
-	vulnReport, err := scannerClient.AnalyseAsset(ctx, req)
-	if err != nil {
-		log.Fatal().Err(err).Msg("failed to analyse asset")
-	}
+	scandump.JSON(dumpCtx, "vex", vex)
 
 	// print the output using the specified output format
 	r := reporter.NewReporter(printConf, false)
-	scandump.JSON(dumpCtx, "vulnReport", report)
-	if err := r.PrintVulns(vulnReport, bom.Asset.Name); err != nil {
+	if err := r.PrintVulns(vex, bom.Asset.Name); err != nil {
 		log.Fatal().Err(err).Msg("failed to print")
 	}
+
+	if doUpload, _ := cmd.Flags().GetBool("upload"); doUpload {
+		uploadVulnFindings(ctx, opts, vex)
+	}
+}
+
+// vulnAnalysisError says why the platform did not analyse the SBOM. Every case
+// ends the command with a non-zero exit: nothing was analysed, and an empty
+// report with exit code 0 reads as "no vulnerabilities" to a pipeline.
+func vulnAnalysisError(err error) error {
+	if upload.IsNoCredentials(err) {
+		return errors.New("no Mondoo credentials found, so no vulnerabilities were analysed; run `cnspec login` or pass --config <path>")
+	}
+	return fmt.Errorf("failed to scan SBOM for vulnerabilities: %w", err)
+}
+
+// uploadVulnFindings emits the vulnerabilities this scan already discovered to
+// Mondoo Platform as findings. The VEX is the one ScanSBOM returned above, so
+// what is uploaded is exactly what was printed -- re-scanning would cost a
+// second round-trip and could report a different result. opts is the same one
+// the scan used, which keeps --config and the resolved space in force.
+//
+// Upload failures are logged, not fatal: the scan itself succeeded and its
+// output is already on screen.
+func uploadVulnFindings(ctx context.Context, opts upload.Opts, vex []*fex.VulnerabilityExchange) {
+	docs := fex.VexToDocuments(vex)
+	if len(docs) == 0 {
+		log.Info().Msg("no vulnerabilities to upload")
+		return
+	}
+	if err := upload.UploadFindings(ctx, opts, docs, vulnUploadSource); err != nil {
+		log.Error().Err(err).Msg("failed to upload vulnerability findings")
+		return
+	}
+	log.Info().Msgf("uploaded %d vulnerability finding(s) to Mondoo Platform", len(docs))
 }

@@ -15,7 +15,17 @@ import (
 	"go.mondoo.com/cnspec/reports/ocsf"
 	"go.mondoo.com/cnspec/reports/reportdoc"
 	"go.mondoo.com/mql/providers-sdk/v1/inventory"
+	"go.mondoo.com/mql/providers-sdk/v1/upstream/fex"
 	"go.mondoo.com/mql/providers-sdk/v1/upstream/mvd"
+)
+
+// logNameScan and logNameVulnReport name the stream an event came out of, which
+// is what metadata.log_name is for: the two commands produce different events
+// about different things, and a SIEM routing or filtering on the log name should
+// be able to tell them apart.
+const (
+	logNameScan       = "cnspec scan"
+	logNameVulnReport = "cnspec vuln"
 )
 
 // productName and friends identify cnspec as the producer of the events.
@@ -73,6 +83,7 @@ func Stream(r *policy.ReportCollection, w ocsf.Writer, opts Options) error {
 // the target names the asset and there is nothing else to report about it.
 func ConvertVulnReport(target string, data *mvd.VulnReport, version ocsf.Version, out io.Writer) error {
 	c := newConverter(Options{Version: version}, time.Now())
+	c.logName = logNameVulnReport
 	asset := &inventory.Asset{Name: target}
 	events := &ocsf.Events{}
 	c.addVulnerabilityFindings(events, data, &assetContext{
@@ -81,6 +92,33 @@ func ConvertVulnReport(target string, data *mvd.VulnReport, version ocsf.Version
 		resource: buildResource(asset),
 	})
 	events.Sort()
+	return events.WriteJSON(out)
+}
+
+// ConvertVexReport writes a standalone VEX-sourced vulnerability report
+// (cnspec vuln) as newline-delimited OCSF Vulnerability Findings. Like
+// ConvertVulnReport it has no scan behind it, so the target names the asset.
+//
+// It reads the same fex.VulnRow view the table, json and csv vuln reporters
+// read, so severity, fixed version and package coordinates are identical across
+// the formats. encoding selects JSON or Parquet.
+func ConvertVexReport(target string, rows []fex.VulnRow, version ocsf.Version, encoding Encoding, out io.Writer) error {
+	c := newConverter(Options{Version: version}, time.Now())
+	c.logName = logNameVulnReport
+	asset := &inventory.Asset{Name: target}
+	events := &ocsf.Events{}
+	c.addVexFindings(events, rows, &assetContext{
+		asset:    asset,
+		device:   buildDevice(asset, c.version),
+		resource: buildResource(asset),
+	})
+	events.Sort()
+	// Every event here is a Vulnerability Finding, so the one-file-per-class
+	// split Parquet needs for a scan collapses to a single class and can be
+	// written to the same stream JSON uses.
+	if encoding == EncodingParquet {
+		return events.WriteParquetClass(ocsf.ClassVulnerabilityFinding, out)
+	}
 	return events.WriteJSON(out)
 }
 
@@ -97,6 +135,7 @@ func newConverter(opts Options, now time.Time) *converter {
 		version:     opts.Version,
 		findings:    opts.Findings,
 		includeData: opts.IncludeData,
+		logName:     logNameScan,
 		now:         now.UnixMilli(),
 	}
 }
@@ -106,6 +145,8 @@ type converter struct {
 	version     ocsf.Version
 	findings    ocsf.FindingClasses
 	includeData bool
+	// logName is the stream these events came from, for metadata.log_name.
+	logName string
 	// now is the scan time in milliseconds since the epoch. It is a field rather
 	// than a call to time.Now so that a conversion is reproducible.
 	now int64
@@ -206,7 +247,12 @@ func (c *converter) metadata(profiles ...string) ocsf.Metadata {
 			Version:    cnspec.GetVersion(),
 			URLString:  productURL,
 		},
-		LoggedTime: c.now,
+		// The provider is the service that logged the event and the name is the
+		// stream within it, which is how the schema's own example splits
+		// Microsoft-Windows-Security-Auditing from the Security log.
+		LogProvider: productName,
+		LogName:     c.logName,
+		LoggedTime:  c.now,
 	}
 	if len(profiles) > 0 {
 		res.Profiles = profiles
