@@ -45,6 +45,7 @@ const (
 	chatScan    // a scan: live while it runs, then one line (scanlog.go)
 	chatConnect // a connection opening, then whether it did
 	chatFinding // a check (or results) the agent's show tool put in the chat (finding.go)
+	chatPolicy  // the draft of a policy, or a saved one (policydraft.go)
 )
 
 type chatEntry struct {
@@ -68,6 +69,10 @@ type chatEntry struct {
 	scan *scanInfo
 	// find is what a finding's card shows and its pane opens at
 	find *findingInfo
+	// pol is the policy a card shows
+	pol *policyView
+	// check is the title of the check that a query tries
+	check string
 	// sel marks the step selected in the transcript (alt+↑↓)
 	sel bool
 	// a thought's first and latest chunk, and how many came
@@ -102,7 +107,10 @@ type agentUI struct {
 	self    string // the cnspec binary, for the MCP bridge
 	catalog []forms.Connector
 	host    *host
-	open    agent.Opener
+	// registry has the tools a session gets; toolErr says why it has none
+	registry *agent.Registry
+	toolErr  error
+	open     agent.Opener
 	// wrap, when set, wraps the tools a session gets: the non-interactive
 	// mode records the calls.
 	wrap func([]agent.Tool) []agent.Tool
@@ -127,6 +135,9 @@ type agentUI struct {
 	// ends or the conversation starts over.
 	asks   []*ask
 	offers []offer
+	// readable are the files the user let the agent read in this conversation
+	readable []string
+	drafts   draftState // the agent's checks for the user to save (drafts.go)
 	// base counts the entries trimmed from the front: references to
 	// entries (queries, taps) are absolute, base plus the index.
 	base, sized        int
@@ -227,7 +238,9 @@ func (a *agentUI) flush() tea.Cmd {
 // newAgentUI is the chat dock. Without an agent on this machine it runs MQL
 // and slash commands, and invites the user to connect one.
 func newAgentUI(found []agent.Found, catalog []forms.Connector, self string) *agentUI {
-	return &agentUI{found: found, catalog: catalog, self: self, host: &host{}, open: agent.Open, mql: len(found) == 0}
+	a := &agentUI{found: found, catalog: catalog, self: self, host: &host{}, open: agent.Open, mql: len(found) == 0}
+	a.registry, a.toolErr = agent.NewRegistry(agent.Tools(catalog, a.host)...)
+	return a
 }
 
 // none tells whether no agent was found.
@@ -342,11 +355,14 @@ func (a *agentUI) start() tea.Cmd {
 	ctx, cancel := context.WithCancel(context.Background())
 	a.cancel = cancel
 	ln := a.listener // read here: only the UI goroutine sets it, in ready
-	tools := agent.Tools(a.catalog, a.host)
+	tools, toolErr := a.registry.Tools(), a.toolErr
 	if a.wrap != nil {
 		tools = a.wrap(tools)
 	}
 	return func() tea.Msg {
+		if toolErr != nil {
+			return agentReadyMsg{err: toolErr}
+		}
 		var fresh *agent.Listener
 		if ln == nil {
 			srv := &agent.MCPServer{Name: "cnspec", Version: cnspec.GetVersion(), Instructions: agent.ServerInstructions, Tools: tools}
@@ -628,7 +644,7 @@ func (a *agentUI) draw(i, width int) ([]string, []hit) {
 		return a.thought(i, width)
 	case chatTool:
 		// one dim line for what the agent did; a tap shows the calls
-		words := strings.Join(toolGroup(a.entries, i), ", ")
+		words := strings.Join(toolGroup(a.registry, a.entries, i), ", ")
 		if words == "" && !e.open {
 			return nil, nil // nothing the user needs to see
 		}
@@ -671,7 +687,11 @@ func (a *agentUI) draw(i, width int) ([]string, []hit) {
 			if e.status == acp.ToolCallStatusFailed {
 				mark = toolMark(acp.ToolCallStatusFailed)
 			}
-			out = stepHead(mark, styleDim.Render("ran "+e.text+tail), width)
+			what := "ran " + e.text
+			if e.check != "" { // its MQL is in the details and in the policy
+				what = "tried " + e.check
+			}
+			out = stepHead(mark, styleDim.Render(what+tail), width)
 			hits = append(hits, hit{0, 0, ansi.StringWidth(out[0]), fmt.Sprintf("step:%d", a.base+i)})
 			if e.status == acp.ToolCallStatusFailed && e.detail != "" {
 				out = append(out, stepBody(stepText(e.detail, width, styleWarn.Render))...)
@@ -751,6 +771,8 @@ func (a *agentUI) draw(i, width int) ([]string, []hit) {
 		}
 	case chatFinding:
 		return findingStep(e, a.base+i, width)
+	case chatPolicy:
+		return policyStep(e.pol, a.base+i, width)
 	case chatScan:
 		if e.scan != nil {
 			return scanStep(e, a.base+i, width)
@@ -817,53 +839,15 @@ const resultLinesShown = 8
 
 // toolGroup words the agent's tool calls from i on for the user; a call
 // whose effect shows anyway, like a query's "ran" line, has none.
-func toolGroup(entries []chatEntry, i int) []string {
+func toolGroup(tools *agent.Registry, entries []chatEntry, i int) []string {
 	var words []string
 	for j := i; j < len(entries) && entries[j].kind == chatTool; j++ {
-		w := toolWords(entries[j].text)
+		w := tools.Did(entries[j].text)
 		if w != "" && !slices.Contains(words, w) {
 			words = append(words, w)
 		}
 	}
 	return words
-}
-
-// toolWords says what a tool call did, for the user.
-func toolWords(title string) string {
-	name := title
-	for _, p := range []string{"cnspec: ", "mcp__cnspec__", "cnspec/", "cnspec."} {
-		if rest, ok := strings.CutPrefix(name, p); ok {
-			name = rest
-			break
-		}
-	}
-	words := strings.Fields(name)
-	if len(words) == 0 {
-		return "used a tool"
-	}
-	name = words[0]
-	switch name {
-	case "query", "mql-run":
-		return "" // its "ran" line says it
-	case "search":
-		return "looked up what cnspec can scan"
-	case "scan":
-		return "opened a form"
-	case "findings", "query_details":
-		return "read the results"
-	case "show":
-		return "" // its finding shows in the chat
-	case "close_cnspec":
-		return "asked to close cnspec"
-	case "version":
-		return "checked cnspec's version"
-	case "policy_details":
-		return "read a policy"
-	}
-	if strings.HasPrefix(name, "mql-") {
-		return "checked the MQL"
-	}
-	return strings.ReplaceAll(name, "_", " ")
 }
 
 // resultPreview is the few lines of a result under its summary: a small

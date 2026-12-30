@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-azure-security
     name: Mondoo Microsoft Azure Security
-    version: 12.0.4
+    version: 12.0.5
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -16907,8 +16907,7 @@ queries:
       bicep.resources.where(type == "Microsoft.DocumentDB/databaseAccounts").all(
         properties["ipRules"] != empty
       )
-  # No Terraform variant: Cosmos DB private-endpoint correlation across resources is not expressible cleanly
-  # No Terraform remediation: same reason
+  # No Terraform variants: Cosmos DB private-endpoint correlation across resources is not expressible cleanly
   - uid: mondoo-azure-security-cosmosdb-private-endpoints
     title: Ensure Cosmos DB accounts have private endpoints configured
     impact: 70
@@ -16983,6 +16982,37 @@ queries:
             ```
 
             Create and validate the private endpoint and its Private DNS Zone before disabling public network access. Disabling public access severs every connection that reaches the account over its public path and can break production until clients resolve and reach the private endpoint.
+        - id: terraform
+          desc: |
+            To ensure Cosmos DB accounts have private endpoints configured in Terraform, create an `azurerm_private_endpoint` that targets the account and register it in the matching Private DNS Zone:
+
+            ```hcl
+            resource "azurerm_private_dns_zone" "cosmosdb" {
+              name                = "privatelink.documents.azure.com"
+              resource_group_name = azurerm_resource_group.example.name
+            }
+
+            resource "azurerm_private_endpoint" "cosmosdb" {
+              name                = "example-cosmosdb-pe"
+              location            = azurerm_resource_group.example.location
+              resource_group_name = azurerm_resource_group.example.name
+              subnet_id           = azurerm_subnet.example.id
+
+              private_service_connection {
+                name                           = "cosmosdb-psc"
+                private_connection_resource_id = azurerm_cosmosdb_account.example.id
+                is_manual_connection           = false
+                subresource_names              = ["Sql"]
+              }
+
+              private_dns_zone_group {
+                name                 = "cosmosdb"
+                private_dns_zone_ids = [azurerm_private_dns_zone.cosmosdb.id]
+              }
+            }
+            ```
+
+            `Sql` and the zone name shown are for the API for NoSQL. Other APIs use their own subresource and zone. Link the zone to the virtual network of the clients so that they resolve the account name to its private address.
         - id: bicep
           desc: |
             To ensure Cosmos DB accounts have private endpoints configured in Bicep:
@@ -21070,8 +21100,8 @@ queries:
       bicep.resources.where(type == "Microsoft.Web/sites/config").all(
         properties["minTlsCipherSuite"] == "TLS_AES_256_GCM_SHA384"
       )
-  # No Terraform variants: end-to-end FE->worker encryption has no azurerm_linux_web_app / azurerm_windows_web_app argument
-  # No Terraform remediation: same reason
+  # No Terraform variants: not written yet. azurerm 5.x exposes end_to_end_tls_encryption_enabled on
+  # azurerm_linux_web_app and azurerm_windows_web_app, so HCL, plan, and state variants are possible.
   - uid: mondoo-azure-security-app-service-e2e-encryption-enabled
     title: Ensure end-to-end encryption is enabled for App Service web apps
     impact: 70
@@ -21135,6 +21165,22 @@ queries:
 
             ```bash
             az webapp update --resource-group <ResourceGroupName> --name <AppName> --set endToEndEncryptionEnabled=true
+            ```
+        - id: terraform
+          desc: |
+            To ensure end-to-end encryption is enabled for App Service web apps in Terraform, set `end_to_end_tls_encryption_enabled` to `true`. The argument has the same name on `azurerm_windows_web_app`:
+
+            ```hcl
+            resource "azurerm_linux_web_app" "example" {
+              name                              = "example-webapp"
+              resource_group_name               = azurerm_resource_group.example.name
+              location                          = azurerm_resource_group.example.location
+              service_plan_id                   = azurerm_service_plan.example.id
+              https_only                        = true
+              end_to_end_tls_encryption_enabled = true
+
+              site_config {}
+            }
             ```
         - id: bicep
           desc: |
@@ -23529,8 +23575,8 @@ queries:
       )
   # No Terraform variants: WireGuard transit encryption for AKS is controlled by the
   # advancedNetworking.transitEncryptionType property, which the azurerm_kubernetes_cluster
-  # resource does not currently expose. The feature can only be enabled through the Azure CLI or
-  # ARM API after provisioning.
+  # resource does not currently expose. The feature can only be enabled through the Azure CLI, the
+  # ARM API, Bicep, or the azapi provider.
   - uid: mondoo-azure-security-aks-wireguard-transit-encryption
     title: Ensure AKS uses WireGuard for transit encryption
     impact: 70
@@ -23568,7 +23614,7 @@ queries:
 
         It also closes a gap that compliance work regularly surfaces. Many frameworks require encryption of data in transit without carving out internal traffic, and east-west traffic inside a cluster is the part most often left unencrypted because it feels internal.
 
-        The setting is configurable only through the Azure CLI or the API, so there is no Terraform or Bicep form of this check and it cannot be enabled at deployment time from a template. Clusters not running the Cilium data plane cannot use it and need a data plane migration first.
+        The portal and the `azurerm` provider do not offer the setting. Clusters not running the Cilium data plane cannot use it and need a data plane migration first.
       audit: |
         ### Audit via Portal
 
@@ -23611,19 +23657,71 @@ queries:
             **On an existing cluster the update triggers a rolling restart of the Cilium agent on every node.** It can briefly disrupt workloads, so schedule it in a maintenance window.
 
             WireGuard tunnels use UDP port 51871, so allow that port between all node IPs in any network security group or firewall.
-        - id: bicep
-          desc: |
-            ```text
-            # No Bicep remediation: WireGuard transit encryption is part of
-            # Advanced Container Networking Services and requires the Cilium
-            # data plane. The managedClusters resource type does not expose a
-            # property to enable it, so it must be configured with the Azure
-            # CLI (az aks update --enable-acns --acns-transit-encryption-type
-            # WireGuard) after the cluster is provisioned.
-            ```
         - id: terraform
           desc: |
-            To ensure AKS uses WireGuard for transit encryption in Terraform, wireGuard transit encryption for AKS is only configurable via Azure CLI or the Azure API. The `azurerm_kubernetes_cluster` Terraform resource does not currently support the WireGuard enablement flag. Use the Azure CLI to enable WireGuard on the cluster after provisioning with Terraform.
+            To ensure AKS uses WireGuard for transit encryption in Terraform, set the property with the azapi provider, because `azurerm_kubernetes_cluster` has no argument for the transit encryption type. The cluster must use Azure CNI powered by Cilium:
+
+            ```hcl
+            resource "azapi_update_resource" "wireguard" {
+              type        = "Microsoft.ContainerService/managedClusters@2026-01-01"
+              resource_id = azurerm_kubernetes_cluster.example.id
+
+              body = {
+                properties = {
+                  networkProfile = {
+                    advancedNetworking = {
+                      enabled = true
+                      security = {
+                        enabled = true
+                        transitEncryption = {
+                          type = "WireGuard"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            ```
+        - id: bicep
+          desc: |
+            To ensure AKS uses WireGuard for transit encryption in Bicep, set the transit encryption type on a cluster that uses Azure CNI powered by Cilium:
+
+            ```bicep
+            resource aksCluster 'Microsoft.ContainerService/managedClusters@2026-01-01' = {
+              name: 'example-aks'
+              location: resourceGroup().location
+              identity: {
+                type: 'SystemAssigned'
+              }
+              properties: {
+                dnsPrefix: 'example-aks'
+                agentPoolProfiles: [
+                  {
+                    name: 'system'
+                    mode: 'System'
+                    count: 3
+                    vmSize: 'Standard_D4s_v5'
+                  }
+                ]
+                networkProfile: {
+                  networkPlugin: 'azure'
+                  networkPluginMode: 'overlay'
+                  networkDataplane: 'cilium'
+                  networkPolicy: 'cilium'
+                  advancedNetworking: {
+                    enabled: true
+                    security: {
+                      enabled: true
+                      transitEncryption: {
+                        type: 'WireGuard'
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            ```
     refs:
       - url: https://learn.microsoft.com/en-us/azure/aks/container-network-security-wireguard-encryption-concepts
         title: WireGuard Encryption with Advanced Container Networking Services
@@ -30064,7 +30162,40 @@ queries:
             ```bash
             az synapse workspace firewall-rule create --name <RuleName> --workspace-name <WorkspaceName> --resource-group <ResourceGroupName> --start-ip-address 203.0.113.0 --end-ip-address 203.0.113.255
             ```
-        # No Terraform remediation: this check has no Terraform variant (see the comment above the check), because it keys on the provider-derived allowsAllIpv4 flag rather than a raw config field. The underlying fix in Terraform is to remove or narrow the azurerm_synapse_firewall_rule spanning all of IPv4.
+        - id: terraform
+          desc: |
+            To remove an all-IPv4 firewall rule in Terraform, delete the `azurerm_synapse_firewall_rule` that spans `0.0.0.0` to `255.255.255.255`, or narrow it to the range that requires access:
+
+            ```hcl
+            resource "azurerm_synapse_firewall_rule" "office" {
+              name                 = "office-network"
+              synapse_workspace_id = azurerm_synapse_workspace.example.id
+              start_ip_address     = "203.0.113.0"
+              end_ip_address       = "203.0.113.255"
+            }
+            ```
+
+            Replace the addresses with your own trusted range.
+        - id: bicep
+          desc: |
+            To replace an all-IPv4 firewall rule in Bicep, declare the rule under its existing name with only the range that requires access:
+
+            ```bicep
+            resource synapseWorkspace 'Microsoft.Synapse/workspaces@2021-06-01' existing = {
+              name: 'example-synapse-workspace'
+            }
+
+            resource firewallRule 'Microsoft.Synapse/workspaces/firewallRules@2021-06-01' = {
+              parent: synapseWorkspace
+              name: '<RuleName>'
+              properties: {
+                startIpAddress: '203.0.113.0'
+                endIpAddress: '203.0.113.255'
+              }
+            }
+            ```
+
+            An incremental deployment does not delete a rule that you only remove from the template. Delete such a rule with `az synapse workspace firewall-rule delete`.
   - uid: mondoo-azure-security-synapse-public-access-disabled
     title: Ensure Synapse Analytics disables public network access
     impact: 80
@@ -34557,7 +34688,6 @@ queries:
   # No Terraform variants: azurerm_recovery_services_vault does not expose the
   # securitySettings.enhancedSecurityState property. Enhanced security is controlled via the
   # ARM API or Azure Portal and has no equivalent argument on the Terraform resource.
-  # No Terraform remediation: same reason — there is no HCL argument to set enhanced security state on this resource.
   - uid: mondoo-azure-security-recovery-vault-enhanced-security
     title: Ensure Recovery Services Vaults have enhanced security
     impact: 70
@@ -34625,6 +34755,26 @@ queries:
               --name <VaultName> \
               --resource-group <ResourceGroupName> \
               --hybrid-backup-security-features Enable
+            ```
+        - id: terraform
+          desc: |
+            To enable enhanced security in Terraform, set the property with the azapi provider, because `azurerm_recovery_services_vault` has no argument for it:
+
+            ```hcl
+            resource "azapi_update_resource" "vault_enhanced_security" {
+              type        = "Microsoft.RecoveryServices/vaults@2024-04-01"
+              resource_id = azurerm_recovery_services_vault.example.id
+
+              body = {
+                properties = {
+                  securitySettings = {
+                    softDeleteSettings = {
+                      enhancedSecurityState = "Enabled"
+                    }
+                  }
+                }
+              }
+            }
             ```
         - id: bicep
           desc: |
@@ -40130,6 +40280,22 @@ queries:
               public_network_access_enabled = false
             }
             ```
+        - id: bicep
+          desc: |
+            To disable public network access on an Azure AI Search service in Bicep:
+
+            ```bicep
+            resource searchService 'Microsoft.Search/searchServices@2023-11-01' = {
+              name: 'example-search'
+              location: resourceGroup().location
+              sku: {
+                name: 'standard'
+              }
+              properties: {
+                publicNetworkAccess: 'disabled'
+              }
+            }
+            ```
     refs:
       - url: https://learn.microsoft.com/en-us/azure/search/service-configure-firewall
         title: Configure network access and firewall rules for Azure AI Search
@@ -42715,6 +42881,27 @@ queries:
             ```bash
             az snapshot update --name <SnapshotName> --resource-group <ResourceGroupName> --disk-encryption-set <DiskEncryptionSetId> --encryption-type EncryptionAtRestWithCustomerKey
             ```
+        - id: terraform
+          desc: |
+            To encrypt an Azure disk snapshot with a customer-managed key in Terraform, set the property with the azapi provider, because `azurerm_snapshot` has no argument for server-side encryption with a disk encryption set:
+
+            ```hcl
+            resource "azapi_update_resource" "snapshot_cmk" {
+              type        = "Microsoft.Compute/snapshots@2024-03-02"
+              resource_id = azurerm_snapshot.example.id
+
+              body = {
+                properties = {
+                  encryption = {
+                    type                = "EncryptionAtRestWithCustomerKey"
+                    diskEncryptionSetId = azurerm_disk_encryption_set.example.id
+                  }
+                }
+              }
+            }
+            ```
+
+            An incremental snapshot must use the same disk encryption set as its source disk.
         - id: bicep
           desc: |
             To encrypt an Azure disk snapshot with a customer-managed key in Bicep:
@@ -42735,7 +42922,6 @@ queries:
               }
             }
             ```
-        # No Terraform remediation: azurerm_snapshot has no disk_encryption_set_id or server-side encryption argument to set. Its encryption_settings block is Azure Disk Encryption via a Key Vault secret and key, not server-side encryption with a customer-managed key via a disk encryption set.
     refs:
       - url: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-encryption
         title: Server-side encryption of Azure Disk Storage
@@ -44464,7 +44650,30 @@ queries:
             ```bash
             az ml online-endpoint create --name <EndpointName> --resource-group <ResourceGroupName> --workspace-name <WorkspaceName> --auth-mode aad_token
             ```
-        # No Terraform remediation: the azurerm provider exposes no Machine Learning online endpoint resource, so there is no Terraform argument to set.
+        - id: terraform
+          desc: |
+            To require token authentication on a Machine Learning online endpoint in Terraform, create the endpoint with the azapi provider, because azurerm has no online endpoint resource:
+
+            ```hcl
+            resource "azapi_resource" "online_endpoint" {
+              type      = "Microsoft.MachineLearningServices/workspaces/onlineEndpoints@2024-04-01"
+              name      = "example-endpoint"
+              parent_id = azurerm_machine_learning_workspace.example.id
+              location  = azurerm_resource_group.example.location
+
+              identity {
+                type = "SystemAssigned"
+              }
+
+              body = {
+                properties = {
+                  authMode = "AADToken"
+                }
+              }
+            }
+            ```
+
+            The authentication mode is fixed at creation, so an existing key-based endpoint must be destroyed and created again.
         - id: bicep
           desc: |
             To require token authentication on a Machine Learning online endpoint in Bicep:
@@ -44759,7 +44968,7 @@ queries:
       bicep.resources.where(type == "Microsoft.EventGrid/topics").all(
         properties["publicNetworkAccess"] == "Disabled"
       )
-  # No Terraform variants: the azurerm azurerm_eventgrid_topic resource exposes no minimum TLS version argument, so this control can only be verified against ARM/Bicep templates. Revisit if azurerm adds a minimum_tls_version_allowed argument.
+  # No Terraform variants: not written yet. azurerm 5.x exposes minimum_tls_version on azurerm_eventgrid_topic, so HCL, plan, and state variants are possible.
   - uid: mondoo-azure-security-eventgrid-minimum-tls-1-2
     title: Ensure Event Grid topics require a minimum of TLS 1.2
     impact: 70
@@ -44830,7 +45039,18 @@ queries:
             ```
 
             `--force-string` sends `1.2` as the string value the property expects. Without it, the generic update converts `1.2` into a JSON number.
-        # No Terraform remediation: the azurerm azurerm_eventgrid_topic resource exposes no minimum TLS version argument, so there is no Terraform argument to set.
+        - id: terraform
+          desc: |
+            To require a minimum of TLS 1.2 on an Event Grid topic in Terraform, set `minimum_tls_version` to `1.2`:
+
+            ```hcl
+            resource "azurerm_eventgrid_topic" "example" {
+              name                = "example-topic"
+              location            = azurerm_resource_group.example.location
+              resource_group_name = azurerm_resource_group.example.name
+              minimum_tls_version = "1.2"
+            }
+            ```
         - id: bicep
           desc: |
             To require a minimum of TLS 1.2 on an Event Grid topic in Bicep:
@@ -46389,6 +46609,38 @@ queries:
             A policy that lists at least one virtual machine is what the check requires.
 
             **The request replaces the whole virtual machine list of the resource group's `default` policy.** First run `az security jit-policy show --resource-group <resource-group> --location <location> --name default` and include every machine it already protects.
+        - id: terraform
+          desc: |
+            To configure just-in-time VM access in Terraform, create the policy with the azapi provider, because azurerm has no resource for it:
+
+            ```hcl
+            resource "azapi_resource" "jit_policy" {
+              type      = "Microsoft.Security/locations/jitNetworkAccessPolicies@2020-01-01"
+              name      = "default"
+              parent_id = "${azurerm_resource_group.example.id}/providers/Microsoft.Security/locations/${azurerm_linux_virtual_machine.example.location}"
+
+              body = {
+                kind = "Basic"
+                properties = {
+                  virtualMachines = [
+                    {
+                      id = azurerm_linux_virtual_machine.example.id
+                      ports = [
+                        {
+                          number                     = 22
+                          protocol                   = "*"
+                          allowedSourceAddressPrefix = "<trusted-cidr>"
+                          maxRequestAccessDuration   = "PT3H"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+            ```
+
+            List every machine the policy protects in `virtualMachines`, because an apply replaces the whole list. Import a `default` policy that already exists in the resource group before the first apply.
         - id: bicep
           desc: |
             To configure just-in-time VM access using Bicep:
@@ -46413,7 +46665,6 @@ queries:
               }
             }
             ```
-        # No Terraform remediation: the azurerm provider has no just-in-time network access policy resource; JIT is managed via the portal, REST API, or Bicep/ARM only.
     refs:
       - url: https://learn.microsoft.com/en-us/azure/defender-for-cloud/just-in-time-access-usage
         title: Microsoft Learn - Just-in-time machine access
@@ -46507,7 +46758,7 @@ queries:
               --alert-type <alert-type> \
               --reason "<justification>" \
               --state Enabled \
-              --expiration-date-utc "2026-12-31T00:00:00Z"
+              --expiration-date-utc "2027-06-30T00:00:00Z"
             ```
 
             **The update rewrites the rule, keeping only its entity conditions.** Fill it in so the rule keeps suppressing exactly what it did:
@@ -46515,6 +46766,30 @@ queries:
             1. Read the current `alertType`, `reason`, and `comment` with `az security alerts-suppression-rule show --rule-name <rule-name>`.
             2. Pass the same values back, adding `--comment` if the rule has one.
             3. Set `--expiration-date-utc` to a future UTC date by which the suppression must be reviewed, which gives the rule the expiration the check requires.
+        - id: terraform
+          desc: |
+            To define a time-bound alert suppression rule in Terraform, manage the rule with the azapi provider, because azurerm has no resource for it:
+
+            ```hcl
+            data "azurerm_subscription" "current" {}
+
+            resource "azapi_resource" "alert_suppression" {
+              type      = "Microsoft.Security/alertsSuppressionRules@2019-01-01-preview"
+              name      = "<rule-name>"
+              parent_id = data.azurerm_subscription.current.id
+
+              body = {
+                properties = {
+                  alertType         = "<alert-type>"
+                  reason            = "<justification>"
+                  state             = "Enabled"
+                  expirationDateUtc = "2027-06-30T00:00:00Z"
+                }
+              }
+            }
+            ```
+
+            Set `expirationDateUtc` to a future UTC date by which the suppression must be reviewed. Import a rule that already exists before the first apply, and copy its entity conditions into the body so that it does not suppress more than before.
         - id: bicep
           desc: |
             To define a time-bound alert suppression rule using Bicep:
@@ -46528,11 +46803,10 @@ queries:
                 alertType: '<alert-type>'
                 reason: '<justification>'
                 state: 'Enabled'
-                expirationDateUtc: '2026-12-31T00:00:00Z'
+                expirationDateUtc: '2027-06-30T00:00:00Z'
               }
             }
             ```
-        # No Terraform remediation: the azurerm provider has no Defender for Cloud alert suppression rule resource; suppression rules are managed via the portal, CLI, or Bicep/ARM only.
     refs:
       - url: https://learn.microsoft.com/en-us/azure/defender-for-cloud/alerts-suppression-rules
         title: Microsoft Learn - Suppress alerts from Defender for Cloud
@@ -48634,6 +48908,62 @@ queries:
             2. In **Connected resources**, add a new connection to the same target with **Microsoft Entra ID** authentication.
             3. Point agents and applications at the new connection.
             4. Delete the key-based connection and rotate the key it held.
+        - id: cli
+          desc: |
+            To define a Foundry connection that authenticates with Microsoft Entra ID using the Azure CLI:
+
+            1. Grant the Foundry resource's or project's managed identity a data-plane role on the target, such as `Search Index Data Reader`.
+            2. Save a connection definition to a file such as `connection.yml`. Leave out `api_key` and `credentials`, so that the CLI creates the connection with Microsoft Entra ID authentication:
+
+            ```yaml
+            type: azure_ai_search
+            endpoint: https://example-search.search.windows.net
+            metadata:
+              ResourceId: /subscriptions/<SubscriptionId>/resourceGroups/<ResourceGroupName>/providers/Microsoft.Search/searchServices/example-search
+            ```
+
+            3. Create the connection on the Foundry resource, or on the project if the key-based connection is defined there:
+
+            ```bash
+            az cognitiveservices account connection create --resource-group <ResourceGroupName> --name <AccountName> --connection-name <NewConnectionName> --file connection.yml
+            az cognitiveservices account project connection create --resource-group <ResourceGroupName> --name <AccountName> --project-name <ProjectName> --connection-name <NewConnectionName> --file connection.yml
+            ```
+
+            4. Point agents and applications at the new connection, then delete the key-based one from the level it is defined on and rotate the key it held:
+
+            ```bash
+            az cognitiveservices account connection delete --resource-group <ResourceGroupName> --name <AccountName> --connection-name <OldConnectionName>
+            az cognitiveservices account project connection delete --resource-group <ResourceGroupName> --name <AccountName> --project-name <ProjectName> --connection-name <OldConnectionName>
+            ```
+        - id: terraform
+          desc: |
+            To define a Foundry connection that authenticates with Microsoft Entra ID in Terraform, use `azurerm_cognitive_account_connection_entra_id` for the resource and `azurerm_cognitive_account_project_connection_entra_id` for a project:
+
+            ```hcl
+            resource "azurerm_cognitive_account_connection_entra_id" "search" {
+              name                 = "example-search"
+              cognitive_account_id = azurerm_cognitive_account.example.id
+              category             = "CognitiveSearch"
+              target               = "https://${azurerm_search_service.example.name}.search.windows.net"
+
+              metadata = {
+                ResourceId = azurerm_search_service.example.id
+              }
+            }
+
+            resource "azurerm_cognitive_account_project_connection_entra_id" "search" {
+              name                         = "example-project-search"
+              cognitive_account_project_id = azurerm_cognitive_account_project.example.id
+              category                     = "CognitiveSearch"
+              target                       = "https://${azurerm_search_service.example.name}.search.windows.net"
+
+              metadata = {
+                ResourceId = azurerm_search_service.example.id
+              }
+            }
+            ```
+
+            Remove the key-based resources, such as `azurerm_cognitive_account_connection_api_key` and `azurerm_cognitive_account_connection_account_key`, once nothing uses them, and rotate the keys they held.
         - id: bicep
           desc: |
             To define a Foundry connection that authenticates with Microsoft Entra ID in Bicep, set `authType` to `AAD`:
@@ -48670,7 +49000,7 @@ queries:
           authType == "AAD" || authType == "ManagedIdentity"
         )
       )
-  # No Terraform variants: the check keys on the provider-resolved credentialsType of each datastore, which the runtime derives from the credential block Azure returns. The Terraform datastore resources model each credential kind as a separate resource/block shape rather than a single comparable "None vs stored credential" field, so there is no faithful IaC analog of the runtime posture.
+  # No Terraform variants: the check keys on the provider-resolved credentialsType of each datastore, which the runtime derives from the credential block Azure returns. The azurerm datastore resources have no such field. They express it by which of several optional arguments are set, such as account_key, shared_access_signature, and client_secret, and the names differ per datastore type. The system datastores follow storage_account_access_type on the workspace instead.
   - uid: mondoo-azure-security-ml-datastore-managed-identity
     title: Ensure Machine Learning datastores use managed identity, not stored keys
     impact: 70
@@ -48772,7 +49102,65 @@ queries:
             ```
 
             The check passes only when no datastore in the workspace stores a credential. A replacement created under a new name leaves the old datastore failing until you remove it with `az ml datastore delete`, and the storage account key it held should be rotated.
-        # No Terraform remediation: this check has no Terraform variant (see the comment above the check), because it keys on the provider-resolved credentialsType rather than a single comparable config field. The underlying fix in Terraform is to register the datastore with identity-based access instead of an account-key or SAS credential block.
+        - id: terraform
+          desc: |
+            To register a datastore with identity-based access in Terraform, set `service_data_auth_identity` and leave out `account_key` and `shared_access_signature`. Set `storage_account_access_type` to `Identity` on the workspace, so that the system datastores do not use the storage account key either:
+
+            ```hcl
+            resource "azurerm_machine_learning_workspace" "example" {
+              name                        = "example-workspace"
+              location                    = azurerm_resource_group.example.location
+              resource_group_name         = azurerm_resource_group.example.name
+              application_insights_id     = azurerm_application_insights.example.id
+              key_vault_id                = azurerm_key_vault.example.id
+              storage_account_id          = azurerm_storage_account.example.id
+              storage_account_access_type = "Identity"
+
+              identity {
+                type = "SystemAssigned"
+              }
+            }
+
+            resource "azurerm_role_assignment" "datastore" {
+              scope                = azurerm_storage_account.example.id
+              role_definition_name = "Storage Blob Data Contributor"
+              principal_id         = azurerm_machine_learning_workspace.example.identity[0].principal_id
+            }
+
+            resource "azurerm_machine_learning_datastore_blobstorage" "example" {
+              name                       = "example_datastore"
+              workspace_id               = azurerm_machine_learning_workspace.example.id
+              storage_container_id       = azurerm_storage_container.example.id
+              service_data_auth_identity = "WorkspaceSystemAssignedIdentity"
+            }
+            ```
+
+            For Azure Files and Data Lake Storage Gen2 datastores the argument is named `service_data_identity`. On a Data Lake Storage Gen2 datastore, also leave out `tenant_id`, `client_id`, and `client_secret`.
+        - id: bicep
+          desc: |
+            To register a datastore with identity-based access in Bicep, set `credentialsType` to `None`:
+
+            ```bicep
+            resource mlWorkspace 'Microsoft.MachineLearningServices/workspaces@2024-10-01' existing = {
+              name: 'example-workspace'
+            }
+
+            resource datastore 'Microsoft.MachineLearningServices/workspaces/datastores@2024-10-01' = {
+              parent: mlWorkspace
+              name: 'example_datastore'
+              properties: {
+                datastoreType: 'AzureBlob'
+                accountName: 'examplestorage'
+                containerName: 'example-container'
+                serviceDataAccessAuthIdentity: 'WorkspaceSystemAssignedIdentity'
+                credentials: {
+                  credentialsType: 'None'
+                }
+              }
+            }
+            ```
+
+            Grant the workspace's managed identity a data role on the storage account, such as `Storage Blob Data Contributor`. For the system datastores, set `systemDatastoresAuthMode` to `identity` in the `properties` of the workspace resource.
     refs:
       - url: https://learn.microsoft.com/en-us/azure/machine-learning/how-to-datastore
         title: Use datastores
@@ -49178,6 +49566,7 @@ queries:
               }
             }
             ```
+        # No portal remediation: Microsoft documents the change only through the REST API, the Python SDK, and the Azure CLI. Revisit if the portal gains the setting.
     refs:
       - url: https://learn.microsoft.com/en-us/azure/machine-learning/how-to-configure-network-isolation-with-v2
         title: Network isolation change with the v2 API platform on Azure Resource Manager
@@ -49275,6 +49664,15 @@ queries:
 
         If the scanning identity is not allowed to list compute in a workspace, the check fails, so grant it read access to every workspace.
       remediation:
+        - id: portal
+          desc: |
+            To recreate Azure Machine Learning compute with local authentication disabled, use Azure Machine Learning studio. SSH is the local authentication method of this compute, and it cannot be changed after creation:
+
+            1. In the studio, open the workspace and select **Compute** under **Manage**.
+            2. On the **Compute instances** or **Compute clusters** tab, delete the failing compute.
+            3. Select **New** and choose the virtual machine type and size.
+            4. In the **Security** settings of an instance, or the **Advanced settings** of a cluster, leave **Enable SSH access** turned off.
+            5. Create the compute, then read its `disableLocalAuth` property with the audit command to confirm that it returns `true`.
         - id: cli
           desc: |
             To recreate Azure Machine Learning compute with local authentication disabled using the Azure CLI, delete the failing compute, then create it again without an administrator user name, password, or SSH key. Compute created this way reports `disableLocalAuth` as `true`:
@@ -49452,6 +49850,16 @@ queries:
 
         A passing compute has SSH disabled or no public IP address.
       remediation:
+        - id: portal
+          desc: |
+            To create compute without public SSH, use Azure Machine Learning studio. SSH access cannot be changed after creation, so compute that fails this check has to be recreated:
+
+            1. In the studio, open the workspace and select **Compute** under **Manage**.
+            2. On the **Compute instances** or **Compute clusters** tab, delete the failing compute.
+            3. Select **New** and choose the virtual machine type and size.
+            4. In the **Security** settings of an instance, or the **Advanced settings** of a cluster, leave **Enable SSH access** turned off.
+            5. If the workspace uses a virtual network, select the virtual network and subnet, then select **No public IP**.
+            6. Create the compute.
         - id: cli
           desc: |
             To create a compute cluster without public SSH using the Azure CLI, place it in a subnet without a public IP and leave public SSH off:
@@ -49575,7 +49983,7 @@ queries:
           properties["properties"]["sshSettings"]["sshPublicAccess"] != "Enabled" ||
           properties["properties"]["enableNodePublicIp"] == false
         )
-  # No Terraform variants: the azurerm provider has no Machine Learning registry resource. Revisit if azurerm adds one.
+  # No Terraform variants: not written yet. azurerm 5.x has azurerm_machine_learning_registry with a public_network_access argument, so HCL, plan, and state variants are possible.
   - uid: mondoo-azure-security-ml-registry-public-network-access-disabled
     title: Ensure Azure Machine Learning registries disable public network access
     impact: 75
@@ -49626,12 +50034,36 @@ queries:
 
         A passing registry returns `Disabled`.
       remediation:
+        - id: portal
+          desc: |
+            To disable public network access on an Azure Machine Learning registry using the Azure Portal, choose the setting while you create the registry. For an existing registry, Microsoft documents only the Azure CLI:
+
+            1. In the Azure Portal, start creating a new Azure Machine Learning registry.
+            2. On the **Networking** tab, select **Disable public access and use private endpoints**.
+            3. Add a private endpoint in the virtual network of the clients that use the registry.
+            4. Finish the wizard to create the registry.
         - id: cli
           desc: |
             To disable public network access on an Azure Machine Learning registry using the Azure CLI:
 
             ```bash
             az resource update --resource-type Microsoft.MachineLearningServices/registries --resource-group <ResourceGroupName> --name <RegistryName> --set properties.publicNetworkAccess=Disabled
+            ```
+        - id: terraform
+          desc: |
+            To disable public network access on an Azure Machine Learning registry in Terraform, set `public_network_access` to `Disabled`:
+
+            ```hcl
+            resource "azurerm_machine_learning_registry" "example" {
+              name                  = "example-registry"
+              resource_group_name   = azurerm_resource_group.example.name
+              location              = azurerm_resource_group.example.location
+              public_network_access = "Disabled"
+
+              identity {
+                type = "SystemAssigned"
+              }
+            }
             ```
         - id: bicep
           desc: |
@@ -49909,6 +50341,74 @@ queries:
             2. In the studio, open **Connections** and create a new connection to the same target with **Microsoft Entra ID** authentication.
             3. Point jobs, prompt flows, and agents at the new connection.
             4. Delete the key-based connection and rotate the key it held.
+        - id: cli
+          desc: |
+            To define a workspace connection that authenticates with Microsoft Entra ID using the Azure CLI:
+
+            1. Grant the workspace managed identity, or the users of the connection, a data-plane role on the target, such as `Search Index Data Reader`.
+            2. Save a connection definition to a file such as `connection.yml`. Leave out `api_key`, so that the connection authenticates with Microsoft Entra ID:
+
+            ```yaml
+            name: <NewConnectionName>
+            type: azure_ai_search
+            endpoint: https://example-search.search.windows.net
+            ```
+
+            3. Create the connection:
+
+            ```bash
+            az ml connection create --file connection.yml --resource-group <ResourceGroupName> --workspace-name <WorkspaceName>
+            ```
+
+            4. Point jobs, prompt flows, and agents at the new connection, then delete the key-based one and rotate the key it held:
+
+            ```bash
+            az ml connection delete --name <OldConnectionName> --resource-group <ResourceGroupName> --workspace-name <WorkspaceName>
+            ```
+        - id: terraform
+          desc: |
+            To define a workspace connection that authenticates with Microsoft Entra ID in Terraform, use the azapi provider, because azurerm has no Machine Learning workspace connection resource:
+
+            ```hcl
+            resource "azapi_resource" "search_connection" {
+              type      = "Microsoft.MachineLearningServices/workspaces/connections@2024-10-01"
+              name      = "example-search"
+              parent_id = azurerm_machine_learning_workspace.example.id
+
+              body = {
+                properties = {
+                  category = "CognitiveSearch"
+                  target   = "https://${azurerm_search_service.example.name}.search.windows.net"
+                  authType = "AAD"
+                  metadata = {
+                    ResourceId = azurerm_search_service.example.id
+                  }
+                }
+              }
+            }
+            ```
+        - id: bicep
+          desc: |
+            To define a workspace connection that authenticates with Microsoft Entra ID in Bicep, set `authType` to `AAD`:
+
+            ```bicep
+            resource mlWorkspace 'Microsoft.MachineLearningServices/workspaces@2024-10-01' existing = {
+              name: 'example-workspace'
+            }
+
+            resource searchConnection 'Microsoft.MachineLearningServices/workspaces/connections@2024-10-01' = {
+              parent: mlWorkspace
+              name: 'example-search'
+              properties: {
+                category: 'CognitiveSearch'
+                target: 'https://example-search.search.windows.net'
+                authType: 'AAD'
+                metadata: {
+                  ResourceId: '/subscriptions/<subscription-id>/resourceGroups/<resource-group>/providers/Microsoft.Search/searchServices/example-search'
+                }
+              }
+            }
+            ```
     refs:
       - url: https://learn.microsoft.com/en-us/azure/machine-learning/how-to-connection
         title: Connect to external data sources and services
@@ -49995,6 +50495,25 @@ queries:
             2. Update the bot application's configuration with the new app ID and tenant ID, and with the managed identity or client secret for the new app.
             3. Configure the messaging endpoint and channels on the new bot.
             4. Delete the multi-tenant bot resource and its app registration secret.
+        - id: cli
+          desc: |
+            To move to a bot that uses a user-assigned managed identity using the Azure CLI, create a new bot, because the app type cannot be changed on an existing one:
+
+            1. Create the identity and note the `clientId`, `tenantId`, and `id` it returns:
+
+            ```bash
+            az identity create --resource-group <ResourceGroupName> --name <IdentityName>
+            ```
+
+            2. Create the bot with that identity:
+
+            ```bash
+            az bot create --resource-group <ResourceGroupName> --name <NewBotName> --app-type UserAssignedMSI --appid <ClientId> --tenant-id <TenantId> --msi-resource-id <IdentityResourceId> --endpoint https://<BotHost>/api/messages
+            ```
+
+            For a single-tenant app registration, pass `--app-type SingleTenant` with the application ID and tenant ID, and leave out `--msi-resource-id`.
+
+            3. Assign the identity to the service that hosts the bot, configure the channels on the new bot, and delete the old one.
         - id: terraform
           desc: |
             To create a bot with a user-assigned managed identity in Terraform, set `microsoft_app_type` to `UserAssignedMSI`:
@@ -50141,6 +50660,17 @@ queries:
             2. Open **Direct Line** and select the site.
             3. Turn on **Enhanced authentication options** and add the origins that host the client under **Trusted origins**.
             4. Select **Apply**.
+
+            Move the client to exchange the secret for a token on the server side, because clients that call Direct Line from an untrusted origin are rejected once the option is on.
+        - id: cli
+          desc: |
+            To enable enhanced authentication on a Direct Line site using the Azure CLI, turn the option on and list the origins that host the client:
+
+            ```bash
+            az bot directline update --resource-group <ResourceGroupName> --name <BotName> --site-name <SiteName> --enable-enhanced-auth true --trusted-origins https://www.example.com
+            ```
+
+            The command rewrites the settings of the site it names. Pass `--disablev1 true` or `--disablev3 true` again if the site has that protocol version turned off, because the command turns on every version you do not disable. It sends a channel definition that holds only this one site, so on a bot with several Direct Line sites use the portal, or list every site in Terraform or Bicep.
 
             Move the client to exchange the secret for a token on the server side, because clients that call Direct Line from an untrusted origin are rejected once the option is on.
         - id: terraform
@@ -50344,6 +50874,7 @@ queries:
               }
             }
             ```
+        # No portal remediation: Microsoft documents no local authentication setting for the Azure Bot resource in the portal. The property is set through the ARM API.
     refs:
       - url: https://learn.microsoft.com/en-us/azure/templates/microsoft.botservice/botservices
         title: Microsoft.BotService/botServices Bicep, ARM template, and Terraform AzAPI reference
@@ -53173,6 +53704,34 @@ queries:
             ```bash
             az vm update --name <VMName> --resource-group <ResourceGroupName> --enable-proxy-agent true --wire-server-mode Enforce --imds-mode Enforce
             ```
+        - id: terraform
+          desc: |
+            To enforce Metadata Security Protocol in Terraform, set the property with the azapi provider, because the azurerm virtual machine resources have no argument for the proxy agent:
+
+            ```hcl
+            resource "azapi_update_resource" "proxy_agent" {
+              type        = "Microsoft.Compute/virtualMachines@2024-11-01"
+              resource_id = azurerm_windows_virtual_machine.example.id
+
+              body = {
+                properties = {
+                  securityProfile = {
+                    proxyAgentSettings = {
+                      enabled = true
+                      wireServer = {
+                        mode = "Enforce"
+                      }
+                      imds = {
+                        mode = "Enforce"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            ```
+
+            An existing Linux machine also needs the `Microsoft.CPlat.ProxyAgent.ProxyAgentLinux` extension, because the setting alone does not install the agent there. Apply both modes as `Audit` first if you do not yet know which processes request tokens.
         - id: bicep
           desc: |
             To enforce Metadata Security Protocol in Bicep:
@@ -53196,7 +53755,6 @@ queries:
               }
             }
             ```
-        # No Terraform remediation: the azurerm provider has no proxy agent attribute on any virtual machine resource, and shelling out through a null_resource would not produce a managed setting.
     refs:
       - url: https://learn.microsoft.com/en-us/azure/virtual-machines/metadata-security-protocol/overview
         title: Metadata Security Protocol (MSP)
@@ -53415,6 +53973,9 @@ queries:
             ```
 
             Apply the same command at onboarding time in your deployment script, before `azcmagent connect`, so a new machine is never reachable with an open extension path.
+        # No portal remediation: the settings are local to the Connected Machine agent and Azure cannot modify them, so they are set only with azcmagent on the machine.
+        # No Terraform remediation: same reason. The agent configuration is not a writable property of Microsoft.HybridCompute/machines, so neither azurerm nor azapi can set it.
+        # No Bicep remediation: same reason.
     refs:
       - url: https://learn.microsoft.com/en-us/azure/azure-arc/servers/security-extensions
         title: Extension security for Azure Arc-enabled servers
@@ -53483,6 +54044,9 @@ queries:
             `--force-local-only` removes the agent's local state without deleting the Azure resource, which still belongs to the original machine.
 
             To stop new clones, remove the agent's state before you capture an image: run `azcmagent disconnect` on the template machine, or build the image before the agent connects and onboard each machine on first boot.
+        # No portal remediation: the shared identity is local agent state on the clone, which only azcmagent disconnect on that machine removes. Microsoft documents no portal step for it.
+        # No Terraform remediation: same reason. The cloned status is reported by Azure and has no configuration property to set.
+        # No Bicep remediation: same reason.
     refs:
       - url: https://learn.microsoft.com/en-us/azure/azure-arc/servers/manage-agent
         title: Managing and maintaining the Connected Machine agent
@@ -53655,9 +54219,9 @@ queries:
       bicep.resources.where(type == "Microsoft.KeyVault/managedHSMs/keys").all(
         properties["attributes"]["exp"] != empty
       )
-  # No Terraform variants: azurerm_key_vault_managed_hardware_security_module_key exposes no
-  # rotation policy attribute, unlike azurerm_key_vault_key which has a rotation_policy block.
-  # Revisit when the azurerm provider adds rotation policy support for Managed HSM keys.
+  # No Terraform variants: not written yet. azurerm 5.x manages the policy in the separate resource
+  # azurerm_key_vault_managed_hardware_security_module_key_rotation_policy, so a variant has to
+  # match every Managed HSM key to a policy resource that references it.
   - uid: mondoo-azure-security-managed-hsm-key-auto-rotation
     title: Ensure Managed HSM keys have automatic rotation enabled
     impact: 70
@@ -53689,7 +54253,7 @@ queries:
       desc: |
         This check verifies that every enabled key in a Managed HSM pool has an automatic rotation policy.
 
-        A rotation policy replaces key material on a schedule without operator involvement, so the cryptoperiod is enforced by the platform rather than by a calendar reminder. Set Enable auto rotation under Rotation policy for the key in the Azure portal, or apply a policy document with `az keyvault key rotation-policy update --hsm-name <HsmName> --name <KeyName> --value <PathToPolicyJson>`, whose `lifetimeActions` carries a `Rotate` action with a trigger such as a `timeAfterCreate` of `P350D`.
+        A rotation policy replaces key material on a schedule without operator involvement, so the cryptoperiod is enforced by the platform rather than by a calendar reminder. The Azure portal does not offer this setting for Managed HSM, so apply a policy document with `az keyvault key rotation-policy update --hsm-name <HsmName> --name <KeyName> --value <PathToPolicyJson>`, whose `lifetimeActions` carries a `Rotate` action with a trigger such as a `timeAfterCreate` of `P350D`.
 
         **Why this matters**
 
@@ -53701,13 +54265,6 @@ queries:
 
         The check reads only keys in the enabled state, and it asserts that a policy exists rather than checking the interval. Choose a rotation interval that matches the intended cryptoperiod rather than the longest the service will accept.
       audit: |
-        ### Audit via Azure Portal
-
-        1. Navigate to **Managed HSMs** in the Azure Portal.
-        2. Select the pool and open **Keys**.
-        3. Select each enabled key and open **Rotation policy**.
-        4. A passing pool shows an enabled rotation policy on every key.
-
         ### Audit via Azure CLI
 
         ```bash
@@ -53748,6 +54305,27 @@ queries:
             ```bash
             az keyvault key rotation-policy update --hsm-name <HsmName> --name <KeyName> --value policy.json
             ```
+        - id: terraform
+          desc: |
+            To enable automatic rotation on Managed HSM keys in Terraform, add a rotation policy resource with `time_after_creation` for each key:
+
+            ```hcl
+            resource "azurerm_key_vault_managed_hardware_security_module_key" "example" {
+              name           = "example-key"
+              managed_hsm_id = azurerm_key_vault_managed_hardware_security_module.example.id
+              key_type       = "RSA-HSM"
+              key_size       = 2048
+              key_opts       = ["wrapKey", "unwrapKey"]
+            }
+
+            resource "azurerm_key_vault_managed_hardware_security_module_key_rotation_policy" "example" {
+              managed_hsm_key_id  = azurerm_key_vault_managed_hardware_security_module_key.example.id
+              time_after_creation = "P350D"
+              expire_after        = "P1Y"
+            }
+            ```
+
+            `expire_after` sets the expiration of each new key version and must be at least `P28D`. Keep it longer than `time_after_creation` so that each version is replaced before it expires.
         - id: bicep
           desc: |
             To enable automatic rotation on Managed HSM keys in Bicep:
@@ -53774,7 +54352,7 @@ queries:
               }
             }
             ```
-        # No Terraform remediation: the azurerm Managed HSM key resource has no rotation policy attribute, so the policy must be applied through the portal, the CLI, or an ARM or Bicep deployment.
+        # No portal remediation: the Azure portal does not offer rotation policy configuration for Managed HSM keys. Revisit if Microsoft adds it.
     refs:
       - url: https://learn.microsoft.com/en-us/azure/key-vault/keys/how-to-configure-key-rotation
         title: Configure cryptographic key auto-rotation in Azure Key Vault
@@ -54223,6 +54801,24 @@ queries:
             ```bash
             az resource update --resource-group <ResourceGroupName> --name <WorkspaceName> --resource-type Microsoft.Synapse/workspaces --set properties.trustedServiceBypassEnabled=false
             ```
+        - id: terraform
+          desc: |
+            To disable trusted service bypass in Terraform, set the property with the azapi provider, because `azurerm_synapse_workspace` has no argument for it:
+
+            ```hcl
+            resource "azapi_update_resource" "trusted_service_bypass" {
+              type        = "Microsoft.Synapse/workspaces@2021-06-01"
+              resource_id = azurerm_synapse_workspace.example.id
+
+              body = {
+                properties = {
+                  trustedServiceBypassEnabled = false
+                }
+              }
+            }
+            ```
+
+            Create managed private endpoints for any first-party service that still requires connectivity before you apply the change.
         - id: bicep
           desc: |
             To disable trusted service bypass in Bicep:
@@ -54240,7 +54836,6 @@ queries:
               }
             }
             ```
-        # No Terraform remediation: azurerm_synapse_workspace has no trusted service bypass attribute, so the setting must be applied through the portal, the CLI, or an ARM or Bicep deployment.
     refs:
       - url: https://learn.microsoft.com/en-us/azure/synapse-analytics/security/connectivity-settings
         title: Azure Synapse Analytics connectivity settings
@@ -55378,6 +55973,41 @@ queries:
             az containerapp auth microsoft update --name <ContainerAppName> -g <ResourceGroupName> --client-id <ClientId> --tenant-id <TenantId>
             az containerapp auth update --name <ContainerAppName> --resource-group <ResourceGroupName> --enabled true --unauthenticated-client-action Return401
             ```
+        - id: terraform
+          desc: |
+            To require authentication in Terraform, create the auth configuration with the azapi provider, because azurerm has no resource for it:
+
+            ```hcl
+            data "azurerm_client_config" "current" {}
+
+            resource "azapi_resource" "container_app_auth" {
+              type      = "Microsoft.App/containerApps/authConfigs@2024-03-01"
+              name      = "current"
+              parent_id = azurerm_container_app.example.id
+
+              body = {
+                properties = {
+                  platform = {
+                    enabled = true
+                  }
+                  globalValidation = {
+                    unauthenticatedClientAction = "Return401"
+                  }
+                  identityProviders = {
+                    azureActiveDirectory = {
+                      enabled = true
+                      registration = {
+                        openIdIssuer = "https://login.microsoftonline.com/${data.azurerm_client_config.current.tenant_id}/v2.0"
+                        clientId     = "<ClientId>"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            ```
+
+            Replace `<ClientId>` with the application ID of the app registration for the container app.
         - id: bicep
           desc: |
             To require authentication in Bicep:
@@ -55405,7 +56035,6 @@ queries:
               }
             }
             ```
-        # No Terraform remediation: the azurerm provider has no Container Apps auth configuration resource, so authentication must be configured through the portal, the CLI, or an ARM or Bicep deployment.
     refs:
       - url: https://learn.microsoft.com/en-us/azure/container-apps/authentication
         title: Authentication and authorization in Azure Container Apps

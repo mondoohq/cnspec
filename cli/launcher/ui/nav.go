@@ -122,7 +122,7 @@ func (m *model) escHelp() []keyHelp {
 		keys = append(keys, keyHelp{"esc", b.desc, 10})
 	}
 	if len(m.agent.offers) > 0 && m.agent.asking() == nil {
-		keys = append(keys, keyHelp{"ctrl+o", map[string]string{"form": "open form", "scan": "scan", "finished": "results ›"}[m.agent.offers[0].kind], 9})
+		keys = append(keys, keyHelp{"ctrl+o", map[string]string{"form": "open form", "scan": "scan", "draft": "review", "saved": "scan", "finished": "results ›"}[m.agent.offers[0].kind], 9})
 	}
 	return keys
 }

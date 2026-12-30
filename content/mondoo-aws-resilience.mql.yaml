@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-aws-resilience
     name: Mondoo AWS Resilience
-    version: 1.0.0
+    version: 1.2.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: best-practices
@@ -32,6 +32,7 @@ policies:
           - uid: mondoo-aws-resilience-rds-copy-tags-to-snapshots
           - uid: mondoo-aws-resilience-rds-critical-event-subscription
           - uid: mondoo-aws-resilience-rds-instance-enhanced-monitoring
+          - uid: mondoo-aws-resilience-rds-database-backup
       - title: Amazon DocumentDB
         filters: asset.platform == "aws" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
@@ -52,6 +53,7 @@ policies:
         filters: asset.platform == "aws" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
           - uid: mondoo-aws-resilience-elasticache-replication-group-multi-az
+          - uid: mondoo-aws-resilience-elasticache-replication-group-backup-retention
       - title: AWS Database Migration Service (DMS)
         filters: asset.platform == "aws" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
@@ -61,6 +63,7 @@ policies:
         checks:
           - uid: mondoo-aws-resilience-dynamodb-table-autoscaling
           - uid: mondoo-aws-resilience-dynamodb-table-backup
+          - uid: mondoo-aws-resilience-dax-cluster-multi-az
       - title: AWS ELB Load Balancer
         filters: asset.platform == "aws-elb-loadbalancer" || asset.platform == "aws" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
@@ -124,6 +127,7 @@ policies:
         filters: asset.platform == "aws" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
           - uid: mondoo-aws-resilience-lightsail-instance-automatic-snapshots
+          - uid: mondoo-aws-resilience-lightsail-static-ip-attached
       - title: AWS Storage Gateway
         filters: asset.platform == "aws" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
@@ -136,6 +140,7 @@ policies:
         filters: asset.platform == "aws" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
           - uid: mondoo-aws-resilience-backup-plan-with-resources
+          - uid: mondoo-aws-resilience-backup-report-plan-exists
       - title: Amazon Kinesis
         filters: asset.platform == "aws" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
@@ -168,6 +173,31 @@ policies:
         checks:
           - uid: mondoo-aws-resilience-sagemaker-endpoint-multiple-instances
           - uid: mondoo-aws-resilience-sagemaker-monitoring-schedules-active
+      - title: Amazon FSx
+        filters: asset.platform == "aws" || asset.platform == "cloudformation" || asset.family.contains("terraform")
+        checks:
+          - uid: mondoo-aws-resilience-fsx-file-system-multi-az
+          - uid: mondoo-aws-resilience-fsx-copy-tags-to-backups
+      - title: Amazon CloudFront
+        filters: asset.platform == "aws-cloudfront-distribution" || asset.platform == "cloudformation" || asset.family.contains("terraform")
+        checks:
+          - uid: mondoo-aws-resilience-cloudfront-origin-failover
+      - title: AWS Directory Service
+        filters: asset.platform == "aws-directoryservice-directory"
+        checks:
+          - uid: mondoo-aws-resilience-directoryservice-snapshot-limit
+      - title: AWS CodeBuild
+        filters: asset.platform == "aws" || asset.platform == "cloudformation" || asset.family.contains("terraform")
+        checks:
+          - uid: mondoo-aws-resilience-codebuild-project-in-use
+      - title: AWS Well-Architected Tool
+        filters: asset.platform == "aws" || asset.platform == "cloudformation" || asset.family.contains("terraform")
+        checks:
+          - uid: mondoo-aws-resilience-wellarchitected-workload-no-open-risks
+      - title: AWS Network Firewall
+        filters: asset.platform == "aws" || asset.platform == "cloudformation" || asset.family.contains("terraform")
+        checks:
+          - uid: mondoo-aws-resilience-networkfirewall-firewall-multi-az
 queries:
   - uid: mondoo-aws-resilience-rds-instance-multi-az
     title: Ensure RDS DB instances have a standby in a second Availability Zone
@@ -311,7 +341,7 @@ queries:
   - uid: mondoo-aws-resilience-rds-instance-multi-az-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_db_instance")
     mql: |
-      terraform.plan.resourceChanges.where(type == "aws_db_instance" && change.after != empty).where(change.after["replicate_source_db"] == empty && change.afterUnknown["replicate_source_db"] != true).all(
+      terraform.plan.resourceChanges.where(type == "aws_db_instance" && change.actions.any(_ != /delete|forget/)).where(change.after["replicate_source_db"] == empty && change.afterUnknown["replicate_source_db"] != true).all(
         change.after["multi_az"] == true
       )
   - uid: mondoo-aws-resilience-rds-instance-multi-az-terraform-state
@@ -594,7 +624,7 @@ queries:
   - uid: mondoo-aws-resilience-rds-cluster-backtrack-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_rds_cluster")
     mql: |
-      terraform.plan.resourceChanges.where(type == "aws_rds_cluster" && change.after != empty).where(change.after["engine"] == "aurora-mysql" && change.after["global_cluster_identifier"] == empty && change.after["replication_source_identifier"] == empty && change.afterUnknown["global_cluster_identifier"] != true && change.afterUnknown["replication_source_identifier"] != true).all(
+      terraform.plan.resourceChanges.where(type == "aws_rds_cluster" && change.actions.any(_ != /delete|forget/)).where(change.after["engine"] == "aurora-mysql" && change.after["global_cluster_identifier"] == empty && change.after["replication_source_identifier"] == empty && change.afterUnknown["global_cluster_identifier"] != true && change.afterUnknown["replication_source_identifier"] != true).all(
         change.after["backtrack_window"] > 0
       )
   - uid: mondoo-aws-resilience-rds-cluster-backtrack-terraform-state
@@ -770,8 +800,8 @@ queries:
   - uid: mondoo-aws-resilience-rds-copy-tags-to-snapshots-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_db_instance") || asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_rds_cluster")
     mql: |
-      terraform.plan.resourceChanges.where(type == "aws_db_instance" && change.after != empty).all(change.after["copy_tags_to_snapshot"] == true)
-      terraform.plan.resourceChanges.where(type == "aws_rds_cluster" && change.after != empty).all(change.after["copy_tags_to_snapshot"] == true)
+      terraform.plan.resourceChanges.where(type == "aws_db_instance" && change.actions.any(_ != /delete|forget/)).all(change.after["copy_tags_to_snapshot"] == true)
+      terraform.plan.resourceChanges.where(type == "aws_rds_cluster" && change.actions.any(_ != /delete|forget/)).all(change.after["copy_tags_to_snapshot"] == true)
   - uid: mondoo-aws-resilience-rds-copy-tags-to-snapshots-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_db_instance") || asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_rds_cluster")
     mql: |
@@ -1127,7 +1157,7 @@ queries:
   - uid: mondoo-aws-resilience-rds-instance-enhanced-monitoring-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_db_instance")
     mql: |
-      terraform.plan.resourceChanges.where(type == "aws_db_instance" && change.after != empty).where(change.after["engine"] != /^custom-/).all(
+      terraform.plan.resourceChanges.where(type == "aws_db_instance" && change.actions.any(_ != /delete|forget/)).where(change.after["engine"] != /^custom-/).all(
         change.after["monitoring_interval"] > 0
       )
   - uid: mondoo-aws-resilience-rds-instance-enhanced-monitoring-terraform-state
@@ -1274,6 +1304,7 @@ queries:
       compliance/dora: dora-art-12
       compliance/hipaa: hipaa-security-ss164-308-a-7-ii-a-contingency-plan-data-backup-plan
       compliance/iso-27001-2022: iso-27001-2022-a-8-13
+      compliance/mitre-attack: mitre-attack-t1485
       compliance/nis-2: nis-2-21-2-c
       compliance/nist-csf-1: nist-csf-1-pr-ip-4
       compliance/nist-csf-2: nist-csf-2-pr-ds-11
@@ -1401,7 +1432,7 @@ queries:
   - uid: mondoo-aws-resilience-documentdb-cluster-backup-retention-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_docdb_cluster")
     mql: |
-      terraform.plan.resourceChanges.where(type == "aws_docdb_cluster" && change.after != empty).all(
+      terraform.plan.resourceChanges.where(type == "aws_docdb_cluster" && change.actions.any(_ != /delete|forget/)).all(
         change.after["backup_retention_period"] >= props.mondooAWSResilienceMinBackupRetentionDays
       )
   - uid: mondoo-aws-resilience-documentdb-cluster-backup-retention-terraform-state
@@ -1546,6 +1577,7 @@ queries:
       compliance/dora: dora-art-12
       compliance/hipaa: hipaa-security-ss164-308-a-7-ii-a-contingency-plan-data-backup-plan
       compliance/iso-27001-2022: iso-27001-2022-a-8-13
+      compliance/mitre-attack: mitre-attack-t1485
       compliance/nis-2: nis-2-21-2-c
       compliance/nist-csf-1: nist-csf-1-pr-ip-4
       compliance/nist-csf-2: nist-csf-2-pr-ds-11
@@ -1671,7 +1703,7 @@ queries:
   - uid: mondoo-aws-resilience-neptune-cluster-backup-retention-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_neptune_cluster")
     mql: |
-      terraform.plan.resourceChanges.where(type == "aws_neptune_cluster" && change.after != empty).all(
+      terraform.plan.resourceChanges.where(type == "aws_neptune_cluster" && change.actions.any(_ != /delete|forget/)).all(
         change.after["backup_retention_period"] >= props.mondooAWSResilienceMinBackupRetentionDays
       )
   - uid: mondoo-aws-resilience-neptune-cluster-backup-retention-terraform-state
@@ -1814,7 +1846,7 @@ queries:
   - uid: mondoo-aws-resilience-neptune-cluster-copy-tags-to-snapshots-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_neptune_cluster")
     mql: |
-      terraform.plan.resourceChanges.where(type == "aws_neptune_cluster" && change.after != empty).all(change.after["copy_tags_to_snapshot"] == true)
+      terraform.plan.resourceChanges.where(type == "aws_neptune_cluster" && change.actions.any(_ != /delete|forget/)).all(change.after["copy_tags_to_snapshot"] == true)
   - uid: mondoo-aws-resilience-neptune-cluster-copy-tags-to-snapshots-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_neptune_cluster")
     mql: |
@@ -1964,7 +1996,7 @@ queries:
   - uid: mondoo-aws-resilience-redshift-cluster-multi-az-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_redshift_cluster")
     mql: |
-      terraform.plan.resourceChanges.where(type == "aws_redshift_cluster" && change.after != empty).all(change.after["multi_az"] == true)
+      terraform.plan.resourceChanges.where(type == "aws_redshift_cluster" && change.actions.any(_ != /delete|forget/)).all(change.after["multi_az"] == true)
   - uid: mondoo-aws-resilience-redshift-cluster-multi-az-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_redshift_cluster")
     mql: |
@@ -1983,6 +2015,7 @@ queries:
       compliance/dora: dora-art-12
       compliance/hipaa: hipaa-security-ss164-308-a-7-ii-a-contingency-plan-data-backup-plan
       compliance/iso-27001-2022: iso-27001-2022-a-8-13
+      compliance/mitre-attack: mitre-attack-t1485
       compliance/nis-2: nis-2-21-2-c
       compliance/nist-csf-1: nist-csf-1-pr-ip-4
       compliance/nist-csf-2: nist-csf-2-pr-ds-11
@@ -2112,7 +2145,7 @@ queries:
   - uid: mondoo-aws-resilience-redshift-cluster-automated-snapshots-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_redshift_cluster")
     mql: |
-      terraform.plan.resourceChanges.where(type == "aws_redshift_cluster" && change.after != empty).all(change.after["automated_snapshot_retention_period"] != 0)
+      terraform.plan.resourceChanges.where(type == "aws_redshift_cluster" && change.actions.any(_ != /delete|forget/)).all(change.after["automated_snapshot_retention_period"] != 0)
   - uid: mondoo-aws-resilience-redshift-cluster-automated-snapshots-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_redshift_cluster")
     mql: |
@@ -2263,7 +2296,7 @@ queries:
   - uid: mondoo-aws-resilience-elasticache-replication-group-multi-az-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_elasticache_replication_group")
     mql: |
-      terraform.plan.resourceChanges.where(type == "aws_elasticache_replication_group" && change.after != empty).all(
+      terraform.plan.resourceChanges.where(type == "aws_elasticache_replication_group" && change.actions.any(_ != /delete|forget/)).all(
         change.after["automatic_failover_enabled"] == true && change.after["multi_az_enabled"] == true
       )
   - uid: mondoo-aws-resilience-elasticache-replication-group-multi-az-terraform-state
@@ -2407,7 +2440,7 @@ queries:
   - uid: mondoo-aws-resilience-dms-replication-instance-multi-az-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_dms_replication_instance")
     mql: |
-      terraform.plan.resourceChanges.where(type == "aws_dms_replication_instance" && change.after != empty).all(change.after["multi_az"] == true)
+      terraform.plan.resourceChanges.where(type == "aws_dms_replication_instance" && change.actions.any(_ != /delete|forget/)).all(change.after["multi_az"] == true)
   - uid: mondoo-aws-resilience-dms-replication-instance-multi-az-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_dms_replication_instance")
     mql: |
@@ -2568,9 +2601,9 @@ queries:
   - uid: mondoo-aws-resilience-dynamodb-table-autoscaling-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_dynamodb_table")
     mql: |
-      readTables = terraform.plan.resourceChanges.where(type == "aws_appautoscaling_target" && change.after != empty).where(change.after["scalable_dimension"] == "dynamodb:table:ReadCapacityUnits").map(change.after["resource_id"].split("/")[1])
-      writeTables = terraform.plan.resourceChanges.where(type == "aws_appautoscaling_target" && change.after != empty).where(change.after["scalable_dimension"] == "dynamodb:table:WriteCapacityUnits").map(change.after["resource_id"].split("/")[1])
-      terraform.plan.resourceChanges.where(type == "aws_dynamodb_table" && change.after != empty).all(
+      readTables = terraform.plan.resourceChanges.where(type == "aws_appautoscaling_target" && change.actions.any(_ != /delete|forget/)).where(change.after["scalable_dimension"] == "dynamodb:table:ReadCapacityUnits").map(change.after["resource_id"].split("/")[1])
+      writeTables = terraform.plan.resourceChanges.where(type == "aws_appautoscaling_target" && change.actions.any(_ != /delete|forget/)).where(change.after["scalable_dimension"] == "dynamodb:table:WriteCapacityUnits").map(change.after["resource_id"].split("/")[1])
+      terraform.plan.resourceChanges.where(type == "aws_dynamodb_table" && change.actions.any(_ != /delete|forget/)).all(
         change.after["billing_mode"] == "PAY_PER_REQUEST" ||
         change.after["name"].in(readTables) && change.after["name"].in(writeTables)
       )
@@ -2603,6 +2636,7 @@ queries:
       compliance/dora: dora-art-12
       compliance/hipaa: hipaa-security-ss164-308-a-7-ii-a-contingency-plan-data-backup-plan
       compliance/iso-27001-2022: iso-27001-2022-a-8-13
+      compliance/mitre-attack: mitre-attack-t1485
       compliance/nis-2: nis-2-21-2-c
       compliance/nist-csf-1: nist-csf-1-pr-ip-4
       compliance/nist-csf-2: nist-csf-2-pr-ds-11
@@ -2960,7 +2994,7 @@ queries:
   - uid: mondoo-aws-resilience-elb-classic-connection-draining-enabled-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_elb")
     mql: |
-      terraform.plan.resourceChanges.where(type == "aws_elb" && change.after != empty).all(
+      terraform.plan.resourceChanges.where(type == "aws_elb" && change.actions.any(_ != /delete|forget/)).all(
         change.after["connection_draining"] == true
       )
   - uid: mondoo-aws-resilience-elb-classic-connection-draining-enabled-terraform-state
@@ -3144,12 +3178,12 @@ queries:
   - uid: mondoo-aws-resilience-elb-cross-zone-load-balancing-enabled-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_lb") || asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_elb")
     mql: |
-      terraform.plan.resourceChanges.where(type == "aws_lb" && change.after != empty).where(
+      terraform.plan.resourceChanges.where(type == "aws_lb" && change.actions.any(_ != /delete|forget/)).where(
         change.after["load_balancer_type"] == "network" || change.after["load_balancer_type"] == "gateway"
       ).all(
         change.after["enable_cross_zone_load_balancing"] == true
       )
-      terraform.plan.resourceChanges.where(type == "aws_elb" && change.after != empty).all(
+      terraform.plan.resourceChanges.where(type == "aws_elb" && change.actions.any(_ != /delete|forget/)).all(
         change.after["cross_zone_load_balancing"] != false
       )
   - uid: mondoo-aws-resilience-elb-cross-zone-load-balancing-enabled-terraform-state
@@ -3340,11 +3374,11 @@ queries:
   - uid: mondoo-aws-resilience-elb-multiple-availability-zones-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_lb") || asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_elb")
     mql: |
-      terraform.plan.resourceChanges.where(type == "aws_lb" && change.after != empty).all(
+      terraform.plan.resourceChanges.where(type == "aws_lb" && change.actions.any(_ != /delete|forget/)).all(
         change.after["subnets"].length >= 2 || change.after["subnet_mapping"].length >= 2 ||
           change.after["subnets"] == empty && change.after["subnet_mapping"] == empty
       )
-      terraform.plan.resourceChanges.where(type == "aws_elb" && change.after != empty).all(
+      terraform.plan.resourceChanges.where(type == "aws_elb" && change.actions.any(_ != /delete|forget/)).all(
         change.after["subnets"].length >= 2 || change.after["availability_zones"].length >= 2 ||
           change.after["subnets"] == empty && change.after["availability_zones"] == empty
       )
@@ -3844,7 +3878,7 @@ queries:
   - uid: mondoo-aws-resilience-vpc-endpoint-multiple-availability-zones-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_vpc_endpoint")
     mql: |
-      terraform.plan.resourceChanges.where(type == "aws_vpc_endpoint" && change.after != empty).where(change.after["vpc_endpoint_type"] == "Interface").all(
+      terraform.plan.resourceChanges.where(type == "aws_vpc_endpoint" && change.actions.any(_ != /delete|forget/)).where(change.after["vpc_endpoint_type"] == "Interface").all(
         change.after["subnet_ids"] == empty || change.after["subnet_ids"].length >= 2
       )
   - uid: mondoo-aws-resilience-vpc-endpoint-multiple-availability-zones-terraform-state
@@ -4227,7 +4261,7 @@ queries:
   - uid: mondoo-aws-resilience-eventbridge-global-endpoint-replication-enabled-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_cloudwatch_event_endpoint")
     mql: |
-      terraform.plan.resourceChanges.where(type == "aws_cloudwatch_event_endpoint" && change.after != empty).all(
+      terraform.plan.resourceChanges.where(type == "aws_cloudwatch_event_endpoint" && change.actions.any(_ != /delete|forget/)).all(
         change.after["replication_config"] == empty ||
           change.after["replication_config"].none(_["state"] == "DISABLED")
       )
@@ -4580,7 +4614,7 @@ queries:
   - uid: mondoo-aws-resilience-autoscaling-group-multi-az-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_autoscaling_group")
     mql: |
-      terraform.plan.resourceChanges.where(type == "aws_autoscaling_group" && change.after != empty).all(
+      terraform.plan.resourceChanges.where(type == "aws_autoscaling_group" && change.actions.any(_ != /delete|forget/)).all(
         change.after["vpc_zone_identifier"].length > 1 ||
           change.after["availability_zones"].length > 1 ||
           change.afterUnknown["vpc_zone_identifier"] == true && change.after["availability_zones"] == empty
@@ -4767,7 +4801,7 @@ queries:
   - uid: mondoo-aws-resilience-autoscaling-group-capacity-rebalance-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_autoscaling_group")
     mql: |
-      terraform.plan.resourceChanges.where(type == "aws_autoscaling_group" && change.after != empty).all(
+      terraform.plan.resourceChanges.where(type == "aws_autoscaling_group" && change.actions.any(_ != /delete|forget/)).all(
         change.after["capacity_rebalance"] == true ||
           change.after["mixed_instances_policy"] == empty ||
           change.after["mixed_instances_policy"].none(
@@ -4971,7 +5005,7 @@ queries:
   - uid: mondoo-aws-resilience-autoscaling-group-multiple-instance-types-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_autoscaling_group")
     mql: |
-      terraform.plan.resourceChanges.where(type == "aws_autoscaling_group" && change.after != empty).all(
+      terraform.plan.resourceChanges.where(type == "aws_autoscaling_group" && change.actions.any(_ != /delete|forget/)).all(
         change.after["max_size"] <= 1 ||
           change.after["mixed_instances_policy"] != empty &&
           change.after["mixed_instances_policy"].any(
@@ -5170,7 +5204,7 @@ queries:
   - uid: mondoo-aws-resilience-autoscaling-group-elb-health-check-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_autoscaling_group")
     mql: |
-      terraform.plan.resourceChanges.where(type == "aws_autoscaling_group" && change.after != empty).all(
+      terraform.plan.resourceChanges.where(type == "aws_autoscaling_group" && change.actions.any(_ != /delete|forget/)).all(
         change.after["health_check_type"] == /ELB/ ||
           change.after["target_group_arns"] == empty &&
           change.after["load_balancers"] == empty
@@ -5348,7 +5382,7 @@ queries:
   - uid: mondoo-aws-resilience-lambda-function-vpc-multi-az-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_lambda_function")
     mql: |
-      terraform.plan.resourceChanges.where(type == "aws_lambda_function" && change.after != empty).all(
+      terraform.plan.resourceChanges.where(type == "aws_lambda_function" && change.actions.any(_ != /delete|forget/)).all(
         change.after["vpc_config"] == empty ||
           change.after["vpc_config"].all(_["subnet_ids"] == empty || _["subnet_ids"].length > 1)
       )
@@ -5531,6 +5565,7 @@ queries:
       compliance/dora: dora-art-12
       compliance/hipaa: hipaa-security-ss164-308-a-7-ii-a-contingency-plan-data-backup-plan
       compliance/iso-27001-2022: iso-27001-2022-a-8-13
+      compliance/mitre-attack: mitre-attack-t1485
       compliance/nis-2: nis-2-21-2-c
       compliance/nist-csf-1: nist-csf-1-pr-ip-4
       compliance/nist-csf-2: nist-csf-2-pr-ds-11
@@ -5969,7 +6004,7 @@ queries:
   - uid: mondoo-aws-resilience-ec2-instance-detailed-monitoring-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_instance")
     mql: |
-      terraform.plan.resourceChanges.where(type == "aws_instance" && change.after != empty).all(change.after["monitoring"] == true)
+      terraform.plan.resourceChanges.where(type == "aws_instance" && change.actions.any(_ != /delete|forget/)).all(change.after["monitoring"] == true)
   - uid: mondoo-aws-resilience-ec2-instance-detailed-monitoring-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_instance")
     mql: |
@@ -6341,7 +6376,7 @@ queries:
   - uid: mondoo-aws-resilience-efs-filesystem-multi-az-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_efs_file_system")
     mql: |
-      terraform.plan.resourceChanges.where(type == "aws_efs_file_system" && change.after != empty).all(change.after["availability_zone_name"] == empty)
+      terraform.plan.resourceChanges.where(type == "aws_efs_file_system" && change.actions.any(_ != /delete|forget/)).all(change.after["availability_zone_name"] == empty)
   - uid: mondoo-aws-resilience-efs-filesystem-multi-az-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_efs_file_system")
     mql: |
@@ -6542,7 +6577,7 @@ queries:
   - uid: mondoo-aws-resilience-ecs-taskdefinition-log-mode-non-blocking-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_ecs_task_definition")
     mql: |
-      terraform.plan.resourceChanges.where(type == "aws_ecs_task_definition" && change.after != empty).all(change.after["container_definitions"] != /"mode"\s*:\s*"blocking"/)
+      terraform.plan.resourceChanges.where(type == "aws_ecs_task_definition" && change.actions.any(_ != /delete|forget/)).all(change.after["container_definitions"] != /"mode"\s*:\s*"blocking"/)
   - uid: mondoo-aws-resilience-ecs-taskdefinition-log-mode-non-blocking-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_ecs_task_definition")
     mql: |
@@ -6737,8 +6772,8 @@ queries:
   - uid: mondoo-aws-resilience-ecr-repository-lifecycle-policy-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_ecr_repository")
     mql: |
-      terraform.plan.resourceChanges.where(type == "aws_ecr_repository" && change.after != empty).all(
-        r: terraform.plan.resourceChanges.where(type == "aws_ecr_lifecycle_policy" && change.after != empty).any(
+      terraform.plan.resourceChanges.where(type == "aws_ecr_repository" && change.actions.any(_ != /delete|forget/)).all(
+        r: terraform.plan.resourceChanges.where(type == "aws_ecr_lifecycle_policy" && change.actions.any(_ != /delete|forget/)).any(
           p: p.change.after["repository"] == r.change.after["name"] || p.change.after["repository"] == empty
         )
       )
@@ -6764,6 +6799,7 @@ queries:
       compliance/dora: dora-art-12
       compliance/hipaa: hipaa-security-ss164-308-a-7-ii-a-contingency-plan-data-backup-plan
       compliance/iso-27001-2022: iso-27001-2022-a-8-13
+      compliance/mitre-attack: mitre-attack-t1485
       compliance/nis-2: nis-2-21-2-c
       compliance/nist-csf-1: nist-csf-1-pr-ip-4
       compliance/nist-csf-2: nist-csf-2-pr-ds-11
@@ -6899,7 +6935,7 @@ queries:
   - uid: mondoo-aws-resilience-lightsail-instance-automatic-snapshots-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_lightsail_instance")
     mql: |
-      terraform.plan.resourceChanges.where(type == "aws_lightsail_instance" && change.after != empty).all(
+      terraform.plan.resourceChanges.where(type == "aws_lightsail_instance" && change.actions.any(_ != /delete|forget/)).all(
         change.after["blueprint_id"] == /^windows/ ||
           change.after["add_on"] != empty &&
           change.after["add_on"].any(_["type"] == "AutoSnapshot" && _["status"] == "Enabled")
@@ -7037,6 +7073,7 @@ queries:
       compliance/dora: dora-art-9
       compliance/hipaa: false
       compliance/iso-27001-2022: iso-27001-2022-a-8-32
+      compliance/mitre-attack: mitre-attack-t1485
       compliance/nis-2: false
       compliance/nist-csf-1: nist-csf-1-pr-ip-3
       compliance/nist-csf-2: nist-csf-2-pr-ps-01
@@ -7117,6 +7154,7 @@ queries:
       compliance/dora: dora-art-12
       compliance/hipaa: hipaa-security-ss164-308-a-7-ii-a-contingency-plan-data-backup-plan
       compliance/iso-27001-2022: iso-27001-2022-a-8-13
+      compliance/mitre-attack: mitre-attack-t1485
       compliance/nis-2: nis-2-21-2-c
       compliance/nist-csf-1: nist-csf-1-pr-ip-4
       compliance/nist-csf-2: nist-csf-2-pr-ds-11
@@ -7326,7 +7364,7 @@ queries:
   - uid: mondoo-aws-resilience-backup-plan-with-resources-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_backup_plan")
     mql: |
-      terraform.plan.resourceChanges.where(type == "aws_backup_selection" && change.after != empty) != empty
+      terraform.plan.resourceChanges.where(type == "aws_backup_selection" && change.actions.any(_ != /delete|forget/)) != empty
   - uid: mondoo-aws-resilience-backup-plan-with-resources-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_backup_plan")
     mql: |
@@ -7478,7 +7516,7 @@ queries:
   - uid: mondoo-aws-resilience-kinesis-stream-retention-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_kinesis_stream")
     mql: |
-      terraform.plan.resourceChanges.where(type == "aws_kinesis_stream" && change.after != empty).all(
+      terraform.plan.resourceChanges.where(type == "aws_kinesis_stream" && change.actions.any(_ != /delete|forget/)).all(
         change.after["retention_period"] != empty && change.after["retention_period"] >= props.mondooAWSResilienceKinesisMinRetentionHours
       )
   - uid: mondoo-aws-resilience-kinesis-stream-retention-terraform-state
@@ -7647,7 +7685,7 @@ queries:
   - uid: mondoo-aws-resilience-msk-enhanced-monitoring-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_msk_cluster")
     mql: |
-      terraform.plan.resourceChanges.where(type == "aws_msk_cluster" && change.after != empty).all(
+      terraform.plan.resourceChanges.where(type == "aws_msk_cluster" && change.actions.any(_ != /delete|forget/)).all(
         change.after["enhanced_monitoring"] != empty && change.after["enhanced_monitoring"] != "DEFAULT"
       )
   - uid: mondoo-aws-resilience-msk-enhanced-monitoring-terraform-state
@@ -7833,7 +7871,7 @@ queries:
   - uid: mondoo-aws-resilience-mq-broker-multi-az-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_mq_broker")
     mql: |
-      terraform.plan.resourceChanges.where(type == "aws_mq_broker" && change.after != empty).all(
+      terraform.plan.resourceChanges.where(type == "aws_mq_broker" && change.actions.any(_ != /delete|forget/)).all(
         change.after["deployment_mode"] == "ACTIVE_STANDBY_MULTI_AZ" ||
           change.after["deployment_mode"] == "CLUSTER_MULTI_AZ"
       )
@@ -8110,8 +8148,8 @@ queries:
     mql: |
       # The name of a new bucket is not known at plan time, so a bucket cannot be
       # matched with its configuration. The plan needs one for each bucket.
-      terraform.plan.resourceChanges.where(type == "aws_s3_bucket" && change.after != empty).where(change.after["lifecycle_rule"] == empty || change.after["lifecycle_rule"].none(_["enabled"] == true)).length <=
-        terraform.plan.resourceChanges.where(type == "aws_s3_bucket_lifecycle_configuration" && change.after != empty).where(change.after["rule"] != empty && change.after["rule"].any(_["status"] == "Enabled")).length
+      terraform.plan.resourceChanges.where(type == "aws_s3_bucket" && change.actions.any(_ != /delete|forget/)).where(change.after["lifecycle_rule"] == empty || change.after["lifecycle_rule"].none(_["enabled"] == true)).length <=
+        terraform.plan.resourceChanges.where(type == "aws_s3_bucket_lifecycle_configuration" && change.actions.any(_ != /delete|forget/)).where(change.after["rule"] != empty && change.after["rule"].any(_["status"] == "Enabled")).length
   - uid: mondoo-aws-resilience-s3-bucket-lifecycle-rule-enabled-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_s3_bucket")
     mql: |
@@ -8282,8 +8320,8 @@ queries:
     mql: |
       # The name of a new bucket is not known at plan time, so a bucket cannot be
       # matched with its configuration. The plan needs one for each bucket.
-      terraform.plan.resourceChanges.where(type == "aws_s3_bucket" && change.after != empty).length <=
-        terraform.plan.resourceChanges.where(type == "aws_s3_bucket_notification" && change.after != empty).where(change.after["eventbridge"] == true || change.after["topic"] != empty || change.after["queue"] != empty || change.after["lambda_function"] != empty).length
+      terraform.plan.resourceChanges.where(type == "aws_s3_bucket" && change.actions.any(_ != /delete|forget/)).length <=
+        terraform.plan.resourceChanges.where(type == "aws_s3_bucket_notification" && change.actions.any(_ != /delete|forget/)).where(change.after["eventbridge"] == true || change.after["topic"] != empty || change.after["queue"] != empty || change.after["lambda_function"] != empty).length
   - uid: mondoo-aws-resilience-s3-bucket-event-notifications-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_s3_bucket")
     mql: |
@@ -8316,6 +8354,7 @@ queries:
       compliance/dora: dora-art-12
       compliance/hipaa: hipaa-security-ss164-308-a-7-ii-a-contingency-plan-data-backup-plan
       compliance/iso-27001-2022: iso-27001-2022-a-8-13
+      compliance/mitre-attack: mitre-attack-t1485
       compliance/nis-2: nis-2-21-2-c
       compliance/nist-csf-1: nist-csf-1-pr-ip-4
       compliance/nist-csf-2: nist-csf-2-pr-ds-11
@@ -8542,10 +8581,10 @@ queries:
     mql: |
       # The name of a new bucket is not known at plan time, so a bucket cannot be
       # matched with its replication rules. The plan needs an enabled rule.
-      terraform.plan.resourceChanges.where(type == "aws_s3_bucket_replication_configuration" && change.after != empty).any(
+      terraform.plan.resourceChanges.where(type == "aws_s3_bucket_replication_configuration" && change.actions.any(_ != /delete|forget/)).any(
         change.after["rule"] != empty && change.after["rule"].any(_["status"] == "Enabled")
       )
-      terraform.plan.resourceChanges.where(type == "aws_s3_bucket_replication_configuration" && change.after != empty).all(
+      terraform.plan.resourceChanges.where(type == "aws_s3_bucket_replication_configuration" && change.actions.any(_ != /delete|forget/)).all(
         change.after["rule"] != empty && change.after["rule"].any(_["status"] == "Enabled")
       )
   - uid: mondoo-aws-resilience-s3-bucket-cross-region-replication-terraform-state
@@ -8734,7 +8773,7 @@ queries:
   - uid: mondoo-aws-resilience-opensearch-data-nodes-multi-az-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_opensearch_domain")
     mql: |
-      terraform.plan.resourceChanges.where(type == "aws_opensearch_domain" && change.after != empty).all(
+      terraform.plan.resourceChanges.where(type == "aws_opensearch_domain" && change.actions.any(_ != /delete|forget/)).all(
         change.after["cluster_config"] != empty &&
           change.after["cluster_config"].all(
             _["instance_count"] >= 3 && _["zone_awareness_enabled"] == true
@@ -8921,7 +8960,7 @@ queries:
   - uid: mondoo-aws-resilience-opensearch-dedicated-master-nodes-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_opensearch_domain")
     mql: |
-      terraform.plan.resourceChanges.where(type == "aws_opensearch_domain" && change.after != empty).all(
+      terraform.plan.resourceChanges.where(type == "aws_opensearch_domain" && change.actions.any(_ != /delete|forget/)).all(
         change.after["cluster_config"] != empty &&
           change.after["cluster_config"].all(
             _["dedicated_master_enabled"] == true && _["dedicated_master_count"] >= 3
@@ -9102,7 +9141,7 @@ queries:
   - uid: mondoo-aws-resilience-sagemaker-endpoint-multiple-instances-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_sagemaker_endpoint_configuration")
     mql: |
-      terraform.plan.resourceChanges.where(type == "aws_sagemaker_endpoint_configuration" && change.after != empty).all(
+      terraform.plan.resourceChanges.where(type == "aws_sagemaker_endpoint_configuration" && change.actions.any(_ != /delete|forget/)).all(
         change.after["async_inference_config"] != empty ||
           change.after["production_variants"].all(
             _["serverless_config"] != empty || _["initial_instance_count"] >= 2
@@ -9218,3 +9257,1890 @@ queries:
         title: Activate or deactivate a model monitor
       - url: https://docs.aws.amazon.com/sagemaker/latest/dg/model-monitor-availability-change.html
         title: Amazon SageMaker Model Monitor availability change
+
+  - uid: mondoo-aws-resilience-dax-cluster-multi-az
+    title: Ensure DAX clusters have nodes in more than one Availability Zone
+    impact: 45
+    tags:
+      compliance/bsi-c5: bsi-c5-ps-02
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-bcr-11
+      compliance/dora: dora-art-11
+      compliance/hipaa: hipaa-security-ss164-308-a-7-i-contingency-plan
+      compliance/iso-27001-2022: iso-27001-2022-a-8-14
+      compliance/nis-2: nis-2-21-2-c
+      compliance/nist-csf-1: nist-csf-1-pr-pt-5
+      compliance/nist-csf-2: nist-csf-2-pr-ir-03
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cp-10
+      compliance/nist-sp-800-171: false
+      compliance/owasp-top-10-2025: false
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc9-1-1
+      compliance/vda-isa-5: false
+    variants:
+      - uid: mondoo-aws-resilience-dax-cluster-multi-az-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-resilience-dax-cluster-multi-az-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-resilience-dax-cluster-multi-az-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-resilience-dax-cluster-multi-az-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-resilience-dax-cluster-multi-az-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that DynamoDB Accelerator clusters have nodes in at least two Availability Zones.
+
+        A DAX cluster is a cache in front of DynamoDB. It has one primary node and up to ten read replicas. The number of nodes and their zones are chosen when the cluster is created. Without a choice of zones, DAX spreads the nodes over the zones of the **subnet group**.
+
+        **Why this matters**
+
+        DynamoDB itself runs in several zones, but the cache does not do so on its own. When all nodes are in one zone and this zone fails, the application loses its way to the data although the tables are healthy.
+
+        Some applications can read from DynamoDB directly when the cache is gone. Then all requests reach the tables at once. Tables with a fixed capacity reject a part of them, and the application is slow or fails for another reason.
+
+        AWS recommends three nodes in three zones for production. Each node costs the same, so a test cluster can run with one node. Clusters of two nodes pass this check, but they leave no spare node while one is replaced.
+      audit: |
+        ### Audit via Console
+
+        1. Open the DynamoDB console at https://console.aws.amazon.com/dynamodbv2/ and choose **Clusters** in the DAX section.
+        2. Select a cluster and open its list of nodes.
+        3. Compare the Availability Zones of the nodes.
+
+        A passing cluster has nodes in two or more Availability Zones. A failing cluster has one node, or all nodes in the same zone.
+
+        ### Audit via CLI
+
+        1. List the clusters with the zones of their nodes:
+
+        ```bash
+        aws dax describe-clusters \
+          --query "Clusters[].{Cluster:ClusterName,Zones:Nodes[].AvailabilityZone}"
+        ```
+
+        A passing cluster returns at least two different zones. A failing cluster returns one zone, once or several times.
+      remediation:
+        - id: console
+          desc: |
+            To add nodes in other Availability Zones using the AWS Console:
+
+            1. Open the DynamoDB console and choose **Clusters** in the DAX section.
+            2. Check that the subnet group of the cluster has subnets in several Availability Zones, and add subnets if needed.
+            3. Select the cluster and open its nodes.
+            4. Add a node, and choose an Availability Zone without a node. Repeat this until three zones have a node.
+        - id: cli
+          desc: |
+            To add nodes in other Availability Zones using the AWS CLI, with the new total number of nodes and one zone for each new node:
+
+            ```bash
+            aws dax increase-replication-factor --cluster-name <cluster-name> \
+              --new-replication-factor 3 --availability-zones <second-zone> <third-zone>
+            ```
+        - id: terraform
+          desc: |
+            To run a DAX cluster in several Availability Zones in Terraform, set `replication_factor` and `availability_zones` on the `aws_dax_cluster` resource:
+
+            ```hcl
+            resource "aws_dax_cluster" "example" {
+              cluster_name                     = "orders"
+              iam_role_arn                     = aws_iam_role.dax.arn
+              node_type                        = "dax.t3.small"
+              replication_factor               = 3
+              availability_zones               = ["eu-central-1a", "eu-central-1b", "eu-central-1c"]
+              cluster_endpoint_encryption_type = "TLS"
+
+              server_side_encryption {
+                enabled = true
+              }
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To run a DAX cluster in several Availability Zones in CloudFormation, set `ReplicationFactor` and `AvailabilityZones` on the `AWS::DAX::Cluster` resource:
+
+            ```yaml
+            Resources:
+              OrdersCache:
+                Type: AWS::DAX::Cluster
+                Properties:
+                  ClusterName: orders
+                  IAMRoleARN: arn:aws:iam::123456789012:role/dax-orders
+                  NodeType: dax.t3.small
+                  ReplicationFactor: 3
+                  AvailabilityZones:
+                    - eu-central-1a
+                    - eu-central-1b
+                    - eu-central-1c
+                  ClusterEndpointEncryptionType: TLS
+                  SSESpecification:
+                    SSEEnabled: true
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.concepts.cluster.html
+        title: AWS Documentation - DAX cluster components
+  - uid: mondoo-aws-resilience-dax-cluster-multi-az-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.dynamodb.daxClusters.all(availabilityZones.length > 1)
+  - uid: mondoo-aws-resilience-dax-cluster-multi-az-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_dax_cluster")
+    mql: |
+      terraform.resources("aws_dax_cluster").all(
+        arguments["replication_factor"] != 1 &&
+        [arguments["availability_zones"]].flat.where(_ == /^[a-z]{2}-[a-z0-9-]+[0-9][a-z]$/).map(_.downcase).unique.length != 1
+      )
+  - uid: mondoo-aws-resilience-dax-cluster-multi-az-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_dax_cluster")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_dax_cluster" && change.actions.any(_ != /delete|forget/)).all(
+        change.after["replication_factor"] > 1 &&
+        [change.after["availability_zones"]].flat.where(_ == /^[a-z]{2}-[a-z0-9-]+[0-9][a-z]$/).map(_.downcase).unique.length != 1
+      )
+  - uid: mondoo-aws-resilience-dax-cluster-multi-az-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_dax_cluster")
+    mql: |
+      terraform.state.resources.where(type == "aws_dax_cluster").all(
+        values["replication_factor"] > 1 &&
+        [values["availability_zones"]].flat.where(_ == /^[a-z]{2}-[a-z0-9-]+[0-9][a-z]$/).map(_.downcase).unique.length != 1
+      )
+  - uid: mondoo-aws-resilience-dax-cluster-multi-az-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::DAX::Cluster")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::DAX::Cluster").all(
+        properties['ReplicationFactor'] != 1 &&
+        [properties['AvailabilityZones']].flat.where(_ == /^[a-z]{2}-[a-z0-9-]+[0-9][a-z]$/).map(_.downcase).unique.length != 1
+      )
+  - uid: mondoo-aws-resilience-fsx-file-system-multi-az
+    title: Ensure FSx file systems run in two Availability Zones
+    impact: 65
+    tags:
+      compliance/bsi-c5: bsi-c5-ps-02
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-bcr-11
+      compliance/dora: dora-art-11
+      compliance/hipaa: hipaa-security-ss164-308-a-7-i-contingency-plan
+      compliance/iso-27001-2022: iso-27001-2022-a-8-14
+      compliance/nis-2: nis-2-21-2-c
+      compliance/nist-csf-1: nist-csf-1-pr-pt-5
+      compliance/nist-csf-2: nist-csf-2-pr-ir-03
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cp-10
+      compliance/nist-sp-800-171: false
+      compliance/owasp-top-10-2025: false
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc9-1-1
+      compliance/vda-isa-5: false
+    variants:
+      - uid: mondoo-aws-resilience-fsx-file-system-multi-az-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-resilience-fsx-file-system-multi-az-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-resilience-fsx-file-system-multi-az-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-resilience-fsx-file-system-multi-az-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-resilience-fsx-file-system-multi-az-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that FSx file systems for Windows File Server, NetApp ONTAP and OpenZFS run as a Multi-AZ deployment.
+
+        In a Multi-AZ deployment, FSx keeps a standby file server and a copy of the data in a second Availability Zone. The setting is **Deployment type** when the file system is created. The API creates a Windows file system in one zone unless the request names another type. FSx for Lustre always runs in one zone and is not checked.
+
+        **Why this matters**
+
+        File systems are often shared by many servers and users. When a Single-AZ file system or its zone fails, all of them stop at the same time.
+
+        A Multi-AZ file system moves to the standby in the other zone, usually in less than a minute. The clients keep the same name or address, so nobody has to change a mount.
+
+        If the data of a zone is lost, a Single-AZ file system has to be restored from a backup. This takes hours, and the changes since the last backup are missing.
+
+        Multi-AZ costs more, and each write takes a little longer, because it goes to two zones. Development shares, and copies of data that also exist in another place, can stay in one zone. The type of an existing file system cannot be changed, so plan a move of the data.
+      audit: |
+        ### Audit via Console
+
+        1. Open the Amazon FSx console at https://console.aws.amazon.com/fsx/ and choose **File systems**.
+        2. Select a file system for Windows, ONTAP or OpenZFS.
+        3. In the summary, read the **Deployment type**.
+
+        A passing file system shows a Multi-AZ type. A failing file system shows a Single-AZ type.
+
+        ### Audit via CLI
+
+        1. List the file systems with their deployment type:
+
+        ```bash
+        aws fsx describe-file-systems \
+          --query "FileSystems[?FileSystemType!='LUSTRE'].{Id:FileSystemId,Type:FileSystemType,Deployment:WindowsConfiguration.DeploymentType || OntapConfiguration.DeploymentType || OpenZFSConfiguration.DeploymentType}"
+        ```
+
+        A passing file system returns a `Deployment` that starts with `MULTI_AZ`. A failing file system returns one that starts with `SINGLE_AZ`.
+      remediation:
+        - id: console
+          desc: |
+            To move the data to a Multi-AZ file system using the AWS Console:
+
+            1. Open the Amazon FSx console, choose **Create file system**, and choose the same type of file system.
+            2. Choose a **Multi-AZ** deployment type and two subnets in different Availability Zones.
+            3. Copy the data with AWS DataSync, or with SnapMirror for ONTAP.
+            4. Move the clients to the new file system, and delete the old one after a final backup.
+        - id: cli
+          desc: |
+            To create a Multi-AZ file system for Windows using the AWS CLI, then copy the data and move the clients. For the other types, use `--ontap-configuration` or `--open-zfs-configuration`:
+
+            ```bash
+            aws fsx create-file-system --file-system-type WINDOWS --storage-capacity <size> \
+              --subnet-ids <subnet-zone-a> <subnet-zone-b> \
+              --windows-configuration ActiveDirectoryId=<directory-id>,DeploymentType=MULTI_AZ_1,PreferredSubnetId=<subnet-zone-a>,ThroughputCapacity=<throughput>
+            ```
+        - id: terraform
+          desc: |
+            To create a Multi-AZ file system for Windows in Terraform, set `deployment_type` and two subnets on the `aws_fsx_windows_file_system` resource:
+
+            ```hcl
+            resource "aws_fsx_windows_file_system" "shares" {
+              active_directory_id = aws_directory_service_directory.example.id
+              storage_capacity    = 300
+              throughput_capacity = 32
+              deployment_type     = "MULTI_AZ_1"
+              subnet_ids          = [aws_subnet.a.id, aws_subnet.b.id]
+              preferred_subnet_id = aws_subnet.a.id
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To create a Multi-AZ file system for Windows in CloudFormation, set `DeploymentType` and two subnets on the `AWS::FSx::FileSystem` resource:
+
+            ```yaml
+            Resources:
+              Shares:
+                Type: AWS::FSx::FileSystem
+                Properties:
+                  FileSystemType: WINDOWS
+                  StorageCapacity: 300
+                  SubnetIds:
+                    - subnet-0123456789abcdef0
+                    - subnet-0123456789abcdef1
+                  WindowsConfiguration:
+                    ActiveDirectoryId: d-0123456789
+                    DeploymentType: MULTI_AZ_1
+                    PreferredSubnetId: subnet-0123456789abcdef0
+                    ThroughputCapacity: 32
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/fsx/latest/WindowsGuide/high-availability-multiAZ.html
+        title: AWS Documentation - Single-AZ and Multi-AZ file systems
+  - uid: mondoo-aws-resilience-fsx-file-system-multi-az-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.fsx.fileSystems.where(type != "LUSTRE").all(
+        deploymentType == /^MULTI_AZ/
+      )
+  - uid: mondoo-aws-resilience-fsx-file-system-multi-az-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_fsx_windows_file_system") || asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_fsx_ontap_file_system") || asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_fsx_openzfs_file_system")
+    mql: |
+      terraform.resources("aws_fsx_windows_file_system").all(arguments["deployment_type"] == /^MULTI_AZ/)
+      terraform.resources("aws_fsx_ontap_file_system").all(arguments["deployment_type"] == /^MULTI_AZ/)
+      terraform.resources("aws_fsx_openzfs_file_system").all(arguments["deployment_type"] == /^MULTI_AZ/)
+  - uid: mondoo-aws-resilience-fsx-file-system-multi-az-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_fsx_windows_file_system") || asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_fsx_ontap_file_system") || asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_fsx_openzfs_file_system")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_fsx_windows_file_system" && change.actions.any(_ != /delete|forget/)).all(change.after["deployment_type"] == /^MULTI_AZ/)
+      terraform.plan.resourceChanges.where(type == "aws_fsx_ontap_file_system" && change.actions.any(_ != /delete|forget/)).all(change.after["deployment_type"] == /^MULTI_AZ/)
+      terraform.plan.resourceChanges.where(type == "aws_fsx_openzfs_file_system" && change.actions.any(_ != /delete|forget/)).all(change.after["deployment_type"] == /^MULTI_AZ/)
+  - uid: mondoo-aws-resilience-fsx-file-system-multi-az-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_fsx_windows_file_system") || asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_fsx_ontap_file_system") || asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_fsx_openzfs_file_system")
+    mql: |
+      terraform.state.resources.where(type == "aws_fsx_windows_file_system").all(values["deployment_type"] == /^MULTI_AZ/)
+      terraform.state.resources.where(type == "aws_fsx_ontap_file_system").all(values["deployment_type"] == /^MULTI_AZ/)
+      terraform.state.resources.where(type == "aws_fsx_openzfs_file_system").all(values["deployment_type"] == /^MULTI_AZ/)
+  - uid: mondoo-aws-resilience-fsx-file-system-multi-az-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::FSx::FileSystem")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::FSx::FileSystem").where(properties['FileSystemType'] == "WINDOWS").all(
+        properties['WindowsConfiguration']['DeploymentType'] == /^MULTI_AZ/
+      )
+      cloudformation.template.resources.where(type == "AWS::FSx::FileSystem").where(properties['FileSystemType'] == "ONTAP").all(
+        properties['OntapConfiguration']['DeploymentType'] == /^MULTI_AZ/
+      )
+      cloudformation.template.resources.where(type == "AWS::FSx::FileSystem").where(properties['FileSystemType'] == "OPENZFS").all(
+        properties['OpenZFSConfiguration']['DeploymentType'] == /^MULTI_AZ/
+      )
+  - uid: mondoo-aws-resilience-fsx-copy-tags-to-backups
+    title: Ensure FSx file systems copy their tags to backups and volumes
+    impact: 30
+    tags:
+      compliance/bsi-c5: bsi-c5-am-09
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-dcs-06
+      compliance/dora: dora-art-8
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-5-13
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-id-am-5
+      compliance/nist-csf-2: nist-csf-2-id-am-07
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cm-8
+      compliance/nist-sp-800-171: nist-sp-800-171--3-4-10
+      compliance/owasp-top-10-2025: false
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-1-1
+      compliance/vda-isa-5: vda-isa-5-1-3-1
+    variants:
+      - uid: mondoo-aws-resilience-fsx-copy-tags-to-backups-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-resilience-fsx-copy-tags-to-backups-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-resilience-fsx-copy-tags-to-backups-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-resilience-fsx-copy-tags-to-backups-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-resilience-fsx-copy-tags-to-backups-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that FSx file systems copy their tags to backups, and for OpenZFS also to volumes.
+
+        The setting is **Copy tags to backups**, and for FSx for OpenZFS there is a second one for volumes. Both are off by default. FSx for NetApp ONTAP does not have them. FSx for Lustre has the setting for backups only on persistent file systems. Scratch file systems have no backups and are not checked.
+
+        **Why this matters**
+
+        A backup can outlive its file system. Without tags, it does not show which team or application it belongs to, and nobody dares to delete it. In a recovery, people lose time with the search for the right one.
+
+        Rules that work by tag also miss it. Jobs that copy backups to another Region, cost reports and IAM policies that allow a restore by tag all pass over a backup or a volume without tags.
+
+        The setting helps only if the file system has tags. For Windows and Lustre, it can be chosen only when the file system is created, so tag the existing backups by hand there. A persistent Lustre file system that is linked to Amazon S3 has no backups, and it is an accepted exception.
+      audit: |
+        ### Audit via Console
+
+        1. Open the Amazon FSx console at https://console.aws.amazon.com/fsx/ and choose **Backups**.
+        2. Compare the tags of a new automatic backup with the tags of its file system.
+        3. For OpenZFS, choose **Volumes** and compare the tags of a volume with the tags of its file system.
+
+        A passing file system has the same tags on its backups and volumes. A failing file system has tags that are missing there.
+
+        ### Audit via CLI
+
+        1. List the file systems with the settings:
+
+        ```bash
+        aws fsx describe-file-systems \
+          --query "FileSystems[?FileSystemType!='ONTAP'].{Id:FileSystemId,Type:FileSystemType,Backups:WindowsConfiguration.CopyTagsToBackups || LustreConfiguration.CopyTagsToBackups || OpenZFSConfiguration.CopyTagsToBackups,Volumes:OpenZFSConfiguration.CopyTagsToVolumes}"
+        ```
+
+        A passing file system returns `true` for `Backups`, and for OpenZFS also for `Volumes`. A failing file system returns `false` or `null` for one of them. The value `null` for `Volumes` is normal for Windows and Lustre.
+      remediation:
+        - id: console
+          desc: |
+            To copy the tags of a file system using the AWS Console:
+
+            1. Open the Amazon FSx console and choose **Create file system**.
+            2. In the backup and maintenance section, turn on the option that copies tags to backups. For OpenZFS, also turn on the option for volumes.
+            3. For an existing OpenZFS file system, change both settings with the AWS CLI.
+            4. For an existing Windows or Lustre file system, open **Backups** and add the tags to each backup, until the file system is replaced.
+        - id: cli
+          desc: |
+            To copy the tags of an OpenZFS file system using the AWS CLI:
+
+            ```bash
+            aws fsx update-file-system --file-system-id <file-system-id> \
+              --open-zfs-configuration CopyTagsToBackups=true,CopyTagsToVolumes=true
+            ```
+
+            A Windows or Lustre file system has to be created again with the setting. Until then, tag its backups:
+
+            ```bash
+            aws fsx tag-resource --resource-arn <backup-arn> --tags Key=<key>,Value=<value>
+            ```
+        - id: terraform
+          desc: |
+            To copy the tags of a file system in Terraform, set `copy_tags_to_backups`, and for OpenZFS also `copy_tags_to_volumes`:
+
+            ```hcl
+            resource "aws_fsx_windows_file_system" "shares" {
+              active_directory_id  = aws_directory_service_directory.example.id
+              storage_capacity     = 300
+              throughput_capacity  = 32
+              deployment_type      = "MULTI_AZ_1"
+              subnet_ids           = [aws_subnet.a.id, aws_subnet.b.id]
+              preferred_subnet_id  = aws_subnet.a.id
+              copy_tags_to_backups = true
+            }
+
+            resource "aws_fsx_openzfs_file_system" "home" {
+              deployment_type      = "MULTI_AZ_1"
+              storage_capacity     = 64
+              throughput_capacity  = 160
+              subnet_ids           = [aws_subnet.a.id, aws_subnet.b.id]
+              preferred_subnet_id  = aws_subnet.a.id
+              copy_tags_to_backups = true
+              copy_tags_to_volumes = true
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To copy the tags of a file system in CloudFormation, set `CopyTagsToBackups`, and for OpenZFS also `CopyTagsToVolumes`:
+
+            ```yaml
+            Resources:
+              Shares:
+                Type: AWS::FSx::FileSystem
+                Properties:
+                  FileSystemType: WINDOWS
+                  StorageCapacity: 300
+                  SubnetIds:
+                    - subnet-0123456789abcdef0
+                    - subnet-0123456789abcdef1
+                  WindowsConfiguration:
+                    ActiveDirectoryId: d-0123456789
+                    DeploymentType: MULTI_AZ_1
+                    PreferredSubnetId: subnet-0123456789abcdef0
+                    ThroughputCapacity: 32
+                    CopyTagsToBackups: true
+              Home:
+                Type: AWS::FSx::FileSystem
+                Properties:
+                  FileSystemType: OPENZFS
+                  StorageCapacity: 64
+                  SubnetIds:
+                    - subnet-0123456789abcdef0
+                    - subnet-0123456789abcdef1
+                  OpenZFSConfiguration:
+                    DeploymentType: MULTI_AZ_1
+                    PreferredSubnetId: subnet-0123456789abcdef0
+                    ThroughputCapacity: 160
+                    CopyTagsToBackups: true
+                    CopyTagsToVolumes: true
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/fsx/latest/WindowsGuide/tag-resources.html
+        title: AWS Documentation - Tagging your Amazon FSx resources
+  - uid: mondoo-aws-resilience-fsx-copy-tags-to-backups-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.fsx.fileSystems.where(type == "WINDOWS").all(copyTagsToBackups == true)
+      aws.fsx.fileSystems.where(type == "OPENZFS").all(
+        copyTagsToBackups == true && copyTagsToVolumes == true
+      )
+      aws.fsx.fileSystems.where(type == "LUSTRE" && deploymentType != /^SCRATCH/).all(
+        copyTagsToBackups == true
+      )
+  - uid: mondoo-aws-resilience-fsx-copy-tags-to-backups-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_fsx_windows_file_system") || asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_fsx_openzfs_file_system") || asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_fsx_lustre_file_system")
+    mql: |
+      terraform.resources("aws_fsx_windows_file_system").all(arguments["copy_tags_to_backups"] == true)
+      terraform.resources("aws_fsx_openzfs_file_system").all(
+        arguments["copy_tags_to_backups"] == true && arguments["copy_tags_to_volumes"] == true
+      )
+      terraform.resources("aws_fsx_lustre_file_system").where(arguments["deployment_type"] == /^PERSISTENT/ && arguments["import_path"] == empty).all(
+        arguments["copy_tags_to_backups"] == true
+      )
+  - uid: mondoo-aws-resilience-fsx-copy-tags-to-backups-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_fsx_windows_file_system") || asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_fsx_openzfs_file_system") || asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_fsx_lustre_file_system")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_fsx_windows_file_system" && change.actions.any(_ != /delete|forget/)).all(change.after["copy_tags_to_backups"] == true)
+      terraform.plan.resourceChanges.where(type == "aws_fsx_openzfs_file_system" && change.actions.any(_ != /delete|forget/)).all(
+        change.after["copy_tags_to_backups"] == true && change.after["copy_tags_to_volumes"] == true
+      )
+      terraform.plan.resourceChanges.where(type == "aws_fsx_lustre_file_system" && change.actions.any(_ != /delete|forget/)).where(change.after["deployment_type"] == /^PERSISTENT/ && change.after["import_path"] == empty).all(
+        change.after["copy_tags_to_backups"] == true
+      )
+  - uid: mondoo-aws-resilience-fsx-copy-tags-to-backups-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_fsx_windows_file_system") || asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_fsx_openzfs_file_system") || asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_fsx_lustre_file_system")
+    mql: |
+      terraform.state.resources.where(type == "aws_fsx_windows_file_system").all(values["copy_tags_to_backups"] == true)
+      terraform.state.resources.where(type == "aws_fsx_openzfs_file_system").all(
+        values["copy_tags_to_backups"] == true && values["copy_tags_to_volumes"] == true
+      )
+      terraform.state.resources.where(type == "aws_fsx_lustre_file_system").where(values["deployment_type"] == /^PERSISTENT/ && values["import_path"] == empty).all(
+        values["copy_tags_to_backups"] == true
+      )
+  - uid: mondoo-aws-resilience-fsx-copy-tags-to-backups-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::FSx::FileSystem")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::FSx::FileSystem").where(properties['FileSystemType'] == "WINDOWS").all(
+        properties['WindowsConfiguration']['CopyTagsToBackups'] == true
+      )
+      cloudformation.template.resources.where(type == "AWS::FSx::FileSystem").where(properties['FileSystemType'] == "OPENZFS").all(
+        properties['OpenZFSConfiguration']['CopyTagsToBackups'] == true &&
+        properties['OpenZFSConfiguration']['CopyTagsToVolumes'] == true
+      )
+      cloudformation.template.resources.where(type == "AWS::FSx::FileSystem").where(properties['FileSystemType'] == "LUSTRE" && properties['LustreConfiguration']['DeploymentType'] == /^PERSISTENT/ && properties['LustreConfiguration']['ImportPath'] == empty).all(
+        properties['LustreConfiguration']['CopyTagsToBackups'] == true
+      )
+  - uid: mondoo-aws-resilience-cloudfront-origin-failover
+    title: Ensure CloudFront distributions can fail over to a second origin
+    impact: 40
+    tags:
+      compliance/bsi-c5: bsi-c5-ps-02
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-bcr-11
+      compliance/dora: dora-art-11
+      compliance/hipaa: hipaa-security-ss164-308-a-7-i-contingency-plan
+      compliance/iso-27001-2022: iso-27001-2022-a-8-14
+      compliance/nis-2: nis-2-21-2-c
+      compliance/nist-csf-1: nist-csf-1-pr-pt-5
+      compliance/nist-csf-2: nist-csf-2-pr-ir-03
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cp-10
+      compliance/nist-sp-800-171: false
+      compliance/owasp-top-10-2025: false
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc9-1-1
+      compliance/vda-isa-5: false
+    variants:
+      - uid: mondoo-aws-resilience-cloudfront-origin-failover-aws
+        tags:
+          mondoo.com/filter-title: AWS CloudFront Distribution
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-resilience-cloudfront-origin-failover-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-resilience-cloudfront-origin-failover-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-resilience-cloudfront-origin-failover-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-resilience-cloudfront-origin-failover-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that a CloudFront distribution switches to a second origin when the first one fails.
+
+        This is set up with an origin group, on the **Origins** tab of the distribution. The group names a primary and a secondary origin and the HTTP status codes that trigger the switch. At least one cache behavior must use the group, otherwise it has no effect. Disabled distributions pass.
+
+        **Why this matters**
+
+        CloudFront answers from its cache only as long as the content is fresh. Everything else comes from the origin. When a distribution has one origin and that origin fails, visitors get an error page, although CloudFront itself works in all locations.
+
+        With an origin group, CloudFront sends the failed request to the second origin right away. Visitors do not notice the outage, and nobody has to change DNS records at night.
+
+        The switch works only for `GET`, `HEAD`, and `OPTIONS` requests. It does not help an API that receives data. The second origin should be in another region and hold the same content, for example an S3 bucket with replication. If the single origin already spans regions, or if the content is not important, accept this finding.
+      audit: |
+        ### Audit via Console
+
+        1. Open the Amazon CloudFront console at https://console.aws.amazon.com/cloudfront/, select a distribution, and open the **Origins** tab.
+        2. Read the list under **Origin groups** and select each group to see its origins and failover criteria.
+        3. Open the **Behaviors** tab and read the origin or origin group of each behavior.
+
+        A passing distribution has an origin group with two origins and failover status codes, and a behavior that uses it. A failing distribution has no origin group, or no behavior uses it.
+
+        ### Audit via CLI
+
+        1. Read the origin groups and the targets of the behaviors:
+
+        ```bash
+        aws cloudfront get-distribution-config --id <distribution-id> \
+          --query "DistributionConfig.{Groups:OriginGroups.Items[].[Id,FailoverCriteria.StatusCodes.Items,Members.Items[].OriginId],Default:DefaultCacheBehavior.TargetOriginId,Others:CacheBehaviors.Items[].TargetOriginId}"
+        ```
+
+        A passing distribution returns a group with two origins and status codes, and the ID of this group under `Default` or `Others`. A failing distribution returns `null` under `Groups`, or no behavior names a group.
+      remediation:
+        - id: console
+          desc: |
+            To set up origin failover using the AWS Console:
+
+            1. Open the Amazon CloudFront console, select the distribution, and open the **Origins** tab.
+            2. Choose **Create origin** and add a second origin with the same content, if there is none.
+            3. Choose **Create origin group**, add both origins, and put the primary origin first.
+            4. Under **Failover criteria**, select the status codes `500`, `502`, `503`, and `504`, and create the group.
+            5. On the **Behaviors** tab, edit each behavior that serves reads and select the group under **Origin and origin groups**.
+        - id: cli
+          desc: |
+            To set up origin failover using the AWS CLI, save the configuration of the distribution and note the `ETag`:
+
+            ```bash
+            aws cloudfront get-distribution-config --id <distribution-id> --query ETag --output text
+
+            aws cloudfront get-distribution-config --id <distribution-id> --query DistributionConfig > config.json
+            ```
+
+            In `config.json`, add the group to `OriginGroups` and set `TargetOriginId` of the behavior to the ID of the group:
+
+            ```json
+            {
+              "Quantity": 1,
+              "Items": [
+                {
+                  "Id": "failover",
+                  "FailoverCriteria": {"StatusCodes": {"Quantity": 4, "Items": [500, 502, 503, 504]}},
+                  "Members": {"Quantity": 2, "Items": [{"OriginId": "<primary-origin-id>"}, {"OriginId": "<secondary-origin-id>"}]}
+                }
+              ]
+            }
+            ```
+
+            Then update the distribution:
+
+            ```bash
+            aws cloudfront update-distribution --id <distribution-id> --if-match <etag> --distribution-config file://config.json
+            ```
+        - id: terraform
+          desc: |
+            To set up origin failover using Terraform, declare an `origin_group` with two members and use it as the target of the behavior:
+
+            ```hcl
+            resource "aws_cloudfront_distribution" "example" {
+              enabled = true
+
+              origin {
+                origin_id   = "primary"
+                domain_name = "primary.example.com"
+
+                custom_origin_config {
+                  http_port              = 80
+                  https_port             = 443
+                  origin_protocol_policy = "https-only"
+                  origin_ssl_protocols   = ["TLSv1.2"]
+                }
+              }
+
+              origin {
+                origin_id   = "secondary"
+                domain_name = "secondary.example.com"
+
+                custom_origin_config {
+                  http_port              = 80
+                  https_port             = 443
+                  origin_protocol_policy = "https-only"
+                  origin_ssl_protocols   = ["TLSv1.2"]
+                }
+              }
+
+              origin_group {
+                origin_id = "failover"
+
+                failover_criteria {
+                  status_codes = [500, 502, 503, 504]
+                }
+
+                member {
+                  origin_id = "primary"
+                }
+
+                member {
+                  origin_id = "secondary"
+                }
+              }
+
+              default_cache_behavior {
+                target_origin_id       = "failover"
+                viewer_protocol_policy = "redirect-to-https"
+                allowed_methods        = ["GET", "HEAD"]
+                cached_methods         = ["GET", "HEAD"]
+                cache_policy_id        = "658327ea-f89d-4fab-a63d-7e88639e58f6"
+              }
+
+              restrictions {
+                geo_restriction {
+                  restriction_type = "none"
+                }
+              }
+
+              viewer_certificate {
+                acm_certificate_arn      = "arn:aws:acm:us-east-1:123456789012:certificate/00000000-0000-0000-0000-000000000000"
+                ssl_support_method       = "sni-only"
+                minimum_protocol_version = "TLSv1.2_2021"
+              }
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To set up origin failover using CloudFormation, declare `OriginGroups` with two members and use the group as the target of the behavior:
+
+            ```yaml
+            Resources:
+              ExampleDistribution:
+                Type: AWS::CloudFront::Distribution
+                Properties:
+                  DistributionConfig:
+                    Enabled: true
+                    Origins:
+                      - Id: primary
+                        DomainName: primary.example.com
+                        CustomOriginConfig:
+                          OriginProtocolPolicy: https-only
+                          OriginSSLProtocols:
+                            - TLSv1.2
+                      - Id: secondary
+                        DomainName: secondary.example.com
+                        CustomOriginConfig:
+                          OriginProtocolPolicy: https-only
+                          OriginSSLProtocols:
+                            - TLSv1.2
+                    OriginGroups:
+                      Quantity: 1
+                      Items:
+                        - Id: failover
+                          FailoverCriteria:
+                            StatusCodes:
+                              Quantity: 4
+                              Items:
+                                - 500
+                                - 502
+                                - 503
+                                - 504
+                          Members:
+                            Quantity: 2
+                            Items:
+                              - OriginId: primary
+                              - OriginId: secondary
+                    DefaultCacheBehavior:
+                      TargetOriginId: failover
+                      ViewerProtocolPolicy: redirect-to-https
+                      CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/high_availability_origin_failover.html
+        title: Optimize high availability with CloudFront origin failover
+  - uid: mondoo-aws-resilience-cloudfront-origin-failover-aws
+    filters: asset.platform == "aws-cloudfront-distribution"
+    mql: |
+      failover = aws.cloudfront.distribution.originGroups.where(
+        origins.length >= 2 && failoverStatusCodes != empty
+      ).map(id)
+      aws.cloudfront.distribution.enabled == false ||
+        aws.cloudfront.distribution.defaultCacheBehavior["TargetOriginId"].in(failover) ||
+        aws.cloudfront.distribution.cacheBehaviors.where(_["TargetOriginId"].in(failover)) != empty
+  - uid: mondoo-aws-resilience-cloudfront-origin-failover-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_cloudfront_distribution")
+    mql: |
+      terraform.resources("aws_cloudfront_distribution").all(
+        arguments["enabled"] == false ||
+          blocks.where(type == "origin_group").map(arguments["origin_id"]) -
+          blocks.where(type == "default_cache_behavior" || type == "ordered_cache_behavior").map(arguments["target_origin_id"]) !=
+          blocks.where(type == "origin_group").map(arguments["origin_id"])
+      )
+  - uid: mondoo-aws-resilience-cloudfront-origin-failover-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_cloudfront_distribution")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_cloudfront_distribution" && change.actions.any(_ != /delete|forget/)).all(
+        change.after["enabled"] == false ||
+          change.after["origin_group"].map(_["origin_id"]) -
+          change.after["default_cache_behavior"].map(_["target_origin_id"]) -
+          change.after["ordered_cache_behavior"].map(_["target_origin_id"]) !=
+          change.after["origin_group"].map(_["origin_id"])
+      )
+  - uid: mondoo-aws-resilience-cloudfront-origin-failover-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_cloudfront_distribution")
+    mql: |
+      terraform.state.resources.where(type == "aws_cloudfront_distribution").all(
+        values["enabled"] == false ||
+          values["origin_group"].map(_["origin_id"]) -
+          values["default_cache_behavior"].map(_["target_origin_id"]) -
+          values["ordered_cache_behavior"].map(_["target_origin_id"]) !=
+          values["origin_group"].map(_["origin_id"])
+      )
+  - uid: mondoo-aws-resilience-cloudfront-origin-failover-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::CloudFront::Distribution")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::CloudFront::Distribution").all(
+        properties['DistributionConfig']['Enabled'] == false ||
+          properties['DistributionConfig']['OriginGroups']['Items'] != empty &&
+          properties['DistributionConfig']['OriginGroups']['Items'].map(_['Id']) -
+          [properties['DistributionConfig']['DefaultCacheBehavior']['TargetOriginId']] !=
+          properties['DistributionConfig']['OriginGroups']['Items'].map(_['Id']) ||
+          properties['DistributionConfig']['OriginGroups']['Items'] != empty &&
+          properties['DistributionConfig']['CacheBehaviors'] != empty &&
+          properties['DistributionConfig']['OriginGroups']['Items'].map(_['Id']) -
+          properties['DistributionConfig']['CacheBehaviors'].map(_['TargetOriginId']) !=
+          properties['DistributionConfig']['OriginGroups']['Items'].map(_['Id'])
+      )
+  # No Terraform variants: snapshots are created at run time and have no resource in Terraform.
+  - uid: mondoo-aws-resilience-directoryservice-snapshot-limit
+    title: Ensure directories have room for another manual snapshot
+    impact: 35
+    tags:
+      compliance/bsi-c5: bsi-c5-ops-06
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-bcr-08
+      compliance/dora: dora-art-12
+      compliance/hipaa: hipaa-security-ss164-308-a-7-ii-a-contingency-plan-data-backup-plan
+      compliance/iso-27001-2022: iso-27001-2022-a-8-13
+      compliance/nis-2: nis-2-21-2-c
+      compliance/nist-csf-1: nist-csf-1-pr-ip-4
+      compliance/nist-csf-2: nist-csf-2-pr-ds-11
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cp-9
+      compliance/nist-sp-800-171: false
+      compliance/owasp-top-10-2025: false
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc9-1-1
+      compliance/vda-isa-5: false
+    props:
+      - uid: mondooAWSResilienceDirectoryMinFreeSnapshots
+        title: Number of manual snapshots that must still be possible for a directory
+        mql: "1"
+    filters: asset.platform == "aws-directoryservice-directory"
+    mql: |
+      aws.directoryservice.directory.stage == /^(Requested|Creating|Deleting|Deleted|Failed)$/ ||
+        aws.directoryservice.directory.type.in(["MicrosoftAD", "SimpleAD"]) == false ||
+        aws.directoryservice.directory.edition == "Hybrid" ||
+        aws.directoryservice.directory.manualSnapshotLimitReached == false &&
+        aws.directoryservice.directory.manualSnapshotLimit - aws.directoryservice.directory.manualSnapshotCount >= props.mondooAWSResilienceDirectoryMinFreeSnapshots
+    docs:
+      desc: |
+        This check verifies that a directory in AWS Directory Service has not used up its manual snapshots.
+
+        AWS allows five manual snapshots for each AWS Managed Microsoft AD and Simple AD directory. They are listed under **Snapshots** on the **Maintenance** tab. At least one more snapshot must be possible, and this number can be changed. AD Connector, shared directories, and the Hybrid edition have no manual snapshots and are not assessed.
+
+        **Why this matters**
+
+        A manual snapshot is the way back before a risky change, such as a schema extension or a large cleanup of accounts. A schema extension cannot be undone in any other way.
+
+        When all five are used, the next snapshot fails with an error. During a planned change, people then skip the snapshot, or delete an old one in a hurry without checking what it is for.
+
+        Old snapshots have little value. A snapshot that is more than 180 days old cannot be restored, so delete those first. The daily automatic snapshots do not count toward the limit.
+      audit: |
+        ### Audit via Console
+
+        1. Open the AWS Directory Service console at https://console.aws.amazon.com/directoryservicev2/ and select a directory.
+        2. Open the **Maintenance** tab and count the entries of the type **Manual** under **Snapshots**.
+
+        A passing directory has four or fewer manual snapshots. A failing directory has five.
+
+        ### Audit via CLI
+
+        1. Read the limit and the number of manual snapshots:
+
+        ```bash
+        aws ds get-snapshot-limits --directory-id <directory-id> \
+          --query "SnapshotLimits.[ManualSnapshotsCurrentCount,ManualSnapshotsLimit,ManualSnapshotsLimitReached]" --output text
+        ```
+
+        A passing directory returns a count below the limit and `False`. A failing directory returns `True`.
+      remediation:
+        - id: console
+          desc: |
+            To make room for a manual snapshot using the AWS Console:
+
+            1. Open the AWS Directory Service console, select the directory, and open the **Maintenance** tab.
+            2. Under **Snapshots**, select a manual snapshot that is older than 180 days or no longer needed.
+            3. Choose **Actions**, then **Delete snapshot**, and confirm.
+        - id: cli
+          desc: |
+            To make room for a manual snapshot using the AWS CLI, list the manual snapshots with their age and delete one that is no longer needed:
+
+            ```bash
+            aws ds describe-snapshots --directory-id <directory-id> \
+              --query "Snapshots[?Type=='Manual'].[SnapshotId,Name,StartTime]" --output text
+
+            aws ds delete-snapshot --snapshot-id <snapshot-id>
+            ```
+        # No Terraform remediation: the fix is to delete a snapshot, which has no resource in Terraform.
+    refs:
+      - url: https://docs.aws.amazon.com/directoryservice/latest/admin-guide/ms_ad_snapshots.html
+        title: Restoring your AWS Managed Microsoft AD with snapshots
+      - url: https://docs.aws.amazon.com/directoryservice/latest/admin-guide/ms_ad_limits.html
+        title: AWS Managed Microsoft AD quotas
+  # No Terraform variants: the time of the last build exists only at run time.
+  # No CloudFormation variant: the time of the last build exists only at run time.
+  - uid: mondoo-aws-resilience-codebuild-project-in-use
+    title: Ensure unused CodeBuild projects are removed
+    impact: 35
+    tags:
+      compliance/bsi-c5: bsi-c5-am-02
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: false
+      compliance/dora: dora-art-8
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-5-9
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-id-am-1
+      compliance/nist-csf-2: nist-csf-2-id-am-08
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cm-8
+      compliance/nist-sp-800-171: nist-sp-800-171--3-4-10
+      compliance/owasp-top-10-2025: false
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-1-1
+      compliance/vda-isa-5: vda-isa-5-1-3-1
+    props:
+      - uid: mondooAWSResilienceCodebuildProjectMaxIdleDays
+        title: Highest number of days that a CodeBuild project may go without a build
+        desc: Raise the number if some projects build only a few times a year.
+        mql: |
+          return 90
+    filters: asset.platform == "aws"
+    mql: |
+      aws.codebuild.projects.where(createdAt == empty || createdAt < time.now - props.mondooAWSResilienceCodebuildProjectMaxIdleDays * time.day).all(
+        lastBuildStartedAt != empty &&
+          lastBuildStartedAt > time.now - props.mondooAWSResilienceCodebuildProjectMaxIdleDays * time.day
+      )
+    docs:
+      desc: |
+        This check verifies that each CodeBuild project has started a build within the allowed number of days.
+
+        A build project holds the source, the build commands, and the IAM role for a build. The list is under **Build projects** in the AWS CodeBuild console, and the date of each build is under **Build history**. The limit is 90 days by default and can be changed. A project that never ran a build fails once it is older than the limit. A project whose builds cannot be read fails too.
+
+        **Why this matters**
+
+        An unused project still works. Its webhook accepts events from the source repository, and its role keeps the rights to push images or to deploy. Anyone who gets write access to an old repository can start a build and use that role, and nobody expects a run there.
+
+        Old projects also hold old things: build images without updates, environment variables with passwords, and connections to repositories that were moved. When a build is needed again after a year, it often breaks, and it is hard to tell which of several similar projects is the right one.
+
+        Some projects run rarely on purpose, for example for a yearly release or for disaster recovery. Raise the limit or exclude these projects from the check, and start a test build from time to time so that they still work on the day they are needed.
+      audit: |
+        ### Audit via Console
+
+        1. Open the AWS CodeBuild console at https://console.aws.amazon.com/codesuite/codebuild/home and choose **Build projects**.
+        2. Choose the name of a project and open **Build history**.
+        3. Read the date of the newest build.
+
+        A passing project shows a build from the last 90 days, or was created within that time. A failing project shows only older builds or no build.
+
+        ### Audit via CLI
+
+        In each region, list the projects with the date on which they were created:
+
+        ```bash
+        aws codebuild batch-get-projects --names $(aws codebuild list-projects --query "projects[]" --output text) \
+          --query "projects[].[name,created]" --output table
+        ```
+
+        Get the newest build of a project, and then the time at which it started:
+
+        ```bash
+        aws codebuild list-builds-for-project --project-name <project-name> --query "ids[0]" --output text
+        aws codebuild batch-get-builds --ids <build-id> --query "builds[0].startTime" --output text
+        ```
+
+        A passing project shows a start time within the last 90 days, or was created within that time. A failing project shows an older start time, or `None` as the build ID.
+      remediation:
+        - id: console
+          desc: |
+            To remove an unused CodeBuild project using the AWS Console:
+
+            1. Ask the owner whether the project is still needed.
+            2. Open the AWS CodeBuild console, choose **Build projects**, and open the project.
+            3. Note the service role under **Project details**, and any secrets that the project uses.
+            4. Choose **Delete** and confirm.
+            5. Delete the service role in the IAM console if nothing else uses it, and revoke the tokens and passwords that were only used by this project.
+        - id: cli
+          desc: |
+            To remove an unused CodeBuild project using the AWS CLI, note its service role first:
+
+            ```bash
+            aws codebuild batch-get-projects --names <project-name> --query "projects[0].serviceRole" --output text
+            ```
+
+            Delete the webhook if the project has one, and then the project:
+
+            ```bash
+            aws codebuild delete-webhook --project-name <project-name>
+            aws codebuild delete-project --name <project-name>
+            ```
+
+            Delete the service role as well if nothing else uses it.
+        # No Terraform remediation: the fix is to delete the project, which means to remove its resource block from the code.
+        # No CloudFormation remediation: the fix is to delete the project, which means to remove its resource from the template.
+    refs:
+      - url: https://docs.aws.amazon.com/codebuild/latest/userguide/delete-project.html
+        title: Delete build projects in AWS CodeBuild
+      - url: https://docs.aws.amazon.com/codebuild/latest/userguide/view-build-details.html
+        title: View build details in AWS CodeBuild
+  # No Terraform variants: a separate resource, the console, or a script can attach the address, so its use is only visible at run time.
+  # No CloudFormation variant: the console or a script can attach the address, so its use is only visible at run time.
+  - uid: mondoo-aws-resilience-lightsail-static-ip-attached
+    title: Ensure Lightsail static IP addresses are in use
+    impact: 30
+    tags:
+      compliance/bsi-c5: bsi-c5-am-02
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: false
+      compliance/dora: dora-art-8
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-5-9
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-id-am-1
+      compliance/nist-csf-2: nist-csf-2-id-am-08
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cm-8
+      compliance/nist-sp-800-171: nist-sp-800-171--3-4-10
+      compliance/owasp-top-10-2025: false
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-1-1
+      compliance/vda-isa-5: vda-isa-5-1-3-1
+    filters: asset.platform == "aws"
+    mql: |
+      aws.lightsail.staticIps.all(isAttached == true)
+    docs:
+      desc: |
+        This check verifies that each Lightsail static IP address is attached to an instance.
+
+        A static IP is a fixed public IPv4 address that belongs to the account until it is deleted. It stays the same when the instance restarts, but it does nothing unless it is attached to an instance. The list is on the **Networking** tab of the Amazon Lightsail console.
+
+        **Why this matters**
+
+        An address without an instance is often left over from a server that was deleted. DNS records and the allowlists of partners may still point to it, so visitors reach nothing. When the address is attached to another instance later, these old rules open a path to a system that nobody meant to expose.
+
+        A static IP costs nothing while it is attached. AWS charges for it when it is not attached, so a forgotten address costs money each month without any use.
+
+        Look for DNS records and allowlists that hold the address before it is deleted, because AWS can give it to another customer afterwards. An address that is kept free on purpose, for example to move a site to a standby instance, is a valid exception.
+      audit: |
+        ### Audit via Console
+
+        1. Open the Amazon Lightsail console at https://lightsail.aws.amazon.com/ and choose **Networking**.
+        2. Look at each static IP in the list and read which instance it is attached to.
+
+        A passing static IP shows the name of an instance. A failing static IP shows that it is not attached.
+
+        ### Audit via CLI
+
+        In each region, list the static IP addresses that are not attached:
+
+        ```bash
+        aws lightsail get-static-ips --query 'staticIps[?isAttached==`false`].[name,ipAddress]' --output table
+        ```
+
+        A passing region returns no address. Each address in the output fails.
+      remediation:
+        - id: console
+          desc: |
+            To delete an unused Lightsail static IP using the AWS Console:
+
+            1. Look for the address in DNS records, in firewall rules, and in the allowlists of partners, and remove it there.
+            2. Open the Amazon Lightsail console and choose **Networking**.
+            3. Open the menu of the static IP, choose **Delete**, and confirm.
+
+            If the address is still needed, open the static IP instead and attach it to its instance.
+        - id: cli
+          desc: |
+            To delete an unused Lightsail static IP using the AWS CLI, remove it first from DNS records and allowlists. Then release it:
+
+            ```bash
+            aws lightsail release-static-ip --static-ip-name <static-ip-name>
+            ```
+
+            If the address is still needed, attach it to its instance:
+
+            ```bash
+            aws lightsail attach-static-ip --static-ip-name <static-ip-name> --instance-name <instance-name>
+            ```
+        - id: terraform
+          desc: |
+            To keep a Lightsail static IP in use with Terraform, attach it to an instance. Remove the `aws_lightsail_static_ip` block if the address is not needed:
+
+            ```hcl
+            resource "aws_lightsail_static_ip" "example" {
+              name = "example"
+            }
+
+            resource "aws_lightsail_static_ip_attachment" "example" {
+              static_ip_name = aws_lightsail_static_ip.example.name
+              instance_name  = "example-instance"
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To keep a Lightsail static IP in use with CloudFormation, set `AttachedTo` to the name of an instance. Remove the address from the template if it is not needed:
+
+            ```yaml
+            Resources:
+              ExampleStaticIp:
+                Type: AWS::Lightsail::StaticIp
+                Properties:
+                  StaticIpName: example
+                  AttachedTo: example-instance
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/lightsail/latest/userguide/understanding-static-ip-addresses-in-amazon-lightsail.html
+        title: Static IP addresses in Lightsail
+  - uid: mondoo-aws-resilience-backup-report-plan-exists
+    title: Ensure AWS Backup reports on its backup jobs
+    impact: 30
+    tags:
+      compliance/bsi-c5: bsi-c5-ops-07
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-bcr-08
+      compliance/dora: dora-art-12
+      compliance/hipaa: hipaa-security-ss164-308-a-7-ii-a-contingency-plan-data-backup-plan
+      compliance/iso-27001-2022: iso-27001-2022-a-8-13
+      compliance/nis-2: nis-2-21-2-c
+      compliance/nist-csf-1: nist-csf-1-pr-ip-4
+      compliance/nist-csf-2: nist-csf-2-pr-ds-11
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cp-9
+      compliance/nist-sp-800-171: false
+      compliance/owasp-top-10-2025: false
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc9-1-1
+      compliance/vda-isa-5: false
+    variants:
+      - uid: mondoo-aws-resilience-backup-report-plan-exists-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-resilience-backup-report-plan-exists-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-resilience-backup-report-plan-exists-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-resilience-backup-report-plan-exists-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-resilience-backup-report-plan-exists-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that an account with AWS Backup plans also has a report plan.
+
+        A report plan writes a daily list to an S3 bucket, for example of all backup, copy, and restore jobs, or of the resources that break a backup rule. It is set up in AWS Backup Audit Manager under **Reports**. One report plan in any region is enough, because a plan can cover several regions and accounts. Accounts without a backup plan pass.
+
+        **Why this matters**
+
+        Backup jobs fail quietly. A role loses a permission or a key is deleted, and the job ends with an error that nobody reads. The gap is noticed on the day when someone needs the backup.
+
+        The console keeps the job history only for a limited time. A report in a bucket shows also months later which jobs ran, and an auditor can read it without access to the account.
+
+        In an organization, the reports are often created in the management account or in a delegated administrator account. Exclude the other accounts from this check in that case.
+      audit: |
+        ### Audit via Console
+
+        1. Open the AWS Backup console at https://console.aws.amazon.com/backup/ and choose **Backup plans**. If no region has a plan, the check does not matter for the account.
+        2. Under **AWS Backup Audit Manager**, choose **Reports**.
+        3. Repeat this in each region that you use.
+
+        A passing account has at least one report plan in one region. A failing account has backup plans but an empty list of report plans in all regions.
+
+        ### Audit via CLI
+
+        1. List the backup plans and the report plans in each region:
+
+        ```bash
+        aws backup list-backup-plans --region <region> --query "BackupPlansList[].BackupPlanName"
+
+        aws backup list-report-plans --region <region> --query "ReportPlans[].ReportPlanName"
+        ```
+
+        A passing account returns a report plan in at least one region, or no backup plan at all. A failing account returns backup plans, but no report plan in any region.
+      remediation:
+        - id: console
+          desc: |
+            To create a report plan using the AWS Console:
+
+            1. Open the AWS Backup console and choose **Reports** under **AWS Backup Audit Manager**.
+            2. Choose **Create report plan** and select the template **Backup job report**.
+            3. Enter a name, and select the accounts and regions.
+            4. Select the file format and the S3 bucket, and choose **Create report plan**.
+            5. Add the bucket policy that the console shows to the bucket, so that AWS Backup can write to it.
+        - id: cli
+          desc: |
+            To create a report plan using the AWS CLI, use a bucket whose policy lets AWS Backup write the reports:
+
+            ```bash
+            aws backup create-report-plan --region <region> --report-plan-name backup_jobs \
+              --report-delivery-channel S3BucketName=<report-bucket>,Formats=CSV \
+              --report-setting ReportTemplate=BACKUP_JOB_REPORT
+            ```
+        - id: terraform
+          desc: |
+            To create a report plan using Terraform, add an `aws_backup_report_plan`. The policy of the bucket must let AWS Backup write the reports:
+
+            ```hcl
+            resource "aws_backup_vault" "daily" {
+              name = "daily-backups"
+            }
+
+            resource "aws_backup_plan" "daily" {
+              name = "daily-backups"
+
+              rule {
+                rule_name         = "daily"
+                target_vault_name = aws_backup_vault.daily.name
+                schedule          = "cron(0 3 * * ? *)"
+              }
+            }
+
+            resource "aws_backup_report_plan" "jobs" {
+              name        = "backup_jobs"
+              description = "Daily list of all backup jobs"
+
+              report_delivery_channel {
+                formats        = ["CSV"]
+                s3_bucket_name = "example-backup-reports"
+              }
+
+              report_setting {
+                report_template = "BACKUP_JOB_REPORT"
+              }
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To create a report plan using CloudFormation, add an `AWS::Backup::ReportPlan`. The policy of the bucket must let AWS Backup write the reports:
+
+            ```yaml
+            Resources:
+              DailyVault:
+                Type: AWS::Backup::BackupVault
+                Properties:
+                  BackupVaultName: daily-backups
+              DailyPlan:
+                Type: AWS::Backup::BackupPlan
+                Properties:
+                  BackupPlan:
+                    BackupPlanName: daily-backups
+                    BackupPlanRule:
+                      - RuleName: daily
+                        TargetBackupVault: !Ref DailyVault
+                        ScheduleExpression: cron(0 3 * * ? *)
+              JobReport:
+                Type: AWS::Backup::ReportPlan
+                Properties:
+                  ReportPlanName: backup_jobs
+                  ReportPlanDescription: Daily list of all backup jobs
+                  ReportDeliveryChannel:
+                    Formats:
+                      - CSV
+                    S3BucketName: example-backup-reports
+                  ReportSetting:
+                    ReportTemplate: BACKUP_JOB_REPORT
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/aws-backup/latest/devguide/working-with-audit-reports.html
+        title: Working with audit reports
+  - uid: mondoo-aws-resilience-backup-report-plan-exists-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.backup.plans == empty || aws.backup.reportPlans != empty
+  - uid: mondoo-aws-resilience-backup-report-plan-exists-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_backup_plan")
+    mql: |
+      terraform.resources("aws_backup_report_plan") != empty
+  - uid: mondoo-aws-resilience-backup-report-plan-exists-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_backup_plan")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_backup_report_plan" && change.actions.any(_ != /delete|forget/)) != empty
+  - uid: mondoo-aws-resilience-backup-report-plan-exists-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_backup_plan")
+    mql: |
+      terraform.state.resources.where(type == "aws_backup_report_plan") != empty
+  - uid: mondoo-aws-resilience-backup-report-plan-exists-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::Backup::BackupPlan")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::Backup::ReportPlan") != empty
+  # No Terraform variants: neither Terraform nor CloudFormation can declare a workload or its answers.
+  - uid: mondoo-aws-resilience-wellarchitected-workload-no-open-risks
+    title: Ensure Well-Architected workloads have no high or medium risks
+    impact: 40
+    tags:
+      compliance/bsi-c5: bsi-c5-ois-09
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-a-a-06
+      compliance/dora: dora-art-6
+      compliance/hipaa: hipaa-security-ss164-308-a-1-ii-b-security-management-process-risk-management
+      compliance/iso-27001-2022: false
+      compliance/nis-2: nis-2-21-2-a
+      compliance/nist-csf-1: nist-csf-1-id-ra-6
+      compliance/nist-csf-2: nist-csf-2-id-ra-06
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ra-7
+      compliance/nist-sp-800-171: nist-sp-800-171--3-11-4
+      compliance/owasp-top-10-2025: false
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc3-2-5
+      compliance/vda-isa-5: vda-isa-5-1-4-1
+    filters: asset.platform == "aws"
+    mql: |
+      account = aws.account.id
+      aws.wellarchitected.workloads.where(owner.id == account && improvementStatus != "RISK_ACKNOWLEDGED").all(
+        riskCounts != empty && riskCounts["HIGH"] == 0 && riskCounts["MEDIUM"] == 0 && riskCounts["NONE"] > 0
+      )
+    docs:
+      desc: |
+        This check verifies that the workloads in the AWS Well-Architected Tool have no open high or medium risks.
+
+        The AWS Well-Architected Tool asks questions about a workload in areas such as reliability, security, and cost. Each answer gives a risk level, and the **Workloads** page shows how many questions have a high or medium risk. The check needs both counts to be zero and at least one question without a risk, so a workload that nobody reviewed fails. Workloads with the improvement status **Risk Acknowledged** pass, and so do accounts without workloads. Workloads that another account shares with this one are judged in the account that owns them.
+
+        **Why this matters**
+
+        The risks in the tool are found by the team itself. A high risk means, for example, that a restore was never tested or that the workload runs in a single zone. If nobody works on it, the outage that the review predicted happens anyway.
+
+        A list of open risks also gets old. The workload changes, the review does not, and the next team plans with wrong facts.
+
+        The numbers cover all areas of the review, not only availability. Accept a risk on purpose by setting the improvement status with a note, so that the reason can be read later.
+      audit: |
+        ### Audit via Console
+
+        1. Open the AWS Well-Architected Tool console at https://console.aws.amazon.com/wellarchitected/ and choose **Workloads**.
+        2. Read the **High risks** and **Medium risks** columns of each workload that this account owns.
+        3. Open the workload and check that questions are answered.
+        4. Repeat this in each region with workloads.
+
+        A passing workload has answered questions and shows zero high and medium risks, or its improvement status is **Risk Acknowledged**. A failing workload shows a number above zero, or has no answered question.
+
+        ### Audit via CLI
+
+        1. List the workloads in each region with the owner, the improvement status, and the number of questions per risk:
+
+        ```bash
+        aws wellarchitected list-workloads --region <region> \
+          --query "WorkloadSummaries[].[WorkloadName,Owner,ImprovementStatus,RiskCounts]" --output json
+        ```
+
+        A passing workload returns no `HIGH` and no `MEDIUM` count above zero, and a `NONE` count above zero, or the status `RISK_ACKNOWLEDGED`. A failing workload returns a `HIGH` or `MEDIUM` count, or only `UNANSWERED` questions.
+      remediation:
+        - id: console
+          desc: |
+            To remove the risks of a workload using the AWS Console:
+
+            1. Open the AWS Well-Architected Tool console, choose **Workloads**, and open the workload.
+            2. Open the lens and choose **Improvement plan**. The list starts with the high risks.
+            3. Carry out the improvement items in the workload.
+            4. Choose **Continue reviewing**, select the best practices that are now in place, and save the answers.
+            5. Choose **Save milestone** to keep the state of the review.
+            6. For a risk that stays on purpose, set the improvement status to **Risk Acknowledged** and write down the reason.
+        - id: cli
+          desc: |
+            To remove the risks of a workload using the AWS CLI, list the improvement items first:
+
+            ```bash
+            aws wellarchitected list-lens-review-improvements --workload-id <workload-id> \
+              --lens-alias wellarchitected --query "ImprovementSummaries[].[QuestionId,Risk,QuestionTitle]" --output text
+            ```
+
+            Carry out the improvement, and then update the answer with all best practices that are in place:
+
+            ```bash
+            aws wellarchitected update-answer --workload-id <workload-id> --lens-alias wellarchitected \
+              --question-id <question-id> --selected-choices <choice-id-1> <choice-id-2>
+            ```
+        # No Terraform remediation: Terraform has no resource for workloads of the tool.
+        # No CloudFormation remediation: CloudFormation has no resource for workloads of the tool.
+    refs:
+      - url: https://docs.aws.amazon.com/wellarchitected/latest/userguide/workloads.html
+        title: Workloads in the AWS Well-Architected Tool
+  - uid: mondoo-aws-resilience-networkfirewall-firewall-multi-az
+    title: Ensure Network Firewall firewalls run in at least two Availability Zones
+    impact: 65
+    tags:
+      compliance/bsi-c5: bsi-c5-ps-02
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-bcr-11
+      compliance/dora: dora-art-11
+      compliance/hipaa: hipaa-security-ss164-308-a-7-i-contingency-plan
+      compliance/iso-27001-2022: iso-27001-2022-a-8-14
+      compliance/nis-2: nis-2-21-2-c
+      compliance/nist-csf-1: nist-csf-1-pr-pt-5
+      compliance/nist-csf-2: nist-csf-2-pr-ir-03
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cp-10
+      compliance/nist-sp-800-171: false
+      compliance/owasp-top-10-2025: false
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc9-1-1
+      compliance/vda-isa-5: false
+    variants:
+      - uid: mondoo-aws-resilience-networkfirewall-firewall-multi-az-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-resilience-networkfirewall-firewall-multi-az-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-resilience-networkfirewall-firewall-multi-az-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-resilience-networkfirewall-firewall-multi-az-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-resilience-networkfirewall-firewall-multi-az-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that every AWS Network Firewall firewall has endpoints in at least two Availability Zones.
+
+        A firewall filters traffic through endpoints, and it has one endpoint in each Availability Zone that you add. The VPC console shows them on the page of the firewall, under **Firewall details**, as the firewall subnets or the Availability Zones. AWS runs several firewall hosts behind an endpoint, but all of them are in the same zone. Firewalls that AWS Network Security Manager creates and manages are not checked.
+
+        **Why this matters**
+
+        All traffic that must be filtered goes through an endpoint. If the only endpoint is in a zone that fails, traffic from the healthy zones has no way out any more. Applications that run in several zones then fail together, because of one firewall.
+
+        In a hurry somebody often changes the routes so that they go around the firewall. Then the traffic flows again, but without any filter, and nobody remembers to change it back.
+
+        With one endpoint, traffic also crosses zones all the time, which costs money and adds delay. Add an endpoint in each zone that has workloads, and route each zone to its own endpoint. A single zone is fine for a test environment.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **Amazon VPC** console and choose **Firewalls** under **Network Firewall**.
+        2. Open each firewall and count the Availability Zones with an endpoint in **Firewall details**.
+
+        A passing firewall has endpoints in two or more zones. A failing firewall has one.
+
+        ### Audit via CLI
+
+        List the firewalls and read the zones of each one:
+
+        ```bash
+        aws network-firewall list-firewalls --query "Firewalls[].FirewallArn" --output text
+
+        aws network-firewall describe-firewall --firewall-arn <firewall-arn> \
+          --query "keys(FirewallStatus.SyncStates)"
+        ```
+
+        A passing firewall returns two or more zones. A failing firewall returns one.
+      remediation:
+        - id: console
+          desc: |
+            To add an Availability Zone using the AWS Console:
+
+            1. Create a small subnet for the firewall in another Availability Zone of the VPC.
+            2. Open the **Amazon VPC** console, choose **Firewalls**, and open the firewall.
+            3. Under **Firewall details**, choose **Edit** next to the associated subnets, and add the new subnet.
+            4. When the endpoint is ready, change the route tables of that zone so that they use the new endpoint.
+        - id: cli
+          desc: |
+            To add an Availability Zone using the AWS CLI, associate a subnet of another zone with the firewall:
+
+            ```bash
+            aws network-firewall associate-subnets --firewall-name <firewall-name> \
+              --subnet-mappings SubnetId=<subnet-id>
+            ```
+
+            For a firewall that is attached to a transit gateway, add the zone itself:
+
+            ```bash
+            aws network-firewall associate-availability-zones --firewall-name <firewall-name> \
+              --availability-zone-mappings AvailabilityZone=<zone-id>
+            ```
+
+            Then change the route tables of that zone so that they use the new endpoint.
+        - id: terraform
+          desc: |
+            To run a firewall in two Availability Zones using Terraform, add a `subnet_mapping` for a subnet of each zone:
+
+            ```hcl
+            resource "aws_networkfirewall_firewall" "example" {
+              name                = "example"
+              firewall_policy_arn = "arn:aws:network-firewall:us-east-1:123456789012:firewall-policy/example"
+              vpc_id              = "vpc-0123456789abcdef0"
+
+              subnet_mapping {
+                subnet_id = "subnet-0123456789abcdef0"
+              }
+
+              subnet_mapping {
+                subnet_id = "subnet-0fedcba9876543210"
+              }
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To run a firewall in two Availability Zones using CloudFormation, list a subnet of each zone in `SubnetMappings`:
+
+            ```yaml
+            Resources:
+              ExampleFirewall:
+                Type: AWS::NetworkFirewall::Firewall
+                Properties:
+                  FirewallName: example
+                  FirewallPolicyArn: arn:aws:network-firewall:us-east-1:123456789012:firewall-policy/example
+                  VpcId: vpc-0123456789abcdef0
+                  SubnetMappings:
+                    - SubnetId: subnet-0123456789abcdef0
+                    - SubnetId: subnet-0fedcba9876543210
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/network-firewall/latest/developerguide/arch-two-zone-igw.html
+        title: Multi zone architecture with an internet gateway
+      - url: https://docs.aws.amazon.com/network-firewall/latest/developerguide/vpc-config-subnets.html
+        title: VPC subnet configuration for AWS Network Firewall
+  - uid: mondoo-aws-resilience-networkfirewall-firewall-multi-az-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.networkfirewall.firewalls.where(firewallType != "IGW_FIREWALL" && status != "DELETING").all(
+        subnetMappings.length >= 2 || syncStates.length >= 2
+      )
+  - uid: mondoo-aws-resilience-networkfirewall-firewall-multi-az-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_networkfirewall_firewall")
+    mql: |
+      # A dynamic block is listed once, however many zones it creates, so it is accepted.
+      terraform.resources("aws_networkfirewall_firewall").all(
+        blocks.where(type == /^(subnet_mapping|availability_zone_mapping)$/).length >= 2 ||
+          blocks.any(type == /^(subnet_mapping|availability_zone_mapping)$/ && snippet == /^\s*\d+ \|\s*dynamic\s/)
+      )
+  - uid: mondoo-aws-resilience-networkfirewall-firewall-multi-az-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_networkfirewall_firewall")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_networkfirewall_firewall" && change.actions.any(_ != /delete|forget/)).all(
+        [change.after["subnet_mapping"], change.after["availability_zone_mapping"]].where(_ != empty).flat.length >= 2
+      )
+  - uid: mondoo-aws-resilience-networkfirewall-firewall-multi-az-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_networkfirewall_firewall")
+    mql: |
+      terraform.state.resources.where(type == "aws_networkfirewall_firewall").all(
+        [values["subnet_mapping"], values["availability_zone_mapping"]].where(_ != empty).flat.length >= 2
+      )
+  - uid: mondoo-aws-resilience-networkfirewall-firewall-multi-az-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::NetworkFirewall::Firewall")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::NetworkFirewall::Firewall").all(
+        [properties['SubnetMappings'], properties['AvailabilityZoneMappings']].where(_ != empty).flat.length >= 2
+      )
+  - uid: mondoo-aws-resilience-elasticache-replication-group-backup-retention
+    title: Ensure ElastiCache backups are kept for at least 7 days
+    impact: 50
+    tags:
+      compliance/bsi-c5: bsi-c5-ops-06
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-bcr-08
+      compliance/dora: dora-art-12
+      compliance/hipaa: hipaa-security-ss164-308-a-7-ii-a-contingency-plan-data-backup-plan
+      compliance/iso-27001-2022: iso-27001-2022-a-8-13
+      compliance/mitre-attack: mitre-attack-t1485
+      compliance/nis-2: nis-2-21-2-c
+      compliance/nist-csf-1: nist-csf-1-pr-ip-4
+      compliance/nist-csf-2: nist-csf-2-pr-ds-11
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cp-9
+      compliance/nist-sp-800-171: false
+      compliance/owasp-top-10-2025: false
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc9-1-1
+      compliance/vda-isa-5: false
+    props:
+      - uid: mondooAWSResilienceMinBackupRetentionDays
+        title: Minimum number of days that automated backups are kept
+        mql: "7"
+    variants:
+      - uid: mondoo-aws-resilience-elasticache-replication-group-backup-retention-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-resilience-elasticache-replication-group-backup-retention-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-resilience-elasticache-replication-group-backup-retention-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-resilience-elasticache-replication-group-backup-retention-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-resilience-elasticache-replication-group-backup-retention-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that ElastiCache for Redis OSS and Valkey makes automatic backups and keeps them for at least 7 days.
+
+        ElastiCache can write a backup of a cache once a day. The setting is **Backup retention period**, under **Backup** in the settings of the cache. A value of `0` turns automatic backups off, and this is the default in the API, in Terraform, and in CloudFormation. The minimum number of days can be changed. Memcached has no backups and is not checked.
+
+        **Why this matters**
+
+        Many teams start with a plain cache and later store sessions, counters, or queues in it that exist nowhere else. When someone runs `FLUSHALL` on the wrong system or a faulty release writes bad data, only a backup brings this data back.
+
+        One day of retention is often too short. A mistake that happens on Friday evening is found on Monday, and by then the only backup already contains the damage. Seven days cover a weekend and a holiday.
+
+        If a cache holds only copies of data from a database and can be filled again at any time, it needs no backup. Exclude it from this check.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **Amazon ElastiCache** console and choose **Valkey caches** or **Redis OSS caches**.
+        2. Open each cache and read **Backup retention period** under **Maintenance and backups**.
+
+        A passing cache keeps backups for 7 days or more. A failing cache keeps them for fewer days or has automatic backups turned off.
+
+        ### Audit via CLI
+
+        Read the retention of each cache in each region:
+
+        ```bash
+        aws elasticache describe-replication-groups --region <region> \
+          --query "ReplicationGroups[].[ReplicationGroupId,SnapshotRetentionLimit]" --output table
+        ```
+
+        A passing cache returns `7` or more. A failing cache returns a lower number. `0` means that automatic backups are off.
+      remediation:
+        - id: console
+          desc: |
+            To keep backups for 7 days using the AWS Console:
+
+            1. Open the **Amazon ElastiCache** console and select the cache.
+            2. Choose **Actions**, then **Modify**.
+            3. Under **Backup**, turn on automatic backups and set **Backup retention period** to `7` or more.
+            4. Choose a backup window at a quiet time, then choose **Preview changes** and **Modify**.
+        - id: cli
+          desc: |
+            To keep backups for 7 days using the AWS CLI:
+
+            ```bash
+            aws elasticache modify-replication-group --replication-group-id <replication-group-id> \
+              --snapshot-retention-limit 7 --apply-immediately
+            ```
+        - id: terraform
+          desc: |
+            To keep backups for 7 days using Terraform, set `snapshot_retention_limit`:
+
+            ```hcl
+            resource "aws_elasticache_replication_group" "example" {
+              replication_group_id       = "example"
+              description                = "Example cache"
+              engine                     = "valkey"
+              node_type                  = "cache.t4g.small"
+              num_cache_clusters         = 2
+              transit_encryption_enabled = true
+              snapshot_retention_limit   = 7
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To keep backups for 7 days using CloudFormation, set `SnapshotRetentionLimit`:
+
+            ```yaml
+            Resources:
+              ExampleCache:
+                Type: AWS::ElastiCache::ReplicationGroup
+                Properties:
+                  ReplicationGroupDescription: Example cache
+                  Engine: valkey
+                  CacheNodeType: cache.t4g.small
+                  NumCacheClusters: 2
+                  TransitEncryptionEnabled: true
+                  SnapshotRetentionLimit: 7
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/backups-automatic.html
+        title: Scheduling automatic backups
+  - uid: mondoo-aws-resilience-elasticache-replication-group-backup-retention-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.elasticache.replicationGroups.all(
+        snapshotRetentionLimit >= props.mondooAWSResilienceMinBackupRetentionDays
+      )
+  - uid: mondoo-aws-resilience-elasticache-replication-group-backup-retention-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_elasticache_replication_group")
+    mql: |
+      terraform.resources("aws_elasticache_replication_group").all(
+        arguments["snapshot_retention_limit"] >= props.mondooAWSResilienceMinBackupRetentionDays
+      )
+  - uid: mondoo-aws-resilience-elasticache-replication-group-backup-retention-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_elasticache_replication_group")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_elasticache_replication_group" && change.actions.any(_ != /delete|forget/)).all(
+        change.after["snapshot_retention_limit"] >= props.mondooAWSResilienceMinBackupRetentionDays
+      )
+  - uid: mondoo-aws-resilience-elasticache-replication-group-backup-retention-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_elasticache_replication_group")
+    mql: |
+      terraform.state.resources.where(type == "aws_elasticache_replication_group").all(
+        values["snapshot_retention_limit"] >= props.mondooAWSResilienceMinBackupRetentionDays
+      )
+  - uid: mondoo-aws-resilience-elasticache-replication-group-backup-retention-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::ElastiCache::ReplicationGroup")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::ElastiCache::ReplicationGroup").all(
+        properties['SnapshotRetentionLimit'] >= props.mondooAWSResilienceMinBackupRetentionDays
+      )
+  # No Terraform variants: backup plans often select databases by tag and live in another configuration, and a plan does not prove that a backup exists.
+  # No CloudFormation variant: the same reason, a template does not prove that a backup exists.
+  - uid: mondoo-aws-resilience-rds-database-backup
+    title: Ensure RDS databases have a recent AWS Backup recovery point
+    impact: 60
+    tags:
+      compliance/bsi-c5: bsi-c5-ops-06
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-bcr-08
+      compliance/dora: dora-art-12
+      compliance/hipaa: hipaa-security-ss164-308-a-7-ii-a-contingency-plan-data-backup-plan
+      compliance/iso-27001-2022: iso-27001-2022-a-8-13
+      compliance/mitre-attack: mitre-attack-t1485
+      compliance/nis-2: nis-2-21-2-c
+      compliance/nist-csf-1: nist-csf-1-pr-ip-4
+      compliance/nist-csf-2: nist-csf-2-pr-ds-11
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cp-9
+      compliance/nist-sp-800-171: false
+      compliance/owasp-top-10-2025: false
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc9-1-1
+      compliance/vda-isa-5: false
+    props:
+      - uid: mondooAWSResilienceMaxBackupAgeDays
+        title: Maximum age in days of the latest AWS Backup recovery point of a resource
+        mql: "35"
+    filters: asset.platform == "aws"
+    mql: |
+      recentBackups = aws.backup.protectedResources
+        .where(lastBackupAt > time.now - props.mondooAWSResilienceMaxBackupAgeDays * time.day)
+        .map(resourceArn)
+      aws.rds.instances
+        .where(engine == /^(postgres|mysql|mariadb|sqlserver|oracle|db2|custom)/ && dbCluster == empty && readReplicaSourceInstanceId == empty)
+        .where(createdAt == empty || createdAt < time.now - props.mondooAWSResilienceMaxBackupAgeDays * time.day)
+        .all(arn.in(recentBackups))
+      aws.rds.clusters
+        .where(engine == /^(aurora|postgres|mysql)/)
+        .where(createdAt == empty || createdAt < time.now - props.mondooAWSResilienceMaxBackupAgeDays * time.day)
+        .all(arn.in(recentBackups))
+    docs:
+      desc: |
+        This check verifies that AWS Backup has a recovery point of each RDS instance and Aurora cluster that is at most 35 days old.
+
+        AWS Backup copies databases into a **backup vault** on the schedule of a **backup plan**. The list **Protected resources** in the AWS Backup console shows each database that has a recovery point, with the time of the last backup. The check reads this list, so a plan that exists but fails does not count. Databases that are younger than 35 days, read replicas, and instances that belong to a cluster are not checked. The number of days can be changed.
+
+        **Why this matters**
+
+        RDS makes automated backups on its own, but they live with the database and last for 35 days at most. By default they disappear when the instance is deleted. An attacker or a script that can delete the database can take them along.
+
+        Recovery points in a vault are separate. They can be kept for years, copied to another Region or account, and locked, so that nobody with rights on the database can delete them.
+
+        If you protect your databases with another product or with snapshots that are copied to another account, exclude them from this check.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **AWS Backup** console and choose **Protected resources**.
+        2. Compare the list with the databases in the **Amazon RDS** console.
+        3. Read **Last backup** of each database.
+
+        A passing account shows each database with a backup of the last 35 days. A failing account has a database that is missing or has an older backup.
+
+        ### Audit via CLI
+
+        1. List the databases in each region:
+
+        ```bash
+        aws rds describe-db-instances --region <region> \
+          --query "DBInstances[?DBClusterIdentifier==null && ReadReplicaSourceDBInstanceIdentifier==null].DBInstanceArn"
+
+        aws rds describe-db-clusters --region <region> --query "DBClusters[].DBClusterArn"
+        ```
+
+        2. List the resources with a recovery point:
+
+        ```bash
+        aws backup list-protected-resources --region <region> \
+          --query "Results[?ResourceType=='RDS' || ResourceType=='Aurora'].[ResourceArn,LastBackupTime]" --output table
+        ```
+
+        A passing account returns each database in the second list with a time in the last 35 days. A failing account has a database that is missing there or has an older time.
+      remediation:
+        - id: console
+          desc: |
+            To back up RDS databases using the AWS Console:
+
+            1. Open the **AWS Backup** console and choose **Settings**. Under **Service opt-in**, turn on **RDS** and **Aurora**.
+            2. Choose **Backup plans** and open a plan, or create one with a daily rule.
+            3. Under **Resource assignments**, choose **Assign resources**.
+            4. Select the resource types **RDS** and **Aurora**, or select the databases by tag, and choose **Assign resources**.
+        - id: cli
+          desc: |
+            To back up RDS databases using the AWS CLI, turn on both services for AWS Backup in the region. The command changes only the services that it names:
+
+            ```bash
+            aws backup update-region-settings --resource-type-opt-in-preference RDS=true,Aurora=true
+            ```
+
+            Assign all databases to an existing backup plan:
+
+            ```bash
+            aws backup create-backup-selection --backup-plan-id <plan-id> \
+              --backup-selection '{"SelectionName":"rds-databases","IamRoleArn":"<backup-role-arn>","Resources":["arn:aws:rds:*:*:db:*","arn:aws:rds:*:*:cluster:*"]}'
+            ```
+        - id: terraform
+          desc: |
+            To back up RDS databases using Terraform, assign them to a backup plan. Replace the role with one that AWS Backup can assume:
+
+            ```hcl
+            resource "aws_backup_vault" "databases" {
+              name = "databases"
+            }
+
+            resource "aws_backup_plan" "databases" {
+              name = "databases-daily"
+
+              rule {
+                rule_name         = "daily"
+                target_vault_name = aws_backup_vault.databases.name
+                schedule          = "cron(0 3 * * ? *)"
+
+                lifecycle {
+                  delete_after = 35
+                }
+              }
+            }
+
+            resource "aws_backup_selection" "databases" {
+              name         = "rds-databases"
+              plan_id      = aws_backup_plan.databases.id
+              iam_role_arn = "arn:aws:iam::123456789012:role/service-role/AWSBackupDefaultServiceRole"
+              resources    = ["arn:aws:rds:*:*:db:*", "arn:aws:rds:*:*:cluster:*"]
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To back up RDS databases using CloudFormation, assign them to a backup plan:
+
+            ```yaml
+            Resources:
+              BackupVault:
+                Type: AWS::Backup::BackupVault
+                Properties:
+                  BackupVaultName: databases
+              BackupPlan:
+                Type: AWS::Backup::BackupPlan
+                Properties:
+                  BackupPlan:
+                    BackupPlanName: databases-daily
+                    BackupPlanRule:
+                      - RuleName: daily
+                        TargetBackupVault: !Ref BackupVault
+                        ScheduleExpression: cron(0 3 * * ? *)
+                        Lifecycle:
+                          DeleteAfterDays: 35
+              BackupSelection:
+                Type: AWS::Backup::BackupSelection
+                Properties:
+                  BackupPlanId: !Ref BackupPlan
+                  BackupSelection:
+                    SelectionName: rds-databases
+                    IamRoleArn: !Sub arn:aws:iam::${AWS::AccountId}:role/service-role/AWSBackupDefaultServiceRole
+                    Resources:
+                      - arn:aws:rds:*:*:db:*
+                      - arn:aws:rds:*:*:cluster:*
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/aws-backup/latest/devguide/assigning-resources.html
+        title: Assigning resources to a backup plan
+      - url: https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/AutomatedBackups.AWSBackup.html
+        title: Using AWS Backup to manage automated backups for Amazon RDS

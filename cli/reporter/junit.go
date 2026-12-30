@@ -26,6 +26,10 @@ func ConvertToJunit(r *policy.ReportCollection, out iox.OutputHelper, detailed b
 
 	suites := junit.Testsuites{}
 
+	// Every suite counts its test cases by outcome (tests, failures, errors,
+	// skipped), and AddSuite sums them into <testsuites>, so a reader can take
+	// the counts from either level instead of counting the elements.
+
 	// render asset errors
 	// r is nil if no assets were scanned
 	if r != nil {
@@ -35,10 +39,12 @@ func ConvertToJunit(r *policy.ReportCollection, out iox.OutputHelper, detailed b
 			errMsg := r.Errors[assetMrn]
 			a := r.Assets[assetMrn]
 
+			// The asset could not be scanned: that is an error, not a
+			// failed test.
 			properties := []junit.Property{}
 			ts := junit.Testsuite{
 				Tests:      1,
-				Failures:   1,
+				Errors:     1,
 				Time:       "",
 				Name:       "Report for " + a.Name,
 				Properties: &properties,
@@ -46,14 +52,14 @@ func ConvertToJunit(r *policy.ReportCollection, out iox.OutputHelper, detailed b
 					{
 						Classname: "scan",
 						Name:      "Scan " + a.Name,
-						Failure: &junit.Result{
+						Error: &junit.Result{
 							Type:    "error",
 							Message: errMsg,
 						},
 					},
 				},
 			}
-			suites.Suites = append(suites.Suites, ts)
+			suites.AddSuite(ts)
 		}
 
 		if r.Bundle == nil {
@@ -68,11 +74,11 @@ func ConvertToJunit(r *policy.ReportCollection, out iox.OutputHelper, detailed b
 			assetObj := r.Assets[assetMrn]
 			// add check results
 			ts := assetPolicyTests(r, assetMrn, assetObj, queries, detailed)
-			suites.Suites = append(suites.Suites, ts)
+			suites.AddSuite(ts)
 
 			vulnerabilityTests := assetMvdTests(r, assetMrn, assetObj)
 			if vulnerabilityTests != nil {
-				suites.Suites = append(suites.Suites, *vulnerabilityTests)
+				suites.AddSuite(*vulnerabilityTests)
 			}
 		}
 	}
@@ -144,14 +150,18 @@ func assetPolicyTests(r *policy.ReportCollection, assetMrn string, assetObj *inv
 					}
 				}
 
+				// A check that could not run is an <error> with its reason,
+				// so a CI system tells it apart from a check that ran and
+				// failed. The reason is there in the lean output too.
 				if score.Type == policy.ScoreType_Error {
-					testCase.Failure = &junit.Result{
-						Type: "error",
+					testCase.Error = &junit.Result{
+						Message: score.MessageLine(),
+						Type:    "error",
 					}
 					if detailed {
-						testCase.Failure.Data = detailedCheckBody(resolved, report, query, score, platformKeys)
+						testCase.Error.Data = detailedCheckBody(resolved, report, query, score, platformKeys)
 					}
-					ts.Failures++
+					ts.Errors++
 				}
 
 				if score.Type == policy.ScoreType_Result && score.Value != 100 {
@@ -173,15 +183,24 @@ func assetPolicyTests(r *policy.ReportCollection, assetMrn string, assetObj *inv
 				// --risk-threshold. It is reported as skipped, so a CI system
 				// counting failures leaves it out and still lists it, with
 				// why it is excepted, such as "excepted: preview".
-				if exception, ok := excepted[query.Mrn]; ok && testCase.Failure != nil {
+				if exception, ok := excepted[query.Mrn]; ok && (testCase.Failure != nil || testCase.Error != nil) {
 					message := "excepted"
 					if exception != reportdoc.ExceptionUnknown {
 						message += ": " + string(exception)
 					}
-					testCase.Skipped = &junit.Result{Message: message, Data: testCase.Failure.Data}
-					testCase.Failure = nil
-					ts.Failures--
+					if testCase.Failure != nil {
+						testCase.Skipped = &junit.Result{Message: message, Data: testCase.Failure.Data}
+						testCase.Failure = nil
+						ts.Failures--
+					} else {
+						testCase.Skipped = &junit.Result{Message: message, Data: testCase.Error.Data}
+						testCase.Error = nil
+						ts.Errors--
+					}
 				}
+			}
+			if testCase.Skipped != nil {
+				ts.Skipped++
 			}
 			ts.Testcases = append(ts.Testcases, testCase)
 		}
@@ -223,7 +242,6 @@ func assetMvdTests(r *policy.ReportCollection, assetMrn string, assetObj *invent
 
 	// packages advisories
 	if vulnReport.Stats != nil && vulnReport.Stats.Packages != nil && vulnReport.Stats.Packages.Affected > 0 {
-		ts.Tests = len(vulnReport.Packages)
 
 		properties := []junit.Property{}
 		if vulnReport.Platform != nil {
@@ -280,6 +298,10 @@ func assetMvdTests(r *policy.ReportCollection, assetMrn string, assetObj *invent
 		}
 	}
 
+	// Only affected packages are test cases. The number of packages scanned
+	// is in the report.packages.* properties; as the test count it made a
+	// reader infer passes that the document does not contain.
+	ts.Tests = len(ts.Testcases)
 	return ts
 }
 

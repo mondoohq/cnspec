@@ -11,12 +11,15 @@ import (
 	"strings"
 
 	"go.mondoo.com/cnspec/cli/launcher/forms"
+	"go.mondoo.com/cnspec/internal/bundle"
+	"go.mondoo.com/cnspec/internal/checkdraft"
+	"go.mondoo.com/cnspec/internal/requirements"
 	"go.mondoo.com/cnspec/policy"
 )
 
 // These are the tools an agent gets in a `cnspec agent` session, named after
 // the Mondoo Platform's MCP tools where they do the same. They are the
-// only way it acts:
+// only way it acts, and what each may do is in its Info (registry.go):
 //
 //   - search finds targets, policies, their checks, frameworks and
 //     providers; a question about security is answered from a check;
@@ -26,6 +29,14 @@ import (
 //   - findings, query_details and policy_details read the session's
 //     results, and show puts one in the chat as a finding (results.go);
 //   - query runs MQL live, and the mql-* tools read the MQL schema;
+//   - draft_check offers the user a policy check the agent wrote, to review
+//     and save (draft.go);
+//   - save_policy asks the user to save those checks to a policy file; no
+//     tool writes a file by itself;
+//   - read_file reads a file the user allows, such as their requirements
+//     (readfile.go);
+//   - requirements keeps a table of requirements and what covers each
+//     (requirements.go);
 //   - version tells cnspec's version, providers and sign-in;
 //   - close_cnspec closes cnspec.
 //
@@ -75,6 +86,25 @@ type Host interface {
 	// user sees it and its result. conn picks a connection by id or name,
 	// the active one when empty; asset, when set, must be its asset.
 	Query(ctx context.Context, mql, asset, conn string) (string, error)
+	// Draft tries a check on the active target, as the agent's query, and
+	// offers it to the user to review and save.
+	Draft(ctx context.Context, d checkdraft.Draft) (DraftRun, error)
+	// SavePolicy asks the user to save the draft of the policy. It returns
+	// once the user is asked, or says why it cannot ask.
+	SavePolicy(ctx context.Context, req SaveRequest) error
+	// DropDrafts takes the checks with these titles out of the draft.
+	DropDrafts(ctx context.Context, titles []string) error
+	// ShippedChecks gives the UI the text of shipped checks that now cover a
+	// requirement: they are part of the draft.
+	ShippedChecks(ctx context.Context, checks []bundle.CopiedCheck) error
+	// AllowRead asks the user whether the agent may read a file, and returns
+	// their answer: nil, or why not.
+	AllowRead(ctx context.Context, f FileRef) error
+	// Requirements is the conversation's list of requirements.
+	Requirements() *requirements.List
+	// SaveCoverage asks the user to save what covers each requirement to a CSV
+	// file, the default one when empty. It returns as SavePolicy does.
+	SaveCoverage(ctx context.Context, file string) error
 }
 
 func obj(props map[string]any, required ...string) map[string]any {
@@ -87,6 +117,11 @@ func obj(props map[string]any, required ...string) map[string]any {
 
 func str(desc string) map[string]any { return map[string]any{"type": "string", "description": desc} }
 
+// strList is a list of strings.
+func strList(desc string) map[string]any {
+	return map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": desc}
+}
+
 func enum(desc string, vals ...string) map[string]any {
 	return map[string]any{"type": "string", "enum": vals, "description": desc}
 }
@@ -98,9 +133,12 @@ func args[T any](raw json.RawMessage) (T, error) {
 	return a, err
 }
 
+// noArgs is a tool's input when it takes none.
+type noArgs struct{}
+
 // tool is a tool whose call gets its arguments decoded into T.
-func tool[T any](name, desc string, schema map[string]any, call func(ctx context.Context, a T) (string, error)) Tool {
-	return Tool{Name: name, Description: desc, InputSchema: schema, Call: func(ctx context.Context, raw json.RawMessage) (string, error) {
+func tool[T any](name string, info Info, desc string, schema map[string]any, call func(ctx context.Context, a T) (string, error)) Tool {
+	return Tool{Name: name, Info: info, Description: desc, InputSchema: schema, Call: func(ctx context.Context, raw json.RawMessage) (string, error) {
 		a, err := args[T](raw)
 		if err != nil {
 			return "", err
@@ -115,38 +153,41 @@ func jsonText(v any) string {
 	return string(b)
 }
 
-// Tools returns cnspec's tools over the given connector catalog.
+// Tools returns cnspec's own tools over the given connector catalog, for a
+// Registry.
 func Tools(catalog []forms.Connector, host Host) []Tool {
-	tools := []Tool{
+	return []Tool{
 		tool("search",
-			"Search what cnspec knows. searchType target (default) finds connectors and their scan form's fields; "+
-				"policy lists the policies a scan of the active target runs and those this session's scans ran; "+
-				"check finds their checks by words, with impact and MQL: call it before you judge a setting; "+
-				"framework lists compliance frameworks (from scans, or the signed-in space); provider lists installed providers.",
+			Info{Effect: Reads, Did: "looked up what cnspec can scan"},
+			"Search what cnspec knows: target (default), connectors and their form's fields; "+
+				"policy, those a scan of the current target runs or this session ran; "+
+				"check, their checks with impact and MQL; "+
+				"framework, compliance frameworks; provider, installed providers.",
 			obj(map[string]any{
 				"searchType": enum("what to search", "target", "policy", "check", "framework", "provider"),
-				"query":      str("words to match, e.g. kubernetes, ssh or linux; empty lists all"),
+				"query":      str("words to match; empty lists all"),
 				"category":   str("target: only this category, e.g. Databases; check: only this policy"),
 			}),
 			func(ctx context.Context, a struct{ SearchType, Query, Category string }) (string, error) {
 				return searchCall(ctx, catalog, host, a.SearchType, a.Query, a.Category)
 			}),
 		tool("scan",
-			"Offer the user a connector's form in cnspec, prefilled with values, to open, review and start; nothing runs by itself. "+
-				"mode: scan (default) runs policies, all that fit or only policies; connect connects only, so you can query the target live; "+
-				"vuln looks for vulnerabilities; sbom lists the software (an SBOM); aibom lists AI models and services (an AIBOM); discover lists the assets a target has. "+
-				"This computer needs no form to query: call query directly. "+
-				"Leave out connector to offer a scan of the user's current target, the one cnspec's header shows. "+
-				"Values are keyed by the field keys search lists for the target; leave out what you do not know. "+SecretRule,
+			Info{Effect: Asks, Did: "opened a form", Unattended: scanUnattended,
+				Redact: func(args map[string]any) { redactScan(catalog, args) }},
+			"Offer the user a connector's form, prefilled with values, to review and start; nothing runs by itself. "+
+				"mode: scan (default) runs all policies that fit, or only policies; connect only connects, for live queries; "+
+				"vuln looks for vulnerabilities; sbom lists the software; aibom lists AI models and services; discover lists a target's assets. "+
+				"Without connector it is a scan of the current target. "+
+				"values go by the field keys from search; leave out what you do not know. "+SecretRule,
 			obj(map[string]any{
-				"connector": str("the connector name from search, e.g. ssh or local; leave it out to scan the current target"),
+				"connector": str("the connector name from search, e.g. ssh or local"),
 				"values": map[string]any{
 					"type":        "object",
-					"description": "field key to value; strings, or true/false for booleans",
+					"description": "field key to value",
 				},
 				"reason":   str("one sentence for the user on why"),
 				"mode":     enum("what to run; scan by default", Modes...),
-				"policies": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "mode scan: policy uids from search (searchType policy) to run instead of all"},
+				"policies": strList("mode scan: policy uids from search, to run only these"),
 			}),
 			func(_ context.Context, a struct {
 				Connector string
@@ -172,7 +213,8 @@ func Tools(catalog []forms.Connector, host Host) []Tool {
 		findingsTool(host),
 		queryDetailsTool(host),
 		tool("policy_details",
-			"A policy in brief: title, version, summary, its groups and number of checks, and its scores when this session scanned with it.",
+			Info{Effect: Reads, Did: "read a policy"},
+			"A policy in brief: version, summary, groups, number of checks, and its scores in this session.",
 			obj(map[string]any{"policy": str("a policy uid or MRN from search, or words of its title")}, "policy"),
 			func(ctx context.Context, a struct{ Policy string }) (string, error) {
 				if strings.TrimSpace(a.Policy) == "" {
@@ -182,15 +224,14 @@ func Tools(catalog []forms.Connector, host Host) []Tool {
 			}),
 		showTool(host),
 		tool("query",
-			"Run MQL live and get a one-line summary (\"Summary: 3 users · name, shell\") and then the result as JSON: on this computer, where cnspec runs, unless the user connected another target (the active one: the last the user scanned or connected). "+
-				"Answer questions about the live system from its result; the user sees every query. "+
-				"A query that runs commands (command, powershell) always needs the user's approval and may be denied; use typed resources instead (users, packages, services, file). "+
-				"In approve mode, so does one that contacts the network (http.get). "+
-				"Big results are cut: ask for the fields you need. mql-compiler checks a query first.",
+			Info{Effect: Runs, Quiet: true}, // its "ran" line says it
+			"Run MQL live on the current target, this computer unless the user picked another: a summary line, then the result as JSON. "+
+				"The user sees every query and has to approve one that runs commands (command, powershell): use typed resources instead (users, packages, services, file). "+
+				"Big results are cut: ask for the fields you need.",
 			obj(map[string]any{
 				"mql":        str("the MQL query, e.g. users.where(shell != /nologin|false/) { name shell }"),
-				"asset":      str("optional: the asset name, to make sure the query runs where you expect"),
-				"connection": str("optional: another open connection, by id or name; findings history names them"),
+				"asset":      str("the asset it must run on, by name"),
+				"connection": str("another open connection, by id or name from findings history"),
 			}, "mql"),
 			func(ctx context.Context, a struct{ MQL, Asset, Connection string }) (string, error) {
 				if strings.TrimSpace(a.MQL) == "" {
@@ -198,58 +239,66 @@ func Tools(catalog []forms.Connector, host Host) []Tool {
 				}
 				return host.Query(ctx, a.MQL, a.Asset, a.Connection)
 			}),
+		draftCheckTool(host),
+		savePolicyTool(host),
+		readFileTool(host),
+		requirementsTool(host),
 		tool("guide",
-			"How-to by topic: mql (syntax, filters, assertions), hosts (MQL for macOS, Linux and Windows questions), targets (which connector and policies fit a request).",
-			obj(map[string]any{"topic": str("mql, hosts or targets")}, "topic"),
+			Info{Effect: Reads, Did: "read the guide"},
+			"How-to by topic: mql (syntax, filters, assertions), checks (writing policy checks), hosts (questions about macOS, Linux and Windows), targets (which connector and policies fit).",
+			obj(map[string]any{"topic": str("the topic")}, "topic"),
 			func(_ context.Context, a struct{ Topic string }) (string, error) {
 				return Guide(a.Topic)
 			}),
 		tool("mql-compiler",
-			"Compile MQL against the installed providers' schema without running it: whether it compiles, what it returns, or the error and suggestions.",
+			Info{Effect: Reads, Did: "checked the MQL"},
+			"Compile MQL without running it: what it returns and whether it could be a check, or the error and suggestions.",
 			obj(map[string]any{"mql": str("the MQL query")}, "mql"),
 			func(_ context.Context, a struct{ MQL string }) (string, error) {
 				return mqlCompile(host.Schema(), a.MQL)
 			}),
-		{
-			Name:        "mql-schema-providers",
-			Description: "The providers in the MQL schema, with their versions and number of resources.",
-			InputSchema: obj(map[string]any{}),
-			Call: func(context.Context, json.RawMessage) (string, error) {
+		tool("mql-schema-providers",
+			Info{Effect: Reads, Did: "checked the MQL"},
+			"The providers in the MQL schema, with their versions and number of resources.",
+			obj(map[string]any{}),
+			func(context.Context, noArgs) (string, error) {
 				return schemaProviders(host.Schema()), nil
-			},
-		},
+			}),
 		tool("mql-schema-overview",
+			Info{Effect: Reads, Did: "checked the MQL"},
 			"The resources of a provider, by name and title; filter narrows them by words.",
 			obj(map[string]any{
-				"provider": str("a provider from mql-schema-providers, e.g. os; all when empty"),
-				"filter":   str("optional: words in the name or title"),
+				"provider": str("e.g. os; all when empty"),
+				"filter":   str("words in the name or title"),
 			}),
 			func(_ context.Context, a struct{ Provider, Filter string }) (string, error) {
 				return schemaOverview(host.Schema(), a.Provider, a.Filter)
 			}),
 		tool("mql-schema-resource",
-			"One resource in full: its fields and their types, init arguments, list type and default fields.",
+			Info{Effect: Reads, Did: "checked the MQL"},
+			"One resource in full: fields and their types, init arguments, list type.",
 			obj(map[string]any{"resource": str("the resource name, e.g. sshd.config")}, "resource"),
 			func(_ context.Context, a struct{ Resource string }) (string, error) {
 				return schemaResource(host.Schema(), a.Resource)
 			}),
 		tool("mql-schema-suggestion",
-			"Find resources and fields by words, e.g. \"ssh ciphers\" or \"open ports\"; or complete partial MQL, e.g. \"users.where(sh\", with what the interactive shell would suggest.",
+			Info{Effect: Reads, Did: "checked the MQL"},
+			"Find resources and fields by words, e.g. \"ssh ciphers\" or \"open ports\"; or complete partial MQL, e.g. \"users.where(sh\".",
 			obj(map[string]any{"query": str("words to look for, or partial MQL")}, "query"),
 			func(_ context.Context, a struct{ Query string }) (string, error) {
 				return schemaSuggestion(host.Schema(), a.Query)
 			}),
-		{
-			Name:        "version",
-			Description: "cnspec's version, its installed providers and whether the user is signed in to Mondoo Platform.",
-			InputSchema: obj(map[string]any{}),
-			Call: func(context.Context, json.RawMessage) (string, error) {
+		tool("version",
+			Info{Effect: Reads, Did: "checked cnspec's version"},
+			"cnspec's version, installed providers and sign-in to Mondoo Platform.",
+			obj(map[string]any{}),
+			func(context.Context, noArgs) (string, error) {
 				return jsonText(host.About()), nil
-			},
-		},
+			}),
 		tool("close_cnspec",
-			"Close cnspec when the user asks to quit or is done. It closes after your reply; a running scan is stopped.",
-			obj(map[string]any{"reason": str("optional: shown to the user")}),
+			Info{Effect: Changes, Did: "asked to close cnspec"},
+			"Close cnspec when the user asks to quit or is done. A running scan is stopped.",
+			obj(map[string]any{"reason": str("shown to the user")}),
 			func(_ context.Context, a struct{ Reason string }) (string, error) {
 				if err := host.Close(a.Reason); err != nil {
 					return "", err
@@ -257,5 +306,4 @@ func Tools(catalog []forms.Connector, host Host) []Tool {
 				return "cnspec closes after this reply.", nil
 			}),
 	}
-	return tools
 }
