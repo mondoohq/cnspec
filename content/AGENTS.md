@@ -364,11 +364,11 @@ HCL, plan, and state variants of one check are not interchangeable. The usual bu
 
 Most of these don't fail lint and don't error at scan time. They return a verdict and the verdict is wrong, which is worse than a broken check because nothing signals it. Read this before writing a query.
 
-Check the field exists first. The installed provider schema is what lint resolves against: `~/.config/mondoo/providers/<name>/<name>.resources.json`. Source of truth: `providers/<name>/resources/<name>.lr` in the [mql repo](https://github.com/mondoohq/mql). Prove the query end to end with `cnspec run <provider> -c '<mql>'` and read the verdict as `[ok]` / `[failed]`. A check asserting `x == false` prints `[ok] value: false` when it passes, so "value: false" in the output is not a failure.
+Check that the field exists and run the query, as "Verify first" in the repo-root [`AGENTS.md`](../AGENTS.md#verify-first) says. Read the verdict as `[ok]` / `[failed]`. A check asserting `x == false` prints `[ok] value: false` when it passes, so "value: false" in the output is not a failure.
 
 ### Group with parentheses only where they change the result
 
-`&&` binds tighter than `||`, so `a || b && c` already parses as `a || (b && c)`. Parentheses override that, in assertions, in filters and inside `.where()` / `.all()`:
+`&&` binds tighter than `||` ([operators.go](https://github.com/mondoohq/mql/blob/main/mqlc/parser/operators.go#L11)), so `a || b && c` already parses as `a || (b && c)`. Parentheses override that, in assertions, in filters and inside `.where()` / `.all()`:
 
 ```coffee
 asset.platform == "terraform-hcl" && (a || b)                     # both alternatives need the platform
