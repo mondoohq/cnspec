@@ -125,6 +125,64 @@ string.in(array)
 asset.platform == "ubuntu"
 ```
 
+### Grouping and Precedence
+
+`&&` binds tighter than `||`, so `a || b && c` means `a || (b && c)`. Parentheses override that:
+
+```mql
+# Without the parentheses this would also match every debian asset, of any family
+asset.family.contains("linux") && (asset.platform == "ubuntu" || asset.platform == "debian")
+
+# They work inside list operations and in arithmetic too
+users.where((name == "root" || name == "toor") && uid == 0)
+(1 + 2) * 3 == 9
+```
+
+- Grouping needs cnspec 14. cnspec 13 fails with `expected operand, got token "("`. For a query that must run there, repeat the condition: `x && a || x && b`.
+- There is no `!( ... )`. `!` exists only in `!=`. Write `value.contains("x") == false`.
+- In a check, each line is its own statement, and all of them must pass.
+- A line that starts with `[` continues the line before it, as an index. Put the list in a variable first: `names = ["telnet", "rsh"]`.
+
+### Null, Empty and Verdicts
+
+A field the provider could not read, or a map key that is absent, is `null`. With `m = {"a": 1}`:
+
+| Query | Result |
+|-------|--------|
+| `m["b"] == "x"` | fails |
+| `m["b"] != "x"` | **passes** |
+| `m["b"] != ""` | **passes**, so this is no test for a value |
+| `m["b"] != empty` | fails, use this one |
+| `m["b"] == m["c"]` | **passes**, `null == null` is true |
+| `m["b"] && m["c"]` | fails, null counts as false (cnspec 13: passes) |
+| `m["b"] \|\| true` | passes (cnspec 13: fails) |
+
+So a check in the negative needs a presence test:
+
+```mql
+m = {"a": "on"}
+m["mode"] != empty && m["mode"] != "off"
+```
+
+List assertions treat an empty list and null differently:
+
+| Assertion | Empty list | Null |
+|-----------|------------|------|
+| `.all()`, `.none()` | **passes** | **skipped** |
+| `.any()`, `.one()` | fails | **skipped** |
+| `.contains()` | fails | fails |
+
+On a null list the result is null, and a scan reports a check with no other result as skipped, not as failed. `list != empty` fails for both an empty list and null.
+
+When the list must have something in it, say so in a second statement:
+
+```mql
+users.where(uid == 0).all(name == "root")
+users.any(uid == 0)
+```
+
+A check needs a verdict. `users.where(uid == 0)` only lists users: it compiles and lints, and a scan reports the check as skipped.
+
 ### List Operations
 
 #### Filtering with `.where()`
@@ -143,7 +201,7 @@ sshd.config.params.where(value == "yes")
 array.all(condition)
 
 # At least one entry matches
-array.contains(condition)
+array.any(condition)
 
 # No entries match
 array.none(condition)
@@ -199,16 +257,20 @@ proper {
 **Good:** `.where(file(_).exists)`
 
 ### 6. Atomic Logic for Actionable Output
+Split conditions that must all hold into one statement each, so that the output names the one that failed.
+
 **Bad:**
 ```mql
-webhooks.all(config["url"] == /https/ || config["insecure_ssls"] == 0)
+webhooks.all(config["url"] == /https/ && config["insecure_ssl"] == 0)
 ```
 
 **Good:**
 ```mql
-webhooks.all(config["url"] == /https/) ||
-webhooks.all(config["insecure_ssls"] == 0)
+webhooks.all(config["url"] == /https/)
+webhooks.all(config["insecure_ssl"] == 0)
 ```
+
+This works for `&&` only. `list.all(a || b)` accepts a list where some items meet `a` and the others `b`; `list.all(a) || list.all(b)` does not.
 
 ### 7. Proper Null Handling
 **Bad:** Assuming values are always present
@@ -218,8 +280,10 @@ webhooks.all(config["insecure_ssls"] == 0)
 config.params.where(key == "setting" && value != null).all(value == "expected")
 
 # Handle potentially null values
-user.shell != null && user.shell != "/bin/false"
+user.shell != empty && user.shell != "/bin/false"
 ```
+
+See [Null, Empty and Verdicts](#null-empty-and-verdicts) for what a null does in each operator.
 
 ### 8. Use Correct Regular Expression Syntax
 **Bad:** `string =~ /pattern/`
@@ -292,7 +356,7 @@ parse.plist("/Library/Preferences/app.plist") {
 config = parse.ini("/etc/app.conf")
 config {
   file.exists
-  params["section"]["key"] == "value"
+  sections["section"]["key"] == "value"
 }
 ```
 
@@ -322,9 +386,7 @@ mql: |
 ### Pattern F: Map Key/Value Filtering
 ```mql
 # Find SSH config parameters with case-insensitive key matching
-sshd.config.params.where(key == /pam/i) {
-  value == "yes"
-}
+sshd.config.params.where(key == /pam/i).all(value == "yes")
 
 # Check environment variables
 env.where(key == /proxy/i).all(value != empty)
@@ -337,15 +399,14 @@ auditd.config.params.where(key == "log_file").all(value == "/var/log/audit/audit
 ```mql
 # Ensure required fields are not empty
 users.where(name != "root").all(
-  shell != null &&
   shell != empty &&
   shell != "/bin/false"
 )
 
 # Handle optional configuration
 config = parse.ini("/etc/app.conf")
-if (config.file.exists && config.params["section"] != null) {
-  config.params["section"]["key"] == "value"
+if (config.file.exists && config.sections["section"] != null) {
+  config.sections["section"]["key"] == "value"
 }
 ```
 
@@ -505,10 +566,11 @@ file("/path").permissions {
 }
 
 # Find files
-files.find(from: "/path", type: "file", regex: "*.conf")
+files.find(from: "/path", type: "file", regex: '.*\.conf$')  # the regex matches the whole path
 
 # Handle potentially missing files
-["/etc/optional.conf"].where(file(_).exists).all(
+paths = ["/etc/optional.conf"]
+paths.where(file(_).exists).all(
   file(_).content == /required_pattern/
 )
 ```
@@ -522,7 +584,7 @@ users.where(name != "root" && shell != null).all(shell == "/bin/false")
 groups.where(name == "sudo").all(members.none(name == "guest"))
 
 # Shadow file
-shadow.where(user.name == "admin").all(passwordChangeRequired == true)
+shadow.where(user == "admin").all(maxdays <= 90)
 
 # Check for disabled accounts
 users.where(shell != null && shell.in(["/bin/false", "/usr/sbin/nologin"]))
@@ -540,7 +602,8 @@ service("telnet").enabled == false
 service("rsh").masked == true
 
 # Handle services that may not exist
-["telnet", "rsh"].where(service(_) != null).all(
+names = ["telnet", "rsh"]
+names.where(service(_).installed).all(
   service(_).enabled == false
 )
 ```
@@ -566,7 +629,7 @@ processes.where(executable == /nginx/).all(user.name == "www-data")
 ports.listening.where(protocol == "tcp").all(port != 23)
 
 # Firewall rules
-iptables.input.contains("-p tcp --dport 22 -j ACCEPT")
+iptables.input.any(protocol == "tcp" && dport == 22 && target == "ACCEPT")
 
 # Audit configuration
 command("auditctl -l").stdout.lines.any(contains("-w /etc/passwd"))
@@ -575,18 +638,18 @@ command("auditctl -l").stdout.lines.any(contains("-w /etc/passwd"))
 ### Cloud Resources (AWS Example)
 ```mql
 # S3 buckets
-aws.s3.buckets.all(acl.private == true)
+aws.s3.buckets.all(public == false)
 
 # EC2 instances
 aws.ec2.instances.where(state == "running").all(
   securityGroups.all(
-    rules.none(protocol == "tcp" && fromPort <= 22 && toPort >= 22 && cidr == "0.0.0.0/0")
+    ipPermissions.where(openToInternet).none(allPorts || fromPort <= 22 && toPort >= 22)
   )
 )
 
 # IAM policies
 aws.iam.policies.where(attachmentCount > 0).all(
-  document.Statement.none(Effect == "Allow" && Action == "*" && Resource == "*")
+  statements.none(effect == "Allow" && actions.contains("*") && resources.contains("*"))
 )
 ```
 
@@ -681,12 +744,12 @@ users.where(shell != null).all(shell == "/bin/bash")
 ```mql
 # Skip checks if file doesn't exist
 ["/optional/config"].where(file(_).exists) {
-  parse.ini(_).params["section"]["key"] == "value"
+  parse.ini(_).sections["section"]["key"] == "value"
 }
 
 # Require file to exist
 file("/required/config").exists == true
-parse.ini("/required/config").params["section"]["key"] == "value"
+parse.ini("/required/config").sections["section"]["key"] == "value"
 ```
 
 ### Multiple Condition Checks
@@ -736,13 +799,13 @@ mql: |
 ### 2. Certificate Validation
 ```mql
 # Check certificate files
-files.find(from: "/etc/ssl/certs", type: "file", regex: "*.crt").all(
+files.find(from: "/etc/ssl/certs", type: "file", regex: '.*\.crt$').all(
   permissions.other_readable == false &&
   permissions.group_writeable == false
 )
 
 # Check certificate expiration
-certificate("/etc/ssl/certs/server.crt").expiresIn > time.days(30)
+parse.certificates("/etc/ssl/certs/server.crt").list.all(expiresIn > 30 * time.day)
 ```
 
 ### 3. Log Configuration
@@ -781,7 +844,7 @@ env.where(key == /proxy/i).all(value != empty && value == /^https?:\/\//)
 env.where(key == "PATH").all(
   value.contains("/usr/bin") &&
   value.contains("/bin") &&
-  !value.contains(".")
+  value.split(":").contains(".") == false
 )
 ```
 

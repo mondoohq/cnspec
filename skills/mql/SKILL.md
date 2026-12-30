@@ -224,7 +224,22 @@ string == /pattern/
 # Empty checks
 value == empty
 value != empty
+
+# Grouping: && binds tighter than ||, parentheses override it (cnspec 14)
+platform_ok && (a == 1 || b == 2)
 ```
+
+### Verdict Traps
+
+These compile, and give the wrong answer. Details: [mql-reference.md](mql-reference.md#null-empty-and-verdicts).
+
+- `field != "bad"` **passes when the field is absent**. Write `field != empty && field != "bad"`.
+- `field != ""` is true for null. Use `field != empty`.
+- `.all()` and `.none()` **pass on an empty list**, and a scan **skips** them, like `.any()` and `.one()`, on a null list. Add a statement such as `list != empty` when it must have entries.
+- `users.where(uid == 0)` only lists. A check needs an assertion, or a scan reports it as skipped.
+- `a || b && c` is `a || (b && c)`. In a filter, write `platform && (a || b)`.
+- A null operand of `&&` or `||` counts as false. In cnspec 13, `null && null` is true.
+- A dotted path can name a resource instead of a field, and then every field reads null. If a value is null that should not be, compare `cnspec providers resources <provider> <path> --json` with the owner's fields, and read the field from inside a block or a list operation on the owner.
 
 ### List Operations
 
@@ -233,7 +248,7 @@ value != empty
 array.all(condition)
 
 # At least one entry matches
-array.contains(condition)
+array.any(condition)
 
 # No entries match
 array.none(condition)
@@ -301,7 +316,7 @@ users.where(shell != null).all(shell == "/bin/bash") # Good
 3. **Check samples** - Look for similar patterns in `samples/*.md`
 4. **Write query** - Follow patterns from `mql-reference.md`
 5. **Validate** - Use `cnspec run local -c "query" --ast` to verify syntax
-6. **Test** - Run with `cnspec run` against target systems
+6. **Test** - Run with `cnspec run` against target systems. Read the verdict, `[ok]` or `[failed]`, and try a target or a value that must fail
 7. **Wire up validation** - For policies in the cnspec repository, add fixtures for any IaC variant and register the policy with the validators that cover its remediation, in the same change. See [Wiring Policies into Content Validation](#wiring-policies-into-content-validation)
 
 ## Platform-Specific Guidance
