@@ -27,7 +27,7 @@ The parts you can't infer from reading a policy file:
 
 - **`checks:` score, `queries:` don't.** A `queries:` entry collects data. It never passes or fails.
 - **`filters:` is asset selection, not logic.** A filter picks *which assets a check applies to* (`asset.platform == "aws"`). Predicates (`field != empty`, `flag == true`, a threshold) belong in `mql:`. Lifting a predicate into `filters:` doesn't make the check stricter, it drops the failing assets from scoring, so the policy reports compliant on assets it never evaluated.
-- **Multi-line `filters:` join with an explicit `&&`.** Multi-line `mql:` uses newline-as-AND. One exception, and it's a trap: a filter compiles as a single MQL snippet, so its lines also join with newline-as-AND. When a later line is itself an `||` chain (`platform == "terraform-hcl"` on one line, `resources.contains(a) || resources.contains(b)` on the next), adding the `&&` regroups it, because `&&` binds tighter: `platform && a || b` means `(platform && a) || b`, which matches any platform. MQL has no parens to restore the grouping, so leave those filters on separate lines.
+- **Multi-line `filters:` join with an explicit `&&`.** Multi-line `mql:` uses newline-as-AND. One exception, and it's a trap: a filter compiles as a single MQL snippet, so its lines also join with newline-as-AND. When a later line is itself an `||` chain (`platform == "terraform-hcl"` on one line, `resources.contains(a) || resources.contains(b)` on the next), adding the `&&` regroups it, because `&&` binds tighter: `platform && a || b` means `(platform && a) || b`, which matches any platform. Put the chain in parentheses, `platform && (a || b)`, which needs cnspec 14, or leave those filters on separate lines.
 - **A list of filters is an OR, not an AND.** `filters:` written as `- mql: a` / `- mql: b` applies the check when *either* item matches: the resolver takes the first hit (`policy.Filters.Supports`). It reads like "this asset type, and this condition", which is exactly how it gets misused, and then the broad item matches alone and the narrowing one never takes effect. Write an AND as one expression with a trailing `&&`, and a real OR with an explicit `||`. `content/validation/filters` rejects the list form outright.
 - **A group filter reads only the asset. Each check under it carries the resource condition, together with the asset condition.** A group `filters:` uses only `asset.*` (`asset.platform`, `asset.family`, `asset.kind`). A group filter has no filter in front of it, so a client that runs the asset filters level by level runs it on every asset, and it installs every provider that the filter reads: a group filter with `gcp.project.gkeService...` makes a scan of a macOS host install the gcp provider. The filter of a check runs only after a filter of its group matched. So a condition on a resource goes on each check, query or variant of the group, in one `&&` expression with the asset condition first:
 
@@ -366,17 +366,18 @@ Most of these don't fail lint and don't error at scan time. They return a verdic
 
 Check the field exists first. The installed provider schema is what lint resolves against: `~/.config/mondoo/providers/<name>/<name>.resources.json`. Source of truth: `providers/<name>/resources/<name>.lr` in the [mql repo](https://github.com/mondoohq/mql). Prove the query end to end with `cnquery run <provider> -c '<mql>'` and read the verdict as `[ok]` / `[failed]`. A check asserting `x == false` prints `[ok] value: false` when it passes, so "value: false" in the output is not a failure.
 
-### There is no parenthesized grouping
+### Parentheses group, and need cnspec 14
 
-`(` is not a valid operand anywhere in MQL. This one *is* a compile error, listed here because the usual response to it is wrong:
+`&&` binds tighter than `||`, so `a || b && c` already parses as `a || (b && c)`. Parentheses override that, in a filter, in an assertion and inside a list operation:
 
+```coffee
+true || true && false      # [ok]
+(true || true) && false    # [failed]
 ```
-(a == 1) || (a == 2)          -> expected operand, got token "("
-[1,2].all((_ == 1) || _ == 2) -> expected closing ')', got '('
-[1,2].all(_ == 1 || (_ == 2)) -> expected operand, got token "("
-```
 
-Rely on `&&` binding tighter than `||`, so `a || b && c` already parses as `a || (b && c)`, or split the assertion into separate `.any()` / `.all()` calls. Never add parens "for clarity", and decline review suggestions asking for them.
+Use them where they change the result, as in `platform && (a || b)`. Don't add them "for clarity", and decline review suggestions asking for that: redundant parentheses compile to the same query.
+
+cnspec 13 rejects them with `expected operand, got token "("`. For a query that must also run there, repeat the condition (`x && a || x && b`) or split the assertion into separate `.any()` / `.all()` calls. There is no `!( ... )` in any version.
 
 ### A guard chain is not a skipped check
 
@@ -403,7 +404,7 @@ No input makes the guard-chain form pass where a "fully parenthesized" form woul
 
 Two corollaries:
 
-- The suggested fix usually isn't expressible, since MQL rejects `(` and the grouping has to come from precedence.
+- The suggested fix usually changes nothing: parentheses around `D && E` repeat what precedence already does. Parentheses around the guards, `(guard || guard || D) && E`, change the verdict and are wrong, because an exempt asset then has to pass `E` too.
 - A guard chain and a pure `&&` chain differ in what an **absent** field means, not in precedence. `role == null ||` *passes* an asset with no role; a pure `&&` chain *fails* it. That's a deliberate decision about absent data, so don't unify the two shapes.
 
 ### Don't verify a literal by eye in a rendered diff
@@ -440,15 +441,19 @@ Prefer `!= empty` over `!= ""` for the same reason: `"" == empty` is true, but s
 
 ### `.all()` and `.none()` treat null and empty differently
 
-An absent HCL or map key is `null`, not an empty list, and the two go opposite ways:
+An absent HCL or map key is `null`, not an empty list, and the two give different verdicts:
 
 ```coffee
 [1,2].where(_ > 5).all(_ == 99)   # empty list  -> [ok] value: true   (vacuous pass)
-m["missing"].all(_ == 1)          # null        -> [failed] actual: _
+m["missing"].all(_ == 1)          # null        -> [failed] in `cnspec run`, skipped in a scan
 m["missing"] == empty || m["missing"].all(_ == 1)   # [ok] true      (null-safe form)
 ```
 
-So `blocks.where(type == 'x').all(y)` and `values['x'].all(y)` are not equivalent rewrites: the first is vacuously true when nothing matches, the second fails outright. Don't swap them. The vacuous pass and the hard fail are both wrong answers for "the block is absent", and which one you want depends on the vendor default (see Terraform variants above).
+So `blocks.where(type == 'x').all(y)` and `values['x'].all(y)` are not equivalent rewrites: the first is vacuously true when nothing matches, the second has a null result. Don't swap them.
+
+`cnspec run` prints that null result as `[failed]`, but a scan reports a check with no other result as skipped, so check a null case with a scan, not only with a run. `.none()`, `.any()` and `.one()` do the same on null; `.contains()` fails. Inside a larger expression (`a || list.all(...)`, or an outer `.all()`) the null counts as false.
+
+The vacuous pass and the skip are both wrong answers for "the block is absent". State the verdict you want, which depends on the vendor default (see Terraform variants above): `list != empty && list.all(...)` fails, `list == empty || list.all(...)` passes.
 
 ### A dotted path that is also a resource name is not always a field read
 

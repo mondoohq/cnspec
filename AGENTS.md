@@ -248,10 +248,10 @@ All verified against the compiler and explained in full in [`content/AGENTS.md`]
 
 | Pattern | Why it's not a bug |
 |---|---|
-| `a == 1 \|\| b > 0 && b <= 5`, unparenthesized | MQL has no parenthesized grouping at all; `(` is rejected as an operand. `&&` binds tighter than `\|\|`, so the grouping is already what the author meant. Never suggest parens "for clarity". |
+| `a == 1 \|\| b > 0 && b <= 5`, unparenthesized | `&&` binds tighter than `\|\|`, so the grouping is already what the author meant. Parentheses work since cnspec 14, but only add them where they change the result. Never suggest parens "for clarity". |
 | `guard \|\| guard \|\| D && E` called "skipped", "short-circuited past", or "silently passes" | This is the guard chain, the dominant shape in `content/`. Short-circuiting decides what is *evaluated*, never the *verdict*: if `D` is false, `D && E` is false, the disjunction is false, the check fails. Build the truth table and name the row where the current form passes and a parenthesized form fails. There isn't one. Most-filed false positive on this repo. |
 | A literal flagged on character count from the diff (ARN colons, missing path segment) | Rendered diffs distort spacing; don't count characters in one. Resolve the literal against its oracle and quote the output (`aws iam get-policy`, `cfn-lint`, the provider schema). AWS-managed policy ARNs have an empty account field, so `arn:aws:iam::aws:policy/...` with two colons is canonical. |
-| `blocks.where(type == 'x').all(y)` where `values['x'].all(y)` looks simpler | Not equivalent. `.all()` passes vacuously on an empty list and fails on `null`, and an absent key is `null`. The rewrite flips the absent-block verdict. |
+| `blocks.where(type == 'x').all(y)` where `values['x'].all(y)` looks simpler | Not equivalent. `.all()` passes vacuously on an empty list. On `null`, which is what an absent key gives, a scan skips the check and `cnspec run` prints `[failed]`. The rewrite changes the absent-block verdict. |
 | `field != empty` rather than `field != ""` | `null != ""` is true, so `!= ""` isn't a non-empty test. `!= empty` is the null-safe form. |
 | A predicate in `mql:` that "could" live in `filters:` | `filters:` is asset selection. Moving a predicate there drops assets from scoring instead of failing them. |
 | Several lines in one `mql:` block | Newline is an implicit AND. A later line isn't ignoring an earlier one. |
