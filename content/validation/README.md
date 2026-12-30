@@ -406,7 +406,7 @@ Two parsing details follow from reading audit blocks, which are shaped different
 
 For REST providers the validator checks the path, the HTTP method, and the `--data` JSON payload against the operation's `requestBody` schema: field names, types, enums, and required properties. Angle-bracket (`<account-name>`) and environment-variable (`$ORG_ID`) placeholders act as wildcards. Known spec-versus-docs divergences are listed per provider under `body_exemptions`; `path_exemptions` allowlists endpoints the API serves but omits from its spec; `strip_api_version` normalizes a leading `/vN` segment for API-first products like Vercel that keep several versions live while the spec documents one per operation.
 
-Two targets are special. `azure` validates **both** `mondoo-azure-security.mql.yaml` and `mondoo-m365-security.mql.yaml`, because the M365 policy's CLI remediations also use `az`. `vercel` runs a CLI validator *and* a REST API validator together, because the Vercel policy fixes some settings with the `vercel` CLI and others with `curl`.
+Two targets are special. `azure` validates `mondoo-azure-security.mql.yaml`, `mondoo-azure-resilience.mql.yaml`, and `mondoo-m365-security.mql.yaml`, because the M365 policy's CLI remediations also use `az`. `vercel` runs a CLI validator *and* a REST API validator together, because the Vercel policy fixes some settings with the `vercel` CLI and others with `curl`.
 
 Two things about the Azure grammar are worth knowing before trusting it:
 
