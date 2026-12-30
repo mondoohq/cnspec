@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-m365-security
     name: Mondoo Microsoft 365 Security
-    version: 2.5.3
+    version: 2.6.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -42,13 +42,16 @@ policies:
       - title: Authentication
         docs:
           desc: |
-            Multi-factor authentication, security defaults, and password policy for every account in the tenant.
+            Multi-factor authentication, the sign-in methods users can register, security defaults, and password policy for every account in the tenant.
         filters: asset.platform == "microsoft365" || asset.platform == "bicep" || asset.family.contains("terraform")
         checks:
           - uid: mondoo-m365-security-ensure-multifactor-authentication-is-enabled-for-all-users-in-administrative-roles
           - uid: mondoo-m365-security-ensure-multifactor-authentication-is-enabled-for-all-users-in-all-roles
+          - uid: mondoo-m365-security-mfa-required-for-admin-portals-and-azure-management
           - uid: mondoo-m365-security-ensure-security-defaults-is-disabled-on-azure-active-directory
           - uid: mondoo-m365-security-ensure-that-ms-365-passwords-are-not-set-to-expire
+          - uid: mondoo-m365-security-strong-authentication-methods-enabled
+          - uid: mondoo-m365-security-users-mfa-capable
       - title: Conditional Access & Identity Protection
         docs:
           desc: |
@@ -67,6 +70,7 @@ policies:
           - uid: mondoo-m365-security-ensure-that-between-two-and-four-global-admins-are-designated
           - uid: mondoo-m365-security-require-pim-for-privileged-roles
           - uid: mondoo-m365-security-privileged-role-activation-requires-mfa
+          - uid: mondoo-m365-security-privileged-users-mfa-capable
           - uid: mondoo-m365-security-privileged-roles-limited-standing-holders
           - uid: mondoo-m365-security-guests-hold-no-directory-roles
           - uid: mondoo-m365-security-disabled-users-hold-no-directory-roles
@@ -77,7 +81,7 @@ policies:
       - title: Applications & Consent
         docs:
           desc: |
-            Which applications users can consent to, what permissions third-party applications hold, and whether application identities and their credentials are still in use.
+            Which applications users can consent to, what permissions third-party applications hold, and whether application identities and their credentials are still in use and valid.
         filters: asset.platform == "microsoft365"
         checks:
           - uid: mondoo-m365-security-ensure-third-party-integrated-applications-are-not-allowed
@@ -87,15 +91,18 @@ policies:
           - uid: mondoo-m365-security-privileged-applications-no-service-principal-owners
           - uid: mondoo-m365-security-third-party-service-principals-recently-used
           - uid: mondoo-m365-security-application-credentials-recently-used
+          - uid: mondoo-m365-security-application-credentials-not-expired
       - title: Identity Governance
         docs:
           desc: |
-            Access reviews, guest access, and what default users can create in the tenant.
+            Access reviews, guest access, unused accounts, and what default users can create in the tenant.
         filters: asset.platform == "microsoft365"
         checks:
           - uid: mondoo-m365-security-access-reviews-fully-decided
           - uid: mondoo-m365-security-guest-access-restricted
+          - uid: mondoo-m365-security-usage-users-recent-sign-in
           - uid: mondoo-m365-security-default-users-cannot-create-tenants-or-security-groups
+          - uid: mondoo-m365-security-users-cannot-create-microsoft-365-groups
       - title: Email Authentication & Transport
         docs:
           desc: |
@@ -1162,7 +1169,7 @@ queries:
       desc: |
         This check verifies that every account in the tenant, not only the administrators, must present a second factor.
 
-        The control is a Conditional Access policy created in the Microsoft Entra admin center under **Entra ID > Conditional Access > Policies**, with the **Users** assignment set to all users and **Grant** set to require multifactor authentication. A Microsoft 365 tenant with no such policy leaves ordinary accounts protected by a password alone. This check requires an enabled policy, not one in report-only or off state, that is assigned to all users and all resources and requires multifactor authentication or an authentication strength. Declared as code, it is a conditional access policy resource including all users with a multifactor grant control.
+        The control is a Conditional Access policy created in the Microsoft Entra admin center under **Entra ID > Conditional Access > Policies**, with the **Users** assignment set to all users and **Grant** set to require multifactor authentication. A Microsoft 365 tenant with no such policy leaves ordinary accounts protected by a password alone. This check requires an enabled policy, not one in report-only or off state, that is assigned to all users and all resources and requires multifactor authentication or an authentication strength. If that policy excludes **Office 365**, a second policy must require the same for Office 365. Declared as code, it is a conditional access policy resource including all users with a multifactor grant control.
 
         **Why this matters**
 
@@ -1172,6 +1179,8 @@ queries:
 
         A password reaches the attacker through reuse or a convincing sign-in page, and with no second factor that is the end of the story. With one, the harvested password is worth nothing on its own.
 
+        An exclusion undoes this without a visible sign. A policy for all resources that excludes Office 365 looks complete in the policy list, but mail, files, and chats still open with a password alone.
+
         Enforcing tenant-wide blocks sign-in for anyone who has not registered a method, so confirm registration coverage and communicate the change before turning the policy on, exclude at least one emergency access account, and use report-only mode first to find the service accounts and shared mailboxes that will need a different approach.
       audit: |
         ### Audit via Console
@@ -1179,8 +1188,9 @@ queries:
         1. Sign in to the Microsoft Entra admin center at `https://entra.microsoft.com`.
         2. Go to **Entra ID** > **Conditional Access** > **Policies**.
         3. Look for a policy whose **Users** assignment includes **All users**, that targets **All resources**, and whose **Grant** control requires multifactor authentication or an authentication strength.
+        4. Open **Target resources** > **Exclude** in that policy. If **Office 365** is listed, look for a second policy that requires the same from all users for Office 365.
 
-        A passing tenant has at least one such policy set to **On**. A failing tenant has no such policy, scopes it to selected apps only, or has it in **Report-only** or **Off** state.
+        A passing tenant has at least one such policy set to **On**, and no gap for Office 365. A failing tenant has no such policy, scopes it to selected apps only, excludes Office 365 without a second policy, or has the policy in **Report-only** or **Off** state.
 
         ### Audit via PowerShell
 
@@ -1197,7 +1207,19 @@ queries:
           }
         ```
 
-        A passing tenant returns at least one policy. A failing tenant returns nothing.
+        A passing tenant returns at least one policy. A failing tenant returns nothing. If `Conditions.Applications.ExcludeApplications` of every returned policy contains `Office365`, the tenant also fails, unless another policy requires multifactor authentication from all users for `Office365`.
+
+        ### Audit via CLI
+
+        Sign in to the Azure CLI as a service principal that has the Microsoft Graph application permission `Policy.Read.All`, because the token of a user who signs in to the Azure CLI does not carry it. Then list the enabled policies:
+
+        ```bash
+        az rest --method get \
+          --url 'https://graph.microsoft.com/v1.0/identity/conditionalAccess/policies' \
+          --query "value[?state=='enabled'].{name:displayName, users:conditions.users.includeUsers, include:conditions.applications.includeApplications, exclude:conditions.applications.excludeApplications, grant:grantControls.builtInControls, strength:grantControls.authenticationStrength.displayName}"
+        ```
+
+        A passing tenant has a policy with `All` under `users` and `include`, and with `mfa` under `grant` or a value under `strength`. It does not list `Office365` under `exclude`, or another such policy includes `Office365`. A failing tenant has no such policy.
       remediation:
         - id: console
           desc: |
@@ -1214,6 +1236,45 @@ queries:
             9. Select `Create`.
 
             **WARNING:** Enforcing MFA tenant wide blocks sign-in for any user who has not registered an authentication method. Communicate the change and confirm registration coverage before enabling the policy.
+
+            If an existing policy excludes Office 365, open **Target resources** > **Exclude** in that policy and remove **Office 365**, or create a second policy that requires multifactor authentication for Office 365.
+        - id: cli
+          desc: |
+            **To require multifactor authentication for all users using the Azure CLI:**
+
+            Sign in to the Azure CLI as a service principal that has the Microsoft Graph application permission `Policy.ReadWrite.ConditionalAccess`, because the token of a user who signs in to the Azure CLI does not carry it. The service principal also needs `Policy.Read.All`.
+
+            Create the policy in report-only mode and exclude your emergency access account:
+
+            ```bash
+            az rest --method post \
+              --url 'https://graph.microsoft.com/v1.0/identity/conditionalAccess/policies' \
+              --headers 'Content-Type=application/json' \
+              --body '{
+                "displayName": "Require MFA for all users",
+                "state": "enabledForReportingButNotEnforced",
+                "conditions": {
+                  "clientAppTypes": ["all"],
+                  "users": {
+                    "includeUsers": ["All"],
+                    "excludeUsers": ["<breakglass-account-id>"]
+                  },
+                  "applications": {"includeApplications": ["All"]}
+                },
+                "grantControls": {"operator": "OR", "builtInControls": ["mfa"]}
+              }'
+            ```
+
+            After you have checked the sign-in logs, turn the policy on. Use the `id` that the first command returned:
+
+            ```bash
+            az rest --method patch \
+              --url 'https://graph.microsoft.com/v1.0/identity/conditionalAccess/policies/<policy-id>' \
+              --headers 'Content-Type=application/json' \
+              --body '{"state": "enabled"}'
+            ```
+
+            If an existing policy excludes Office 365, remove `Office365` from its `excludeApplications` list instead.
         - id: powershell
           desc: |
             **Using Microsoft Graph PowerShell**
@@ -1295,34 +1356,96 @@ queries:
         conditions.users.includeUsers.contains("All") &&
         conditions.applications.includeApplications.contains("All")
       )
+      microsoft.conditionalAccess.policies.where(
+        state == "enabled" &&
+        conditions != empty &&
+        conditions.users != empty &&
+        conditions.applications != empty &&
+        grantControls != empty
+      ).where(
+        grantControls.builtInControls.contains("mfa") ||
+        grantControls.authenticationStrength != empty
+      ).where(
+        conditions.users.includeUsers.contains("All") &&
+        conditions.applications.includeApplications.any(_.in(["All", "Office365"]))
+      ).any(
+        conditions.applications.excludeApplications == empty ||
+        conditions.applications.excludeApplications.none(_ == "Office365")
+      )
   - uid: mondoo-m365-security-ensure-multifactor-authentication-is-enabled-for-all-users-in-all-roles-terraform-hcl
     filters: |
       asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == 'azuread_conditional_access_policy')
     mql: |
-      terraform.resources('azuread_conditional_access_policy').any(
-        arguments['state'] == 'enabled' &&
-        blocks.where(type == 'conditions').any(
-          blocks.where(type == 'users').any(arguments['included_users'].contains('All'))
+      terraform.resources("azuread_conditional_access_policy").any(
+        arguments["state"] == "enabled" &&
+        blocks.where(type == "conditions").any(
+          blocks.where(type == "users").any(arguments["included_users"].contains("All")) &&
+          blocks.where(type == "applications").any(arguments["included_applications"].contains("All"))
         ) &&
-        blocks.where(type == 'grant_controls').any(arguments['built_in_controls'].contains('mfa'))
+        blocks.where(type == "grant_controls").any(
+          arguments["built_in_controls"].contains("mfa") || arguments["authentication_strength_policy_id"] != empty
+        )
+      )
+      terraform.resources("azuread_conditional_access_policy").where(
+        arguments["state"] == "enabled" &&
+        blocks.where(type == "conditions").any(
+          blocks.where(type == "users").any(arguments["included_users"].contains("All"))
+        ) &&
+        blocks.where(type == "grant_controls").any(
+          arguments["built_in_controls"].contains("mfa") || arguments["authentication_strength_policy_id"] != empty
+        )
+      ).any(
+        blocks.where(type == "conditions").any(
+          blocks.where(type == "applications").where(arguments["included_applications"].any(_.in(["All", "Office365"]))).any(
+            arguments["excluded_applications"] == empty || arguments["excluded_applications"].none(_ == "Office365")
+          )
+        )
       )
   - uid: mondoo-m365-security-ensure-multifactor-authentication-is-enabled-for-all-users-in-all-roles-terraform-plan
     filters: |
       asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == 'azuread_conditional_access_policy')
     mql: |
-      terraform.plan.resourceChanges.where(type == 'azuread_conditional_access_policy').any(
-        change.after['state'] == 'enabled' &&
-        change.after['conditions'].any(_['users'].any(_['included_users'].contains('All'))) &&
-        change.after['grant_controls'].any(_['built_in_controls'].contains('mfa'))
+      terraform.plan.resourceChanges.where(type == "azuread_conditional_access_policy" && change.actions.any(_ != /delete|forget/)).any(
+        change.after["state"] == "enabled" &&
+        change.after["conditions"].any(
+          _["users"].any(_["included_users"].contains("All")) &&
+          _["applications"].any(_["included_applications"].contains("All"))
+        ) &&
+        change.after["grant_controls"].any(_["built_in_controls"].contains("mfa") || _["authentication_strength_policy_id"] != empty)
+      )
+      terraform.plan.resourceChanges.where(type == "azuread_conditional_access_policy" && change.actions.any(_ != /delete|forget/)).where(
+        change.after["state"] == "enabled" &&
+        change.after["conditions"].any(_["users"].any(_["included_users"].contains("All"))) &&
+        change.after["grant_controls"].any(_["built_in_controls"].contains("mfa") || _["authentication_strength_policy_id"] != empty)
+      ).any(
+        change.after["conditions"].any(
+          _["applications"].where(_["included_applications"].any(_.in(["All", "Office365"]))).any(
+            _["excluded_applications"] == empty || _["excluded_applications"].none(_ == "Office365")
+          )
+        )
       )
   - uid: mondoo-m365-security-ensure-multifactor-authentication-is-enabled-for-all-users-in-all-roles-terraform-state
     filters: |
       asset.platform == "terraform-state" && terraform.state.resources.contains(type == 'azuread_conditional_access_policy')
     mql: |
-      terraform.state.resources.where(type == 'azuread_conditional_access_policy').any(
-        values['state'] == 'enabled' &&
-        values['conditions'].any(_['users'].any(_['included_users'].contains('All'))) &&
-        values['grant_controls'].any(_['built_in_controls'].contains('mfa'))
+      terraform.state.resources.where(type == "azuread_conditional_access_policy").any(
+        values["state"] == "enabled" &&
+        values["conditions"].any(
+          _["users"].any(_["included_users"].contains("All")) &&
+          _["applications"].any(_["included_applications"].contains("All"))
+        ) &&
+        values["grant_controls"].any(_["built_in_controls"].contains("mfa") || _["authentication_strength_policy_id"] != empty)
+      )
+      terraform.state.resources.where(type == "azuread_conditional_access_policy").where(
+        values["state"] == "enabled" &&
+        values["conditions"].any(_["users"].any(_["included_users"].contains("All"))) &&
+        values["grant_controls"].any(_["built_in_controls"].contains("mfa") || _["authentication_strength_policy_id"] != empty)
+      ).any(
+        values["conditions"].any(
+          _["applications"].where(_["included_applications"].any(_.in(["All", "Office365"]))).any(
+            _["excluded_applications"] == empty || _["excluded_applications"].none(_ == "Office365")
+          )
+        )
       )
   - uid: mondoo-m365-security-ensure-multifactor-authentication-is-enabled-for-all-users-in-all-roles-bicep
     filters: asset.platform == "bicep" && bicep.resources.any(type == "Microsoft.Graph/conditionalAccessPolicies")
@@ -1331,6 +1454,336 @@ queries:
         body["state"] == "enabled" &&
         body["conditions"]["users"]["includeUsers"].any(_ == "All") &&
         body["grantControls"]["builtInControls"].any(_ == "mfa")
+      )
+  # No Bicep variant or remediation: Microsoft Graph Bicep documents no resource type for Conditional Access policies.
+  - uid: mondoo-m365-security-mfa-required-for-admin-portals-and-azure-management
+    title: Ensure MFA is required for admin portals and Azure management
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-14
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-d-person-or-entity-authentication
+      compliance/iso-27001-2022: iso-27001-2022-a-8-5
+      compliance/nis-2: nis-2-21-2-j
+      compliance/nist-csf-1: nist-csf-1-pr-ac-7
+      compliance/nist-csf-2: nist-csf-2-pr-aa-03
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-2
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-3
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-8-4-1
+      compliance/soc2-2017: soc2-control-cc6-1-4
+      compliance/vda-isa-5: vda-isa-5-4-1-2
+    variants:
+      - uid: mondoo-m365-security-mfa-required-for-admin-portals-and-azure-management-microsoft365
+        tags:
+          mondoo.com/filter-title: Microsoft 365
+          mondoo.com/filter-icon: microsoft
+      - uid: mondoo-m365-security-mfa-required-for-admin-portals-and-azure-management-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-m365-security-mfa-required-for-admin-portals-and-azure-management-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-m365-security-mfa-required-for-admin-portals-and-azure-management-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+    docs:
+      desc: |
+        This check verifies that every user must pass multifactor authentication to open a Microsoft admin portal or to manage Azure resources.
+
+        The control is a Conditional Access policy in the Microsoft Entra admin center under **Entra ID > Conditional Access > Policies**. Two target resources matter. **Microsoft Admin Portals** covers the Azure portal, the Exchange admin center, the Microsoft 365 admin center, and the Microsoft Defender portal. **Windows Azure Service Management API** covers Azure Resource Manager, which the Azure CLI, Azure PowerShell, and Terraform call. For each of them, an enabled policy must be assigned to all users, must not exclude the resource, and must require multifactor authentication or an authentication strength. One policy for all resources is enough if it excludes neither of them.
+
+        **Why this matters**
+
+        These two entry points control everything else. An attacker who signs in to them with a stolen password can read the directory, list every Azure resource, and look for the next account to take over.
+
+        Microsoft enforces multifactor authentication for many admin sign-ins by itself, but this does not close the gap. For the Azure CLI, Azure PowerShell, and the REST API it applies only to create, update, and delete operations. Read operations still work with a password alone, and tenants could postpone the start.
+
+        An exclusion is easy to miss. A policy for all resources often excludes the Azure management API because a script broke, and the exclusion stays after the script is gone.
+
+        Exclude at least one emergency access account from the policy, and protect that account with a passkey or a certificate. Scripts that sign in with a user account stop working, so move them to a managed identity or a service principal first.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in to the [Microsoft Entra admin center](https://entra.microsoft.com).
+        2. Go to **Entra ID** > **Conditional Access** > **Policies**.
+        3. Look for policies that are **On**, include **All users**, and require multifactor authentication or an authentication strength under **Grant**.
+        4. In each of them, open **Target resources** and review the **Include** and **Exclude** tabs.
+
+        A passing tenant covers both **Microsoft Admin Portals** and **Windows Azure Service Management API**, by name or through **All resources**, without excluding them. A failing tenant leaves at least one of them uncovered.
+
+        ### Audit via CLI
+
+        Sign in to the Azure CLI as a service principal that has the Microsoft Graph application permission `Policy.Read.All`, because the token of a user who signs in to the Azure CLI does not carry it. Then list the enabled policies:
+
+        ```bash
+        az rest --method get \
+          --url 'https://graph.microsoft.com/v1.0/identity/conditionalAccess/policies' \
+          --query "value[?state=='enabled'].{name:displayName, users:conditions.users.includeUsers, include:conditions.applications.includeApplications, exclude:conditions.applications.excludeApplications, grant:grantControls.builtInControls, strength:grantControls.authenticationStrength.displayName}"
+        ```
+
+        Look at the policies with `All` under `users` that have `mfa` under `grant` or a value under `strength`. A passing tenant includes `MicrosoftAdminPortals` and `797f4846-ba00-4fd7-ba43-dac1f8f63013` in them, by value or through `All`, and does not exclude them there. A failing tenant misses at least one of the two.
+
+        ### Audit via PowerShell
+
+        Run the same test for both target resources:
+
+        ```powershell
+        Connect-MgGraph -Scopes "Policy.Read.All"
+        $policies = Get-MgIdentityConditionalAccessPolicy -All | Where-Object {
+            $_.State -eq "enabled" -and
+            $_.Conditions.Users.IncludeUsers -contains "All" -and
+            ($_.GrantControls.BuiltInControls -contains "mfa" -or $_.GrantControls.AuthenticationStrength.Id)
+        }
+        foreach ($app in "MicrosoftAdminPortals", "797f4846-ba00-4fd7-ba43-dac1f8f63013") {
+            $covering = $policies | Where-Object {
+                ($_.Conditions.Applications.IncludeApplications -contains "All" -or
+                 $_.Conditions.Applications.IncludeApplications -contains $app) -and
+                $_.Conditions.Applications.ExcludeApplications -notcontains $app
+            }
+            [pscustomobject]@{ Resource = $app; Policies = $covering.DisplayName -join ", " }
+        }
+        ```
+
+        A passing tenant shows at least one policy for each of the two resources. A failing tenant shows an empty value for one of them.
+      remediation:
+        - id: console
+          desc: |
+            **To require multifactor authentication for admin portals and Azure management:**
+
+            1. Sign in to the [Microsoft Entra admin center](https://entra.microsoft.com) as at least a Conditional Access Administrator.
+            2. Go to **Entra ID** > **Conditional Access** > **Policies** and select **New policy**.
+            3. Under **Users or workload identities**, include **All users** and exclude your emergency access accounts.
+            4. Under **Target resources** > **Include**, choose **Select resources** and add **Microsoft Admin Portals** and **Windows Azure Service Management API**.
+            5. Under **Grant**, select **Grant access** and **Require multifactor authentication**.
+            6. Set **Enable policy** to **Report-only** and select **Create**.
+            7. Check the sign-in logs for accounts that would be blocked, then set the policy to **On**.
+
+            If a policy for all resources exists and excludes one of the two resources, you can remove that exclusion instead.
+        - id: cli
+          desc: |
+            **To require multifactor authentication for admin portals and Azure management using the Azure CLI:**
+
+            Sign in to the Azure CLI as a service principal that has the Microsoft Graph application permission `Policy.ReadWrite.ConditionalAccess`, because the token of a user who signs in to the Azure CLI does not carry it. The service principal also needs `Policy.Read.All`.
+
+            Create the policy in report-only mode and exclude your emergency access account:
+
+            ```bash
+            az rest --method post \
+              --url 'https://graph.microsoft.com/v1.0/identity/conditionalAccess/policies' \
+              --headers 'Content-Type=application/json' \
+              --body '{
+                "displayName": "Require MFA for admin portals and Azure management",
+                "state": "enabledForReportingButNotEnforced",
+                "conditions": {
+                  "clientAppTypes": ["all"],
+                  "users": {
+                    "includeUsers": ["All"],
+                    "excludeUsers": ["<breakglass-account-id>"]
+                  },
+                  "applications": {"includeApplications": ["MicrosoftAdminPortals", "797f4846-ba00-4fd7-ba43-dac1f8f63013"]}
+                },
+                "grantControls": {"operator": "OR", "builtInControls": ["mfa"]}
+              }'
+            ```
+
+            After you have checked the sign-in logs, turn the policy on. Use the `id` that the first command returned:
+
+            ```bash
+            az rest --method patch \
+              --url 'https://graph.microsoft.com/v1.0/identity/conditionalAccess/policies/<policy-id>' \
+              --headers 'Content-Type=application/json' \
+              --body '{"state": "enabled"}'
+            ```
+        - id: powershell
+          desc: |
+            **To require multifactor authentication for admin portals and Azure management using Microsoft Graph PowerShell:**
+
+            Create the policy in report-only mode, check the sign-in logs, and then set `state` to `enabled`:
+
+            ```powershell
+            Connect-MgGraph -Scopes "Policy.ReadWrite.ConditionalAccess", "Policy.Read.All"
+            $params = @{
+                displayName   = "Require MFA for admin portals and Azure management"
+                state         = "enabledForReportingButNotEnforced"
+                conditions    = @{
+                    clientAppTypes = @("all")
+                    users          = @{
+                        includeUsers = @("All")
+                        excludeUsers = @("<breakglass-account-id>")
+                    }
+                    applications   = @{
+                        includeApplications = @("MicrosoftAdminPortals", "797f4846-ba00-4fd7-ba43-dac1f8f63013")
+                    }
+                }
+                grantControls = @{
+                    operator        = "OR"
+                    builtInControls = @("mfa")
+                }
+            }
+            $policy = New-MgIdentityConditionalAccessPolicy -BodyParameter $params
+
+            # After you have checked the sign-in logs:
+            Update-MgIdentityConditionalAccessPolicy -ConditionalAccessPolicyId $policy.Id -State "enabled"
+            ```
+        - id: terraform
+          desc: |
+            **To require multifactor authentication for admin portals and Azure management using Terraform:**
+
+            Test the policy with `state = "enabledForReportingButNotEnforced"` first. The second value in `included_applications` is the application ID of the Windows Azure Service Management API, which is the same in every tenant:
+
+            ```hcl
+            resource "azuread_conditional_access_policy" "admin_access_mfa" {
+              display_name = "Require MFA for admin portals and Azure management"
+              state        = "enabled"
+
+              conditions {
+                client_app_types = ["all"]
+
+                applications {
+                  included_applications = ["MicrosoftAdminPortals", "797f4846-ba00-4fd7-ba43-dac1f8f63013"]
+                }
+
+                users {
+                  included_users = ["All"]
+                  excluded_users = [azuread_user.breakglass.object_id]
+                }
+              }
+
+              grant_controls {
+                operator          = "OR"
+                built_in_controls = ["mfa"]
+              }
+            }
+            ```
+    refs:
+      - url: https://learn.microsoft.com/en-us/entra/identity/conditional-access/policy-old-require-mfa-azure-mgmt
+        title: Require MFA for Azure management with Conditional Access
+      - url: https://learn.microsoft.com/en-us/entra/identity/conditional-access/concept-conditional-access-cloud-apps
+        title: Targeting resources in Conditional Access policies
+      - url: https://learn.microsoft.com/en-us/entra/identity/authentication/concept-mandatory-multifactor-authentication
+        title: Plan for mandatory Microsoft Entra multifactor authentication
+  - uid: mondoo-m365-security-mfa-required-for-admin-portals-and-azure-management-microsoft365
+    filters: asset.platform == "microsoft365"
+    mql: |
+      microsoft.conditionalAccess.policies.where(
+        state == "enabled" &&
+        conditions != empty &&
+        conditions.users != empty &&
+        conditions.applications != empty &&
+        grantControls != empty
+      ).where(
+        grantControls.builtInControls.contains("mfa") ||
+        grantControls.authenticationStrength != empty
+      ).where(
+        conditions.users.includeUsers.contains("All") &&
+        conditions.applications.includeApplications.any(_.in(["All", "MicrosoftAdminPortals"]))
+      ).any(
+        conditions.applications.excludeApplications == empty ||
+        conditions.applications.excludeApplications.none(_ == "MicrosoftAdminPortals")
+      )
+      microsoft.conditionalAccess.policies.where(
+        state == "enabled" &&
+        conditions != empty &&
+        conditions.users != empty &&
+        conditions.applications != empty &&
+        grantControls != empty
+      ).where(
+        grantControls.builtInControls.contains("mfa") ||
+        grantControls.authenticationStrength != empty
+      ).where(
+        conditions.users.includeUsers.contains("All") &&
+        conditions.applications.includeApplications.any(_.in(["All", "797f4846-ba00-4fd7-ba43-dac1f8f63013"]))
+      ).any(
+        conditions.applications.excludeApplications == empty ||
+        conditions.applications.excludeApplications.none(_ == "797f4846-ba00-4fd7-ba43-dac1f8f63013")
+      )
+  - uid: mondoo-m365-security-mfa-required-for-admin-portals-and-azure-management-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "azuread_conditional_access_policy")
+    mql: |
+      terraform.resources("azuread_conditional_access_policy").where(
+        arguments["state"] == "enabled" &&
+        blocks.where(type == "conditions").any(
+          blocks.where(type == "users").any(arguments["included_users"].contains("All"))
+        ) &&
+        blocks.where(type == "grant_controls").any(
+          arguments["built_in_controls"].contains("mfa") || arguments["authentication_strength_policy_id"] != empty
+        )
+      ).any(
+        blocks.where(type == "conditions").any(
+          blocks.where(type == "applications").where(arguments["included_applications"].any(_.in(["All", "MicrosoftAdminPortals"]))).any(
+            arguments["excluded_applications"] == empty || arguments["excluded_applications"].none(_ == "MicrosoftAdminPortals")
+          )
+        )
+      )
+      terraform.resources("azuread_conditional_access_policy").where(
+        arguments["state"] == "enabled" &&
+        blocks.where(type == "conditions").any(
+          blocks.where(type == "users").any(arguments["included_users"].contains("All"))
+        ) &&
+        blocks.where(type == "grant_controls").any(
+          arguments["built_in_controls"].contains("mfa") || arguments["authentication_strength_policy_id"] != empty
+        )
+      ).any(
+        blocks.where(type == "conditions").any(
+          blocks.where(type == "applications").where(arguments["included_applications"].any(_.in(["All", "797f4846-ba00-4fd7-ba43-dac1f8f63013"]))).any(
+            arguments["excluded_applications"] == empty || arguments["excluded_applications"].none(_ == "797f4846-ba00-4fd7-ba43-dac1f8f63013")
+          )
+        )
+      )
+  - uid: mondoo-m365-security-mfa-required-for-admin-portals-and-azure-management-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "azuread_conditional_access_policy")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "azuread_conditional_access_policy" && change.actions.any(_ != /delete|forget/)).where(
+        change.after["state"] == "enabled" &&
+        change.after["conditions"].any(_["users"].any(_["included_users"].contains("All"))) &&
+        change.after["grant_controls"].any(_["built_in_controls"].contains("mfa") || _["authentication_strength_policy_id"] != empty)
+      ).any(
+        change.after["conditions"].any(
+          _["applications"].where(_["included_applications"].any(_.in(["All", "MicrosoftAdminPortals"]))).any(
+            _["excluded_applications"] == empty || _["excluded_applications"].none(_ == "MicrosoftAdminPortals")
+          )
+        )
+      )
+      terraform.plan.resourceChanges.where(type == "azuread_conditional_access_policy" && change.actions.any(_ != /delete|forget/)).where(
+        change.after["state"] == "enabled" &&
+        change.after["conditions"].any(_["users"].any(_["included_users"].contains("All"))) &&
+        change.after["grant_controls"].any(_["built_in_controls"].contains("mfa") || _["authentication_strength_policy_id"] != empty)
+      ).any(
+        change.after["conditions"].any(
+          _["applications"].where(_["included_applications"].any(_.in(["All", "797f4846-ba00-4fd7-ba43-dac1f8f63013"]))).any(
+            _["excluded_applications"] == empty || _["excluded_applications"].none(_ == "797f4846-ba00-4fd7-ba43-dac1f8f63013")
+          )
+        )
+      )
+  - uid: mondoo-m365-security-mfa-required-for-admin-portals-and-azure-management-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "azuread_conditional_access_policy")
+    mql: |
+      terraform.state.resources.where(type == "azuread_conditional_access_policy").where(
+        values["state"] == "enabled" &&
+        values["conditions"].any(_["users"].any(_["included_users"].contains("All"))) &&
+        values["grant_controls"].any(_["built_in_controls"].contains("mfa") || _["authentication_strength_policy_id"] != empty)
+      ).any(
+        values["conditions"].any(
+          _["applications"].where(_["included_applications"].any(_.in(["All", "MicrosoftAdminPortals"]))).any(
+            _["excluded_applications"] == empty || _["excluded_applications"].none(_ == "MicrosoftAdminPortals")
+          )
+        )
+      )
+      terraform.state.resources.where(type == "azuread_conditional_access_policy").where(
+        values["state"] == "enabled" &&
+        values["conditions"].any(_["users"].any(_["included_users"].contains("All"))) &&
+        values["grant_controls"].any(_["built_in_controls"].contains("mfa") || _["authentication_strength_policy_id"] != empty)
+      ).any(
+        values["conditions"].any(
+          _["applications"].where(_["included_applications"].any(_.in(["All", "797f4846-ba00-4fd7-ba43-dac1f8f63013"]))).any(
+            _["excluded_applications"] == empty || _["excluded_applications"].none(_ == "797f4846-ba00-4fd7-ba43-dac1f8f63013")
+          )
+        )
       )
   # No Terraform variants: the security defaults toggle has no azuread Terraform resource and can only be changed through the Graph API or portal.
   - uid: mondoo-m365-security-ensure-security-defaults-is-disabled-on-azure-active-directory
@@ -3364,6 +3817,160 @@ queries:
         title: Configure Microsoft Entra role settings in Privileged Identity Management
       - url: https://learn.microsoft.com/en-us/graph/identity-governance-pim-rules-overview
         title: Overview of rules in PIM APIs in Microsoft Graph
+  # No Terraform variants: which methods a user has registered is known only to the live tenant.
+  - uid: mondoo-m365-security-privileged-users-mfa-capable
+    title: Ensure every privileged user can use multifactor authentication
+    impact: 90
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-14
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-d-person-or-entity-authentication
+      compliance/iso-27001-2022: iso-27001-2022-a-8-5
+      compliance/nis-2: nis-2-21-2-j
+      compliance/nist-csf-1: nist-csf-1-pr-ac-7
+      compliance/nist-csf-2: nist-csf-2-pr-aa-03
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-2
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-3
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-8-4-1
+      compliance/soc2-2017: soc2-control-cc6-1-4
+      compliance/vda-isa-5: vda-isa-5-4-1-2
+    variants:
+      - uid: mondoo-m365-security-privileged-users-mfa-capable-microsoft365
+        tags:
+          mondoo.com/filter-title: Microsoft 365
+          mondoo.com/filter-icon: microsoft
+      - uid: mondoo-m365-security-privileged-users-mfa-capable-microsoft365-p2
+        tags:
+          mondoo.com/filter-title: Microsoft 365 with Entra ID P2
+          mondoo.com/filter-icon: microsoft
+    docs:
+      desc: |
+        This check verifies that every account with a privileged Microsoft Entra role has a registered multifactor method that it is allowed to use.
+
+        Microsoft Entra ID lists it under **Entra ID > Authentication methods > User registration details** as **MFA Capable**. A user is capable if a strong method is registered and the authentication methods policy allows it for that user. The report needs a Microsoft Entra ID P1 or P2 license and the permission `AuditLog.Read.All`. Without them the check reports an error and does not pass. The check looks at every enabled user, guests included, who holds a role that Microsoft marks as privileged. The role can be assigned directly or through a group. On a tenant with Microsoft Entra ID P2, users who can activate such a role in Privileged Identity Management count as well.
+
+        **Why this matters**
+
+        A privileged account without a method is protected by its password alone, or it lets the first person who signs in register one. An attacker who has the password registers a phone that belongs to the attacker, and then controls the account together with its second factor.
+
+        With a role such as Global Administrator or Privileged Role Administrator, the attacker can create new administrators, reset passwords, and turn off the policies that would stop the attack.
+
+        A Conditional Access policy for administrators does not show this gap. The policy can be correct while one administrator never registered a method.
+
+        Emergency access accounts are not an exception. Microsoft requires multifactor authentication for them too, so register a passkey or a certificate for each of them and store it in a safe place.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in to the [Microsoft Entra admin center](https://entra.microsoft.com).
+        2. Go to **Entra ID** > **Authentication methods** > **User registration details**.
+        3. Filter **MFA Capable** to **Not Capable** and look for the users who hold a privileged role.
+
+        A passing tenant lists no enabled user with a privileged role. A failing tenant lists at least one. The report marks every kind of administrator, so compare the result with the roles marked **PRIVILEGED** under **Entra ID** > **Roles & admins**.
+
+        ### Audit via CLI
+
+        Read the registration report. The signed-in account needs the Microsoft Graph permission `AuditLog.Read.All`:
+
+        ```bash
+        az rest --method get \
+          --url 'https://graph.microsoft.com/v1.0/reports/authenticationMethods/userRegistrationDetails?$filter=isMfaCapable%20eq%20false' \
+          --query "value[?isAdmin].{user:userPrincipalName, type:userType, admin:isAdmin, methods:methodsRegistered}"
+        ```
+
+        A passing tenant lists no enabled user with a privileged role. A failing tenant lists at least one. The report marks every kind of administrator, so compare the result with the roles marked **PRIVILEGED** under **Entra ID** > **Roles & admins**. The command returns one page. If the response contains `@odata.nextLink`, read the next page as well.
+
+        ### Audit via PowerShell
+
+        Read the registration report:
+
+        ```powershell
+        Connect-MgGraph -Scopes "AuditLog.Read.All"
+        Get-MgReportAuthenticationMethodUserRegistrationDetail -All -Filter "isMfaCapable eq false" |
+            Where-Object IsAdmin |
+            Select-Object UserPrincipalName, UserType, IsAdmin, MethodsRegistered
+        ```
+
+        A passing tenant lists no enabled user with a privileged role. A failing tenant lists at least one. The report marks every kind of administrator, so compare the result with the roles marked **PRIVILEGED** under **Entra ID** > **Roles & admins**.
+      remediation:
+        - id: console
+          desc: |
+            **To get a multifactor method registered for a privileged user:**
+
+            1. Sign in to the [Microsoft Entra admin center](https://entra.microsoft.com) as at least a Privileged Authentication Administrator.
+            2. Go to **Entra ID** > **Users** and select the user.
+            3. Select **Authentication methods** and then **Add authentication method**.
+            4. Choose **Temporary Access Pass**, set a short duration, and select **Add**. The method must be enabled in the authentication methods policy.
+            5. Give the pass to the user in person or by phone. The user signs in with it at `https://aka.ms/mysecurityinfo` and adds a passkey or Microsoft Authenticator.
+            6. If nobody uses the account, disable it instead.
+        - id: cli
+          desc: |
+            **To get a multifactor method registered for a privileged user using the Azure CLI:**
+
+            Create a Temporary Access Pass, with which the user can sign in once and register a passkey or Microsoft Authenticator. Sign in to the Azure CLI as a service principal that has the Microsoft Graph application permission `UserAuthenticationMethod.ReadWrite.All`, because the token of a user who signs in to the Azure CLI does not carry it.
+
+            ```bash
+            az rest --method post \
+              --url 'https://graph.microsoft.com/v1.0/users/<user-object-id>/authentication/temporaryAccessPassMethods' \
+              --headers 'Content-Type=application/json' \
+              --body '{"lifetimeInMinutes": 60, "isUsableOnce": true}'
+            ```
+
+            The command returns the pass once. Give it to the user in person or by phone.
+        - id: powershell
+          desc: |
+            **To get a multifactor method registered for a privileged user using Microsoft Graph PowerShell:**
+
+            Create a Temporary Access Pass, with which the user can sign in once and register a passkey or Microsoft Authenticator:
+
+            ```powershell
+            Connect-MgGraph -Scopes "UserAuthenticationMethod.ReadWrite.All"
+            $params = @{
+                lifetimeInMinutes = 60
+                isUsableOnce      = $true
+            }
+            New-MgUserAuthenticationTemporaryAccessPassMethod -UserId "<user-object-id>" -BodyParameter $params
+            ```
+        - id: terraform
+          desc: |
+            **To make a privileged user register using Terraform:**
+
+            Terraform cannot register a method for a person. It can create the Conditional Access policy that asks for multifactor authentication, and Microsoft Entra ID then makes a user without a method register one at the next sign-in. Whoever signs in first registers, so hand out a Temporary Access Pass to accounts whose password may be known to others:
+
+            ```hcl
+            resource "azuread_conditional_access_policy" "register_mfa" {
+              display_name = "Require MFA for administrators"
+              state        = "enabled"
+
+              conditions {
+                client_app_types = ["all"]
+
+                applications {
+                  included_applications = ["All"]
+                }
+
+                users {
+                  included_roles = ["62e90394-69f5-4237-9190-012177145e10"] # Global Administrator
+                  excluded_users = [azuread_user.breakglass.object_id]
+                }
+              }
+
+              grant_controls {
+                operator          = "OR"
+                built_in_controls = ["mfa"]
+              }
+            }
+            ```
+    refs:
+      - url: https://learn.microsoft.com/en-us/entra/identity/authentication/howto-authentication-methods-activity
+        title: Authentication methods activity
+      - url: https://learn.microsoft.com/en-us/graph/api/resources/userregistrationdetails
+        title: userRegistrationDetails resource type
+      - url: https://learn.microsoft.com/en-us/entra/identity/authentication/howto-authentication-temporary-access-pass
+        title: Configure a Temporary Access Pass
+      - url: https://learn.microsoft.com/en-us/entra/identity/role-based-access-control/security-emergency-access
+        title: Manage emergency access admin accounts
   # No Terraform variants: DMARC records are published at an external DNS provider, not in Microsoft 365.
   - uid: mondoo-m365-security-ensure-dmarc-records-published
     title: Ensure DMARC records are published for all Exchange domains
@@ -4705,6 +5312,178 @@ queries:
         title: Usage and insights report
       - url: https://learn.microsoft.com/en-us/entra/identity-platform/how-to-add-credentials
         title: Add and manage application credentials
+  # No Terraform variants: whether a credential has expired depends on the day of the scan, and most credentials are created outside Terraform.
+  - uid: mondoo-m365-security-application-credentials-not-expired
+    title: Ensure application secrets and certificates are not about to expire
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-12
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-5-17
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-1
+      compliance/nist-csf-2: nist-csf-2-pr-aa-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-5
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-12
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-8-6-3
+      compliance/soc2-2017: soc2-control-cc6-1-9
+      compliance/vda-isa-5: vda-isa-5-4-1-3
+    props:
+      - uid: mondooM365SecurityCredentialExpiryWarningDays
+        title: Days before its end date at which an application secret or certificate must be replaced
+        mql: |
+          return 30
+    filters: asset.platform == "microsoft365"
+    mql: |
+      microsoft.applications.list.all(
+        secrets.all(
+          expires != empty && expires > time.now + props.mondooM365SecurityCredentialExpiryWarningDays * time.day
+        )
+      )
+      microsoft.applications.list.all(
+        certificates.all(
+          expires != empty && expires > time.now + props.mondooM365SecurityCredentialExpiryWarningDays * time.day
+        )
+      )
+    docs:
+      desc: |
+        This check verifies that every client secret and certificate of an application registration has an end date that is more than 30 days away.
+
+        Application registrations sign in with client secrets and certificates, which are listed under **Entra ID > App registrations** on the **Certificates & secrets** page of the application. The check fails for a credential that has expired, that expires within 30 days, or that has no end date. The number of days is configurable. Lower it if you replace credentials automatically and give them a shorter lifetime.
+
+        **Why this matters**
+
+        When the last valid credential of an application expires, the application can no longer sign in. Backups, integrations, and scheduled jobs stop at that moment. The person who fixes it under pressure often creates a secret with the longest possible lifetime and sends it by mail or chat.
+
+        An expired credential that is still listed hides the ones that matter. Nobody can see at a glance which secret is in use and which one an attacker added. Adding a secret to an existing application is a known way to keep access to a tenant after the stolen password was changed.
+
+        Credentials without an end date stay valid until somebody deletes them, so a leaked one works for years.
+
+        Where the platform supports it, use a managed identity or a federated credential. Both work without a secret, so nothing can expire.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in to the [Microsoft Entra admin center](https://entra.microsoft.com).
+        2. Go to **Entra ID** > **App registrations** > **All applications**.
+        3. Open each application, select **Certificates & secrets**, and read the **Expires** dates on the **Certificates** and **Client secrets** tabs.
+
+        A passing tenant has only credentials that are valid for more than 30 days. A failing tenant has at least one that has expired, expires sooner, or has no end date.
+
+        ### Audit via CLI
+
+        List the end dates of all secrets and certificates:
+
+        ```bash
+        az rest --method get \
+          --url 'https://graph.microsoft.com/v1.0/applications?$select=appId,displayName,passwordCredentials,keyCredentials&$top=999' \
+          --query "value[].{app:displayName, appId:appId, secrets:passwordCredentials[].{keyId:keyId, end:endDateTime}, certificates:keyCredentials[].{keyId:keyId, end:endDateTime}}"
+        ```
+
+        A passing tenant shows only end dates that are more than 30 days away. A failing tenant shows an earlier date or an empty one. If the response contains `@odata.nextLink`, read the next page as well.
+
+        ### Audit via PowerShell
+
+        List the credentials that fail:
+
+        ```powershell
+        Connect-MgGraph -Scopes "Application.Read.All"
+        $limit = (Get-Date).AddDays(30)
+        Get-MgApplication -All | ForEach-Object {
+            $app = $_
+            @($app.PasswordCredentials) + @($app.KeyCredentials) |
+                Where-Object { $_ -and ($null -eq $_.EndDateTime -or $_.EndDateTime -lt $limit) } |
+                Select-Object @{ n = "App"; e = { $app.DisplayName } }, KeyId, DisplayName, EndDateTime
+        }
+        ```
+
+        A passing tenant returns nothing. A failing tenant lists each credential that has expired, expires soon, or has no end date.
+      remediation:
+        - id: console
+          desc: |
+            **To replace a credential using the Microsoft Entra admin center:**
+
+            1. Sign in to the [Microsoft Entra admin center](https://entra.microsoft.com).
+            2. Go to **Entra ID** > **App registrations** and open the application.
+            3. Select **Certificates & secrets**. Use **Upload certificate** for a new certificate, or **New client secret** for a new secret with a lifetime of less than 12 months.
+            4. Store the new credential where the application reads it, and check that the application signs in with it.
+            5. Delete the old credential. If the credential has already expired and the application works without it, delete it right away.
+        - id: cli
+          desc: |
+            **To replace a client secret using the Azure CLI:**
+
+            1. Add a new secret. The command shows its value once:
+
+            ```bash
+            az rest --method post \
+              --url "https://graph.microsoft.com/v1.0/applications(appId='<application-client-id>')/addPassword" \
+              --headers 'Content-Type=application/json' \
+              --body '{"passwordCredential": {"displayName": "<description>", "endDateTime": "<yyyy-mm-dd>T00:00:00Z"}}'
+            ```
+
+            2. Store the new secret where the application reads it, and check that the application signs in with it.
+            3. Delete the old secret:
+
+            ```bash
+            az rest --method post \
+              --url "https://graph.microsoft.com/v1.0/applications(appId='<application-client-id>')/removePassword" \
+              --headers 'Content-Type=application/json' \
+              --body '{"keyId": "<old-key-id>"}'
+            ```
+
+            Replace a certificate in the Microsoft Entra admin center or with PowerShell.
+        - id: powershell
+          desc: |
+            **To replace a credential using Microsoft Graph PowerShell:**
+
+            Add the new secret, store it where the application reads it, and delete the old one after the application signs in with the new one. The last command deletes an old certificate:
+
+            ```powershell
+            Connect-MgGraph -Scopes "Application.ReadWrite.All"
+            $app = Get-MgApplication -Filter "appId eq '<application-client-id>'"
+
+            $new = @{
+                displayName = "<description>"
+                endDateTime = (Get-Date).AddMonths(6)
+            }
+            Add-MgApplicationPassword -ApplicationId $app.Id -PasswordCredential $new
+
+            Remove-MgApplicationPassword -ApplicationId $app.Id -KeyId "<old-key-id>"
+
+            $keep = @($app.KeyCredentials | Where-Object KeyId -ne "<old-certificate-key-id>")
+            Update-MgApplication -ApplicationId $app.Id -KeyCredentials $keep
+            ```
+        - id: terraform
+          desc: |
+            **To replace a secret before it expires using Terraform:**
+
+            Let a `time_rotating` resource decide when Terraform creates a new secret. The secret below is valid for 180 days and is replaced by the first apply after 120 days, so run Terraform on a schedule:
+
+            ```hcl
+            resource "time_rotating" "app_secret" {
+              rotation_days = 120
+            }
+
+            resource "azuread_application_password" "current" {
+              application_id = azuread_application.app.id
+              end_date       = timeadd(time_rotating.app_secret.rfc3339, "4320h")
+
+              rotate_when_changed = {
+                rotation = time_rotating.app_secret.id
+              }
+
+              lifecycle {
+                create_before_destroy = true
+              }
+            }
+            ```
+    refs:
+      - url: https://learn.microsoft.com/en-us/entra/identity-platform/how-to-add-credentials
+        title: Add and manage app credentials in Microsoft Entra ID
+      - url: https://learn.microsoft.com/en-us/graph/api/application-addpassword
+        title: Add a password to an application with Microsoft Graph
   # No Terraform variants: the check joins granted permissions with ownership across all applications in the tenant.
   - uid: mondoo-m365-security-privileged-applications-no-service-principal-owners
     title: Ensure high-risk apps are not owned by service principals
@@ -5001,6 +5780,147 @@ queries:
         title: Configure external collaboration settings
       - url: https://learn.microsoft.com/en-us/entra/identity/users/users-restrict-guest-permissions
         title: Restrict guest access permissions in Microsoft Entra ID
+  # No Terraform variants: whether an account signs in is operational activity with no configuration counterpart.
+  - uid: mondoo-m365-security-usage-users-recent-sign-in
+    title: Ensure enabled user accounts have signed in recently
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-08
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-308-a-4-ii-c-information-access-management-access-establishment-and-modification
+      compliance/iso-27001-2022: iso-27001-2022-a-5-18
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-2
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-1
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-8-2-6
+      compliance/soc2-2017: soc2-control-cc6-2-3
+      compliance/vda-isa-5: vda-isa-5-4-1-3
+    props:
+      - uid: mondooM365SecurityUsageWindowDays
+        title: Days without a successful sign-in after which an enabled user account is considered unused
+        mql: |
+          return 90
+    filters: asset.platform == "microsoft365"
+    mql: |
+      microsoft.users.list.where(
+        accountEnabled == true &&
+        createdDateTime < time.now - props.mondooM365SecurityUsageWindowDays * time.day
+      ).all(
+        signInActivity.lastSuccessfulSignInDateTime != empty &&
+        parse.date(
+          signInActivity.lastSuccessfulSignInDateTime
+        ) > time.now - props.mondooM365SecurityUsageWindowDays * time.day
+      )
+    docs:
+      desc: |
+        This check verifies that every enabled account in the tenant, guests included, is still in use.
+
+        Microsoft Entra ID records the last successful sign-in of each user, both by the user and by an app on behalf of the user. The check requires one within the last 90 days. The period is configurable. An account that never signed in fails, and an account that was created within the period is left out. The data needs a Microsoft Entra ID P1 or P2 license and the permission `AuditLog.Read.All`. Without them the check reports an error and does not pass.
+
+        **Why this matters**
+
+        An account that nobody uses still opens mail, files, and applications for whoever has its password. Its owner has left, or has forgotten that it exists, so nobody reports a strange sign-in or an unexpected prompt.
+
+        Attackers try old passwords from earlier data leaks against such accounts. An old account often has an old password, and nobody has registered a second factor for it. The first person who signs in can then register one.
+
+        Guest accounts are the usual case. They are created for one shared file and stay for years, although the other company no longer employs the person.
+
+        People on long leave also show up here. Disable their accounts until they return. Emergency access accounts are meant to be unused, so sign in with them on a regular schedule to test them, and raise an alert on every sign-in.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in to the [Microsoft Entra admin center](https://entra.microsoft.com) as at least a Reports Reader.
+        2. Go to **Entra ID** > **Users**, select **Manage view** > **Edit columns**, and add **Last interactive sign-in time**.
+        3. Add a filter for a sign-in time that is more than 90 days ago, and look for enabled accounts.
+        4. Open each account that you find and check its non-interactive sign-ins with **See all sign-ins** on the **Sign-ins** tile. The column does not show them.
+
+        A passing tenant has no enabled account older than 90 days without a successful sign-in in that period. A failing tenant has at least one.
+
+        ### Audit via CLI
+
+        Read the sign-in activity of the enabled users. The signed-in account needs the Microsoft Graph permissions `User.Read.All` and `AuditLog.Read.All`:
+
+        ```bash
+        az rest --method get \
+          --url 'https://graph.microsoft.com/v1.0/users?$filter=accountEnabled%20eq%20true&$select=userPrincipalName,userType,createdDateTime,signInActivity&$top=120' \
+          --query "value[].{user:userPrincipalName, type:userType, created:createdDateTime, last:signInActivity.lastSuccessfulSignInDateTime}"
+        ```
+
+        A passing tenant shows a date within the last 90 days under `last` for every account that was created earlier. A failing tenant shows an older date or no date. If the response contains `@odata.nextLink`, read the next page as well.
+
+        ### Audit via PowerShell
+
+        List the enabled accounts without a recent sign-in:
+
+        ```powershell
+        Connect-MgGraph -Scopes "User.Read.All", "AuditLog.Read.All"
+        $cutoff = (Get-Date).AddDays(-90)
+        Get-MgUser -All -Filter "accountEnabled eq true" -Property UserPrincipalName, UserType, CreatedDateTime, SignInActivity |
+            Where-Object {
+                $_.CreatedDateTime -lt $cutoff -and
+                ($null -eq $_.SignInActivity.LastSuccessfulSignInDateTime -or
+                 $_.SignInActivity.LastSuccessfulSignInDateTime -lt $cutoff)
+            } |
+            Select-Object UserPrincipalName, UserType, CreatedDateTime
+        ```
+
+        A passing tenant returns nothing. A failing tenant lists each unused account.
+      remediation:
+        - id: console
+          desc: |
+            **To disable an unused account using the Microsoft Entra admin center:**
+
+            1. Sign in to the [Microsoft Entra admin center](https://entra.microsoft.com) as at least a User Administrator.
+            2. Go to **Entra ID** > **Users** and open the unused account.
+            3. Ask the manager or the sponsor of the account whether it is still needed.
+            4. Select **Edit properties**, clear **Account enabled** on the **Settings** tab, and select **Save**.
+            5. Delete the account after your retention period.
+
+            If the check reports an error, assign a Microsoft Entra ID P1 or P2 license to the tenant and grant `AuditLog.Read.All` to the application that runs the scan.
+        - id: cli
+          desc: |
+            **To disable an unused account using the Azure CLI:**
+
+            The signed-in account needs at least the User Administrator role:
+
+            ```bash
+            az rest --method patch \
+              --url 'https://graph.microsoft.com/v1.0/users/<user-object-id>' \
+              --headers 'Content-Type=application/json' \
+              --body '{"accountEnabled": false}'
+            ```
+        - id: powershell
+          desc: |
+            **To disable an unused account using Microsoft Graph PowerShell:**
+
+            ```powershell
+            Connect-MgGraph -Scopes "User.EnableDisableAccount.All", "User.Read.All"
+            Update-MgUser -UserId "<user-object-id>" -AccountEnabled:$false
+            ```
+        - id: terraform
+          desc: |
+            **To disable an unused account using Terraform:**
+
+            This works for accounts that Terraform manages. Set `account_enabled` to `false`, and remove the resource after your retention period:
+
+            ```hcl
+            resource "azuread_user" "former_employee" {
+              user_principal_name = "former.employee@example.com"
+              display_name        = "Former Employee"
+              account_enabled     = false
+            }
+            ```
+    refs:
+      - url: https://learn.microsoft.com/en-us/entra/identity/monitoring-health/howto-manage-inactive-user-accounts
+        title: How to manage inactive user accounts
+      - url: https://learn.microsoft.com/en-us/graph/api/resources/signinactivity
+        title: signInActivity resource type
+      - url: https://learn.microsoft.com/en-us/entra/identity/users/clean-up-stale-guest-accounts
+        title: Monitor and clean up stale guest accounts
   # No Terraform variants: the tenant authorization policy has no resource in the azuread Terraform provider.
   - uid: mondoo-m365-security-default-users-cannot-create-tenants-or-security-groups
     title: Ensure users cannot create tenants or security groups
@@ -5082,6 +6002,152 @@ queries:
         title: Default user permissions in Microsoft Entra ID
       - url: https://learn.microsoft.com/en-us/entra/identity/users/groups-self-service-management
         title: Set up self-service group management
+  # No Terraform variants: the azuread provider has no resource for the tenant-wide group settings.
+  - uid: mondoo-m365-security-users-cannot-create-microsoft-365-groups
+    title: Ensure users cannot create Microsoft 365 groups
+    impact: 45
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-5-15
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-6
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-7
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-2
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    filters: asset.platform == "microsoft365"
+    mql: |
+      microsoft.groupSettings.where(displayName == "Group.Unified").any(
+        values.any(name == "EnableGroupCreation" && value == /^false$/i)
+      )
+    docs:
+      desc: |
+        This check verifies that ordinary users cannot create Microsoft 365 groups on their own.
+
+        The setting is **Users can create Microsoft 365 groups in Azure portals, API or PowerShell** in the Microsoft Entra admin center, under **Entra ID > Groups > General**. It must be **No**. The default is **Yes**. The setting also applies to services that create a group in the background, such as Outlook, Microsoft Teams, SharePoint, Planner, and Viva Engage. Administrators, and the members of one group that you can name, keep the right to create groups.
+
+        **Why this matters**
+
+        Every Microsoft 365 group comes with a mailbox, a SharePoint site, and a member list that its owner controls. When everybody can create groups, company files end up in places that nobody in IT knows. The owner can add guests, and the guests keep their access after the project ends.
+
+        An attacker who has taken over one ordinary account can use this too. The attacker creates a group with a name that looks official, adds colleagues, and sends them messages that seem to come from inside the company.
+
+        If your organization wants self-service for Teams, leave the setting on and control the groups in another way. An expiration policy, a naming policy, and access reviews for guests are the usual means.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in to the [Microsoft Entra admin center](https://entra.microsoft.com).
+        2. Go to **Entra ID** > **Groups** > **General**.
+        3. Review **Users can create Microsoft 365 groups in Azure portals, API or PowerShell**.
+
+        A passing tenant shows **No**. A failing tenant shows **Yes**.
+
+        ### Audit via CLI
+
+        Read the tenant-wide group settings. The signed-in account needs the Microsoft Graph permission `GroupSettings.Read.All` or `Directory.Read.All`:
+
+        ```bash
+        az rest --method get \
+          --url 'https://graph.microsoft.com/v1.0/groupSettings' \
+          --query "value[?displayName=='Group.Unified'].values[] | [?name=='EnableGroupCreation'].value"
+        ```
+
+        A passing tenant returns `false`. A failing tenant returns `true`, or an empty list because the setting was never changed from its default.
+
+        ### Audit via PowerShell
+
+        Read the tenant-wide group settings:
+
+        ```powershell
+        Connect-MgGraph -Scopes "GroupSettings.Read.All"
+        (Get-MgGroupSetting | Where-Object DisplayName -eq "Group.Unified").Values |
+            Where-Object Name -eq "EnableGroupCreation"
+        ```
+
+        A passing tenant returns the value `false`. A failing tenant returns `true` or nothing.
+      remediation:
+        - id: console
+          desc: |
+            **To stop users from creating Microsoft 365 groups using the Microsoft Entra admin center:**
+
+            1. Sign in to the [Microsoft Entra admin center](https://entra.microsoft.com) as at least a Groups Administrator.
+            2. Go to **Entra ID** > **Groups** > **General**.
+            3. Set **Users can create Microsoft 365 groups in Azure portals, API or PowerShell** to **No**.
+            4. Select **Save**.
+
+            The change can take 15 minutes or more. To let some people create groups, name one group of allowed users with the Azure CLI or PowerShell.
+        - id: cli
+          desc: |
+            **To stop users from creating Microsoft 365 groups using the Azure CLI:**
+
+            The signed-in account needs the Microsoft Graph permission `GroupSettings.ReadWrite.All` or `Directory.ReadWrite.All`.
+
+            1. Look for existing settings:
+
+            ```bash
+            az rest --method get \
+              --url 'https://graph.microsoft.com/v1.0/groupSettings' \
+              --query "value[?displayName=='Group.Unified']"
+            ```
+
+            2. If the command returns an empty list, create the settings. Microsoft Entra ID uses the defaults for all other values:
+
+            ```bash
+            az rest --method post \
+              --url 'https://graph.microsoft.com/v1.0/groupSettings' \
+              --headers 'Content-Type=application/json' \
+              --body '{
+                "templateId": "62375ab9-6b52-47ed-826b-58e47e0e304b",
+                "values": [{"name": "EnableGroupCreation", "value": "false"}]
+              }'
+            ```
+
+            3. If settings exist, save the complete `values` list from step 1 in a file `group-settings.json` in the form `{"values": [...]}`. Set `EnableGroupCreation` to `false` in it, and send the whole list back, because the request replaces all values:
+
+            ```bash
+            az rest --method patch \
+              --url 'https://graph.microsoft.com/v1.0/groupSettings/<group-setting-id>' \
+              --headers 'Content-Type=application/json' \
+              --body @group-settings.json
+            ```
+
+            To let some people create groups, set `GroupCreationAllowedGroupId` to the object ID of a group that contains them.
+        - id: powershell
+          desc: |
+            **To stop users from creating Microsoft 365 groups using Microsoft Graph PowerShell:**
+
+            The script keeps all other group settings. To let some people create groups, set `GroupCreationAllowedGroupId` in the same way to the object ID of a group that contains them:
+
+            ```powershell
+            Connect-MgGraph -Scopes "GroupSettings.ReadWrite.All"
+            $setting = Get-MgGroupSetting | Where-Object DisplayName -eq "Group.Unified"
+            if ($setting) {
+                $values = @($setting.Values | ForEach-Object {
+                    $value = if ($_.Name -eq "EnableGroupCreation") { "false" } else { $_.Value }
+                    @{ name = $_.Name; value = $value }
+                })
+                Update-MgGroupSetting -GroupSettingId $setting.Id -BodyParameter @{ values = $values }
+            } else {
+                New-MgGroupSetting -BodyParameter @{
+                    templateId = "62375ab9-6b52-47ed-826b-58e47e0e304b"
+                    values     = @(@{ name = "EnableGroupCreation"; value = "false" })
+                }
+            }
+            ```
+        # No Terraform remediation: the azuread provider has no resource for the tenant-wide group settings.
+    refs:
+      - url: https://learn.microsoft.com/en-us/entra/identity/users/groups-self-service-management
+        title: Set up self-service group management
+      - url: https://learn.microsoft.com/en-us/microsoft-365/solutions/manage-creation-of-groups
+        title: Manage who can create Microsoft 365 Groups
+      - url: https://learn.microsoft.com/en-us/graph/group-directory-settings
+        title: Overview of group settings
   - uid: mondoo-m365-security-guests-hold-no-directory-roles-microsoft365
     filters: |
       asset.platform == "microsoft365" &&
@@ -5182,4 +6248,340 @@ queries:
         directoryRoleEligibilities.where(roleDefinition.isPrivileged).all(
           roleDefinition.templateId.in(props.mondooM365SecurityAllowedServicePrincipalRoles)
         )
+      )
+  # No Terraform variants: the azuread provider has no resource for the authentication methods policy.
+  - uid: mondoo-m365-security-strong-authentication-methods-enabled
+    title: Ensure strong sign-in methods are enabled and users are moved to them
+    impact: 65
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-14
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-d-person-or-entity-authentication
+      compliance/iso-27001-2022: iso-27001-2022-a-8-5
+      compliance/nis-2: nis-2-21-2-j
+      compliance/nist-csf-1: nist-csf-1-pr-ac-7
+      compliance/nist-csf-2: nist-csf-2-pr-aa-03
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-5
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-12
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-1-4
+      compliance/vda-isa-5: vda-isa-5-4-1-2
+    filters: asset.platform == "microsoft365"
+    mql: |
+      microsoft.policies.authenticationMethodsPolicy.authenticationMethodConfigurations.where(
+        id.in(["MicrosoftAuthenticator", "Fido2", "X509Certificate"])
+      ).any(state == "enabled")
+      microsoft.policies.authenticationMethodsPolicy.registrationCampaign.state == "enabled" ||
+        microsoft.policies.authenticationMethodsPolicy.registrationCampaign.state == "default" ||
+        microsoft.policies.authenticationMethodsPolicy.authenticationMethodConfigurations.where(
+          id.in(["Sms", "Voice"])
+        ).all(state == "disabled")
+    docs:
+      desc: |
+        This check verifies that the tenant offers strong multifactor methods and prompts users of weaker methods to switch to them.
+
+        The settings are in the Microsoft Entra admin center under **Entra ID > Authentication methods**. On the **Policies** page, at least one of **Microsoft Authenticator**, **Passkey (FIDO2)**, and **Certificate-based authentication** must be enabled. On the **Registration campaign** page, the state must be **Enabled** or **Microsoft managed**. The campaign asks users during sign-in to set up a passkey or Microsoft Authenticator. A disabled campaign is accepted only if **SMS** and **Voice call** are disabled as well, because nobody can then use these two weak methods.
+
+        **Why this matters**
+
+        A text message or a phone call is the weakest second factor. An attacker who convinces the mobile operator to move the phone number to another SIM card receives the codes. A fake sign-in page can also ask for the code and use it within seconds.
+
+        Users rarely replace a method that works. Without a prompt, an account that was set up with a phone number years ago still uses it today, even if passkeys are available. The attacker needs only one of these accounts.
+
+        A tenant that has moved every user to passkeys or certificates can disable the campaign after it has disabled SMS and voice calls.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in to the [Microsoft Entra admin center](https://entra.microsoft.com).
+        2. Go to **Entra ID** > **Authentication methods** > **Policies** and note which methods are enabled.
+        3. Go to **Entra ID** > **Authentication methods** > **Registration campaign** and review **State**.
+
+        A passing tenant has **Microsoft Authenticator**, **Passkey (FIDO2)**, or **Certificate-based authentication** enabled. Its campaign is **Enabled** or **Microsoft managed**, or both **SMS** and **Voice call** are disabled. A failing tenant has none of the three methods enabled, or has a disabled campaign while SMS or voice calls are allowed.
+
+        ### Audit via CLI
+
+        Sign in to the Azure CLI as a service principal that has the Microsoft Graph application permission `Policy.Read.All`, because the token of a user who signs in to the Azure CLI does not carry it. Then read the policy:
+
+        ```bash
+        az rest --method get \
+          --url 'https://graph.microsoft.com/v1.0/policies/authenticationMethodsPolicy' \
+          --query "{campaign:registrationEnforcement.authenticationMethodsRegistrationCampaign.state, methods:authenticationMethodConfigurations[].{id:id, state:state}}"
+        ```
+
+        A passing tenant shows `enabled` for `MicrosoftAuthenticator`, `Fido2`, or `X509Certificate`. The campaign is `enabled` or `default`, where `default` means Microsoft managed, or `Sms` and `Voice` are both `disabled`. A failing tenant does not meet one of these conditions.
+
+        ### Audit via PowerShell
+
+        Read the campaign state and the state of each method:
+
+        ```powershell
+        Connect-MgGraph -Scopes "Policy.Read.All"
+        $policy = Get-MgPolicyAuthenticationMethodPolicy
+        $policy.RegistrationEnforcement.AuthenticationMethodsRegistrationCampaign.State
+        $policy.AuthenticationMethodConfigurations | Select-Object Id, State
+        ```
+
+        Compare the output with the values described for the Azure CLI. Pass and fail are the same.
+      remediation:
+        - id: console
+          desc: |
+            **To enable strong methods and the registration campaign:**
+
+            1. Sign in to the [Microsoft Entra admin center](https://entra.microsoft.com) as at least an Authentication Policy Administrator.
+            2. Go to **Entra ID** > **Authentication methods** > **Policies**.
+            3. Select **Passkey (FIDO2)** or **Microsoft Authenticator**, turn on **Enable**, include the users, and select **Save**.
+            4. Go to **Entra ID** > **Authentication methods** > **Registration campaign** and select **Edit**.
+            5. Set **State** to **Microsoft managed**, or to **Enabled** if you want to choose the method and the snooze settings yourself.
+            6. Select the users to include and select **Save**.
+        - id: cli
+          desc: |
+            **To enable strong methods and the registration campaign using the Azure CLI:**
+
+            Sign in to the Azure CLI as a service principal that has the Microsoft Graph application permission `Policy.ReadWrite.AuthenticationMethod`, because the token of a user who signs in to the Azure CLI does not carry it.
+
+            1. Enable Microsoft Authenticator:
+
+            ```bash
+            az rest --method patch \
+              --url 'https://graph.microsoft.com/v1.0/policies/authenticationMethodsPolicy/authenticationMethodConfigurations/MicrosoftAuthenticator' \
+              --headers 'Content-Type=application/json' \
+              --body '{
+                "@odata.type": "#microsoft.graph.microsoftAuthenticatorAuthenticationMethodConfiguration",
+                "state": "enabled"
+              }'
+            ```
+
+            2. Turn on the campaign. The target `all_users` includes everyone:
+
+            ```bash
+            az rest --method patch \
+              --url 'https://graph.microsoft.com/v1.0/policies/authenticationMethodsPolicy' \
+              --headers 'Content-Type=application/json' \
+              --body '{
+                "registrationEnforcement": {
+                  "authenticationMethodsRegistrationCampaign": {
+                    "state": "enabled",
+                    "snoozeDurationInDays": 1,
+                    "excludeTargets": [],
+                    "includeTargets": [
+                      {
+                        "id": "all_users",
+                        "targetType": "group",
+                        "targetedAuthenticationMethod": "microsoftAuthenticator"
+                      }
+                    ]
+                  }
+                }
+              }'
+            ```
+        - id: powershell
+          desc: |
+            **To enable strong methods and the registration campaign using Microsoft Graph PowerShell:**
+
+            ```powershell
+            Connect-MgGraph -Scopes "Policy.ReadWrite.AuthenticationMethod"
+
+            $method = @{
+                "@odata.type" = "#microsoft.graph.microsoftAuthenticatorAuthenticationMethodConfiguration"
+                state         = "enabled"
+            }
+            Update-MgPolicyAuthenticationMethodPolicyAuthenticationMethodConfiguration -AuthenticationMethodConfigurationId "MicrosoftAuthenticator" -BodyParameter $method
+
+            $campaign = @{
+                registrationEnforcement = @{
+                    authenticationMethodsRegistrationCampaign = @{
+                        state                = "enabled"
+                        snoozeDurationInDays = 1
+                        excludeTargets       = @()
+                        includeTargets       = @(
+                            @{
+                                id                           = "all_users"
+                                targetType                   = "group"
+                                targetedAuthenticationMethod = "microsoftAuthenticator"
+                            }
+                        )
+                    }
+                }
+            }
+            Update-MgPolicyAuthenticationMethodPolicy -BodyParameter $campaign
+            ```
+        # No Terraform remediation: the azuread provider has no resource for the authentication methods policy.
+    refs:
+      - url: https://learn.microsoft.com/en-us/entra/identity/authentication/how-to-mfa-registration-campaign
+        title: Run a registration campaign to set up a passkey or Microsoft Authenticator
+      - url: https://learn.microsoft.com/en-us/graph/api/authenticationmethodspolicy-update
+        title: Update authenticationMethodsPolicy
+  # No Terraform variants: which methods a user has registered is known only to the live tenant.
+  - uid: mondoo-m365-security-users-mfa-capable
+    title: Ensure every member account can use multifactor authentication
+    impact: 70
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-14
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-d-person-or-entity-authentication
+      compliance/iso-27001-2022: iso-27001-2022-a-8-5
+      compliance/nis-2: nis-2-21-2-j
+      compliance/nist-csf-1: nist-csf-1-pr-ac-7
+      compliance/nist-csf-2: nist-csf-2-pr-aa-03
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-2
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-3
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-8-4-2
+      compliance/soc2-2017: soc2-control-cc6-1-4
+      compliance/vda-isa-5: vda-isa-5-4-1-2
+    filters: asset.platform == "microsoft365"
+    mql: |
+      microsoft.users.list.where(
+        accountEnabled == true && userType != "Guest" && agentIdentity == null
+      ).where(
+        directoryRoleAssignments.none(roleDefinition.isPrivileged == true || roleDefinition.templateId == "d29b2b05-8046-44ba-8758-1e26182fcf32")
+      ).all(
+        authMethods.registrationDetails.isMfaCapable == true
+      )
+    docs:
+      desc: |
+        This check verifies that every enabled member account has a registered multifactor method that it is allowed to use.
+
+        Microsoft Entra ID lists it under **Entra ID > Authentication methods > User registration details** as **MFA Capable**. A user is capable if a strong method is registered and the authentication methods policy allows it for that user. The report needs a Microsoft Entra ID P1 or P2 license and the permission `AuditLog.Read.All`. Without them the check reports an error and does not pass. The check looks at enabled accounts that do not hold a privileged directory role. Guests are left out because they often use the multifactor method of their own organization. The account of Microsoft Entra Connect and the accounts of AI agents are left out because no person signs in with them.
+
+        **Why this matters**
+
+        An account without a method is open for registration. An attacker who has the password signs in, is asked to set up multifactor authentication, and registers a phone that belongs to the attacker. From then on the second factor protects the attacker, and the real owner is locked out.
+
+        Such accounts are usually new employees who have not started, people on long leave, and accounts that nobody uses. Their owners do not notice a sign-in.
+
+        A Conditional Access policy that requires multifactor authentication does not help here, because the first person who signs in registers the method.
+
+        Accounts for meeting rooms and shared devices cannot answer a prompt. Protect them with a policy that limits them to known devices and locations, and accept the finding for them.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in to the [Microsoft Entra admin center](https://entra.microsoft.com).
+        2. Go to **Entra ID** > **Authentication methods** > **User registration details**.
+        3. Filter **MFA Capable** to **Not Capable**.
+
+        A passing tenant lists no enabled member account. A failing tenant lists at least one. Ignore guests, privileged accounts, and the account of Microsoft Entra Connect.
+
+        ### Audit via CLI
+
+        Read the registration report. The signed-in account needs the Microsoft Graph permission `AuditLog.Read.All`:
+
+        ```bash
+        az rest --method get \
+          --url 'https://graph.microsoft.com/v1.0/reports/authenticationMethods/userRegistrationDetails?$filter=isMfaCapable%20eq%20false' \
+          --query "value[].{user:userPrincipalName, type:userType, admin:isAdmin, methods:methodsRegistered}"
+        ```
+
+        A passing tenant lists no enabled member account. A failing tenant lists at least one. Ignore guests, privileged accounts, and the account of Microsoft Entra Connect. The command returns one page. If the response contains `@odata.nextLink`, read the next page as well.
+
+        ### Audit via PowerShell
+
+        Read the registration report:
+
+        ```powershell
+        Connect-MgGraph -Scopes "AuditLog.Read.All"
+        Get-MgReportAuthenticationMethodUserRegistrationDetail -All -Filter "isMfaCapable eq false" |
+            Select-Object UserPrincipalName, UserType, IsAdmin, MethodsRegistered
+        ```
+
+        A passing tenant lists no enabled member account. A failing tenant lists at least one. Ignore guests, privileged accounts, and the account of Microsoft Entra Connect.
+      remediation:
+        - id: console
+          desc: |
+            **To get a multifactor method registered for a user:**
+
+            1. Sign in to the [Microsoft Entra admin center](https://entra.microsoft.com) as at least a Privileged Authentication Administrator.
+            2. Go to **Entra ID** > **Users** and select the user.
+            3. Select **Authentication methods** and then **Add authentication method**.
+            4. Choose **Temporary Access Pass**, set a short duration, and select **Add**. The method must be enabled in the authentication methods policy.
+            5. Give the pass to the user in person or by phone. The user signs in with it at `https://aka.ms/mysecurityinfo` and adds a passkey or Microsoft Authenticator.
+            6. If nobody uses the account, disable it instead.
+        - id: cli
+          desc: |
+            **To get a multifactor method registered for a user using the Azure CLI:**
+
+            Create a Temporary Access Pass, with which the user can sign in once and register a passkey or Microsoft Authenticator. Sign in to the Azure CLI as a service principal that has the Microsoft Graph application permission `UserAuthenticationMethod.ReadWrite.All`, because the token of a user who signs in to the Azure CLI does not carry it.
+
+            ```bash
+            az rest --method post \
+              --url 'https://graph.microsoft.com/v1.0/users/<user-object-id>/authentication/temporaryAccessPassMethods' \
+              --headers 'Content-Type=application/json' \
+              --body '{"lifetimeInMinutes": 60, "isUsableOnce": true}'
+            ```
+
+            The command returns the pass once. Give it to the user in person or by phone.
+        - id: powershell
+          desc: |
+            **To get a multifactor method registered for a user using Microsoft Graph PowerShell:**
+
+            Create a Temporary Access Pass, with which the user can sign in once and register a passkey or Microsoft Authenticator:
+
+            ```powershell
+            Connect-MgGraph -Scopes "UserAuthenticationMethod.ReadWrite.All"
+            $params = @{
+                lifetimeInMinutes = 60
+                isUsableOnce      = $true
+            }
+            New-MgUserAuthenticationTemporaryAccessPassMethod -UserId "<user-object-id>" -BodyParameter $params
+            ```
+        - id: terraform
+          desc: |
+            **To make a user register using Terraform:**
+
+            Terraform cannot register a method for a person. It can create the Conditional Access policy that asks for multifactor authentication, and Microsoft Entra ID then makes a user without a method register one at the next sign-in. Whoever signs in first registers, so hand out a Temporary Access Pass to accounts whose password may be known to others:
+
+            ```hcl
+            resource "azuread_conditional_access_policy" "register_mfa" {
+              display_name = "Require MFA for all users"
+              state        = "enabled"
+
+              conditions {
+                client_app_types = ["all"]
+
+                applications {
+                  included_applications = ["All"]
+                }
+
+                users {
+                  included_users = ["All"]
+                  excluded_users = [azuread_user.breakglass.object_id]
+                }
+              }
+
+              grant_controls {
+                operator          = "OR"
+                built_in_controls = ["mfa"]
+              }
+            }
+            ```
+    refs:
+      - url: https://learn.microsoft.com/en-us/entra/identity/authentication/howto-authentication-methods-activity
+        title: Authentication methods activity
+      - url: https://learn.microsoft.com/en-us/graph/api/resources/userregistrationdetails
+        title: userRegistrationDetails resource type
+      - url: https://learn.microsoft.com/en-us/entra/identity/authentication/howto-authentication-temporary-access-pass
+        title: Configure a Temporary Access Pass
+  - uid: mondoo-m365-security-privileged-users-mfa-capable-microsoft365
+    filters: |
+      asset.platform == "microsoft365" &&
+      microsoft.tenant.subscribedSkus.none(capabilityStatus.in(["Enabled", "Warning"]) && servicePlans.any(servicePlanName == "AAD_PREMIUM_P2"))
+    mql: |
+      microsoft.users.list.where(accountEnabled == true).where(
+        directoryRoleAssignments.any(roleDefinition.isPrivileged)
+      ).all(
+        authMethods.registrationDetails.isMfaCapable == true
+      )
+  - uid: mondoo-m365-security-privileged-users-mfa-capable-microsoft365-p2
+    filters: |
+      asset.platform == "microsoft365" &&
+      microsoft.tenant.subscribedSkus.any(capabilityStatus.in(["Enabled", "Warning"]) && servicePlans.any(servicePlanName == "AAD_PREMIUM_P2"))
+    mql: |
+      microsoft.users.list.where(accountEnabled == true).where(
+        directoryRoleAssignments.any(roleDefinition.isPrivileged) ||
+        directoryRoleEligibilities.any(roleDefinition.isPrivileged)
+      ).all(
+        authMethods.registrationDetails.isMfaCapable == true
       )
