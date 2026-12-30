@@ -125,63 +125,9 @@ string.in(array)
 asset.platform == "ubuntu"
 ```
 
-### Grouping and Precedence
+### Grouping, Null and Verdicts
 
-`&&` binds tighter than `||`, so `a || b && c` means `a || (b && c)`. Parentheses override that:
-
-```mql
-# Without the parentheses this would also match every debian asset, of any family
-asset.family.contains("linux") && (asset.platform == "ubuntu" || asset.platform == "debian")
-
-# They work inside list operations and in arithmetic too
-users.where((name == "root" || name == "toor") && uid == 0)
-(1 + 2) * 3 == 9
-```
-
-- Grouping needs cnspec 14. cnspec 13 fails with `expected operand, got token "("`. For a query that must run there, repeat the condition: `x && a || x && b`.
-- There is no `!( ... )`. `!` exists only in `!=`. Write `value.contains("x") == false`.
-- In a check, each line is its own statement, and all of them must pass.
-- A line that starts with `[` continues the line before it, as an index. Put the list in a variable first: `names = ["telnet", "rsh"]`.
-
-### Null, Empty and Verdicts
-
-A field the provider could not read, or a map key that is absent, is `null`. With `m = {"a": 1}`:
-
-| Query | Result |
-|-------|--------|
-| `m["b"] == "x"` | fails |
-| `m["b"] != "x"` | **passes** |
-| `m["b"] != ""` | **passes**, so this is no test for a value |
-| `m["b"] != empty` | fails, use this one |
-| `m["b"] == m["c"]` | **passes**, `null == null` is true |
-| `m["b"] && m["c"]` | fails, null counts as false (cnspec 13: passes) |
-| `m["b"] \|\| true` | passes (cnspec 13: fails) |
-
-So a check in the negative needs a presence test:
-
-```mql
-m = {"a": "on"}
-m["mode"] != empty && m["mode"] != "off"
-```
-
-List assertions treat an empty list and null differently:
-
-| Assertion | Empty list | Null |
-|-----------|------------|------|
-| `.all()`, `.none()` | **passes** | **skipped** |
-| `.any()`, `.one()` | fails | **skipped** |
-| `.contains()` | fails | fails |
-
-On a null list the result is null, and a scan reports a check with no other result as skipped, not as failed. `list != empty` fails for both an empty list and null.
-
-When the list must have something in it, say so in a second statement:
-
-```mql
-users.where(uid == 0).all(name == "root")
-users.any(uid == 0)
-```
-
-A check needs a verdict. `users.where(uid == 0)` only lists users: it compiles and lints, and a scan reports the check as skipped.
+How `&&`, `||` and parentheses group, what null and empty lists do in each operator, and which queries give the wrong verdict without an error: [verdict-traps.md](verdict-traps.md).
 
 ### List Operations
 
@@ -283,7 +229,7 @@ config.params.where(key == "setting" && value != null).all(value == "expected")
 user.shell != empty && user.shell != "/bin/false"
 ```
 
-See [Null, Empty and Verdicts](#null-empty-and-verdicts) for what a null does in each operator.
+See [Null, Empty and Verdicts](verdict-traps.md#null-empty-and-verdicts) for what a null does in each operator.
 
 ### 8. Use Correct Regular Expression Syntax
 **Bad:** `string =~ /pattern/`

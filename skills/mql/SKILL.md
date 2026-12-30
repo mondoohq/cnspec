@@ -1,6 +1,6 @@
 ---
 name: mql
-description: Use when writing MQL (Mondoo Query Language) queries, working with Mondoo MCP tools, or developing security policies
+description: Use when writing or reviewing MQL (Mondoo Query Language) queries, working with Mondoo MCP tools, or developing security policies
 ---
 
 # MQL Development Skill
@@ -16,6 +16,7 @@ This skill provides guidance for writing MQL (Mondoo Query Language) queries and
 ## When to Use
 
 - Writing MQL queries or policies
+- Reviewing MQL queries or policies
 - Validating MQL syntax before deployment
 - Exploring available MQL resources and fields
 - Platform-specific query development (AWS, Azure, Linux, Windows, Microsoft 365)
@@ -27,6 +28,7 @@ Located within this skill directory:
 | File | Purpose |
 |------|---------|
 | [mql-reference.md](mql-reference.md) | Complete MQL syntax and patterns |
+| [verdict-traps.md](verdict-traps.md) | Queries that compile and give the wrong verdict, or look wrong and are right. Read it before writing or reviewing a check |
 | [samples/general.md](samples/general.md) | General MQL patterns |
 | [samples/aws.md](samples/aws.md) | AWS resource patterns |
 | [samples/azure.md](samples/azure.md) | Azure resource patterns |
@@ -231,7 +233,7 @@ platform_ok && (a == 1 || b == 2)
 
 ### Verdict Traps
 
-These compile, and give the wrong answer. Details: [mql-reference.md](mql-reference.md#null-empty-and-verdicts).
+These compile, and give the wrong answer. Details and more traps: [verdict-traps.md](verdict-traps.md).
 
 - `field != "bad"` **passes when the field is absent**. Write `field != empty && field != "bad"`.
 - `field != ""` is true for null. Use `field != empty`.
