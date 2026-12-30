@@ -289,9 +289,16 @@ func TestAskRecordsDrafts(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"title":"One","desc":"Why it matters.","mql":"users.all(uid \u003e= 0)","filter":"asset.family.contains(\"linux\")",
 		"impact":70,"run":{"target":"ubuntu-box","result":"pass"}}`, string(b))
-	reply := make(chan error, 1)
-	r.handle(savePolicyMsg{reply: reply})
-	assert.ErrorContains(t, <-reply, "saves nothing")
+	for _, tl := range r.record([]agent.Tool{{Name: "save_policy", Info: agent.Info{Unattended: func(string) string { return "nobody" }},
+		Call: func(context.Context, json.RawMessage) (string, error) {
+			reply := make(chan error, 1)
+			r.handle(savePolicyMsg{reply: reply})
+			return "asked", <-reply
+		}}}) {
+		out, err := tl.Call(t.Context(), json.RawMessage("{}"))
+		require.NoError(t, err)
+		assert.Equal(t, "nobody", out)
+	}
 	files, _ := os.ReadDir(".")
 	assert.Empty(t, files)
 }

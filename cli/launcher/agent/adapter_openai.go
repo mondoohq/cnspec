@@ -26,7 +26,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -211,7 +210,7 @@ func (a *llmAdapter) run(ctx context.Context, tools *mcpClient, c llmCall, updat
 	id := acp.ToolCallId(c.ID)
 	var input any
 	valid := json.Unmarshal([]byte(cmpOr(c.Args, "{}")), &input) == nil
-	update(acp.StartToolCall(id, "cnspec: "+c.Name, acp.WithStartKind(toolKind(c.Name)),
+	update(acp.StartToolCall(id, "cnspec: "+c.Name, acp.WithStartKind(toolKind(tools.tools, c.Name)),
 		acp.WithStartStatus(acp.ToolCallStatusInProgress), acp.WithStartRawInput(input)))
 	text, isErr := "", true
 	switch {
@@ -600,16 +599,12 @@ func promptText(blocks []acp.ContentBlock) string {
 	return s
 }
 
-// toolKind guesses the ACP kind of one of cnspec's tools from its name.
-func toolKind(tool string) acp.ToolKind {
-	switch {
-	case tool == "search" || tool == "mql-schema-suggestion":
-		return acp.ToolKindSearch
-	case slices.Contains([]string{"findings", "query_details", "policy_details", "version"}, tool),
-		strings.HasPrefix(tool, "mql-"):
-		return acp.ToolKindRead
-	case tool == "query":
-		return acp.ToolKindExecute
+// toolKind is the ACP kind of one of the session's tools.
+func toolKind(tools []Tool, name string) acp.ToolKind {
+	for _, t := range tools {
+		if t.Name == name && t.Annotations.ReadOnly {
+			return acp.ToolKindRead
+		}
 	}
 	return acp.ToolKindOther
 }

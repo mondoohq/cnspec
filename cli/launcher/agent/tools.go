@@ -17,7 +17,7 @@ import (
 
 // These are the tools an agent gets in a `cnspec agent` session, named after
 // the Mondoo Platform's MCP tools where they do the same. They are the
-// only way it acts:
+// only way it acts, and what each may do is in its Info (registry.go):
 //
 //   - search finds targets, policies, their checks, frameworks and
 //     providers; a question about security is answered from a check;
@@ -110,9 +110,12 @@ func args[T any](raw json.RawMessage) (T, error) {
 	return a, err
 }
 
+// noArgs is a tool's input when it takes none.
+type noArgs struct{}
+
 // tool is a tool whose call gets its arguments decoded into T.
-func tool[T any](name, desc string, schema map[string]any, call func(ctx context.Context, a T) (string, error)) Tool {
-	return Tool{Name: name, Description: desc, InputSchema: schema, Call: func(ctx context.Context, raw json.RawMessage) (string, error) {
+func tool[T any](name string, info Info, desc string, schema map[string]any, call func(ctx context.Context, a T) (string, error)) Tool {
+	return Tool{Name: name, Info: info, Description: desc, InputSchema: schema, Call: func(ctx context.Context, raw json.RawMessage) (string, error) {
 		a, err := args[T](raw)
 		if err != nil {
 			return "", err
@@ -127,10 +130,12 @@ func jsonText(v any) string {
 	return string(b)
 }
 
-// Tools returns cnspec's tools over the given connector catalog.
+// Tools returns cnspec's own tools over the given connector catalog, for a
+// Registry.
 func Tools(catalog []forms.Connector, host Host) []Tool {
-	tools := []Tool{
+	return []Tool{
 		tool("search",
+			Info{Effect: Reads, Did: "looked up what cnspec can scan"},
 			"Search what cnspec knows. searchType target (default) finds connectors and their scan form's fields; "+
 				"policy lists the policies a scan of the active target runs and those this session's scans ran; "+
 				"check finds their checks by words, with impact and MQL: call it before you judge a setting; "+
@@ -144,6 +149,8 @@ func Tools(catalog []forms.Connector, host Host) []Tool {
 				return searchCall(ctx, catalog, host, a.SearchType, a.Query, a.Category)
 			}),
 		tool("scan",
+			Info{Effect: Asks, Did: "opened a form", Unattended: scanUnattended,
+				Redact: func(args map[string]any) { redactScan(catalog, args) }},
 			"Offer the user a connector's form in cnspec, prefilled with values, to open, review and start; nothing runs by itself. "+
 				"mode: scan (default) runs policies, all that fit or only policies; connect connects only, so you can query the target live; "+
 				"vuln looks for vulnerabilities; sbom lists the software (an SBOM); aibom lists AI models and services (an AIBOM); discover lists the assets a target has. "+
@@ -184,6 +191,7 @@ func Tools(catalog []forms.Connector, host Host) []Tool {
 		findingsTool(host),
 		queryDetailsTool(host),
 		tool("policy_details",
+			Info{Effect: Reads, Did: "read a policy"},
 			"A policy in brief: title, version, summary, its groups and number of checks, and its scores when this session scanned with it.",
 			obj(map[string]any{"policy": str("a policy uid or MRN from search, or words of its title")}, "policy"),
 			func(ctx context.Context, a struct{ Policy string }) (string, error) {
@@ -194,6 +202,7 @@ func Tools(catalog []forms.Connector, host Host) []Tool {
 			}),
 		showTool(host),
 		tool("query",
+			Info{Effect: Runs, Quiet: true}, // its "ran" line says it
 			"Run MQL live and get a one-line summary (\"Summary: 3 users · name, shell\") and then the result as JSON: on this computer, where cnspec runs, unless the user connected another target (the active one: the last the user scanned or connected). "+
 				"Answer questions about the live system from its result; the user sees every query. "+
 				"A query that runs commands (command, powershell) always needs the user's approval and may be denied; use typed resources instead (users, packages, services, file). "+
@@ -213,26 +222,28 @@ func Tools(catalog []forms.Connector, host Host) []Tool {
 		draftCheckTool(host),
 		savePolicyTool(host),
 		tool("guide",
+			Info{Effect: Reads, Did: "read the guide"},
 			"How-to by topic: mql (syntax, filters, assertions), checks (writing policy checks), hosts (MQL for macOS, Linux and Windows questions), targets (which connector and policies fit a request).",
 			obj(map[string]any{"topic": str("mql, checks, hosts or targets")}, "topic"),
 			func(_ context.Context, a struct{ Topic string }) (string, error) {
 				return Guide(a.Topic)
 			}),
 		tool("mql-compiler",
+			Info{Effect: Reads, Did: "checked the MQL"},
 			"Compile MQL against the installed providers' schema without running it: whether it compiles, what it returns and whether it could be a check, or the error and suggestions.",
 			obj(map[string]any{"mql": str("the MQL query")}, "mql"),
 			func(_ context.Context, a struct{ MQL string }) (string, error) {
 				return mqlCompile(host.Schema(), a.MQL)
 			}),
-		{
-			Name:        "mql-schema-providers",
-			Description: "The providers in the MQL schema, with their versions and number of resources.",
-			InputSchema: obj(map[string]any{}),
-			Call: func(context.Context, json.RawMessage) (string, error) {
+		tool("mql-schema-providers",
+			Info{Effect: Reads, Did: "checked the MQL"},
+			"The providers in the MQL schema, with their versions and number of resources.",
+			obj(map[string]any{}),
+			func(context.Context, noArgs) (string, error) {
 				return schemaProviders(host.Schema()), nil
-			},
-		},
+			}),
 		tool("mql-schema-overview",
+			Info{Effect: Reads, Did: "checked the MQL"},
 			"The resources of a provider, by name and title; filter narrows them by words.",
 			obj(map[string]any{
 				"provider": str("a provider from mql-schema-providers, e.g. os; all when empty"),
@@ -242,26 +253,28 @@ func Tools(catalog []forms.Connector, host Host) []Tool {
 				return schemaOverview(host.Schema(), a.Provider, a.Filter)
 			}),
 		tool("mql-schema-resource",
+			Info{Effect: Reads, Did: "checked the MQL"},
 			"One resource in full: its fields and their types, init arguments, list type and default fields.",
 			obj(map[string]any{"resource": str("the resource name, e.g. sshd.config")}, "resource"),
 			func(_ context.Context, a struct{ Resource string }) (string, error) {
 				return schemaResource(host.Schema(), a.Resource)
 			}),
 		tool("mql-schema-suggestion",
+			Info{Effect: Reads, Did: "checked the MQL"},
 			"Find resources and fields by words, e.g. \"ssh ciphers\" or \"open ports\"; or complete partial MQL, e.g. \"users.where(sh\", with what the interactive shell would suggest.",
 			obj(map[string]any{"query": str("words to look for, or partial MQL")}, "query"),
 			func(_ context.Context, a struct{ Query string }) (string, error) {
 				return schemaSuggestion(host.Schema(), a.Query)
 			}),
-		{
-			Name:        "version",
-			Description: "cnspec's version, its installed providers and whether the user is signed in to Mondoo Platform.",
-			InputSchema: obj(map[string]any{}),
-			Call: func(context.Context, json.RawMessage) (string, error) {
+		tool("version",
+			Info{Effect: Reads, Did: "checked cnspec's version"},
+			"cnspec's version, its installed providers and whether the user is signed in to Mondoo Platform.",
+			obj(map[string]any{}),
+			func(context.Context, noArgs) (string, error) {
 				return jsonText(host.About()), nil
-			},
-		},
+			}),
 		tool("close_cnspec",
+			Info{Effect: Changes, Did: "asked to close cnspec"},
 			"Close cnspec when the user asks to quit or is done. It closes after your reply; a running scan is stopped.",
 			obj(map[string]any{"reason": str("optional: shown to the user")}),
 			func(_ context.Context, a struct{ Reason string }) (string, error) {
@@ -271,5 +284,4 @@ func Tools(catalog []forms.Connector, host Host) []Tool {
 				return "cnspec closes after this reply.", nil
 			}),
 	}
-	return tools
 }

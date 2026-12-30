@@ -26,8 +26,12 @@ type DraftRun struct {
 	Out string `json:"-"`
 }
 
+// noReview is what the agent hears about its checks in a run without a user.
+const noReview = "This run has no user to review it and saves nothing: put the check, its filter and its impact in your answer."
+
 func draftCheckTool(host Host) Tool {
 	return tool("draft_check",
+		Info{Effect: Runs, Did: "tried a check", Unattended: func(result string) string { return result + "\n" + noReview }},
 		"Propose a policy check you wrote: cnspec lints it, tries it on the current target and offers it to the user to review and save. "+
 			"One call per check. Read guide checks first.",
 		obj(map[string]any{
@@ -56,6 +60,7 @@ func savePolicyTool(host Host) Tool {
 		Checks []string `json:"checks"`
 	}
 	return tool("save_policy",
+		Info{Effect: Asks, Did: "asked to save the checks", Unattended: func(string) string { return noReview }},
 		"Ask the user to save the checks from draft_check to a policy file, new or existing. Only when they want to save.",
 		obj(map[string]any{
 			"file":   str("path the user named, ending in .mql.yaml; leave out for the default"),

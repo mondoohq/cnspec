@@ -99,14 +99,6 @@ const (
 // askTimeout is the default cap of a run.
 const askTimeout = 5 * time.Minute
 
-// scanCancelled is what the agent hears after it offers a scan: nobody is
-// there to start it.
-const scanCancelled = "The user cancelled the offer: nothing ran. Answer from what you know."
-
-// draftUnreviewed is what the agent hears after it wrote a check: nobody is
-// there to save it.
-const draftUnreviewed = "This run has no user to review it and saves nothing: put the check, its filter and its impact in your answer."
-
 // Ask runs one request through an agent without a terminal, on This
 // computer, and writes the transcript to out as JSON. It returns the exit
 // code: 0 when the run finished, 2 when it could not start.
@@ -389,7 +381,7 @@ func (r *asker) handle(msg tea.Msg) {
 	case agentFormMsg, agentScanMsg:
 		return // recorded with the scan call; nobody opens it
 	case savePolicyMsg:
-		msg.reply <- errors.New("this run has no user to ask and saves nothing: put the checks in your answer")
+		msg.reply <- nil // the tool says that nobody is there
 		return
 	case draftMsg:
 		r.t.CheckDrafts = append(r.t.CheckDrafts, AskDraft{msg.draft.Draft, msg.draft.run})
@@ -460,7 +452,6 @@ func (r *asker) finish() AskTranscript {
 // summary line or the error, and how long it took. A scan is noted as an
 // offer, and the agent hears it was cancelled.
 func (r *asker) record(tools []agent.Tool) []agent.Tool {
-	catalog := r.m.agent.catalog
 	out := slices.Clone(tools)
 	for i := range out {
 		t := &out[i]
@@ -468,7 +459,7 @@ func (r *asker) record(tools []agent.Tool) []agent.Tool {
 		t.Call = func(ctx context.Context, args json.RawMessage) (string, error) {
 			r.mu.Lock()
 			n := len(r.calls)
-			r.calls = append(r.calls, AskCall{Tool: t.Name, Input: callInput(catalog, t.Name, args)})
+			r.calls = append(r.calls, AskCall{Tool: t.Name, Input: callInput(*t, args)})
 			r.mu.Unlock()
 			start := time.Now()
 			res, err := call(ctx, args)
@@ -486,14 +477,14 @@ func (r *asker) record(tools []agent.Tool) []agent.Tool {
 					c.Summary = untimed(line)
 				}
 			}
-			if t.Name == "scan" && !strings.HasPrefix(res, "This computer is connected already") {
+			if t.Unattended == nil {
+				return res, nil
+			}
+			heard := t.Unattended(res)
+			if t.Name == "scan" && heard != res {
 				r.offers = append(r.offers, scanOffer(args))
-				return scanCancelled, nil
 			}
-			if t.Name == "draft_check" {
-				return res + "\n" + draftUnreviewed, nil
-			}
-			return res, nil
+			return heard, nil
 		}
 	}
 	return out
@@ -534,23 +525,16 @@ func scanOffer(args json.RawMessage) AskOffer {
 	return o
 }
 
-// callInput is a call's input as the transcript keeps it. A scan's values
-// are kept only for the connector's fields that are not secret: an agent
-// may pass a secret anyway, and the call is then refused.
-func callInput(catalog []forms.Connector, tool string, args json.RawMessage) json.RawMessage {
+// callInput is a call's input as the transcript keeps it, without the values
+// the tool names as secret.
+func callInput(t agent.Tool, args json.RawMessage) json.RawMessage {
 	var in map[string]any
 	if json.Unmarshal(args, &in) != nil {
 		b, _ := json.Marshal(map[string]any{"raw": hideSecrets(string(args))})
 		return b
 	}
-	if tool == "scan" {
-		vals, _ := in["values"].(map[string]any)
-		c, err := forms.Lookup(catalog, fmt.Sprint(in["connector"]))
-		for k := range vals {
-			if err != nil || !agent.PlainValue(c, k) {
-				vals[k] = "••••"
-			}
-		}
+	if t.Redact != nil {
+		t.Redact(in)
 	}
 	b, err := json.Marshal(in)
 	if err != nil {

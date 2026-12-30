@@ -99,7 +99,7 @@ func connectMCP(ctx context.Context, stdin io.WriteCloser, stdout io.Reader, exi
 		err = json.Unmarshal(raw, &init)
 	}
 	if err == nil {
-		err = c.notify("notifications/initialized")
+		err = c.notify("notifications/initialized", map[string]any{})
 	}
 	var list struct {
 		Tools []Tool `json:"tools"`
@@ -157,10 +157,10 @@ func (c *mcpClient) write(v any) error {
 	return err
 }
 
-func (c *mcpClient) notify(method string) error {
+func (c *mcpClient) notify(method string, params map[string]any) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.write(map[string]any{"jsonrpc": "2.0", "method": method})
+	return c.write(map[string]any{"jsonrpc": "2.0", "method": method, "params": params})
 }
 
 // call sends a request and waits for its answer, or for ctx.
@@ -192,6 +192,7 @@ func (c *mcpClient) call(ctx context.Context, method string, params any) (json.R
 		c.mu.Lock()
 		delete(c.pending, id)
 		c.mu.Unlock()
+		_ = c.notify("notifications/cancelled", map[string]any{"requestId": id})
 		return nil, ctx.Err()
 	}
 }

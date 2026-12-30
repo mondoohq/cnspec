@@ -450,6 +450,7 @@ const outputLimit = 24 << 10
 
 func findingsTool(host Host) Tool {
 	return tool("findings",
+		Info{Effect: Reads, Did: "read the results"},
 		"Read this cnspec session's results. Actions: "+
 			"summary (each asset's score and check counts by status and severity); "+
 			"list (checks, worst first, filtered by asset, status, severity, query and policy; a page at a time); "+
@@ -525,6 +526,7 @@ func output(scans []Scan, id, offset int) (string, error) {
 
 func queryDetailsTool(host Host) Tool {
 	return tool("query_details",
+		Info{Effect: Reads, Did: "read the results"},
 		"One check in full: description, remediation, its MQL and what failed on the asset.",
 		obj(map[string]any{
 			"check": str("a check id from findings list, its MRN or words of its title"),
@@ -546,6 +548,7 @@ func queryDetailsTool(host Host) Tool {
 
 func showTool(host Host) Tool {
 	return tool("show",
+		Info{Effect: Changes, Quiet: true}, // its finding shows in the chat
 		"Put a check (or filtered results) in chat as a finding, with your reason. Never tell the user to tap or click.",
 		obj(map[string]any{
 			"scan":     scanProp,

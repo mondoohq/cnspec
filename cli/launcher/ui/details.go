@@ -94,7 +94,7 @@ func (a *agentUI) steps() []int {
 		case chatMQL, chatScan, chatConnect, chatFinding:
 			out = append(out, a.base+i)
 		case chatTool:
-			if (i == 0 || a.entries[i-1].kind != chatTool) && len(toolGroup(a.entries, i)) > 0 {
+			if (i == 0 || a.entries[i-1].kind != chatTool) && len(toolGroup(a.registry, a.entries, i)) > 0 {
 				out = append(out, a.base+i)
 			}
 		}
@@ -586,7 +586,7 @@ func (m *model) detailsBody(w, h int, overlay bool) []string {
 		q = e.q
 		head = highlightMQL(e.text)
 	case chatTool:
-		head = strings.Join(toolGroup(a.entries, p.entry-a.base), ", ")
+		head = strings.Join(toolGroup(a.registry, a.entries, p.entry-a.base), ", ")
 	}
 	hl := strings.Split(ansi.Wrap(head, w-2, " "), "\n")
 	if len(hl) > 3 {
