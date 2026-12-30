@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-checkpoint-security
     name: Mondoo Check Point Security
-    version: 1.1.0
+    version: 1.2.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -17,7 +17,7 @@ policies:
     summary: Secure Check Point Security Management servers, their access policy, gateways, VPN communities, and Gaia
     docs:
       desc: |
-        The Mondoo Check Point Security policy identifies misconfigurations on Check Point Security Management Servers and the gateways, access policy, and VPN communities they manage. It helps organizations find gaps that let traffic through the firewall unexamined, expose the management plane to the network, or leave the operating system of the management server weaker than its role demands.
+        The Mondoo Check Point Security policy identifies misconfigurations on Check Point Security Management Servers, Security Gateways, and gateway clusters, and in the access policy and VPN communities they enforce. It helps organizations find gaps that let traffic through the firewall unexamined, expose the management plane to the network, or leave the operating system of a management server or gateway weaker than its role demands.
 
         This policy provides security checks across these areas:
 
@@ -28,14 +28,16 @@ policies:
         - **Site-to-site VPN**: IKEv2 for VPN communities
         - **Gaia operating system**: Telnet, SNMP, allowed clients, password and lockout rules, session timeouts, login banner, NTP, audit and remote logging, backups, and saved configuration
 
-        The Gaia checks read the management server's operating system over SSH and need a Gaia user, given with `--gaia-user`. A user with the read-only `monitorRole` role is enough.
+        The management server gets every check. Each gateway and cluster it manages gets the checks that apply to a single firewall: the access rules installed on it, its anti-spoofing, its threat prevention blades, its software version, and its own Gaia operating system.
+
+        The Gaia checks read the operating system of the management server and of each gateway over SSH and need a Gaia user, given with `--gaia-user`. A user with the read-only `monitorRole` role is enough.
 
         Learn more about scanning Check Point in the [cnspec documentation](https://mondoo.com/docs/cnspec/).
 
         Have suggestions for new checks in this policy? Visit our [cnspec repository](https://github.com/mondoohq/cnspec).
     groups:
       - title: Access Control Policy
-        filters: asset.platform == "checkpoint-smartconsole"
+        filters: asset.family.contains("checkpoint")
         checks:
           - uid: mondoo-checkpoint-security-access-rule-no-any-any-accept
           - uid: mondoo-checkpoint-security-access-rule-accept-logged
@@ -58,7 +60,7 @@ policies:
           - uid: mondoo-checkpoint-security-management-api-access-restricted
           - uid: mondoo-checkpoint-security-management-trusted-clients-restricted
       - title: Gateways
-        filters: asset.platform == "checkpoint-smartconsole"
+        filters: asset.family.contains("checkpoint")
         checks:
           - uid: mondoo-checkpoint-security-gateway-anti-spoofing-prevent
           - uid: mondoo-checkpoint-security-gateway-ips-enabled
@@ -71,9 +73,11 @@ policies:
       # Gaia is read over SSH with the separate --gaia-user credential. A scan
       # without it cannot read checkpoint.gaia, so the checks of this group
       # apply only to scans that can. Their filters read checkpoint.gaia, so
-      # that the group filter reads only the asset.
+      # that the group filter reads only the asset. The backup check is for the
+      # management server only: it protects the management database, which a
+      # gateway does not hold.
       - title: Gaia Operating System
-        filters: asset.platform == "checkpoint-smartconsole"
+        filters: asset.family.contains("checkpoint")
         checks:
           - uid: mondoo-checkpoint-security-gaia-telnet-disabled
           - uid: mondoo-checkpoint-security-gaia-snmp-v3-only
@@ -124,7 +128,7 @@ queries:
       desc: |
         This check verifies that no enabled access rule accepts traffic from any source to any destination on any service.
 
-        Access Control rules are evaluated top down and the first match decides. A rule whose Source, Destination, and Services & Applications columns are all Any with the action Accept matches every connection that reaches it. The check looks at every access layer except inline layers, whose rules only see the traffic their parent rule already matched.
+        Access Control rules are evaluated top down and the first match decides. A rule whose Source, Destination, and Services & Applications columns are all Any with the action Accept matches every connection that reaches it. The check looks at every access layer except inline layers, whose rules only see the traffic their parent rule already matched. On a gateway or cluster it looks at the rules of the policy installed there.
 
         **Why this matters**
 
@@ -1135,17 +1139,20 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-1-4-3
       compliance/soc2-2017: soc2-control-cc6-6-4
       compliance/vda-isa-5: vda-isa-5-5-2-7
-    mql: |
-      checkpoint.gateways.where(interfaces != empty).all(
-        interfaces.where(interfaceType != "sync").all(
-          antiSpoofing == true && antiSpoofingAction == "prevent"
-        )
-      )
+    variants:
+      - uid: mondoo-checkpoint-security-gateway-anti-spoofing-prevent-management
+        tags:
+          mondoo.com/filter-title: Check Point Management
+          mondoo.com/filter-icon: check-point
+      - uid: mondoo-checkpoint-security-gateway-anti-spoofing-prevent-gateway
+        tags:
+          mondoo.com/filter-title: Check Point Gateway
+          mondoo.com/filter-icon: check-point
     docs:
       desc: |
         This check verifies that every gateway and cluster interface drops packets whose source address does not belong behind it.
 
-        Anti-spoofing compares the source address of each packet with the networks the interface's topology says are behind it. In Prevent mode a mismatch is dropped; in Detect mode it is only logged. The setting is on each interface, under the gateway object's Network Management, Topology. The check requires anti-spoofing with the action Prevent on every interface of every gateway and cluster, except a cluster's Sync interfaces.
+        Anti-spoofing compares the source address of each packet with the networks the interface's topology says are behind it. In Prevent mode a mismatch is dropped; in Detect mode it is only logged. The setting is on each interface, under the gateway object's Network Management, Topology. The check requires anti-spoofing with the action Prevent on every interface, except a cluster's Sync interfaces. On the management server it covers every gateway and cluster it manages; on a gateway or cluster it covers that one.
 
         **Why this matters**
 
@@ -1199,6 +1206,20 @@ queries:
     refs:
       - url: https://sc1.checkpoint.com/documents/R82/WebAdminGuides/EN/CP_R82_SecurityManagement_AdminGuide/Content/Topics-SECMG/Preventing-IP-Spoofing.htm
         title: Preventing IP Spoofing
+  - uid: mondoo-checkpoint-security-gateway-anti-spoofing-prevent-management
+    filters: asset.platform == "checkpoint-smartconsole"
+    mql: |
+      checkpoint.gateways.where(interfaces != empty).all(
+        interfaces.where(interfaceType != "sync").all(
+          antiSpoofing == true && antiSpoofingAction == "prevent"
+        )
+      )
+  - uid: mondoo-checkpoint-security-gateway-anti-spoofing-prevent-gateway
+    filters: asset.platform == "checkpoint-gateway" || asset.platform == "checkpoint-cluster"
+    mql: |
+      checkpoint.gateway.interfaces.where(interfaceType != "sync").all(
+        antiSpoofing == true && antiSpoofingAction == "prevent"
+      )
   - uid: mondoo-checkpoint-security-gateway-ips-enabled
     title: Ensure the IPS blade is enabled on gateways
     impact: 75
@@ -1217,13 +1238,20 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-11-5-1
       compliance/soc2-2017: soc2-control-cc6-6-4
       compliance/vda-isa-5: false
-    mql: |
-      checkpoint.gateways.where(blades != empty).all(blades.ips == true)
+    variants:
+      - uid: mondoo-checkpoint-security-gateway-ips-enabled-management
+        tags:
+          mondoo.com/filter-title: Check Point Management
+          mondoo.com/filter-icon: check-point
+      - uid: mondoo-checkpoint-security-gateway-ips-enabled-gateway
+        tags:
+          mondoo.com/filter-title: Check Point Gateway
+          mondoo.com/filter-icon: check-point
     docs:
       desc: |
         This check verifies that every gateway and cluster has the Intrusion Prevention System blade enabled.
 
-        The IPS blade inspects permitted traffic for exploits of known vulnerabilities and protocol anomalies, and blocks or logs them according to the Threat Prevention policy. It is turned on per gateway, under the gateway object's General Properties, Network Security tab. The check requires it on every gateway and cluster that reports its blades.
+        The IPS blade inspects permitted traffic for exploits of known vulnerabilities and protocol anomalies, and blocks or logs them according to the Threat Prevention policy. It is turned on per gateway, under the gateway object's General Properties, Network Security tab. The check requires it to be on. On the management server it covers every gateway and cluster it manages; on a gateway or cluster it covers that one.
 
         **Why this matters**
 
@@ -1270,6 +1298,14 @@ queries:
     refs:
       - url: https://sc1.checkpoint.com/documents/R82/WebAdminGuides/EN/CP_R82_ThreatPrevention_AdminGuide/Content/Topics-TPG/The_Check_Point_Threat_Prevention_Solution.htm
         title: The Check Point Threat Prevention Solution
+  - uid: mondoo-checkpoint-security-gateway-ips-enabled-management
+    filters: asset.platform == "checkpoint-smartconsole"
+    mql: |
+      checkpoint.gateways.where(blades != empty).all(blades.ips == true)
+  - uid: mondoo-checkpoint-security-gateway-ips-enabled-gateway
+    filters: asset.platform == "checkpoint-gateway" || asset.platform == "checkpoint-cluster"
+    mql: |
+      checkpoint.gateway.blades.ips == true
   - uid: mondoo-checkpoint-security-gateway-anti-bot-anti-virus-enabled
     title: Ensure the Anti-Bot and Anti-Virus blades are enabled on gateways
     impact: 65
@@ -1288,14 +1324,20 @@ queries:
       compliance/pci-dss-4: false
       compliance/soc2-2017: soc2-control-cc6-8-4
       compliance/vda-isa-5: vda-isa-5-5-2-3
-    mql: |
-      checkpoint.gateways.where(blades != empty).all(blades.antiBot == true)
-      checkpoint.gateways.where(blades != empty).all(blades.antiVirus == true)
+    variants:
+      - uid: mondoo-checkpoint-security-gateway-anti-bot-anti-virus-enabled-management
+        tags:
+          mondoo.com/filter-title: Check Point Management
+          mondoo.com/filter-icon: check-point
+      - uid: mondoo-checkpoint-security-gateway-anti-bot-anti-virus-enabled-gateway
+        tags:
+          mondoo.com/filter-title: Check Point Gateway
+          mondoo.com/filter-icon: check-point
     docs:
       desc: |
         This check verifies that every gateway and cluster has the Anti-Bot and Anti-Virus blades enabled.
 
-        Anti-Virus scans files carried in permitted traffic for known malware. Anti-Bot detects hosts that are already infected by recognizing their command-and-control traffic and blocks it. Both are turned on per gateway, under the gateway object's General Properties, Threat Prevention tab. The check requires both on every gateway and cluster that reports its blades.
+        Anti-Virus scans files carried in permitted traffic for known malware. Anti-Bot detects hosts that are already infected by recognizing their command-and-control traffic and blocks it. Both are turned on per gateway, under the gateway object's General Properties, Threat Prevention tab. The check requires both to be on. On the management server it covers every gateway and cluster it manages; on a gateway or cluster it covers that one.
 
         **Why this matters**
 
@@ -1342,6 +1384,16 @@ queries:
     refs:
       - url: https://sc1.checkpoint.com/documents/R82/WebAdminGuides/EN/CP_R82_ThreatPrevention_AdminGuide/Content/Topics-TPG/The_Check_Point_Threat_Prevention_Solution.htm
         title: The Check Point Threat Prevention Solution
+  - uid: mondoo-checkpoint-security-gateway-anti-bot-anti-virus-enabled-management
+    filters: asset.platform == "checkpoint-smartconsole"
+    mql: |
+      checkpoint.gateways.where(blades != empty).all(blades.antiBot == true)
+      checkpoint.gateways.where(blades != empty).all(blades.antiVirus == true)
+  - uid: mondoo-checkpoint-security-gateway-anti-bot-anti-virus-enabled-gateway
+    filters: asset.platform == "checkpoint-gateway" || asset.platform == "checkpoint-cluster"
+    mql: |
+      checkpoint.gateway.blades.antiBot == true
+      checkpoint.gateway.blades.antiVirus == true
   # Support dates from the Check Point Support Life Cycle Policy, checked 2026-11-14.
   # The page gives a month; each date below is the last day of that month.
   - uid: mondoo-checkpoint-security-gateway-supported-version
@@ -1362,18 +1414,20 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-12-3-4
       compliance/soc2-2017: false
       compliance/vda-isa-5: vda-isa-5-5-2-5
-    mql: |
-      checkpoint.gateways.where(version != empty).all(
-        version == "R81.20" && time.now < parse.date("2027-05-31") ||
-        version == "R82" && time.now < parse.date("2029-04-30") ||
-        version == "R82.10" && time.now < parse.date("2030-06-30") ||
-        version == "R82.20" && time.now < parse.date("2030-09-30")
-      )
+    variants:
+      - uid: mondoo-checkpoint-security-gateway-supported-version-management
+        tags:
+          mondoo.com/filter-title: Check Point Management
+          mondoo.com/filter-icon: check-point
+      - uid: mondoo-checkpoint-security-gateway-supported-version-gateway
+        tags:
+          mondoo.com/filter-title: Check Point Gateway
+          mondoo.com/filter-icon: check-point
     docs:
       desc: |
-        This check verifies that every gateway, cluster, and management server the management server knows of runs a Check Point software version that still receives support.
+        This check verifies that gateways, clusters, and management servers run a Check Point software version that still receives support.
 
-        Check Point supports each major version of its gateway and management software for a fixed period after its release, published in the Support Life Cycle Policy. The check compares the version recorded on each object under Gateways & Servers with those published end-of-support dates, and fails for a version that is past its date or not listed.
+        Check Point supports each major version of its gateway and management software for a fixed period after its release, published in the Support Life Cycle Policy. The check compares the version recorded on each object under Gateways & Servers with those published end-of-support dates, and fails for a version that is past its date or not listed. On the management server it covers every object there, itself included; on a gateway or cluster it covers that one.
 
         **Why this matters**
 
@@ -1421,6 +1475,22 @@ queries:
         title: Support Life Cycle Policy
       - url: https://sc1.checkpoint.com/documents/Check_Point_Gateway_and_Management_Hardening/Hardening_GW_and_MGMT/Updates-Health-Ongoing-Protection.html
         title: Updates, Health, and Ongoing Protection
+  - uid: mondoo-checkpoint-security-gateway-supported-version-management
+    filters: asset.platform == "checkpoint-smartconsole"
+    mql: |
+      checkpoint.gateways.where(version != empty).all(
+        version == "R81.20" && time.now < parse.date("2027-05-31") ||
+        version == "R82" && time.now < parse.date("2029-04-30") ||
+        version == "R82.10" && time.now < parse.date("2030-06-30") ||
+        version == "R82.20" && time.now < parse.date("2030-09-30")
+      )
+  - uid: mondoo-checkpoint-security-gateway-supported-version-gateway
+    filters: asset.platform == "checkpoint-gateway" || asset.platform == "checkpoint-cluster"
+    mql: |
+      checkpoint.gateway.version == "R81.20" && time.now < parse.date("2027-05-31") ||
+        checkpoint.gateway.version == "R82" && time.now < parse.date("2029-04-30") ||
+        checkpoint.gateway.version == "R82.10" && time.now < parse.date("2030-06-30") ||
+        checkpoint.gateway.version == "R82.20" && time.now < parse.date("2030-09-30")
   - uid: mondoo-checkpoint-security-vpn-community-ikev2-only
     title: Ensure site-to-site VPN communities use IKEv2 only
     impact: 80
@@ -1510,24 +1580,24 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-2-2-7
       compliance/soc2-2017: soc2-control-cc6-6-2
       compliance/vda-isa-5: vda-isa-5-5-1-2
-    filters: asset.platform == "checkpoint-smartconsole" && checkpoint.gaia != null
+    filters: asset.family.contains("checkpoint") && checkpoint.gaia != null
     mql: |
       checkpoint.gaia.telnetEnabled == false
     docs:
       desc: |
-        This check verifies that the management server's Gaia operating system does not accept Telnet logins.
+        This check verifies that the Gaia operating system does not accept Telnet logins.
 
         Gaia can accept command-line logins over SSH and over Telnet. The Telnet setting is under System Management, Network Access, in the Gaia Portal. The check requires Telnet access to be off.
 
         **Why this matters**
 
-        Telnet sends the username, the password, and every command in clear text. Anyone who can observe traffic between an administrator and the management server, on a shared segment, a compromised switch, or a hop on the path, reads the credentials of an account that controls every gateway's policy.
+        Telnet sends the username, the password, and every command in clear text. Anyone who can observe traffic between an administrator and the machine, on a shared segment, a compromised switch, or a hop on the path, reads the credentials of an account that controls the firewall, or on a management server every gateway's policy.
 
         SSH provides the same command line with an encrypted session.
       audit: |
         ### Audit via the Gaia Portal
 
-        1. Log in to the Gaia Portal of the management server.
+        1. Log in to the Gaia Portal of the management server or gateway.
         2. Open **System Management**, then **Network Access**.
 
         If **Enable Telnet** is cleared, the check passes. If it is selected, the check fails.
@@ -1575,12 +1645,12 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-2-2-7
       compliance/soc2-2017: soc2-control-cc6-6-2
       compliance/vda-isa-5: vda-isa-5-5-1-2
-    filters: asset.platform == "checkpoint-smartconsole" && checkpoint.gaia != null
+    filters: asset.family.contains("checkpoint") && checkpoint.gaia != null
     mql: |
       checkpoint.gaia.snmp.agentEnabled == false || checkpoint.gaia.snmp.agentVersion == "v3-Only"
     docs:
       desc: |
-        This check verifies that the management server's SNMP agent, when it runs, accepts only SNMPv3.
+        This check verifies that Gaia's SNMP agent, when it runs, accepts only SNMPv3.
 
         The Gaia SNMP agent answers SNMPv1, v2c, and v3 requests unless its version is set to v3-Only, under System Management, SNMP, in the Gaia Portal. The check passes when the agent is disabled or set to v3-Only.
 
@@ -1645,19 +1715,19 @@ queries:
       compliance/pci-dss-4: false
       compliance/soc2-2017: soc2-control-cc6-1-3
       compliance/vda-isa-5: vda-isa-5-4-1-2
-    filters: asset.platform == "checkpoint-smartconsole" && checkpoint.gaia != null
+    filters: asset.family.contains("checkpoint") && checkpoint.gaia != null
     mql: |
       checkpoint.gaia.allowedClients != empty
       checkpoint.gaia.allowedClients.none(_ == "any-host")
     docs:
       desc: |
-        This check verifies that only listed hosts and networks may connect to the management server's Gaia Portal and SSH.
+        This check verifies that only listed hosts and networks may connect to the Gaia Portal and SSH.
 
         Gaia's allowed clients, under System Management, Host Access, in the Gaia Portal, list the hosts and networks permitted to reach its web portal and command line. A fresh installation lists Any host. The check requires the list to name specific hosts or networks, without Any host among them.
 
         **Why this matters**
 
-        SSH and the Gaia Portal give root-equivalent control of the management server, and through it every gateway. With Any host allowed, every machine that can route to the server can try passwords against those services and reach any vulnerability in them.
+        SSH and the Gaia Portal give root-equivalent control of the machine: on a gateway the firewall itself, on a management server every gateway it manages. With Any host allowed, every machine that can route to it can try passwords against those services and reach any vulnerability in them.
 
         Limit the list to the administration workstations and jump hosts that need it, alongside the SmartConsole trusted clients.
       audit: |
@@ -1719,7 +1789,7 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-8-3-6
       compliance/soc2-2017: soc2-control-cc6-1-8
       compliance/vda-isa-5: vda-isa-5-4-1-3
-    filters: asset.platform == "checkpoint-smartconsole" && checkpoint.gaia != null
+    filters: asset.family.contains("checkpoint") && checkpoint.gaia != null
     mql: |
       checkpoint.gaia.passwordControls.minPasswordLength >= 12
     docs:
@@ -1730,7 +1800,7 @@ queries:
 
         **Why this matters**
 
-        Password length is what makes guessing expensive. A short password falls quickly to an offline attack once a password hash leaves the machine, as it does in every backup and snapshot, and to online guessing when lockout is weak. Local Gaia accounts administer the management server, so their passwords protect every gateway's policy.
+        Password length is what makes guessing expensive. A short password falls quickly to an offline attack once a password hash leaves the machine, as it does in every backup and snapshot, and to online guessing when lockout is weak. Local Gaia accounts administer the management server and the gateways, so their passwords protect the firewalls and their policy.
 
         Check Point's Gaia hardening guidance recommends at least 10 characters. Gaia also checks SNMPv3 pass phrases against this policy.
       audit: |
@@ -1787,7 +1857,7 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-8-3-6
       compliance/soc2-2017: soc2-control-cc6-1-8
       compliance/vda-isa-5: vda-isa-5-4-1-3
-    filters: asset.platform == "checkpoint-smartconsole" && checkpoint.gaia != null
+    filters: asset.family.contains("checkpoint") && checkpoint.gaia != null
     mql: |
       checkpoint.gaia.passwordControls.complexity >= 3
     docs:
@@ -1851,7 +1921,7 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-8-3-7
       compliance/soc2-2017: soc2-control-cc6-1-8
       compliance/vda-isa-5: vda-isa-5-4-1-3
-    filters: asset.platform == "checkpoint-smartconsole" && checkpoint.gaia != null
+    filters: asset.family.contains("checkpoint") && checkpoint.gaia != null
     mql: |
       checkpoint.gaia.passwordControls.historyChecking == true
       checkpoint.gaia.passwordControls.historyLength >= 4
@@ -1918,7 +1988,7 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-8-3-4
       compliance/soc2-2017: soc2-control-cc6-1-8
       compliance/vda-isa-5: vda-isa-5-4-1-2
-    filters: asset.platform == "checkpoint-smartconsole" && checkpoint.gaia != null
+    filters: asset.family.contains("checkpoint") && checkpoint.gaia != null
     mql: |
       checkpoint.gaia.passwordControls.denyOnFail == true
       checkpoint.gaia.passwordControls.failuresAllowed > 0 &&
@@ -1992,7 +2062,7 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-8-3-4
       compliance/soc2-2017: soc2-control-cc6-1-8
       compliance/vda-isa-5: vda-isa-5-4-1-2
-    filters: asset.platform == "checkpoint-smartconsole" && checkpoint.gaia != null
+    filters: asset.family.contains("checkpoint") && checkpoint.gaia != null
     mql: |
       checkpoint.gaia.passwordControls.denyOnFail == true
       checkpoint.gaia.passwordControls.blockAdmin == true
@@ -2061,7 +2131,7 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-8-2-6
       compliance/soc2-2017: soc2-control-cc6-2-2
       compliance/vda-isa-5: vda-isa-5-4-1-3
-    filters: asset.platform == "checkpoint-smartconsole" && checkpoint.gaia != null
+    filters: asset.family.contains("checkpoint") && checkpoint.gaia != null
     mql: |
       checkpoint.gaia.passwordControls.denyOnNonuse == true
       checkpoint.gaia.passwordControls.nonuseAllowedDays > 0 &&
@@ -2131,7 +2201,7 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-8-2-8
       compliance/soc2-2017: soc2-control-cc6-1-3
       compliance/vda-isa-5: vda-isa-5-4-1-2
-    filters: asset.platform == "checkpoint-smartconsole" && checkpoint.gaia != null
+    filters: asset.family.contains("checkpoint") && checkpoint.gaia != null
     mql: |
       checkpoint.gaia.cliInactivityTimeout > 0 && checkpoint.gaia.cliInactivityTimeout <= 15
     docs:
@@ -2142,7 +2212,7 @@ queries:
 
         **Why this matters**
 
-        An administrator session left open on an unattended workstation or a forgotten terminal window is a logged-in root shell on the management server. Anyone who reaches that screen, or takes over the workstation, inherits it without a password. A short timeout limits how long that window stays open.
+        An administrator session left open on an unattended workstation or a forgotten terminal window is a logged-in root shell on a management server or gateway. Anyone who reaches that screen, or takes over the workstation, inherits it without a password. A short timeout limits how long that window stays open.
       audit: |
         ### Audit via the Gaia Portal
 
@@ -2193,7 +2263,7 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-8-2-8
       compliance/soc2-2017: soc2-control-cc6-1-3
       compliance/vda-isa-5: vda-isa-5-4-1-2
-    filters: asset.platform == "checkpoint-smartconsole" && checkpoint.gaia != null
+    filters: asset.family.contains("checkpoint") && checkpoint.gaia != null
     mql: |
       checkpoint.gaia.webSessionTimeout > 0 && checkpoint.gaia.webSessionTimeout <= 15
     docs:
@@ -2204,7 +2274,7 @@ queries:
 
         **Why this matters**
 
-        A Gaia Portal session left open in a browser tab is administrative access to the management server for whoever uses that browser next. A short timeout limits how long a forgotten session can be reused.
+        A Gaia Portal session left open in a browser tab is administrative access to the management server or gateway for whoever uses that browser next. A short timeout limits how long a forgotten session can be reused.
       audit: |
         ### Audit via the Gaia Portal
 
@@ -2255,7 +2325,7 @@ queries:
       compliance/pci-dss-4: false
       compliance/soc2-2017: false
       compliance/vda-isa-5: false
-    filters: asset.platform == "checkpoint-smartconsole" && checkpoint.gaia != null
+    filters: asset.family.contains("checkpoint") && checkpoint.gaia != null
     mql: |
       checkpoint.gaia.bannerEnabled == true
     docs:
@@ -2317,19 +2387,19 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-10-6-1
       compliance/soc2-2017: soc2-control-cc7-2-1
       compliance/vda-isa-5: vda-isa-5-5-2-4
-    filters: asset.platform == "checkpoint-smartconsole" && checkpoint.gaia != null
+    filters: asset.family.contains("checkpoint") && checkpoint.gaia != null
     mql: |
       checkpoint.gaia.ntpEnabled == true
       checkpoint.gaia.ntpServers != empty
     docs:
       desc: |
-        This check verifies that the management server sets its clock from NTP servers.
+        This check verifies that Gaia sets its clock from NTP servers.
 
         NTP is configured under System Management, Time, in the Gaia Portal. The check requires NTP to be active with at least one server.
 
         **Why this matters**
 
-        The management server stamps every log and audit record it collects from the gateways it manages. When its clock drifts, those times stop lining up with the gateways, the SIEM, and the systems under attack, and reconstructing the order of events in an incident becomes guesswork. Certificate validity checks between the management server and its gateways also depend on a correct clock.
+        Gateways and the management server stamp every log and audit record with their own clock. When a clock drifts, those times stop lining up with the other machines, the SIEM, and the systems under attack, and reconstructing the order of events in an incident becomes guesswork. Certificate validity checks between the management server and its gateways also depend on a correct clock.
       audit: |
         ### Audit via the Gaia Portal
 
@@ -2384,7 +2454,7 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-10-2-1-2
       compliance/soc2-2017: soc2-control-cc7-2-1
       compliance/vda-isa-5: vda-isa-5-5-2-4
-    filters: asset.platform == "checkpoint-smartconsole" && checkpoint.gaia != null
+    filters: asset.family.contains("checkpoint") && checkpoint.gaia != null
     mql: |
       checkpoint.gaia.syslogAuditLog == "permanent"
     docs:
@@ -2395,7 +2465,7 @@ queries:
 
         **Why this matters**
 
-        After an incident, the first question about the management server is who changed what. Without the audit log, operating system changes such as new users, altered allowed clients, or a re-enabled Telnet leave no record. A permanent log keeps that trail on disk across reboots, available for investigation.
+        After an incident, the first question about a management server or gateway is who changed what. Without the audit log, operating system changes such as new users, altered allowed clients, or a re-enabled Telnet leave no record. A permanent log keeps that trail on disk across reboots, available for investigation.
       audit: |
         ### Audit via the Gaia Portal
 
@@ -2446,7 +2516,7 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-10-2-1-2
       compliance/soc2-2017: soc2-control-cc7-2-1
       compliance/vda-isa-5: vda-isa-5-5-2-4
-    filters: asset.platform == "checkpoint-smartconsole" && checkpoint.gaia != null
+    filters: asset.family.contains("checkpoint") && checkpoint.gaia != null
     mql: |
       checkpoint.gaia.syslogManagementAuditLogs == true
     docs:
@@ -2508,7 +2578,7 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-10-2-1-2
       compliance/soc2-2017: soc2-control-cc7-2-1
       compliance/vda-isa-5: vda-isa-5-5-2-4
-    filters: asset.platform == "checkpoint-smartconsole" && checkpoint.gaia != null
+    filters: asset.family.contains("checkpoint") && checkpoint.gaia != null
     mql: |
       checkpoint.gaia.syslogRemoteServers != empty
     docs:
@@ -2519,9 +2589,9 @@ queries:
 
         **Why this matters**
 
-        An attacker who gains a shell on the management server can delete or rewrite local logs, and a failed disk takes them along. A copy on a remote server outlives both, and puts logins, configuration changes and service failures of the management server in front of the SIEM.
+        An attacker who gains a shell on the machine can delete or rewrite local logs, and a failed disk takes them along. A copy on a remote server outlives both, and puts logins, configuration changes and service failures of the operating system in front of the SIEM.
 
-        Sending audit logs to the management server covers only Check Point's own log system, which runs on the same machine.
+        Sending audit logs to the management server covers only Check Point's own log system, and on a management server that log system runs on the same machine.
       audit: |
         ### Audit via the Gaia Portal
 
@@ -2644,18 +2714,18 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-1-2-8
       compliance/soc2-2017: soc2-control-cc8-1-12
       compliance/vda-isa-5: false
-    filters: asset.platform == "checkpoint-smartconsole" && checkpoint.gaia != null
+    filters: asset.family.contains("checkpoint") && checkpoint.gaia != null
     mql: |
       checkpoint.gaia.configurationSaved == true
     docs:
       desc: |
-        This check verifies that the management server's running Gaia configuration has been saved.
+        This check verifies that the running Gaia configuration has been saved.
 
         Changes made in clish take effect at once but are written to the startup configuration only by `save config`. Until then, Gaia reports the configuration state as unsaved. The check requires the state to be saved.
 
         **Why this matters**
 
-        Unsaved changes disappear at the next reboot. A hardening change, such as disabling Telnet or removing Any host from the allowed clients, that was never saved quietly reverts after a restart or an upgrade, and the server comes back with the weaker setting while everyone believes it was fixed.
+        Unsaved changes disappear at the next reboot. A hardening change, such as disabling Telnet or removing Any host from the allowed clients, that was never saved quietly reverts after a restart or an upgrade, and the machine comes back with the weaker setting while everyone believes it was fixed.
       audit: |
         ### Audit via clish
 
