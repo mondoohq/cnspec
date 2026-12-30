@@ -206,10 +206,6 @@ func assetPolicyTests(r *policy.ReportCollection, assetMrn string, assetObj *inv
 		}
 	}
 
-	// Only affected packages are test cases. The number of packages scanned
-	// is in the report.packages.* properties; as the test count it made a
-	// reader infer passes that the document does not contain.
-	ts.Tests = len(ts.Testcases)
 	return ts
 }
 
