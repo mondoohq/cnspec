@@ -99,6 +99,9 @@ builds its index per call, over the bundles already in memory.
 
 - Properties in drafts.
 - Changing a check that is already in a file.
+- Requirements from a file, and saving from the chat:
+  [0027](0027-policy-from-a-requirements-file.md) proposes both and changes
+  point 4.
 
 ## Alternatives considered
 
