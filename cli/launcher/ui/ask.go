@@ -21,6 +21,7 @@ import (
 	"go.mondoo.com/cnspec/cli/launcher/agent"
 	"go.mondoo.com/cnspec/cli/launcher/forms"
 	"go.mondoo.com/cnspec/cli/launcher/mqlshell"
+	"go.mondoo.com/cnspec/internal/checkdraft"
 )
 
 // AskOptions run one request non-interactively.
@@ -56,9 +57,11 @@ type AskTranscript struct {
 	// DeclinedNetwork are the queries declined only because they contact the
 	// network, in approve mode.
 	DeclinedNetwork []string `json:"declined_network,omitempty"`
-	Stopped         string   `json:"stopped"`
-	Error           string   `json:"error"`
-	DurationMs      int64    `json:"duration_ms"`
+	// CheckDrafts are the policy checks the agent wrote; nothing saves them.
+	CheckDrafts []AskDraft `json:"check_drafts,omitempty"`
+	Stopped     string     `json:"stopped"`
+	Error       string     `json:"error"`
+	DurationMs  int64      `json:"duration_ms"`
 }
 
 // AskCall is one call of a cnspec tool.
@@ -78,6 +81,12 @@ type AskOffer struct {
 	Policies  []string       `json:"policies"`
 }
 
+// AskDraft is a policy check the agent wrote, and how it did on this computer.
+type AskDraft struct {
+	checkdraft.Draft
+	Run agent.DraftRun `json:"run"`
+}
+
 // How a run stopped.
 const (
 	stopDone      = "done"
@@ -89,10 +98,6 @@ const (
 
 // askTimeout is the default cap of a run.
 const askTimeout = 5 * time.Minute
-
-// scanCancelled is what the agent hears after it offers a scan: nobody is
-// there to start it.
-const scanCancelled = "The user cancelled the offer: nothing ran. Answer from what you know."
 
 // Ask runs one request through an agent without a terminal, on This
 // computer, and writes the transcript to out as JSON. It returns the exit
@@ -375,6 +380,26 @@ func (r *asker) handle(msg tea.Msg) {
 		return
 	case agentFormMsg, agentScanMsg:
 		return // recorded with the scan call; nobody opens it
+	case readFileMsg:
+		msg.reply <- errors.New("this run has no user to allow it: answer without the file")
+		return
+	case saveCoverageMsg:
+		msg.reply <- errors.New("this run has no user and saves nothing")
+		return
+	case savePolicyMsg:
+		msg.reply <- nil // the tool says that nobody is there
+		return
+	case shippedMsg:
+		msg.reply <- nil // no policy to add them to
+		return
+	case dropMsg:
+		r.t.CheckDrafts = slices.DeleteFunc(r.t.CheckDrafts, func(d AskDraft) bool { return slices.Contains(msg.titles, d.Title) })
+		msg.reply <- nil
+		return
+	case draftMsg:
+		r.t.CheckDrafts = append(r.t.CheckDrafts, AskDraft{msg.draft.Draft, msg.draft.run})
+		msg.reply <- nil
+		return
 	case closeRequestMsg:
 		r.closing = true
 		msg.reply <- nil // the run ends with the turn
@@ -440,7 +465,6 @@ func (r *asker) finish() AskTranscript {
 // summary line or the error, and how long it took. A scan is noted as an
 // offer, and the agent hears it was cancelled.
 func (r *asker) record(tools []agent.Tool) []agent.Tool {
-	catalog := r.m.agent.catalog
 	out := slices.Clone(tools)
 	for i := range out {
 		t := &out[i]
@@ -448,7 +472,7 @@ func (r *asker) record(tools []agent.Tool) []agent.Tool {
 		t.Call = func(ctx context.Context, args json.RawMessage) (string, error) {
 			r.mu.Lock()
 			n := len(r.calls)
-			r.calls = append(r.calls, AskCall{Tool: t.Name, Input: callInput(catalog, t.Name, args)})
+			r.calls = append(r.calls, AskCall{Tool: t.Name, Input: callInput(*t, args)})
 			r.mu.Unlock()
 			start := time.Now()
 			res, err := call(ctx, args)
@@ -466,11 +490,14 @@ func (r *asker) record(tools []agent.Tool) []agent.Tool {
 					c.Summary = untimed(line)
 				}
 			}
-			if t.Name == "scan" && !strings.HasPrefix(res, "This computer is connected already") {
-				r.offers = append(r.offers, scanOffer(args))
-				return scanCancelled, nil
+			if t.Unattended == nil {
+				return res, nil
 			}
-			return res, nil
+			heard := t.Unattended(res)
+			if t.Name == "scan" && heard != res {
+				r.offers = append(r.offers, scanOffer(args))
+			}
+			return heard, nil
 		}
 	}
 	return out
@@ -511,23 +538,16 @@ func scanOffer(args json.RawMessage) AskOffer {
 	return o
 }
 
-// callInput is a call's input as the transcript keeps it. A scan's values
-// are kept only for the connector's fields that are not secret: an agent
-// may pass a secret anyway, and the call is then refused.
-func callInput(catalog []forms.Connector, tool string, args json.RawMessage) json.RawMessage {
+// callInput is a call's input as the transcript keeps it, without the values
+// the tool names as secret.
+func callInput(t agent.Tool, args json.RawMessage) json.RawMessage {
 	var in map[string]any
 	if json.Unmarshal(args, &in) != nil {
 		b, _ := json.Marshal(map[string]any{"raw": hideSecrets(string(args))})
 		return b
 	}
-	if tool == "scan" {
-		vals, _ := in["values"].(map[string]any)
-		c, err := forms.Lookup(catalog, fmt.Sprint(in["connector"]))
-		for k := range vals {
-			if err != nil || !agent.PlainValue(c, k) {
-				vals[k] = "••••"
-			}
-		}
+	if t.Redact != nil {
+		t.Redact(in)
 	}
 	b, err := json.Marshal(in)
 	if err != nil {

@@ -61,6 +61,17 @@ and the tests in step.
   on the card or Details ›, or `alt+↑↓` and `enter`, opens the details
   pane at the check (This computer › Findings › <check>). A card never
   opens by itself and never takes the focus; each show adds one more.
+- **Policy draft.** The checks the agent writes, and the shipped checks it
+  picks for requirements, are one card in the chat: "◌ Policy draft
+  <file>", then under ⎿ its counts, how the new checks did, and the lint
+  result with Details ›. The card changes in place; "⏺ Policy saved" after
+  Save. Details show the file as YAML, `+` at the lines Save adds to a file
+  that exists. Beside the chat the pane opens by itself with the first check,
+  once, without the focus, and follows the newest check until the user moves
+  in it. `s` asks to save, `c` copies the file, `a` asks the agent about it.
+  In the question to save, `pgup`/`pgdn` scroll the policy beside it. On a
+  narrow screen `v` opens it over the question, and `v`, `esc` or `enter`
+  go back without an answer.
 - **Quit** is `ctrl+c` twice on an idle, empty input, or `/quit` at once,
   both through the same guard. `q` is not bound.
 - **Enter presses the focused button.** Every screen with buttons focuses
@@ -174,7 +185,7 @@ computer, MQL.
 ## Slash commands for actions without a key
 
 `/mode auto|approve` (what the agent asks for; `/mode` alone says which is
-on, and a tap on its name in the chat's title switches it), `/export json|yaml`, `/disconnect [n|name]`, `/stop` (the agent's answer,
+on, and a tap on its name in the chat's title switches it), `/export json|yaml`, `/save [file]` (save the policy draft: the checks the agent wrote and the shipped ones it picked), `/requirements [file]` (what covers the requirements the agent works on; with a file, save it as CSV), `/disconnect [n|name]`, `/stop` (the agent's answer,
 or the scan), `/results`, `/scan` (the chip's target; `/scan name` finds
 another), `/mql`, `/connect` (the menu; `/connect n|name` switches),
 `/quit`, `/help` and the rest that `/` lists.

@@ -36,6 +36,10 @@ type ask struct {
 	nudged  bool // a key that answers nothing was pressed
 	unread  bool // the end of detail was not on screen yet
 	read    bool // it was
+	page    int  // the lines of detail on screen
+	// policy: it is about the draft of the policy, which the keys scroll in the
+	// pane; show has it over the screen where there is no room beside the chat
+	policy, show bool
 	// done acts on the answer; it runs on the UI goroutine.
 	done func(m *model, yes bool) tea.Cmd
 }
@@ -111,6 +115,9 @@ func (m *model) askKey(k tea.KeyMsg) tea.Cmd {
 	if !q.settled() && k.String() != "esc" {
 		return nil
 	}
+	if q.policy && m.askPolicyKey(q, k.String()) {
+		return nil
+	}
 	switch k.String() {
 	case "left", "right", "tab", "shift+tab":
 		q.onYes = !q.onYes
@@ -118,14 +125,56 @@ func (m *model) askKey(k tea.KeyMsg) tea.Cmd {
 		return m.answerAsk(q.onYes)
 	case "esc":
 		return m.answerAsk(false)
-	case "up", "pgup":
+	case "up":
 		a.scroll = max(a.scroll-1, 0)
-	case "down", "pgdown":
+	case "down":
 		a.scroll++
+	case "pgup":
+		a.scroll = max(a.scroll-max(q.page, 1), 0)
+	case "pgdown":
+		a.scroll += max(q.page, 1) // a page, so that no line is skipped
 	default:
 		q.nudged = true // the key help says how to answer
 	}
 	return nil
+}
+
+// askPolicyKey handles the keys that show and scroll the policy an ask is
+// about; it reports whether it used the key.
+func (m *model) askPolicyKey(q *ask, key string) bool {
+	p := m.details
+	if !m.showsPolicy() {
+		if key == "v" {
+			m.viewPolicy(q)
+		}
+		return key == "v"
+	}
+	page := max(p.bodyH-1, 1)
+	to := p.top
+	switch key {
+	case "pgup":
+		to -= page
+	case "pgdown":
+		to += page
+	case "home":
+		to = 0
+	case "end":
+		to = len(p.body)
+	case "up", "down":
+		if q.page > 0 && !q.show {
+			return false // the question is longer than its room
+		}
+		to += map[string]int{"up": -1, "down": 1}[key]
+	default:
+		if q.show && (key == "esc" || key == "enter" || key == "v") {
+			m.details, q.show = nil, false // back to the question
+		}
+		return q.show || key == "v" || m.details == nil
+	}
+	p.moved = true
+	p.top = min(max(to, 0), max(len(p.body)-p.bodyH, 0))
+	p.cur = p.top
+	return true
 }
 
 // askView draws the shown ask, w wide, at most h lines; hits are relative
@@ -137,6 +186,10 @@ func (m *model) askView(w, h int) ([]string, []hit) {
 		title += fmt.Sprintf(" (1 of %d)", n)
 	}
 	var lines []string
+	k.page = 0
+	if k.policy {
+		h-- // its own line, below
+	}
 	for _, l := range strings.Split(ansi.Wrap(title, w-2, " "), "\n") {
 		lines = append(lines, " "+styleWarn.Bold(true).Render(l))
 	}
@@ -150,6 +203,7 @@ func (m *model) askView(w, h int) ([]string, []hit) {
 		room := max(h-len(lines)-2, 1)
 		if len(detail) > room { // scroll it with ↑↓; the buttons stay
 			shown := max(room-1, 1) // the marker has its own line
+			k.page = shown
 			off := min(m.agent.scroll, len(detail)-shown)
 			m.agent.scroll = off
 			end := off + shown
@@ -164,6 +218,16 @@ func (m *model) askView(w, h int) ([]string, []hit) {
 		}
 		k.unread = !k.read
 		lines = append(lines, detail...)
+	}
+	var hits []hit
+	if k.policy {
+		if m.showsPolicy() {
+			lines = append(lines, styleDim.Render(ansi.Truncate("   The whole policy is beside this · pgup/pgdn scroll it", w, "…")))
+		} else {
+			t := ansi.Truncate("Show the whole policy ›", max(w-9, 0), "…")
+			hits = append(hits, hit{len(lines), 3, 3 + ansi.StringWidth(t), fmt.Sprintf("ask-show:%d", k.id)})
+			lines = append(lines, "   "+styleAccent.Render(t)+styleDim.Render("  (v)"))
+		}
 	}
 	button := func(label string, focused bool) string {
 		if focused {
@@ -183,10 +247,9 @@ func (m *model) askView(w, h int) ([]string, []hit) {
 	}
 	line := " " + yes + "  " + no + hint
 	lines = append(lines, ansi.Truncate(line, w, ""))
-	return lines, []hit{
-		{y, 1, 1 + yw, fmt.Sprintf("ask-yes:%d", k.id)},
-		{y, 3 + yw, 3 + yw + nw, fmt.Sprintf("ask-no:%d", k.id)},
-	}
+	return lines, append(hits,
+		hit{y, 1, 1 + yw, fmt.Sprintf("ask-yes:%d", k.id)},
+		hit{y, 3 + yw, 3 + yw + nw, fmt.Sprintf("ask-no:%d", k.id)})
 }
 
 // askTap answers the ask id from a tap on one of its buttons.
@@ -241,7 +304,7 @@ func permissionAsk(e agent.PermissionEvent) ask {
 // offer is something an agent's tool wants to show.
 type offer struct {
 	id    int
-	kind  string // "form", "scan", "finished"
+	kind  string // "form", "scan", "finished", "draft", "saved"
 	label string // "Open the SSH form the agent proposed"
 	open  func(m *model) tea.Cmd
 }
