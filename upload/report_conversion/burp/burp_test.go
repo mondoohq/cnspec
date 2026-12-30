@@ -55,6 +55,11 @@ func TestConvert(t *testing.T) {
 	if got := comp.GetIdentifiers()["ip"]; got != "93.184.216.34" {
 		t.Errorf("component ip identifier = %q, want 93.184.216.34", got)
 	}
+	// The scanned URL (testdata host + path) is the url identifier the
+	// platform places the finding by.
+	if got := comp.GetIdentifiers()["url"]; got != "https://example.com/search" {
+		t.Errorf("component url identifier = %q, want https://example.com/search", got)
+	}
 	// Request context is first-class HttpRequest evidence.
 	if len(xss.GetEvidences()) != 1 {
 		t.Fatalf("want 1 evidence, got %d", len(xss.GetEvidences()))

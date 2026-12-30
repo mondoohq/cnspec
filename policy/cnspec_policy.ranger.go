@@ -470,6 +470,7 @@ type PolicyResolver interface {
 	ReportAssetActivityStarted(context.Context, *ReportAssetActivityStartedReq) (*ReportAssetActivityStartedResp, error)
 	GetUploadURL(context.Context, *GetUploadURLReq) (*GetUploadURLResp, error)
 	ReportUploadCompleted(context.Context, *ReportUploadCompletedReq) (*Empty, error)
+	GetSupportedReportFormats(context.Context, *GetSupportedReportFormatsReq) (*GetSupportedReportFormatsResp, error)
 	GetDownloadURL(context.Context, *GetDownloadURLReq) (*GetDownloadURLResp, error)
 	GetUploadVulnResult(context.Context, *GetUploadVulnResultReq) (*GetUploadVulnResultResp, error)
 	GetReport(context.Context, *EntityScoreReq) (*Report, error)
@@ -574,6 +575,11 @@ func (c *PolicyResolverClient) ReportUploadCompleted(ctx context.Context, in *Re
 	err := c.DoClientRequest(ctx, c.httpclient, strings.Join([]string{c.prefix, "/ReportUploadCompleted"}, ""), in, out)
 	return out, err
 }
+func (c *PolicyResolverClient) GetSupportedReportFormats(ctx context.Context, in *GetSupportedReportFormatsReq) (*GetSupportedReportFormatsResp, error) {
+	out := new(GetSupportedReportFormatsResp)
+	err := c.DoClientRequest(ctx, c.httpclient, strings.Join([]string{c.prefix, "/GetSupportedReportFormats"}, ""), in, out)
+	return out, err
+}
 func (c *PolicyResolverClient) GetDownloadURL(ctx context.Context, in *GetDownloadURLReq) (*GetDownloadURLResp, error) {
 	out := new(GetDownloadURLResp)
 	err := c.DoClientRequest(ctx, c.httpclient, strings.Join([]string{c.prefix, "/GetDownloadURL"}, ""), in, out)
@@ -665,6 +671,7 @@ func NewPolicyResolverServer(handler PolicyResolver, opts ...PolicyResolverServe
 			"ReportAssetActivityStarted": srv.ReportAssetActivityStarted,
 			"GetUploadURL":               srv.GetUploadURL,
 			"ReportUploadCompleted":      srv.ReportUploadCompleted,
+			"GetSupportedReportFormats":  srv.GetSupportedReportFormats,
 			"GetDownloadURL":             srv.GetDownloadURL,
 			"GetUploadVulnResult":        srv.GetUploadVulnResult,
 			"GetReport":                  srv.GetReport,
@@ -997,6 +1004,30 @@ func (p *PolicyResolverServer) ReportUploadCompleted(ctx context.Context, reqByt
 		return nil, err
 	}
 	return p.handler.ReportUploadCompleted(ctx, &req)
+}
+func (p *PolicyResolverServer) GetSupportedReportFormats(ctx context.Context, reqBytes *[]byte) (pb.Message, error) {
+	var req GetSupportedReportFormatsReq
+	var err error
+
+	md, ok := metadata.FromIncomingContext(ctx)
+	if !ok {
+		return nil, errors.New("could not access header")
+	}
+
+	switch md.First("Content-Type") {
+	case "application/protobuf", "application/octet-stream", "application/grpc+proto":
+		err = pb.Unmarshal(*reqBytes, &req)
+	default:
+		// handle case of empty object
+		if len(*reqBytes) > 0 {
+			err = jsonpb.UnmarshalOptions{DiscardUnknown: true}.Unmarshal(*reqBytes, &req)
+		}
+	}
+
+	if err != nil {
+		return nil, err
+	}
+	return p.handler.GetSupportedReportFormats(ctx, &req)
 }
 func (p *PolicyResolverServer) GetDownloadURL(ctx context.Context, reqBytes *[]byte) (pb.Message, error) {
 	var req GetDownloadURLReq
