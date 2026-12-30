@@ -291,6 +291,6 @@ func TestNoAgent(t *testing.T) {
 
 func TestToolWordsWithoutAName(t *testing.T) {
 	for _, title := range []string{"", " ", "cnspec: "} {
-		assert.Equal(t, "used a tool", toolWords(title))
+		assert.Equal(t, "used a tool", (&agent.Registry{}).Did(title))
 	}
 }
