@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-aws-security
     name: Mondoo AWS Security
-    version: 14.19.0
+    version: 14.20.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -139,6 +139,8 @@ policies:
           - uid: mondoo-aws-security-iam-expired-certificates
           - uid: mondoo-aws-security-iam-support-role
           - uid: mondoo-aws-security-iam-saml-provider-configured
+          - uid: mondoo-aws-security-rolesanywhere-profile-session-limited
+          - uid: mondoo-aws-security-rolesanywhere-trust-anchor-post-quantum
           - uid: mondoo-aws-security-iam-unused-credentials-disabled
           - uid: mondoo-aws-security-usage-iam-bedrock-access
           - uid: mondoo-aws-security-usage-iam-sagemaker-access
@@ -436,6 +438,7 @@ policies:
           - uid: mondoo-aws-security-elb-listener-certificate-from-acm
           - uid: mondoo-aws-security-elb-drop-invalid-headers
           - uid: mondoo-aws-security-elb-desync-mitigation-mode
+          - uid: mondoo-aws-security-elb-classic-desync-mitigation-mode
           - uid: mondoo-aws-security-elbv2-listener-tls-1-2-minimum
           - uid: mondoo-aws-security-elbv2-listener-post-quantum-tls
           - uid: mondoo-aws-security-elb-classic-listener-tls-1-2
@@ -459,6 +462,7 @@ policies:
           - uid: mondoo-aws-security-opensearch-tls-policy
           - uid: mondoo-aws-security-opensearch-fine-grained-access-control
           - uid: mondoo-aws-security-opensearch-internal-user-database-disabled
+          - uid: mondoo-aws-security-opensearch-dashboards-federated-login
           - uid: mondoo-aws-security-opensearch-audit-logging
           - uid: mondoo-aws-security-opensearch-slow-logs-enabled
           - uid: mondoo-aws-security-opensearch-in-vpc
@@ -575,6 +579,7 @@ policies:
         filters: asset.platform == "aws" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
           - uid: mondoo-aws-security-guardduty-enabled
+          - uid: mondoo-aws-security-guardduty-centrally-managed
           - uid: mondoo-aws-security-guardduty-findings-publishing-frequency
           - uid: mondoo-aws-security-guardduty-all-features-enabled
           - uid: mondoo-aws-security-guardduty-ai-protection-enabled
@@ -713,6 +718,7 @@ policies:
           - uid: mondoo-aws-security-neptune-cluster-log-export
           - uid: mondoo-aws-security-neptune-no-default-security-groups
           - uid: mondoo-aws-security-neptune-cluster-auto-minor-version-upgrade
+          - uid: mondoo-aws-security-neptune-cluster-no-public-subnet
       - title: Amazon Neptune Analytics
         filters: asset.platform == "aws"
         checks:
@@ -744,7 +750,11 @@ policies:
           - uid: mondoo-aws-security-dms-replication-not-public
           - uid: mondoo-aws-security-dms-replication-encrypted
           - uid: mondoo-aws-security-dms-replication-auto-minor-version-upgrade
+          - uid: mondoo-aws-security-dms-replication-task-logging
           - uid: mondoo-aws-security-dms-endpoint-ssl-enforced
+          - uid: mondoo-aws-security-dms-endpoint-mongodb-authentication
+          - uid: mondoo-aws-security-dms-endpoint-neptune-iam-auth
+          - uid: mondoo-aws-security-dms-endpoint-redis-tls
       - title: AWS Elastic Disaster Recovery (DRS)
         filters: asset.platform == "aws" || asset.family.contains("terraform")
         checks:
@@ -866,6 +876,7 @@ policies:
           - uid: mondoo-aws-security-glue-security-config-cloudwatch-encryption
           - uid: mondoo-aws-security-glue-security-config-bookmark-encryption
           - uid: mondoo-aws-security-glue-security-config-cmk-encryption
+          - uid: mondoo-aws-security-glue-ml-transform-encryption
           - uid: mondoo-aws-security-glue-job-supported-version
           - uid: mondoo-aws-security-glue-job-arguments-no-secrets
           - uid: mondoo-aws-security-glue-connection-no-plaintext-credentials
@@ -915,6 +926,7 @@ policies:
           - uid: mondoo-aws-security-directoryservice-radius-protocol-mschapv2
           - uid: mondoo-aws-security-directoryservice-directory-not-shared-externally
           - uid: mondoo-aws-security-directoryservice-log-forwarding-enabled
+          - uid: mondoo-aws-security-directoryservice-status-notifications
           - uid: mondoo-aws-security-directoryservice-certificate-not-expiring
       - title: AWS Cloud9
         filters: asset.platform == "cloudformation" || asset.family.contains("terraform")
@@ -955,6 +967,7 @@ policies:
           - uid: mondoo-aws-security-msk-client-auth-iam-or-mutual-tls
           - uid: mondoo-aws-security-msk-in-cluster-encryption-enabled
           - uid: mondoo-aws-security-msk-logging-enabled
+          - uid: mondoo-aws-security-msk-kafka-version-supported
           - uid: mondoo-aws-security-msk-replicator-external-kafka-tls
           - uid: mondoo-aws-security-msk-connector-encryption-in-transit
       - title: Amazon Keyspaces
@@ -1019,6 +1032,7 @@ policies:
           - uid: mondoo-aws-security-bedrock-guardrail-sensitive-information-filter-enforced
           - uid: mondoo-aws-security-bedrock-agent-cmk-encryption
           - uid: mondoo-aws-security-bedrock-flow-cmk-encryption
+          - uid: mondoo-aws-security-bedrock-prompt-cmk-encryption
           - uid: mondoo-aws-security-bedrock-flow-prompt-guardrail-attached
           - uid: mondoo-aws-security-bedrock-agentcore-gateway-not-public
           - uid: mondoo-aws-security-bedrock-agentcore-runtime-not-public
@@ -25421,6 +25435,256 @@ queries:
         properties['AdvancedSecurityOptions']['InternalUserDatabaseEnabled'] != true ||
           properties['AdvancedSecurityOptions']['Enabled'] == false
       )
+  - uid: mondoo-aws-security-opensearch-dashboards-federated-login
+    title: Ensure OpenSearch domains use a central login service for people
+    impact: 50
+    tags:
+      compliance/bsi-c5: bsi-c5-pss-05
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-14
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-d-person-or-entity-authentication
+      compliance/iso-27001-2022: iso-27001-2022-a-5-16
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-1
+      compliance/nist-csf-2: nist-csf-2-pr-aa-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-2
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-1
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-8-2-1
+      compliance/soc2-2017: soc2-control-cc6-1-4
+      compliance/vda-isa-5: vda-isa-5-4-1-2
+    variants:
+      - uid: mondoo-aws-security-opensearch-dashboards-federated-login-aws
+        tags:
+          mondoo.com/filter-title: AWS OpenSearch Domain
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-opensearch-dashboards-federated-login-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-opensearch-dashboards-federated-login-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-opensearch-dashboards-federated-login-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-opensearch-dashboards-federated-login-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that people log in to an Amazon OpenSearch Service domain through a central login service.
+
+        OpenSearch Dashboards is the web page of a domain for searching and charting its data. The **Security configuration** tab of the domain offers **SAML authentication** and **Amazon Cognito authentication** for it. Both send the user to an identity provider. Access through **IAM Identity Center** counts as well. It lets people work with the domain from an OpenSearch user interface application under their own account.
+
+        **Why this matters**
+
+        Without a login service, the web page depends on the access policy of the domain alone. Browsers cannot sign requests with IAM, so teams open the policy for an IP range or for everyone. Each person in that network then reads all indexes without a login, and so does an attacker who gets a foothold there.
+
+        A central login asks for a second factor, ends when a person leaves the company, and records who opened the page. A shared password does none of this.
+
+        A domain that only applications use needs no login service for people. Accept the finding for such a domain and keep its access policy limited to the IAM roles of the applications.
+      audit: |
+        ### Audit via Console
+
+        1. Open the Amazon OpenSearch Service console at https://console.aws.amazon.com/aos/home and choose **Domains**.
+        2. Select a domain and open the **Security configuration** tab.
+        3. Read the state of **SAML authentication**, **Amazon Cognito authentication**, and IAM Identity Center.
+
+        A passing domain shows at least one of them as enabled. A failing domain shows all three as disabled.
+
+        ### Audit via CLI
+
+        1. Read the three settings of a domain:
+
+        ```bash
+        aws opensearch describe-domain --domain-name <domain-name> \
+          --query "DomainStatus.[CognitoOptions.Enabled,AdvancedSecurityOptions.SAMLOptions.Enabled,IdentityCenterOptions.EnabledAPIAccess]"
+        ```
+
+        A passing domain returns `true` for at least one of them. A failing domain returns `false` or `null` for all three.
+      remediation:
+        - id: console
+          desc: |
+            To turn on SAML for OpenSearch Dashboards using the AWS Console:
+
+            1. Turn on fine-grained access control for the domain, because SAML needs it.
+            2. Open the Amazon OpenSearch Service console, select the domain, and choose **Actions**, then **Edit security configuration**.
+            3. Under **SAML authentication for OpenSearch Dashboards/Kibana**, select **Enable SAML authentication**.
+            4. Copy the service provider entity ID and the SSO URL to your identity provider, and import the metadata of the provider.
+            5. Enter the group of administrators as **SAML master backend role** and save the changes.
+            6. In OpenSearch Dashboards, map the groups of the provider to security roles.
+        - id: cli
+          desc: |
+            To turn on SAML for OpenSearch Dashboards using the AWS CLI, write the settings to `saml.json`:
+
+            ```json
+            {
+              "SAMLOptions": {
+                "Enabled": true,
+                "Idp": {
+                  "EntityId": "<idp-entity-id>",
+                  "MetadataContent": "<idp-metadata-xml>"
+                },
+                "MasterBackendRole": "<admin-group>",
+                "RolesKey": "<groups-attribute>"
+              }
+            }
+            ```
+
+            Apply them to the domain, which needs fine-grained access control:
+
+            ```bash
+            aws opensearch update-domain-config --domain-name <domain-name> \
+              --advanced-security-options file://saml.json
+            ```
+        - id: terraform
+          desc: |
+            To turn on SAML for OpenSearch Dashboards using Terraform, add `aws_opensearch_domain_saml_options` for the domain. The domain needs fine-grained access control:
+
+            ```hcl
+            resource "aws_opensearch_domain" "example" {
+              domain_name    = "example-domain"
+              engine_version = "OpenSearch_2.19"
+
+              advanced_security_options {
+                enabled                        = true
+                internal_user_database_enabled = false
+
+                master_user_options {
+                  master_user_arn = "arn:aws:iam::123456789012:role/opensearch-admin"
+                }
+              }
+
+              encrypt_at_rest {
+                enabled = true
+              }
+
+              node_to_node_encryption {
+                enabled = true
+              }
+
+              domain_endpoint_options {
+                enforce_https       = true
+                tls_security_policy = "Policy-Min-TLS-1-2-PFS-2023-10"
+              }
+
+              ebs_options {
+                ebs_enabled = true
+                volume_type = "gp3"
+                volume_size = 100
+              }
+            }
+
+            resource "aws_opensearch_domain_saml_options" "example" {
+              domain_name = aws_opensearch_domain.example.domain_name
+
+              saml_options {
+                enabled = true
+
+                idp {
+                  entity_id        = "https://idp.example.com"
+                  metadata_content = file("${path.module}/idp-metadata.xml")
+                }
+              }
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To turn on SAML for OpenSearch Dashboards using CloudFormation, add `SAMLOptions` to `AdvancedSecurityOptions`. Replace the entity ID and the metadata with the values of your identity provider:
+
+            ```yaml
+            Resources:
+              ExampleDomain:
+                Type: AWS::OpenSearchService::Domain
+                Properties:
+                  DomainName: example-domain
+                  EngineVersion: OpenSearch_2.19
+                  EBSOptions:
+                    EBSEnabled: true
+                    VolumeType: gp3
+                    VolumeSize: 100
+                  AdvancedSecurityOptions:
+                    Enabled: true
+                    InternalUserDatabaseEnabled: false
+                    MasterUserOptions:
+                      MasterUserARN: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/opensearch-admin
+                    SAMLOptions:
+                      Enabled: true
+                      Idp:
+                        EntityId: https://idp.example.com
+                        MetadataContent: <EntityDescriptor/>
+                  EncryptionAtRestOptions:
+                    Enabled: true
+                  NodeToNodeEncryptionOptions:
+                    Enabled: true
+                  DomainEndpointOptions:
+                    EnforceHTTPS: true
+                    TLSSecurityPolicy: Policy-Min-TLS-1-2-PFS-2023-10
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/opensearch-service/latest/developerguide/saml.html
+        title: SAML authentication for OpenSearch Dashboards
+      - url: https://docs.aws.amazon.com/opensearch-service/latest/developerguide/cognito-auth.html
+        title: Configuring Amazon Cognito authentication for OpenSearch Dashboards
+  - uid: mondoo-aws-security-opensearch-dashboards-federated-login-aws
+    filters: asset.platform == "aws-opensearch-domain"
+    mql: |
+      aws.opensearch.domain.samlEnabled == true ||
+        aws.opensearch.domain.cognitoEnabled == true ||
+        aws.opensearch.domain.identityCenterEnabled == true
+  - uid: mondoo-aws-security-opensearch-dashboards-federated-login-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_opensearch_domain")
+    mql: |
+      # SAML is a resource of its own. It names the domain by reference or by name.
+      samlDomains = terraform.resources("aws_opensearch_domain_saml_options")
+        .where(blocks.any(type == "saml_options" && arguments["enabled"] == true))
+        .map(arguments["domain_name"])
+        .join(",")
+      terraform.resources("aws_opensearch_domain").all(
+        blocks.any(type == "cognito_options" && arguments["enabled"] == true) ||
+          blocks.any(type == "identity_center_options" && arguments["enabled_api_access"] == true) ||
+          samlDomains.contains("aws_opensearch_domain." + labels[1] + ".") ||
+          arguments["domain_name"].in(samlDomains.split(","))
+      )
+  - uid: mondoo-aws-security-opensearch-dashboards-federated-login-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_opensearch_domain")
+    mql: |
+      samlDomains = terraform.plan.resourceChanges.where(type == "aws_opensearch_domain_saml_options" && change.actions.any(_ != /delete|forget/))
+        .where(change.after["saml_options"] != empty && change.after["saml_options"].any(_["enabled"] == true))
+        .map(change.after["domain_name"])
+        .join(",")
+      terraform.plan.resourceChanges.where(type == "aws_opensearch_domain" && change.actions.any(_ != /delete|forget/)).all(
+        change.after["cognito_options"] != empty && change.after["cognito_options"].any(_["enabled"] == true) ||
+          change.after["identity_center_options"] != empty &&
+          change.after["identity_center_options"].any(_["enabled_api_access"] == true) ||
+          change.after["domain_name"].in(samlDomains.split(","))
+      )
+  - uid: mondoo-aws-security-opensearch-dashboards-federated-login-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_opensearch_domain")
+    mql: |
+      samlDomains = terraform.state.resources.where(type == "aws_opensearch_domain_saml_options")
+        .where(values["saml_options"] != empty && values["saml_options"].any(_["enabled"] == true))
+        .map(values["domain_name"])
+        .join(",")
+      terraform.state.resources.where(type == "aws_opensearch_domain").all(
+        values["cognito_options"] != empty && values["cognito_options"].any(_["enabled"] == true) ||
+          values["identity_center_options"] != empty &&
+          values["identity_center_options"].any(_["enabled_api_access"] == true) ||
+          values["domain_name"].in(samlDomains.split(","))
+      )
+  - uid: mondoo-aws-security-opensearch-dashboards-federated-login-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::OpenSearchService::Domain")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::OpenSearchService::Domain").all(
+        properties['CognitoOptions']['Enabled'] == true ||
+          properties['AdvancedSecurityOptions']['SAMLOptions']['Enabled'] == true ||
+          properties['IdentityCenterOptions']['EnabledAPIAccess'] == true
+      )
   - uid: mondoo-aws-security-opensearch-audit-logging
     title: Ensure Amazon OpenSearch Service domains have audit logging enabled
     impact: 60
@@ -28212,6 +28476,140 @@ queries:
           .where(_['Key'] == "routing.http.desync_mitigation_mode")
           .all(_['Value'] != "monitor")
       )
+  # No CloudFormation variant: AWS::ElasticLoadBalancing::LoadBalancer has no property for the desync mitigation mode.
+  - uid: mondoo-aws-security-elb-classic-desync-mitigation-mode
+    title: Ensure Classic Load Balancers mitigate HTTP desync attacks
+    impact: 60
+    tags:
+      compliance/bsi-c5: bsi-c5-cos-01
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-09
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-20
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-pr-ip-1
+      compliance/nist-csf-2: nist-csf-2-pr-ps-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-si-10
+      compliance/nist-sp-800-171: nist-sp-800-171--3-4-2
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: pcidss-requirement-2-2-6
+      compliance/soc2-2017: soc2-control-cc6-6-1
+      compliance/vda-isa-5: false
+    variants:
+      - uid: mondoo-aws-security-elb-classic-desync-mitigation-mode-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-elb-classic-desync-mitigation-mode-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-elb-classic-desync-mitigation-mode-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-elb-classic-desync-mitigation-mode-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+    docs:
+      desc: |
+        This check verifies that a Classic Load Balancer protects its instances from HTTP desync attacks.
+
+        In a desync attack, also called request smuggling, the load balancer and the server read the end of a request differently. The setting **Desync mitigation mode** on the **Attributes** tab decides what happens to such requests. It must be **Defensive** or **Strictest**. **Defensive** is the default.
+
+        **Why this matters**
+
+        A Classic Load Balancer sends requests of many users over the same connection to an instance. If an attacker hides a second request inside the first, the instance takes it as the start of the next request. That next request belongs to someone else.
+
+        In this way an attacker can receive the answer meant for another user, with the session cookie in it, or reach pages that a rule in front of the application blocks.
+
+        In the mode **Monitor**, the load balancer recognizes these requests and only counts them. It forwards them all the same.
+
+        **Strictest** accepts only requests that follow the standard and can reject unusual but harmless clients. Test it before you use it in production. If an old client needs **Monitor**, repair the client.
+      audit: |
+        ### Audit via Console
+
+        1. Open the Amazon EC2 console at https://console.aws.amazon.com/ec2/ and choose **Load Balancers**.
+        2. Select a load balancer of the type **classic** and open the **Attributes** tab.
+        3. Read **Desync mitigation mode**.
+
+        A passing load balancer shows **Defensive** or **Strictest**. A failing load balancer shows **Monitor**.
+
+        ### Audit via CLI
+
+        1. Read the mode of the load balancer:
+
+        ```bash
+        aws elb describe-load-balancer-attributes --load-balancer-name <load-balancer-name> \
+          --query "LoadBalancerAttributes.AdditionalAttributes[?Key=='elb.http.desyncmitigationmode'].Value" --output text
+        ```
+
+        A passing load balancer returns `defensive` or `strictest`. A failing load balancer returns `monitor`.
+      remediation:
+        - id: console
+          desc: |
+            To set the mode using the AWS Console:
+
+            1. Open the Amazon EC2 console, choose **Load Balancers**, and select the Classic Load Balancer.
+            2. On the **Attributes** tab, choose **Edit**.
+            3. For **Desync mitigation mode**, select **Defensive** or **Strictest**.
+            4. Choose **Save changes**.
+        - id: cli
+          desc: |
+            To set the mode using the AWS CLI:
+
+            ```bash
+            aws elb modify-load-balancer-attributes --load-balancer-name <load-balancer-name> \
+              --load-balancer-attributes '{"AdditionalAttributes":[{"Key":"elb.http.desyncmitigationmode","Value":"defensive"}]}'
+            ```
+        - id: terraform
+          desc: |
+            To set the mode using Terraform, set `desync_mitigation_mode` to `defensive` or `strictest`:
+
+            ```hcl
+            resource "aws_elb" "example" {
+              name    = "example"
+              subnets = ["subnet-0123456789abcdef0", "subnet-0fedcba9876543210"]
+              desync_mitigation_mode = "defensive"
+
+              listener {
+                lb_port           = 80
+                lb_protocol       = "http"
+                instance_port     = 80
+                instance_protocol = "http"
+              }
+            }
+            ```
+        # No CloudFormation remediation: AWS::ElasticLoadBalancing::LoadBalancer has no property for the desync mitigation mode.
+    refs:
+      - url: https://docs.aws.amazon.com/elasticloadbalancing/latest/classic/config-desync-mitigation-mode.html
+        title: Configure desync mitigation mode for your Classic Load Balancer
+  - uid: mondoo-aws-security-elb-classic-desync-mitigation-mode-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.elb.classicLoadBalancers.all(
+        desyncMitigationMode == /^(defensive|strictest)$/
+      )
+  - uid: mondoo-aws-security-elb-classic-desync-mitigation-mode-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_elb")
+    mql: |
+      terraform.resources("aws_elb").all(
+        arguments["desync_mitigation_mode"] != "monitor"
+      )
+  - uid: mondoo-aws-security-elb-classic-desync-mitigation-mode-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_elb")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_elb" && change.actions.any(_ != /delete|forget/)).all(
+        change.after["desync_mitigation_mode"] != "monitor"
+      )
+  - uid: mondoo-aws-security-elb-classic-desync-mitigation-mode-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_elb")
+    mql: |
+      terraform.state.resources.where(type == "aws_elb").all(
+        values["desync_mitigation_mode"] != "monitor"
+      )
   - uid: mondoo-aws-security-sagemaker-notebook-no-direct-internet
     title: Ensure SageMaker notebook instances do not have direct internet access
     impact: 80
@@ -29821,6 +30219,137 @@ queries:
       cloudformation.template.resources.where(type == "AWS::GuardDuty::Detector").all(
         properties['Enable'] == true
       )
+  # No Terraform variants: the administrator is set in a different account than the detector, so the configuration of one
+  # account does not show the relationship.
+  - uid: mondoo-aws-security-guardduty-centrally-managed
+    title: Ensure GuardDuty is managed by a central administrator account
+    impact: 60
+    tags:
+      compliance/bsi-c5: bsi-c5-ops-13
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-log-03
+      compliance/dora: dora-art-10
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-16
+      compliance/nis-2: nis-2-21-2-b
+      compliance/nist-csf-1: nist-csf-1-de-dp-4
+      compliance/nist-csf-2: nist-csf-2-de-ae-06
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-si-4
+      compliance/nist-sp-800-171: nist-sp-800-171--3-14-6
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a09
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc7-2-4
+      compliance/vda-isa-5: false
+    filters: asset.platform == "aws"
+    mql: |
+      aws.account.isOrganizationMember == false ||
+        aws.guardduty.detectors.where(status == "ENABLED").all(
+          administratorAccount != empty && administratorRelationshipStatus == /^enabled$/i ||
+            members.any(relationshipStatus == /^enabled$/i)
+        )
+    docs:
+      desc: |
+        This check verifies that the GuardDuty detectors of an account in an organization belong to a central administrator account.
+
+        An administrator account sees the findings of all its member accounts and controls their settings. The connection is shown under **Accounts** in the GuardDuty console. A detector passes when it has an active administrator, or when it is the administrator of at least one active member. Accounts outside of an AWS organization pass, and so do detectors that are switched off.
+
+        **Why this matters**
+
+        A finding in a single account reaches nobody if the team of that account does not look. An attacker who works in a forgotten test account can go on for weeks, although GuardDuty reported the first step.
+
+        Without an administrator, whoever takes over the account can also suspend GuardDuty or hide findings with a filter. A member account cannot do this, because the administrator owns these settings.
+
+        The administrator also sees when the same address appears in several accounts, which is often the first sign of a larger attack.
+      audit: |
+        ### Audit via Console
+
+        1. Open the Amazon GuardDuty console at https://console.aws.amazon.com/guardduty/ and select a region with an active detector.
+        2. Choose **Accounts** and read which account is the administrator, or the list of member accounts.
+        3. Repeat this in each region where GuardDuty is active.
+
+        A passing detector shows an administrator account with an active relationship, or has member accounts with the status **Enabled**. A failing detector shows neither.
+
+        ### Audit via CLI
+
+        1. Check that the account belongs to an organization. If the command returns `AWSOrganizationsNotInUseException`, the account passes:
+
+        ```bash
+        aws organizations describe-organization --query "Organization.Id" --output text
+        ```
+
+        2. In each region, read the detector ID, the administrator, and the active members:
+
+        ```bash
+        aws guardduty list-detectors --region <region> --query "DetectorIds" --output text
+
+        aws guardduty get-administrator-account --region <region> --detector-id <detector-id> \
+          --query "Administrator.[AccountId,RelationshipStatus]"
+
+        aws guardduty list-members --region <region> --detector-id <detector-id> \
+          --query "Members[?RelationshipStatus=='Enabled'].AccountId"
+        ```
+
+        A passing detector returns an administrator with the status `Enabled`, or at least one member. A failing detector returns no administrator and an empty list of members.
+      remediation:
+        - id: console
+          desc: |
+            To manage GuardDuty centrally using the AWS Console:
+
+            1. Sign in to the management account of the organization and open the Amazon GuardDuty console.
+            2. Choose **Settings** and enter the ID of the security account under **Delegated administrator**.
+            3. Sign in to the security account, open the GuardDuty console, and choose **Accounts**.
+            4. Turn on **Auto-enable** for all accounts, so that existing and new accounts become members.
+            5. Repeat this in each region.
+        - id: cli
+          desc: |
+            To manage GuardDuty centrally using the AWS CLI, name the delegated administrator from the management account in each region:
+
+            ```bash
+            aws guardduty enable-organization-admin-account --region <region> --admin-account-id <security-account-id>
+            ```
+
+            Add all accounts from the security account:
+
+            ```bash
+            aws guardduty update-organization-configuration --region <region> \
+              --detector-id <detector-id> --auto-enable-organization-members ALL
+            ```
+        - id: terraform
+          desc: |
+            To manage GuardDuty centrally using Terraform, name the delegated administrator in the management account and add all accounts from the security account. Replace the account ID with that of your security account:
+
+            ```hcl
+            provider "aws" {
+              region = "us-east-1"
+            }
+
+            provider "aws" {
+              alias   = "security"
+              region  = "us-east-1"
+              profile = "security"
+            }
+
+            resource "aws_guardduty_detector" "security" {
+              provider = aws.security
+              enable   = true
+            }
+
+            resource "aws_guardduty_organization_admin_account" "security" {
+              admin_account_id = "123456789012"
+              depends_on       = [aws_guardduty_detector.security]
+            }
+
+            resource "aws_guardduty_organization_configuration" "security" {
+              provider                         = aws.security
+              detector_id                      = aws_guardduty_detector.security.id
+              auto_enable_organization_members = "ALL"
+              depends_on                       = [aws_guardduty_organization_admin_account.security]
+            }
+            ```
+        # No CloudFormation remediation: CloudFormation has no resource that names the delegated administrator.
+    refs:
+      - url: https://docs.aws.amazon.com/guardduty/latest/ug/guardduty_organizations.html
+        title: Managing GuardDuty accounts with AWS Organizations
   - uid: mondoo-aws-security-macie-enabled
     title: Ensure Amazon Macie is enabled in every region with S3 buckets
     impact: 50
@@ -40321,6 +40850,233 @@ queries:
     filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::DMS::ReplicationInstance")
     mql: |
       cloudformation.template.resources.where(type == "AWS::DMS::ReplicationInstance").all(properties['AutoMinorVersionUpgrade'] != false)
+  - uid: mondoo-aws-security-dms-replication-task-logging
+    title: Ensure DMS replication tasks write logs for source and target
+    impact: 40
+    tags:
+      compliance/bsi-c5: bsi-c5-ops-10
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-log-03
+      compliance/dora: dora-art-10
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-15
+      compliance/nis-2: nis-2-21-2-b
+      compliance/nist-csf-1: false
+      compliance/nist-csf-2: nist-csf-2-pr-ps-04
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-au-12
+      compliance/nist-sp-800-171: nist-sp-800-171--3-3-3
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a09
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc7-2-1
+      compliance/vda-isa-5: vda-isa-5-5-2-4
+    variants:
+      - uid: mondoo-aws-security-dms-replication-task-logging-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-dms-replication-task-logging-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-dms-replication-task-logging-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-dms-replication-task-logging-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-dms-replication-task-logging-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that AWS DMS replication tasks write logs to Amazon CloudWatch Logs for reading from the source and writing to the target.
+
+        The setting is **Turn on CloudWatch logs** in the task settings. Each component of a task has its own log level. The components `SOURCE_UNLOAD` and `SOURCE_CAPTURE` read from the source, and `TARGET_LOAD` and `TARGET_APPLY` write to the target. Each of them needs the level **Info**, **Default** or a more detailed one. A task that was created through the API writes no logs unless its settings turn them on.
+
+        **Why this matters**
+
+        DMS can continue after an error in a single row or table. The task then shows a normal state, but the target misses data. The log is the place that says which rows were skipped and why.
+
+        With the levels **Error** and **Warning**, the log lacks the normal steps before a problem. Nobody can tell afterwards when a table was read, or whether a connection was lost.
+
+        The log also shows when a task read from a database and where it sent the data. This helps to prove after an incident what was copied.
+
+        Detailed debug levels write very much data and can fill the disk of the replication instance, so use them only while you look for an error. A task that runs once for a small test does not need logs.
+      audit: |
+        ### Audit via Console
+
+        1. Open the AWS DMS console at https://console.aws.amazon.com/dms/v2/ and choose **Database migration tasks**.
+        2. Select a task and open its task settings.
+        3. Read the logging section with the state of CloudWatch logs and the level of each component.
+
+        A passing task has logs turned on, and the four source and target components have the level **Info**, **Default** or more. A failing task has logs turned off, or one of the four has the level **Error** or **Warning**.
+
+        ### Audit via CLI
+
+        1. Read the settings of each task:
+
+        ```bash
+        aws dms describe-replication-tasks --without-settings \
+          --query "ReplicationTasks[].ReplicationTaskIdentifier"
+
+        aws dms describe-replication-tasks --filters Name=replication-task-id,Values=<task-id> \
+          --query "ReplicationTasks[0].ReplicationTaskSettings" --output text
+        ```
+
+        In the output, read the section `Logging`. A passing task has `"EnableLogging": true`, and `SOURCE_CAPTURE`, `SOURCE_UNLOAD`, `TARGET_APPLY` and `TARGET_LOAD` have a severity of `LOGGER_SEVERITY_INFO`, `LOGGER_SEVERITY_DEFAULT` or more detail. A failing task has `false`, or one of the four has `LOGGER_SEVERITY_ERROR` or `LOGGER_SEVERITY_WARNING`.
+      remediation:
+        - id: console
+          desc: |
+            To write logs for a replication task using the AWS Console:
+
+            1. Open the AWS DMS console and choose **Database migration tasks**.
+            2. Stop the task, because the settings of a running task cannot be changed.
+            3. Choose **Actions**, then **Modify**, and open the task settings.
+            4. Select **Turn on CloudWatch logs**, and set the source and target components to **Default**.
+            5. Save the task and resume it.
+        - id: cli
+          desc: |
+            To write logs for a replication task using the AWS CLI, stop the task, change its settings, and resume it when the change is done:
+
+            ```bash
+            aws dms stop-replication-task --replication-task-arn <task-arn>
+
+            aws dms modify-replication-task --replication-task-arn <task-arn> \
+              --replication-task-settings '{
+                "Logging": {
+                  "EnableLogging": true,
+                  "LogComponents": [
+                    {"Id": "SOURCE_CAPTURE", "Severity": "LOGGER_SEVERITY_DEFAULT"},
+                    {"Id": "SOURCE_UNLOAD", "Severity": "LOGGER_SEVERITY_DEFAULT"},
+                    {"Id": "TARGET_APPLY", "Severity": "LOGGER_SEVERITY_DEFAULT"},
+                    {"Id": "TARGET_LOAD", "Severity": "LOGGER_SEVERITY_DEFAULT"}
+                  ]
+                }
+              }'
+
+            aws dms start-replication-task --replication-task-arn <task-arn> \
+              --start-replication-task-type resume-processing
+            ```
+        - id: terraform
+          desc: |
+            To write logs for a replication task in Terraform, set the `Logging` section in `replication_task_settings` of the `aws_dms_replication_task` resource:
+
+            ```hcl
+            resource "aws_dms_replication_task" "example" {
+              replication_task_id       = "orders"
+              migration_type            = "full-load-and-cdc"
+              replication_instance_arn  = aws_dms_replication_instance.example.replication_instance_arn
+              source_endpoint_arn       = aws_dms_endpoint.source.endpoint_arn
+              target_endpoint_arn       = aws_dms_endpoint.target.endpoint_arn
+              table_mappings            = file("table-mappings.json")
+              replication_task_settings = jsonencode({
+                Logging = {
+                  EnableLogging = true
+                  LogComponents = [
+                    { Id = "SOURCE_CAPTURE", Severity = "LOGGER_SEVERITY_DEFAULT" },
+                    { Id = "SOURCE_UNLOAD", Severity = "LOGGER_SEVERITY_DEFAULT" },
+                    { Id = "TARGET_APPLY", Severity = "LOGGER_SEVERITY_DEFAULT" },
+                    { Id = "TARGET_LOAD", Severity = "LOGGER_SEVERITY_DEFAULT" },
+                  ]
+                }
+              })
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To write logs for a replication task in CloudFormation, set the `Logging` section in `ReplicationTaskSettings` of the `AWS::DMS::ReplicationTask` resource:
+
+            ```yaml
+            Resources:
+              OrdersTask:
+                Type: AWS::DMS::ReplicationTask
+                Properties:
+                  ReplicationTaskIdentifier: orders
+                  MigrationType: full-load-and-cdc
+                  ReplicationInstanceArn: arn:aws:dms:eu-central-1:123456789012:rep:EXAMPLE
+                  SourceEndpointArn: arn:aws:dms:eu-central-1:123456789012:endpoint:SOURCE
+                  TargetEndpointArn: arn:aws:dms:eu-central-1:123456789012:endpoint:TARGET
+                  TableMappings: '{"rules":[{"rule-type":"selection","rule-id":"1","rule-name":"1","object-locator":{"schema-name":"%","table-name":"%"},"rule-action":"include"}]}'
+                  ReplicationTaskSettings: |
+                    {
+                      "Logging": {
+                        "EnableLogging": true,
+                        "LogComponents": [
+                          {
+                            "Id": "SOURCE_CAPTURE",
+                            "Severity": "LOGGER_SEVERITY_DEFAULT"
+                          },
+                          {
+                            "Id": "SOURCE_UNLOAD",
+                            "Severity": "LOGGER_SEVERITY_DEFAULT"
+                          },
+                          {
+                            "Id": "TARGET_APPLY",
+                            "Severity": "LOGGER_SEVERITY_DEFAULT"
+                          },
+                          {
+                            "Id": "TARGET_LOAD",
+                            "Severity": "LOGGER_SEVERITY_DEFAULT"
+                          }
+                        ]
+                      }
+                    }
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Tasks.CustomizingTasks.TaskSettings.Logging.html
+        title: AWS Documentation - Logging task settings
+  - uid: mondoo-aws-security-dms-replication-task-logging-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.dms.replicationTasks.all(
+        loggingEnabled == true &&
+        logComponentSeverities["SOURCE_CAPTURE"] == /^LOGGER_SEVERITY_(INFO|DEFAULT|DEBUG|DETAILED_DEBUG)$/ &&
+        logComponentSeverities["SOURCE_UNLOAD"] == /^LOGGER_SEVERITY_(INFO|DEFAULT|DEBUG|DETAILED_DEBUG)$/ &&
+        logComponentSeverities["TARGET_APPLY"] == /^LOGGER_SEVERITY_(INFO|DEFAULT|DEBUG|DETAILED_DEBUG)$/ &&
+        logComponentSeverities["TARGET_LOAD"] == /^LOGGER_SEVERITY_(INFO|DEFAULT|DEBUG|DETAILED_DEBUG)$/
+      )
+  - uid: mondoo-aws-security-dms-replication-task-logging-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_dms_replication_task")
+    mql: |
+      # `jsonencode` of literals is a one-element list that holds the document, and a
+      # heredoc is the JSON string. Settings with an interpolation or from a file do
+      # not resolve here and are not read.
+      terraform.resources("aws_dms_replication_task").all(arguments["replication_task_settings"] != empty)
+      terraform.resources("aws_dms_replication_task").where(arguments["replication_task_settings"].first["Logging"] != empty || arguments["replication_task_settings"].first["TargetMetadata"] != empty).all(
+        arguments["replication_task_settings"].first["Logging"]["EnableLogging"] == true &&
+        [arguments["replication_task_settings"].first["Logging"]["LogComponents"]].flat.where(_["Id"] == /^(SOURCE_CAPTURE|SOURCE_UNLOAD|TARGET_APPLY|TARGET_LOAD)$/).none(_["Severity"] == /_(ERROR|WARNING)$/)
+      )
+      terraform.resources("aws_dms_replication_task").where(arguments["replication_task_settings"] == /^\s*\{/).all(
+        arguments["replication_task_settings"].json["Logging"]["EnableLogging"] == true &&
+        [arguments["replication_task_settings"].json["Logging"]["LogComponents"]].flat.where(_["Id"] == /^(SOURCE_CAPTURE|SOURCE_UNLOAD|TARGET_APPLY|TARGET_LOAD)$/).none(_["Severity"] == /_(ERROR|WARNING)$/)
+      )
+  - uid: mondoo-aws-security-dms-replication-task-logging-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_dms_replication_task")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_dms_replication_task" && change.actions.any(_ != /delete|forget/)).all(change.after["replication_task_settings"] != empty)
+      terraform.plan.resourceChanges.where(type == "aws_dms_replication_task" && change.actions.any(_ != /delete|forget/)).where(change.after["replication_task_settings"] != empty).all(
+        change.after["replication_task_settings"].json["Logging"]["EnableLogging"] == true &&
+        [change.after["replication_task_settings"].json["Logging"]["LogComponents"]].flat.where(_["Id"] == /^(SOURCE_CAPTURE|SOURCE_UNLOAD|TARGET_APPLY|TARGET_LOAD)$/).none(_["Severity"] == /_(ERROR|WARNING)$/)
+      )
+  - uid: mondoo-aws-security-dms-replication-task-logging-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_dms_replication_task")
+    mql: |
+      terraform.state.resources.where(type == "aws_dms_replication_task").all(values["replication_task_settings"] != empty)
+      terraform.state.resources.where(type == "aws_dms_replication_task").where(values["replication_task_settings"] != empty).all(
+        values["replication_task_settings"].json["Logging"]["EnableLogging"] == true &&
+        [values["replication_task_settings"].json["Logging"]["LogComponents"]].flat.where(_["Id"] == /^(SOURCE_CAPTURE|SOURCE_UNLOAD|TARGET_APPLY|TARGET_LOAD)$/).none(_["Severity"] == /_(ERROR|WARNING)$/)
+      )
+  - uid: mondoo-aws-security-dms-replication-task-logging-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::DMS::ReplicationTask")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::DMS::ReplicationTask").all(properties['ReplicationTaskSettings'] != empty)
+      cloudformation.template.resources.where(type == "AWS::DMS::ReplicationTask").where(properties['ReplicationTaskSettings'] == /^\s*\{/).all(
+        properties['ReplicationTaskSettings'].json["Logging"]["EnableLogging"] == true &&
+        [properties['ReplicationTaskSettings'].json["Logging"]["LogComponents"]].flat.where(_["Id"] == /^(SOURCE_CAPTURE|SOURCE_UNLOAD|TARGET_APPLY|TARGET_LOAD)$/).none(_["Severity"] == /_(ERROR|WARNING)$/)
+      )
   # No CloudFormation variant: Elastic Disaster Recovery has no CloudFormation resource types at all, so a
   # replication configuration template cannot be expressed.
   - uid: mondoo-aws-security-drs-replication-ebs-encrypted
@@ -62938,6 +63694,138 @@ queries:
       cloudformation.template.resources.where(type == "AWS::MSK::Cluster").all(
         properties['LoggingInfo'] != empty && properties['LoggingInfo']['BrokerLogs'] != empty
       )
+  # No Terraform variants: the status of a version comes from the MSK API. A version table in the query would go stale.
+  - uid: mondoo-aws-security-msk-kafka-version-supported
+    title: Ensure MSK clusters run a supported Apache Kafka version
+    impact: 70
+    tags:
+      compliance/bsi-c5: bsi-c5-ops-28
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-tvm-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-8
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-pr-ip-12
+      compliance/nist-csf-2: nist-csf-2-pr-ps-02
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sa-22
+      compliance/nist-sp-800-171: nist-sp-800-171--3-14-1
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: pcidss-requirement-12-3-4
+      compliance/soc2-2017: false
+      compliance/vda-isa-5: vda-isa-5-5-2-5
+    filters: asset.platform == "aws"
+    mql: |
+      # The status is null for a version that AWS no longer lists, so such a cluster fails.
+      aws.msk.clusters.all(
+        clusterType == "SERVERLESS" || kafkaVersionStatus == "ACTIVE"
+      )
+    docs:
+      desc: |
+        This check verifies that provisioned MSK clusters run a version of Apache Kafka that Amazon MSK still supports.
+
+        Amazon MSK publishes a list of Kafka versions, each with a release date and an end of support date, and marks versions as active or deprecated. The version of a cluster is shown under **Apache Kafka version** and is changed with an upgrade. The check compares it with the status that AWS reports. A version that AWS no longer lists fails as well. Serverless clusters pass, because AWS updates them.
+
+        **Why this matters**
+
+        Flaws in Kafka are fixed only in versions that are still maintained. On an old version, a known flaw stays open, and an attacker who reaches the brokers can use published attack code to stop them or to read messages.
+
+        AWS also ends the support by itself. After the end of support date, it can upgrade the cluster to a newer version at a time that you did not choose, and old clients may stop working.
+
+        The newest version is not needed. Test the clients with the target version first, because newer brokers no longer accept the protocols of very old clients.
+      audit: |
+        ### Audit via Console
+
+        1. Open the Amazon MSK console at https://console.aws.amazon.com/msk/ and choose **Clusters**.
+        2. Open a provisioned cluster and read **Apache Kafka version**.
+        3. Compare it with the list of supported versions in the Amazon MSK documentation.
+
+        A passing cluster runs a version whose end of support date is in the future. A failing cluster runs a version that is deprecated or not in the list.
+
+        ### Audit via CLI
+
+        1. List the provisioned clusters of the region with their version:
+
+        ```bash
+        aws kafka list-clusters-v2 --cluster-type-filter PROVISIONED \
+          --query "ClusterInfoList[].[ClusterName,Provisioned.CurrentBrokerSoftwareInfo.KafkaVersion]" --output text
+        ```
+
+        2. List the versions with their status:
+
+        ```bash
+        aws kafka list-kafka-versions --query "KafkaVersions[].[Version,Status]" --output text
+        ```
+
+        A passing cluster runs a version with the status `ACTIVE`. A failing cluster runs a version with the status `DEPRECATED`, or one that is not in the second list.
+      remediation:
+        - id: console
+          desc: |
+            To upgrade the Kafka version using the AWS Console:
+
+            1. Test the producers and consumers with the target version.
+            2. Open the Amazon MSK console, choose **Clusters**, and open the cluster.
+            3. Choose **Actions** and then **Upgrade Apache Kafka version**.
+            4. Select a supported version and start the upgrade. The brokers restart one after the other, so topics need a replication factor of at least 3 to stay available.
+        - id: cli
+          desc: |
+            To upgrade the Kafka version using the AWS CLI, list the versions that the cluster can move to, and read its current version string:
+
+            ```bash
+            aws kafka get-compatible-kafka-versions --cluster-arn <cluster-arn>
+
+            aws kafka describe-cluster-v2 --cluster-arn <cluster-arn> --query "ClusterInfo.CurrentVersion" --output text
+            ```
+
+            Start the upgrade. The brokers restart one after the other:
+
+            ```bash
+            aws kafka update-cluster-kafka-version --cluster-arn <cluster-arn> \
+              --current-version <current-version> --target-kafka-version <supported-version>
+            ```
+        - id: terraform
+          desc: |
+            To upgrade the Kafka version using Terraform, set `kafka_version` to a supported version. Terraform upgrades the cluster in place:
+
+            ```hcl
+            resource "aws_msk_cluster" "events" {
+              cluster_name           = "events"
+              kafka_version          = "3.9.x"
+              number_of_broker_nodes = 3
+
+              broker_node_group_info {
+                instance_type   = "kafka.m7g.large"
+                client_subnets  = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1", "subnet-0123456789abcdef2"]
+                security_groups = ["sg-0123456789abcdef0"]
+              }
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To upgrade the Kafka version using CloudFormation, set `KafkaVersion` to a supported version. CloudFormation upgrades the cluster in place:
+
+            ```yaml
+            Resources:
+              EventsCluster:
+                Type: AWS::MSK::Cluster
+                Properties:
+                  ClusterName: events
+                  KafkaVersion: 3.9.x
+                  NumberOfBrokerNodes: 3
+                  BrokerNodeGroupInfo:
+                    InstanceType: kafka.m7g.large
+                    ClientSubnets:
+                      - subnet-0123456789abcdef0
+                      - subnet-0123456789abcdef1
+                      - subnet-0123456789abcdef2
+                    SecurityGroups:
+                      - sg-0123456789abcdef0
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/msk/latest/developerguide/supported-kafka-versions.html
+        title: Supported Apache Kafka versions
+      - url: https://docs.aws.amazon.com/msk/latest/developerguide/version-support.html
+        title: Amazon MSK version support
   # No Terraform variants: The `aws_msk_replicator` Terraform resource only models MSK-to-MSK replication; the external (non-MSK) Apache Kafka cluster shape that exposes `encryption_in_transit.type` is API-only.
   # No CloudFormation variants: `AWS::MSK::Replicator` likewise lacks the external Apache Kafka cluster shape, so `EncryptionInTransit.Type` cannot be expressed in a template.
   # No Terraform / CloudFormation remediation: same reason — there is no IaC representation of an external Apache Kafka cluster target to fix.
@@ -68379,6 +69267,326 @@ queries:
         title: SAML 2.0 federation
       - url: https://docs.aws.amazon.com/singlesignon/latest/userguide/what-is.html
         title: What is IAM Identity Center?
+  # No Terraform variants: the profile holds only the ARNs of its roles. Whether a role is an administrator is set
+  # in other resources, which are often in another configuration.
+  - uid: mondoo-aws-security-rolesanywhere-profile-session-limited
+    title: Ensure Roles Anywhere profiles limit sessions of administrator roles
+    impact: 80
+    tags:
+      compliance/bsi-c5: bsi-c5-iam-06
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-5-15
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-3
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-5
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-1
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    filters: asset.platform == "aws"
+    mql: |
+      # Inline and managed session policies count together, so one that allows everything undoes the others.
+      aws.rolesanywhere.profiles.where(enabled == true).where(
+        iamRoles.where(permissionsBoundary == empty || permissionsBoundary.statements.any(effect == "Allow" && actions.any(_ == /^\*(:\*)?$/) && resources.contains("*"))).any(
+          attachedPolicies.any(statements.any(effect == "Allow" && actions.any(_ == /^\*(:\*)?$/) && resources.contains("*"))) ||
+            inlinePolicyDetails.any(statements.any(effect == "Allow" && actions.any(_ == /^\*(:\*)?$/) && resources.contains("*")))
+        )
+      ).all(
+        sessionPolicy != empty &&
+          sessionPolicyStatements.none(effect == "Allow" && actions.any(_ == /^\*(:\*)?$/) && resources.contains("*")) &&
+          managedPolicies.none(statements.any(effect == "Allow" && actions.any(_ == /^\*(:\*)?$/) && resources.contains("*"))) ||
+          sessionPolicy == empty && managedPolicies != empty &&
+          managedPolicies.none(statements.any(effect == "Allow" && actions.any(_ == /^\*(:\*)?$/) && resources.contains("*")))
+      )
+    docs:
+      desc: |
+        This check verifies that a certificate for IAM Roles Anywhere does not give its holder administrator access to the AWS account.
+
+        A profile of IAM Roles Anywhere lists the roles that a server outside AWS can take over with its certificate. The setting is **Session policies** of the profile. An enabled profile with an administrator role fails when it has neither an inline policy nor a managed policy that limits the session, or when one of these policies allows every action on every resource. A role counts as administrator when one of its policies allows every action on every resource, and no permissions boundary limits it. Disabled profiles are left out.
+
+        **Why this matters**
+
+        The certificate and its private key lie on a server in a data center or at a partner, outside the control of AWS. An attacker who takes over this server copies both files and requests AWS credentials from anywhere.
+
+        With an administrator role behind the profile, these credentials control the whole account. The access also survives a rotation of all access keys, because it depends only on the certificate and the trust anchor. An attacker who already is in the account can create such a profile as a hidden way back.
+
+        A session policy cuts the credentials down to what the server needs, whatever the role allows. Giving the server its own role with few permissions is even better.
+      audit: |
+        ### Audit via Console
+
+        1. Open the IAM Roles Anywhere console at https://console.aws.amazon.com/rolesanywhere/ and select the region.
+        2. Under **Profiles**, open each enabled profile and read **Roles** and **Session policies**.
+        3. Open each role in the IAM console and read its policies in the **Permissions** tab.
+
+        A passing profile lists no administrator role, or has a session policy that names the needed actions. A failing profile lists a role with a policy such as `AdministratorAccess` and has no session policy, or one that allows everything.
+
+        ### Audit via CLI
+
+        1. List the enabled profiles of the region with their roles and session policies:
+
+        ```bash
+        aws rolesanywhere list-profiles \
+          --query "profiles[?enabled].{Name:name,Roles:roleArns,SessionPolicy:sessionPolicy,ManagedPolicies:managedPolicyArns}"
+        ```
+
+        2. For each role, read the attached policies, the inline policies, and the permissions boundary:
+
+        ```bash
+        aws iam list-attached-role-policies --role-name <role-name>
+
+        aws iam list-role-policies --role-name <role-name>
+
+        aws iam get-role --role-name <role-name> --query "Role.PermissionsBoundary"
+        ```
+
+        A passing profile lists no administrator role, or returns a session policy or managed policy that names the needed actions. A failing profile lists a role with a policy such as `AdministratorAccess` and returns no such policy.
+      remediation:
+        - id: console
+          desc: |
+            To limit the sessions using the AWS Console:
+
+            1. Open the IAM Roles Anywhere console and select the profile.
+            2. Choose **Edit**.
+            3. Under **Session policies**, add an inline policy or managed policies that allow only the actions that the server needs.
+            4. Choose **Save changes**.
+            5. In the IAM console, replace the administrator policy of the role with a smaller one.
+        - id: cli
+          desc: |
+            To limit the sessions using the AWS CLI, add a session policy to the profile:
+
+            ```bash
+            aws rolesanywhere update-profile --profile-id <profile-id> --session-policy file://session-policy.json
+            ```
+
+            If nobody needs the profile, disable it:
+
+            ```bash
+            aws rolesanywhere disable-profile --profile-id <profile-id>
+            ```
+        - id: terraform
+          desc: |
+            To limit the sessions using Terraform, set `session_policy` or `managed_policy_arns`:
+
+            ```hcl
+            resource "aws_rolesanywhere_profile" "example" {
+              name      = "example"
+              enabled   = true
+              role_arns = ["arn:aws:iam::123456789012:role/backup-server"]
+
+              session_policy = jsonencode({
+                Version = "2012-10-17"
+                Statement = [
+                  {
+                    Effect   = "Allow"
+                    Action   = ["s3:PutObject"]
+                    Resource = "arn:aws:s3:::example-backup-bucket/*"
+                  }
+                ]
+              })
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To limit the sessions using CloudFormation, set `SessionPolicy` or `ManagedPolicyArns`:
+
+            ```yaml
+            Resources:
+              ExampleProfile:
+                Type: AWS::RolesAnywhere::Profile
+                Properties:
+                  Name: example
+                  Enabled: true
+                  RoleArns:
+                    - arn:aws:iam::123456789012:role/backup-server
+                  SessionPolicy: |
+                    {
+                      "Version": "2012-10-17",
+                      "Statement": [
+                        {
+                          "Effect": "Allow",
+                          "Action": ["s3:PutObject"],
+                          "Resource": "arn:aws:s3:::example-backup-bucket/*"
+                        }
+                      ]
+                    }
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/rolesanywhere/latest/userguide/introduction.html
+        title: What is AWS Identity and Access Management Roles Anywhere?
+      - url: https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies.html#policies_session
+        title: Session policies
+  # No Terraform variants: the trust anchor names its authority only by ARN, and the key algorithm is a setting of
+  # the authority, which has its own check.
+  - uid: mondoo-aws-security-rolesanywhere-trust-anchor-post-quantum
+    title: Ensure Roles Anywhere trust anchors use post-quantum certificates
+    impact: 40
+    tags:
+      compliance/bsi-c5: bsi-c5-cry-08
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-04
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-2
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-13
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-11
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-12-3-3
+      compliance/soc2-2017: soc2-control-cc6-1-11
+      compliance/vda-isa-5: vda-isa-5-5-1-1
+    filters: asset.platform == "aws"
+    mql: |
+      aws.rolesanywhere.trustAnchors.where(enabled == true && sourceType == "AWS_ACM_PCA").all(
+        certificateAuthority.keyAlgorithm == /^ML_DSA_/
+      )
+      # ML-DSA is found by its object identifier 2.16.840.1.101.3.4.3.17 to 19 inside each certificate. Its
+      # base64 text has three forms, one for each position of the first byte.
+      aws.rolesanywhere.trustAnchors.where(enabled == true && sourceType != "AWS_ACM_PCA").all(
+        certificateBundle != empty &&
+          certificateBundle.split("\r").join("").split("\n").join("").split("-----BEGIN CERTIFICATE-----").where(_ == /END CERTIFICATE/).all(
+            _ == /YIZIAWUDBAM[RST]|CGSAFlAwQDE[Q-Za-z0-9+\/]|ghkgBZQMEAx[E-P]/
+          )
+      )
+    docs:
+      desc: |
+        This check verifies that the trust anchors of IAM Roles Anywhere rely on certificate authorities that resist quantum computers.
+
+        A trust anchor names the certificate authority whose certificates open the AWS account. The source is a certificate authority of AWS Private CA or an external certificate bundle. The check passes when AWS Private CA uses the key algorithm `ML_DSA_44`, `ML_DSA_65`, or `ML_DSA_87`, or when each certificate of the bundle uses ML-DSA. RSA and elliptic curve certificates fail. Disabled trust anchors are left out. When the authority belongs to another account, its algorithm cannot be read, and the check reports an error.
+
+        **Why this matters**
+
+        A large quantum computer can calculate the private key of an RSA or elliptic curve authority from its public certificate. Whoever holds that key issues a certificate for any server and gets AWS credentials with every role that trusts the anchor.
+
+        Certificate authorities for servers often run for ten years or more. The servers need new software and new certificates before the old authority can go, so the change takes time.
+
+        The credential helper of IAM Roles Anywhere supports ML-DSA from version 1.8.0. Add a second trust anchor for the new authority and move the servers one by one. Disable this check for anchors whose servers cannot use ML-DSA yet.
+      audit: |
+        ### Audit via Console
+
+        1. Open the IAM Roles Anywhere console at https://console.aws.amazon.com/rolesanywhere/ and select the region.
+        2. Under **Trust anchors**, open each enabled trust anchor and read its source.
+        3. For a source in AWS Private CA, open the authority in the AWS Private CA console and read **Key algorithm**. For an external certificate bundle, read the algorithm of each certificate.
+
+        A passing trust anchor uses ML-DSA in the authority or in all certificates of the bundle. A failing trust anchor uses RSA or ECDSA.
+
+        ### Audit via CLI
+
+        1. List the enabled trust anchors of the region with their source:
+
+        ```bash
+        aws rolesanywhere list-trust-anchors \
+          --query "trustAnchors[?enabled].{Id:trustAnchorId,Name:name,Type:source.sourceType,Authority:source.sourceData.acmPcaArn}" --output table
+        ```
+
+        2. For a source of the type `AWS_ACM_PCA`, read the key algorithm of the authority:
+
+        ```bash
+        aws acm-pca describe-certificate-authority --certificate-authority-arn <ca-arn> \
+          --query "CertificateAuthority.CertificateAuthorityConfiguration.KeyAlgorithm" --output text
+        ```
+
+        3. For a source of the type `CERTIFICATE_BUNDLE`, save the bundle and read the algorithm of each certificate:
+
+        ```bash
+        aws rolesanywhere get-trust-anchor --trust-anchor-id <trust-anchor-id> \
+          --query "trustAnchor.source.sourceData.x509CertificateData" --output text > bundle.pem
+
+        openssl storeutl -noout -text -certs bundle.pem | grep "Public Key Algorithm"
+        ```
+
+        A passing trust anchor returns a value that starts with `ML_DSA_` or `ML-DSA-`. A failing trust anchor returns an RSA or elliptic curve algorithm.
+      remediation:
+        - id: console
+          desc: |
+            To move to post-quantum certificates using the AWS Console:
+
+            1. Open the AWS Private CA console and create an authority with the key algorithm **ML-DSA-65**.
+            2. Open the IAM Roles Anywhere console and choose **Create a trust anchor**.
+            3. Choose **AWS Private CA** and select the new authority.
+            4. Add the ARN of the new trust anchor to the condition on `aws:SourceArn` in the trust policy of each role.
+            5. Issue new certificates, install them on the servers, and update the credential helper to version 1.8.0 or later.
+            6. Disable the old trust anchor when no server uses it.
+        - id: cli
+          desc: |
+            To move to post-quantum certificates using the AWS CLI, create a trust anchor for an authority with the key algorithm `ML_DSA_65`:
+
+            ```bash
+            aws rolesanywhere create-trust-anchor --name <name> --enabled \
+              --source '{"sourceType":"AWS_ACM_PCA","sourceData":{"acmPcaArn":"<new-ca-arn>"}}'
+            ```
+
+            Move the servers to certificates of the new authority, and then disable the old trust anchor:
+
+            ```bash
+            aws rolesanywhere disable-trust-anchor --trust-anchor-id <old-trust-anchor-id>
+            ```
+        - id: terraform
+          desc: |
+            To move to post-quantum certificates using Terraform, create an authority with an ML-DSA key and a trust anchor for it:
+
+            ```hcl
+            resource "aws_acmpca_certificate_authority" "post_quantum" {
+              type = "ROOT"
+
+              certificate_authority_configuration {
+                key_algorithm     = "ML_DSA_65"
+                signing_algorithm = "ML_DSA_65"
+
+                subject {
+                  common_name = "example.com"
+                }
+              }
+            }
+
+            resource "aws_rolesanywhere_trust_anchor" "post_quantum" {
+              name    = "post-quantum"
+              enabled = true
+
+              source {
+                source_type = "AWS_ACM_PCA"
+
+                source_data {
+                  acm_pca_arn = aws_acmpca_certificate_authority.post_quantum.arn
+                }
+              }
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To move to post-quantum certificates using CloudFormation, create an authority with an ML-DSA key and a trust anchor for it:
+
+            ```yaml
+            Resources:
+              PostQuantumAuthority:
+                Type: AWS::ACMPCA::CertificateAuthority
+                Properties:
+                  Type: ROOT
+                  KeyAlgorithm: ML_DSA_65
+                  SigningAlgorithm: ML_DSA_65
+                  Subject:
+                    CommonName: example.com
+              PostQuantumTrustAnchor:
+                Type: AWS::RolesAnywhere::TrustAnchor
+                Properties:
+                  Name: post-quantum
+                  Enabled: true
+                  Source:
+                    SourceType: AWS_ACM_PCA
+                    SourceData:
+                      AcmPcaArn: !GetAtt PostQuantumAuthority.Arn
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/rolesanywhere/latest/userguide/getting-started.html
+        title: Getting started with IAM Roles Anywhere
+      - url: https://docs.aws.amazon.com/rolesanywhere/latest/userguide/credential-helper.html
+        title: Get temporary security credentials from IAM Roles Anywhere
   # No Terraform variants: Credential usage telemetry (`passwordLastUsed`, `accessKeyXLastUsedDate`) is reported by the IAM credential-report API and has no Terraform analog.
   - uid: mondoo-aws-security-iam-unused-credentials-disabled
     title: Ensure unused IAM credentials are disabled
@@ -90538,6 +91746,190 @@ queries:
       cloudformation.template.resources.where(type == "AWS::Neptune::DBInstance").all(
         properties['AutoMinorVersionUpgrade'] == true
       )
+  # No Terraform variants: whether a subnet is public follows from its route table, which often lives in another configuration.
+  # No CloudFormation variant: the same reason, subnets usually come in as parameters.
+  - uid: mondoo-aws-security-neptune-cluster-no-public-subnet
+    title: Ensure Neptune clusters run in private subnets
+    impact: 50
+    tags:
+      compliance/bsi-c5: bsi-c5-cos-03
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
+      compliance/iso-27001-2022: iso-27001-2022-a-8-20
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-pr-ac-5
+      compliance/nist-csf-2: nist-csf-2-pr-ir-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-7
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-6
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-1-3-1
+      compliance/soc2-2017: soc2-control-cc6-6-1
+      compliance/vda-isa-5: vda-isa-5-5-2-7
+    filters: asset.platform == "aws"
+    mql: |
+      aws.neptune.clusters.all(
+        subnets != empty && subnets.all(routeTable != empty && isPublic == false)
+      )
+    docs:
+      desc: |
+        This check verifies that the subnet group of each Neptune DB cluster contains only private subnets.
+
+        A Neptune cluster places its instances in the subnets of its **DB subnet group**. A subnet is public when its route table has a route to an internet gateway. The default VPC has only public subnets, so a cluster that was created without a network plan is usually in one of them.
+
+        **Why this matters**
+
+        Neptune checks who sends a request only when IAM authentication is turned on. Without it, the network is the only protection of the graph.
+
+        A public subnet is made for servers that talk to the internet. Its rules are wide, and the servers next to the database are the ones that get attacked first. An instance with a public endpoint also needs a public subnet. In a private subnet, a wrong click on that setting cannot open the database to the internet.
+
+        All subnets of the group count, not only the ones in use, because a failover or a new instance can land in each of them. A test cluster in a sandbox account can be an accepted exception.
+      audit: |
+        ### Audit via Console
+
+        1. Open the Neptune console at https://console.aws.amazon.com/neptune/ and choose **Databases**.
+        2. Select a DB cluster or one of its instances, and note the subnet group or its subnets.
+        3. Open each subnet in the Amazon VPC console and look at the **Route table** tab.
+
+        A passing DB cluster has only subnets without a route to an internet gateway. A failing DB cluster has at least one subnet whose route table points to a target that starts with `igw-`.
+
+        ### Audit via CLI
+
+        1. List the DB clusters with their subnet group, and the subnets of the group:
+
+        ```bash
+        aws neptune describe-db-clusters --filters Name=engine,Values=neptune \
+          --query "DBClusters[].{Cluster:DBClusterIdentifier,SubnetGroup:DBSubnetGroup}"
+
+        aws neptune describe-db-subnet-groups --db-subnet-group-name <subnet-group> \
+          --query "DBSubnetGroups[0].Subnets[].SubnetIdentifier"
+        ```
+
+        2. For each subnet, look for a route to an internet gateway. If the first command returns no table, the subnet uses the main route table of its VPC:
+
+        ```bash
+        aws ec2 describe-route-tables --filters Name=association.subnet-id,Values=<subnet-id> \
+          --query "RouteTables[].Routes[].GatewayId"
+
+        aws ec2 describe-route-tables --filters Name=vpc-id,Values=<vpc-id> Name=association.main,Values=true \
+          --query "RouteTables[].Routes[].GatewayId"
+        ```
+
+        A passing DB cluster returns no value that starts with `igw-` for its subnets. A failing DB cluster returns one for at least one subnet.
+      remediation:
+        - id: console
+          desc: |
+            To move a Neptune cluster to private subnets using the AWS Console, restore it into a new subnet group:
+
+            1. Open the Amazon VPC console and create subnets in two Availability Zones with a route table that has no route to an internet gateway.
+            2. Open the Neptune console, choose **Subnet groups**, and create a group with these subnets.
+            3. Take a snapshot of the cluster, and restore it with the new subnet group.
+            4. Point the application to the new endpoint, and delete the old cluster.
+        - id: cli
+          desc: |
+            To move a Neptune cluster to private subnets using the AWS CLI, restore a snapshot into a new subnet group. Then add an instance and move the application:
+
+            ```bash
+            aws neptune create-db-subnet-group --db-subnet-group-name graph-private \
+              --db-subnet-group-description "private subnets for the graph" --subnet-ids <private-subnet-1> <private-subnet-2>
+
+            aws neptune create-db-cluster-snapshot --db-cluster-identifier <cluster-id> \
+              --db-cluster-snapshot-identifier <snapshot-id>
+
+            aws neptune restore-db-cluster-from-snapshot --db-cluster-identifier <new-cluster-id> \
+              --snapshot-identifier <snapshot-id> --engine neptune --db-subnet-group-name graph-private
+
+            aws neptune create-db-instance --db-instance-identifier <new-instance-id> \
+              --db-cluster-identifier <new-cluster-id> --engine neptune --db-instance-class <instance-class>
+            ```
+        - id: terraform
+          desc: |
+            To run a Neptune cluster in private subnets in Terraform, use a subnet group whose subnets have a route table without an internet gateway:
+
+            ```hcl
+            resource "aws_subnet" "graph" {
+              count             = 2
+              vpc_id            = aws_vpc.main.id
+              cidr_block        = cidrsubnet(aws_vpc.main.cidr_block, 8, count.index + 20)
+              availability_zone = data.aws_availability_zones.available.names[count.index]
+            }
+
+            resource "aws_route_table" "graph" {
+              vpc_id = aws_vpc.main.id
+            }
+
+            resource "aws_route_table_association" "graph" {
+              count          = 2
+              subnet_id      = aws_subnet.graph[count.index].id
+              route_table_id = aws_route_table.graph.id
+            }
+
+            resource "aws_neptune_subnet_group" "graph" {
+              name       = "graph-private"
+              subnet_ids = aws_subnet.graph[*].id
+            }
+
+            resource "aws_neptune_cluster" "example" {
+              cluster_identifier                  = "example"
+              neptune_subnet_group_name           = aws_neptune_subnet_group.graph.name
+              storage_encrypted                   = true
+              iam_database_authentication_enabled = true
+              skip_final_snapshot                 = true
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To run a Neptune cluster in private subnets in CloudFormation, use a subnet group whose subnets have a route table without an internet gateway:
+
+            ```yaml
+            Parameters:
+              VpcId:
+                Type: AWS::EC2::VPC::Id
+            Resources:
+              GraphSubnetA:
+                Type: AWS::EC2::Subnet
+                Properties:
+                  VpcId: !Ref VpcId
+                  CidrBlock: 10.0.20.0/24
+                  AvailabilityZone: !Select [0, !GetAZs ""]
+              GraphSubnetB:
+                Type: AWS::EC2::Subnet
+                Properties:
+                  VpcId: !Ref VpcId
+                  CidrBlock: 10.0.21.0/24
+                  AvailabilityZone: !Select [1, !GetAZs ""]
+              GraphRouteTable:
+                Type: AWS::EC2::RouteTable
+                Properties:
+                  VpcId: !Ref VpcId
+              GraphRouteA:
+                Type: AWS::EC2::SubnetRouteTableAssociation
+                Properties:
+                  SubnetId: !Ref GraphSubnetA
+                  RouteTableId: !Ref GraphRouteTable
+              GraphRouteB:
+                Type: AWS::EC2::SubnetRouteTableAssociation
+                Properties:
+                  SubnetId: !Ref GraphSubnetB
+                  RouteTableId: !Ref GraphRouteTable
+              GraphSubnetGroup:
+                Type: AWS::Neptune::DBSubnetGroup
+                Properties:
+                  DBSubnetGroupDescription: private subnets for the graph
+                  SubnetIds:
+                    - !Ref GraphSubnetA
+                    - !Ref GraphSubnetB
+              ExampleCluster:
+                Type: AWS::Neptune::DBCluster
+                Properties:
+                  DBSubnetGroupName: !Ref GraphSubnetGroup
+                  StorageEncrypted: true
+                  IamAuthEnabled: true
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/neptune/latest/userguide/get-started-vpc.html
+        title: AWS Documentation - Set up the VPC for a Neptune DB cluster
   - uid: mondoo-aws-security-documentdb-cluster-auto-minor-version-upgrade
     title: Ensure DocumentDB instances have automatic minor version upgrades
     impact: 60
@@ -104433,6 +105825,135 @@ queries:
         properties['EncryptionConfiguration']['JobBookmarksEncryption']['KmsKeyArn'] != null &&
         properties['EncryptionConfiguration']['JobBookmarksEncryption']['KmsKeyArn'] != ""
       )
+  # No Terraform variants: aws_glue_ml_transform has no argument for the encryption of the user data.
+  - uid: mondoo-aws-security-glue-ml-transform-encryption
+    title: Ensure AWS Glue ML transforms encrypt their user data
+    impact: 70
+    tags:
+      compliance/bsi-c5: bsi-c5-cry-05
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-2-iv-access-control-encryption-and-decryption
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-1
+      compliance/nist-csf-2: nist-csf-2-pr-ds-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-28
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-8
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-3-5-1
+      compliance/soc2-2017: soc2-control-cc6-1-10
+      compliance/vda-isa-5: vda-isa-5-5-1-1
+    variants:
+      - uid: mondoo-aws-security-glue-ml-transform-encryption-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-glue-ml-transform-encryption-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that AWS Glue machine learning transforms encrypt their labels and their trained model with a KMS key.
+
+        A machine learning transform finds records that belong together, for example two entries for the same customer. It learns this from labels, which are examples that people have marked. The setting is part of the transform and is chosen when it is created, where the mode must be `SSE-KMS`. A transform without this setting has no KMS encryption for this data.
+
+        **Why this matters**
+
+        Labels are copies of real records. For a transform that matches customers, they hold names, addresses, and birth dates. They lie apart from the source table, so the encryption and the access rules of that table do not protect them.
+
+        Without a KMS key, access to the stored files is enough to read these records. With a key, the reader also needs the right to use it, and CloudTrail records each use.
+
+        The setting cannot be changed on an existing transform, so a new one has to be trained. It covers only the labels and the model. Encrypt the source data and the results with their own settings.
+      audit: |
+        ### Audit via Console
+
+        1. Open the AWS Glue console at https://console.aws.amazon.com/glue/ and choose **Data classification tools**, then **Record Matching**.
+        2. Select each transform and read its encryption settings in the properties.
+
+        A passing transform shows encryption with a KMS key. A failing transform shows that encryption is disabled, or no setting.
+
+        ### Audit via CLI
+
+        1. In each region, list the transforms with their encryption mode:
+
+        ```bash
+        aws glue get-ml-transforms \
+          --query "Transforms[].[Name,TransformEncryption.MlUserDataEncryption.MlUserDataEncryptionMode]" --output text
+        ```
+
+        A passing transform returns `SSEKMS` or `SSE-KMS`. A failing transform returns `DISABLED` or `None`.
+      remediation:
+        - id: console
+          desc: |
+            To encrypt the user data using the AWS Console, create the transform again:
+
+            1. Open the AWS Glue console, choose **Data classification tools**, then **Record Matching**, and select the transform.
+            2. Export its labels and note its settings.
+            3. Choose **Create transform** and enter the same settings. In the transform properties, choose server-side encryption with AWS KMS and select a key.
+            4. Import the labels, train the transform, and compare its quality with the old one.
+            5. Change the jobs to the new transform and delete the old one.
+        - id: cli
+          desc: |
+            To encrypt the user data using the AWS CLI, create a new transform, because the setting cannot be changed on an existing one:
+
+            ```bash
+            aws glue create-ml-transform --name <transform-name> --role <role-arn> --glue-version 2.0 \
+              --input-record-tables DatabaseName=<database>,TableName=<table> \
+              --parameters "TransformType=FIND_MATCHES,FindMatchesParameters={PrimaryKeyColumnName=<column>}" \
+              --transform-encryption "MlUserDataEncryption={MlUserDataEncryptionMode=SSE-KMS,KmsKeyId=<key-arn>}"
+            ```
+
+            Import the labels, train the new transform, and change the jobs to it. Then delete the old one:
+
+            ```bash
+            aws glue delete-ml-transform --transform-id <old-transform-id>
+            ```
+        - id: cloudformation
+          desc: |
+            To encrypt the user data using CloudFormation, set the mode to `SSE-KMS` in `TransformEncryption` and name a key:
+
+            ```yaml
+            Resources:
+              ExampleTransform:
+                Type: AWS::Glue::MLTransform
+                Properties:
+                  Name: example
+                  Role: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/glue-transform
+                  GlueVersion: "2.0"
+                  InputRecordTables:
+                    GlueTables:
+                      - DatabaseName: example
+                        TableName: customers
+                  TransformParameters:
+                    TransformType: FIND_MATCHES
+                    FindMatchesParameters:
+                      PrimaryKeyColumnName: id
+                  TransformEncryption:
+                    MLUserDataEncryption:
+                      MLUserDataEncryptionMode: SSE-KMS
+                      KmsKeyId: arn:aws:kms:us-east-1:123456789012:key/12345678-1234-1234-1234-123456789012
+            ```
+        # No Terraform remediation: aws_glue_ml_transform has no argument for the encryption of the user data.
+    refs:
+      - url: https://docs.aws.amazon.com/glue/latest/dg/console-machine-learning-transforms.html
+        title: Working with machine learning transforms
+      - url: https://docs.aws.amazon.com/glue/latest/webapi/API_MLUserDataEncryption.html
+        title: MLUserDataEncryption
+  - uid: mondoo-aws-security-glue-ml-transform-encryption-aws
+    filters: asset.platform == "aws"
+    mql: |
+      # Null when the transform has no encryption settings.
+      # The API returns SSEKMS for a mode that was set as SSE-KMS.
+      aws.glue.mlTransforms.all(userDataEncryptionMode == /^SSE-?KMS$/)
+  - uid: mondoo-aws-security-glue-ml-transform-encryption-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::Glue::MLTransform")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::Glue::MLTransform").all(
+        properties['TransformEncryption']['MLUserDataEncryption']['MLUserDataEncryptionMode'] == "SSE-KMS"
+      )
   - uid: mondoo-aws-security-athena-workgroup-results-cmk-encrypted
     title: Ensure Athena workgroups encrypt query results with a KMS-backed CMK
     impact: 80
@@ -110789,6 +112310,449 @@ queries:
     mql: |
       cloudformation.template.resources.where(type == "AWS::DMS::Endpoint").all(
         properties['SslMode'] != empty && properties['SslMode'] != "none"
+      )
+  - uid: mondoo-aws-security-dms-endpoint-mongodb-authentication
+    title: Ensure DMS endpoints for MongoDB log in with a password
+    impact: 80
+    tags:
+      compliance/bsi-c5: bsi-c5-pss-05
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-14
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-d-person-or-entity-authentication
+      compliance/iso-27001-2022: iso-27001-2022-a-8-5
+      compliance/nis-2: nis-2-21-2-j
+      compliance/nist-csf-1: nist-csf-1-pr-ac-7
+      compliance/nist-csf-2: nist-csf-2-pr-aa-03
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-2
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-1
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-8-3-1
+      compliance/soc2-2017: soc2-control-cc6-1-4
+      compliance/vda-isa-5: vda-isa-5-4-1-2
+    variants:
+      - uid: mondoo-aws-security-dms-endpoint-mongodb-authentication-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-dms-endpoint-mongodb-authentication-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-dms-endpoint-mongodb-authentication-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-dms-endpoint-mongodb-authentication-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-dms-endpoint-mongodb-authentication-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that AWS DMS endpoints for MongoDB use authentication.
+
+        An endpoint tells DMS how to connect to a database. For MongoDB, the setting **Authentication mode** is either `password` or `none`. With `none`, which the API calls `no`, DMS opens the connection without a user name and without a password. Endpoints for Amazon DocumentDB and other engines do not have this setting and are not checked.
+
+        **Why this matters**
+
+        The endpoint works without a password only if the MongoDB server accepts everybody. The setting therefore points to a bigger problem: each system that reaches the server can read, change and delete all of its data.
+
+        Open MongoDB servers are a common target. Automated scans find them, copy the data, delete it and leave a ransom note.
+
+        The server also cannot tell DMS apart from other clients. Its logs show no user, so nobody can see who read the data.
+
+        Turn on access control on the MongoDB server first, and create a user for DMS that has only the rights it needs. An endpoint for a short test with public sample data can be an accepted exception.
+      audit: |
+        ### Audit via Console
+
+        1. Open the AWS DMS console at https://console.aws.amazon.com/dms/v2/ and choose **Endpoints**.
+        2. Select each endpoint with the engine **MongoDB**.
+        3. In the endpoint settings, read the authentication mode.
+
+        A passing endpoint shows `password`. A failing endpoint shows `none` or `no`.
+
+        ### Audit via CLI
+
+        1. List the endpoints for MongoDB with their authentication type:
+
+        ```bash
+        aws dms describe-endpoints --filters Name=engine-name,Values=mongodb \
+          --query "Endpoints[].{Endpoint:EndpointIdentifier,AuthType:MongoDbSettings.AuthType}"
+        ```
+
+        A passing endpoint returns `password` for `AuthType`. A failing endpoint returns `no` or `null`.
+      remediation:
+        - id: console
+          desc: |
+            To turn on authentication for a MongoDB endpoint using the AWS Console:
+
+            1. Turn on access control on the MongoDB server and create a user for DMS.
+            2. Store the user name and password in AWS Secrets Manager.
+            3. Open the AWS DMS console, choose **Endpoints**, select the endpoint, and choose **Actions**, then **Modify**.
+            4. Set the authentication mode to **password**, and choose the secret and the IAM role that can read it.
+            5. Save the endpoint and test the connection.
+        - id: cli
+          desc: |
+            To turn on authentication for a MongoDB endpoint using the AWS CLI, with a user that exists on the server and whose credentials are in AWS Secrets Manager:
+
+            ```bash
+            aws dms modify-endpoint --endpoint-arn <endpoint-arn> \
+              --mongo-db-settings AuthType=password,SecretsManagerSecretId=<secret-arn>,SecretsManagerAccessRoleArn=<role-arn>
+            ```
+        - id: terraform
+          desc: |
+            To turn on authentication for a MongoDB endpoint in Terraform, set `auth_type` in the `mongodb_settings` block of the `aws_dms_endpoint` resource:
+
+            ```hcl
+            resource "aws_dms_endpoint" "example" {
+              endpoint_id   = "orders-mongodb"
+              endpoint_type = "source"
+              engine_name   = "mongodb"
+              server_name   = "mongodb.example.com"
+              port          = 27017
+              database_name = "orders"
+              username      = "dms_reader"
+              password      = var.mongodb_password
+              ssl_mode      = "require"
+
+              mongodb_settings {
+                auth_type   = "password"
+                auth_source = "admin"
+              }
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To turn on authentication for a MongoDB endpoint in CloudFormation, set `AuthType` in `MongoDbSettings` of the `AWS::DMS::Endpoint` resource:
+
+            ```yaml
+            Resources:
+              MongoEndpoint:
+                Type: AWS::DMS::Endpoint
+                Properties:
+                  EndpointIdentifier: orders-mongodb
+                  EndpointType: source
+                  EngineName: mongodb
+                  SslMode: require
+                  MongoDbSettings:
+                    ServerName: mongodb.example.com
+                    Port: 27017
+                    DatabaseName: orders
+                    AuthType: password
+                    SecretsManagerSecretId: dms/orders-mongodb
+                    SecretsManagerAccessRoleArn: arn:aws:iam::123456789012:role/dms-secrets
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Source.MongoDB.html
+        title: AWS Documentation - Using MongoDB as a source for AWS DMS
+  - uid: mondoo-aws-security-dms-endpoint-mongodb-authentication-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.dms.endpoints.where(engineName == "mongodb").all(
+        mongoDbAuthType == "password"
+      )
+  - uid: mondoo-aws-security-dms-endpoint-mongodb-authentication-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_dms_endpoint")
+    mql: |
+      terraform.resources("aws_dms_endpoint").where(arguments["engine_name"] == "mongodb").all(
+        blocks.where(type == "mongodb_settings").none(arguments["auth_type"] == "no")
+      )
+  - uid: mondoo-aws-security-dms-endpoint-mongodb-authentication-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_dms_endpoint")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_dms_endpoint" && change.actions.any(_ != /delete|forget/)).where(change.after["engine_name"] == "mongodb" && change.after["mongodb_settings"] != empty).all(
+        change.after["mongodb_settings"].none(_["auth_type"] == "no")
+      )
+  - uid: mondoo-aws-security-dms-endpoint-mongodb-authentication-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_dms_endpoint")
+    mql: |
+      terraform.state.resources.where(type == "aws_dms_endpoint").where(values["engine_name"] == "mongodb" && values["mongodb_settings"] != empty).all(
+        values["mongodb_settings"].none(_["auth_type"] == "no")
+      )
+  - uid: mondoo-aws-security-dms-endpoint-mongodb-authentication-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::DMS::Endpoint")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::DMS::Endpoint").where(properties['EngineName'] == "mongodb" && properties['MongoDbSettings'] != empty).all(
+        properties['MongoDbSettings']['AuthType'] != "no" && properties['MongoDbSettings']['AuthType'] != false
+      )
+  # No Terraform variants: the aws_dms_endpoint resource has no settings for Neptune.
+  - uid: mondoo-aws-security-dms-endpoint-neptune-iam-auth
+    title: Ensure DMS endpoints for Neptune use IAM authorization
+    impact: 70
+    tags:
+      compliance/bsi-c5: bsi-c5-pss-05
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-14
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-d-person-or-entity-authentication
+      compliance/iso-27001-2022: iso-27001-2022-a-8-5
+      compliance/nis-2: false
+      compliance/nist-csf-1: nist-csf-1-pr-ac-7
+      compliance/nist-csf-2: nist-csf-2-pr-aa-03
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-9
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-2
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc6-1-4
+      compliance/vda-isa-5: false
+    variants:
+      - uid: mondoo-aws-security-dms-endpoint-neptune-iam-auth-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-dms-endpoint-neptune-iam-auth-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that AWS DMS endpoints for Amazon Neptune use IAM authorization.
+
+        DMS writes data to Neptune through the bulk loader of the cluster. The endpoint setting **IamAuthEnabled** makes DMS sign its requests with the service role of the endpoint. It is off by default.
+
+        **Why this matters**
+
+        Neptune has no database passwords. IAM authentication is its only way to check who sends a request. Without it, each system that reaches the port of the cluster can read and change the whole graph.
+
+        The cluster setting and the endpoint setting belong together. When the cluster asks for IAM signatures and the endpoint does not sign, the migration fails. A team that is under time pressure then often turns the protection of the cluster off, and it stays off after the migration.
+
+        Turn the setting on for the endpoint first, then for the cluster. The service role needs the right to use the cluster. If the cluster cannot use IAM authentication yet, because older clients do not sign their requests, limit the security group of the cluster to the known clients until then.
+      audit: |
+        ### Audit via Console
+
+        1. Open the AWS DMS console at https://console.aws.amazon.com/dms/v2/ and choose **Endpoints**.
+        2. Select each endpoint with the engine **Amazon Neptune**.
+        3. In the endpoint settings, read **IamAuthEnabled**.
+
+        A passing endpoint shows `true`. A failing endpoint shows `false` or no value.
+
+        ### Audit via CLI
+
+        1. List the endpoints for Neptune with the setting:
+
+        ```bash
+        aws dms describe-endpoints --filters Name=engine-name,Values=neptune \
+          --query "Endpoints[].{Endpoint:EndpointIdentifier,IamAuth:NeptuneSettings.IamAuthEnabled}"
+        ```
+
+        A passing endpoint returns `true` for `IamAuth`. A failing endpoint returns `false` or `null`.
+      remediation:
+        - id: console
+          desc: |
+            To turn on IAM authorization for a Neptune endpoint using the AWS Console:
+
+            1. Add the right to use the Neptune cluster to the service role of the endpoint.
+            2. Open the AWS DMS console, choose **Endpoints**, and select the endpoint.
+            3. Choose **Actions**, then **Modify**, and open the endpoint settings.
+            4. Set **IamAuthEnabled** to `true`, save the endpoint, and test the connection.
+            5. Turn on IAM authentication for the Neptune cluster if it is still off.
+        - id: cli
+          desc: |
+            To turn on IAM authorization for a Neptune endpoint using the AWS CLI, with a service role that may use the cluster:
+
+            ```bash
+            aws dms modify-endpoint --endpoint-arn <endpoint-arn> \
+              --neptune-settings ServiceAccessRoleArn=<role-arn>,S3BucketName=<bucket>,S3BucketFolder=<folder>,IamAuthEnabled=true
+            ```
+        - id: cloudformation
+          desc: |
+            To turn on IAM authorization for a Neptune endpoint in CloudFormation, set `IamAuthEnabled` in `NeptuneSettings` of the `AWS::DMS::Endpoint` resource:
+
+            ```yaml
+            Resources:
+              NeptuneEndpoint:
+                Type: AWS::DMS::Endpoint
+                Properties:
+                  EndpointIdentifier: orders-graph
+                  EndpointType: target
+                  EngineName: neptune
+                  ServerName: orders-graph.cluster-example.eu-central-1.neptune.amazonaws.com
+                  Port: 8182
+                  NeptuneSettings:
+                    ServiceAccessRoleArn: arn:aws:iam::123456789012:role/dms-neptune
+                    S3BucketName: example-dms-staging
+                    S3BucketFolder: orders
+                    IamAuthEnabled: true
+            ```
+        # No Terraform remediation: the aws_dms_endpoint resource has no settings for Neptune.
+    refs:
+      - url: https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Target.Neptune.html
+        title: AWS Documentation - Using Amazon Neptune as a target for AWS DMS
+  - uid: mondoo-aws-security-dms-endpoint-neptune-iam-auth-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.dms.endpoints.where(engineName == "neptune").all(
+        neptuneIamAuthEnabled == true
+      )
+  - uid: mondoo-aws-security-dms-endpoint-neptune-iam-auth-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::DMS::Endpoint")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::DMS::Endpoint").where(properties['EngineName'] == "neptune").all(
+        properties['NeptuneSettings']['IamAuthEnabled'] == true
+      )
+  - uid: mondoo-aws-security-dms-endpoint-redis-tls
+    title: Ensure DMS endpoints for Redis use TLS
+    impact: 80
+    tags:
+      compliance/bsi-c5: bsi-c5-cry-04
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-04
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-2
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-8
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-8
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1
+      compliance/soc2-2017: soc2-control-cc6-7-2
+      compliance/vda-isa-5: vda-isa-5-5-1-2
+    variants:
+      - uid: mondoo-aws-security-dms-endpoint-redis-tls-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-dms-endpoint-redis-tls-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-dms-endpoint-redis-tls-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-dms-endpoint-redis-tls-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-dms-endpoint-redis-tls-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that AWS DMS endpoints for Redis OSS connect with TLS.
+
+        An endpoint for Redis has its own setting for encryption, because the general SSL mode does not apply to this engine. The endpoint setting is **SslSecurityProtocol**. The value `ssl-encryption` is the default and turns TLS on. The value `plaintext` turns it off.
+
+        **Why this matters**
+
+        A migration sends complete tables to the cache. Without TLS, everybody who can read the network traffic on the way gets a copy of the data.
+
+        The first message of each connection contains the token or the password for the Redis server. An attacker who reads it can log in on their own and change what the application reads from the cache.
+
+        The endpoint uses `plaintext` when the Redis server does not offer TLS. In that case, turn on encryption in transit on the server first. For a certificate from a private authority, also give the endpoint the certificate of this authority. A test with invented data inside one private subnet can be an accepted exception.
+      audit: |
+        ### Audit via Console
+
+        1. Open the AWS DMS console at https://console.aws.amazon.com/dms/v2/ and choose **Endpoints**.
+        2. Select each endpoint with the engine **Redis OSS**.
+        3. In the endpoint settings, read **SslSecurityProtocol**.
+
+        A passing endpoint shows `ssl-encryption`. A failing endpoint shows `plaintext`.
+
+        ### Audit via CLI
+
+        1. List the endpoints for Redis with their security protocol:
+
+        ```bash
+        aws dms describe-endpoints --filters Name=engine-name,Values=redis \
+          --query "Endpoints[].{Endpoint:EndpointIdentifier,Protocol:RedisSettings.SslSecurityProtocol}"
+        ```
+
+        A passing endpoint returns `ssl-encryption` for `Protocol`. A failing endpoint returns `plaintext`.
+      remediation:
+        - id: console
+          desc: |
+            To use TLS for a Redis endpoint using the AWS Console:
+
+            1. Make sure that the Redis server accepts TLS connections.
+            2. Open the AWS DMS console, choose **Endpoints**, and select the endpoint.
+            3. Choose **Actions**, then **Modify**, and open the endpoint settings.
+            4. Set **SslSecurityProtocol** to `ssl-encryption`, save the endpoint, and test the connection.
+        - id: cli
+          desc: |
+            To use TLS for a Redis endpoint using the AWS CLI, with a server that accepts TLS connections:
+
+            ```bash
+            aws dms modify-endpoint --endpoint-arn <endpoint-arn> \
+              --redis-settings ServerName=<server-name>,Port=<port>,SslSecurityProtocol=ssl-encryption
+            ```
+        - id: terraform
+          desc: |
+            To use TLS for a Redis endpoint in Terraform, set `ssl_security_protocol` in the `redis_settings` block of the `aws_dms_endpoint` resource:
+
+            ```hcl
+            resource "aws_dms_endpoint" "example" {
+              endpoint_id   = "orders-redis"
+              endpoint_type = "target"
+              engine_name   = "redis"
+
+              redis_settings {
+                server_name           = "redis.example.com"
+                port                  = 6379
+                auth_type             = "auth-token"
+                auth_password         = var.redis_token
+                ssl_security_protocol = "ssl-encryption"
+              }
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To use TLS for a Redis endpoint in CloudFormation, set `SslSecurityProtocol` in `RedisSettings` of the `AWS::DMS::Endpoint` resource:
+
+            ```yaml
+            Resources:
+              RedisEndpoint:
+                Type: AWS::DMS::Endpoint
+                Properties:
+                  EndpointIdentifier: orders-redis
+                  EndpointType: target
+                  EngineName: redis
+                  RedisSettings:
+                    ServerName: redis.example.com
+                    Port: 6379
+                    AuthType: auth-token
+                    AuthPassword: '{{resolve:secretsmanager:dms/orders-redis:SecretString:token}}'
+                    SslSecurityProtocol: ssl-encryption
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Target.Redis.html
+        title: AWS Documentation - Using Redis OSS as a target for AWS DMS
+  - uid: mondoo-aws-security-dms-endpoint-redis-tls-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.dms.endpoints.where(engineName == "redis").all(
+        redisSslSecurityProtocol == "ssl-encryption"
+      )
+  - uid: mondoo-aws-security-dms-endpoint-redis-tls-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_dms_endpoint")
+    mql: |
+      terraform.resources("aws_dms_endpoint").where(arguments["engine_name"] == "redis").all(
+        blocks.where(type == "redis_settings").none(arguments["ssl_security_protocol"] == "plaintext")
+      )
+  - uid: mondoo-aws-security-dms-endpoint-redis-tls-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_dms_endpoint")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_dms_endpoint" && change.actions.any(_ != /delete|forget/)).where(change.after["engine_name"] == "redis" && change.after["redis_settings"] != empty).all(
+        change.after["redis_settings"].none(_["ssl_security_protocol"] == "plaintext")
+      )
+  - uid: mondoo-aws-security-dms-endpoint-redis-tls-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_dms_endpoint")
+    mql: |
+      terraform.state.resources.where(type == "aws_dms_endpoint").where(values["engine_name"] == "redis" && values["redis_settings"] != empty).all(
+        values["redis_settings"].none(_["ssl_security_protocol"] == "plaintext")
+      )
+  - uid: mondoo-aws-security-dms-endpoint-redis-tls-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::DMS::Endpoint")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::DMS::Endpoint").where(properties['EngineName'] == "redis" && properties['RedisSettings'] != empty).all(
+        properties['RedisSettings']['SslSecurityProtocol'] != "plaintext"
       )
   - uid: mondoo-aws-security-appmesh-virtual-node-tls-required
     title: Ensure App Mesh virtual node listeners require TLS
@@ -123519,6 +125483,89 @@ queries:
     refs:
       - url: https://docs.aws.amazon.com/directoryservice/latest/admin-guide/ms_ad_enable_log_forwarding.html
         title: Enabling Amazon CloudWatch Logs log forwarding for AWS Managed Microsoft AD
+  # No Terraform variants: Terraform has no resource that registers a topic for a directory.
+  - uid: mondoo-aws-security-directoryservice-status-notifications
+    title: Ensure directories send status notifications to an SNS topic
+    impact: 40
+    tags:
+      compliance/bsi-c5: bsi-c5-ops-10
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-log-03
+      compliance/dora: dora-art-10
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-16
+      compliance/nis-2: nis-2-21-2-b
+      compliance/nist-csf-1: false
+      compliance/nist-csf-2: nist-csf-2-de-cm-09
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-si-4
+      compliance/nist-sp-800-171: false
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a09
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc7-2-1
+      compliance/vda-isa-5: false
+    filters: asset.platform == "aws-directoryservice-directory"
+    mql: |
+      aws.directoryservice.directory.stage == /^(Requested|Creating|Deleting|Deleted|Failed)$/ ||
+        aws.directoryservice.directory.type == "SharedMicrosoftAD" ||
+        aws.directoryservice.directory.eventTopics.any(status == "Registered")
+    docs:
+      desc: |
+        This check verifies that a directory in AWS Directory Service reports changes of its status to an Amazon SNS topic.
+
+        The setting is called **Directory monitoring** and is on the **Maintenance** tab of the directory. At least one topic must be registered and still exist. Directories shared from another account are not assessed, because the owner account monitors them.
+
+        **Why this matters**
+
+        A directory changes to **Impaired** when a domain controller does not answer or, for AD Connector, when the own domain cannot be reached. It changes to **Inoperable** when it no longer works at all. This is shown in the console, where nobody looks at night.
+
+        While a directory is impaired, sign-ins can fail and security changes may not reach all domain controllers. An account that was locked can then still work on one of them.
+
+        A failure can also be a sign of an attack, for example a changed service account password or a firewall rule that cuts off the domain controllers.
+
+        A topic without a subscriber reaches nobody. Connect it to the mailbox or the paging tool of the team that runs the directory.
+      audit: |
+        ### Audit via Console
+
+        1. Open the AWS Directory Service console at https://console.aws.amazon.com/directoryservicev2/ and select a directory.
+        2. Open the **Maintenance** tab and read **Directory monitoring**.
+
+        A passing directory lists a topic with the status **Registered**. A failing directory lists no topic, or only topics with another status.
+
+        ### Audit via CLI
+
+        1. List the topics of the directory:
+
+        ```bash
+        aws ds describe-event-topics --directory-id <directory-id> \
+          --query "EventTopics[].[TopicName,Status]" --output text
+        ```
+
+        A passing directory returns a topic with `Registered`. A failing directory returns nothing, or only topics with another status such as `Topic not found`.
+      remediation:
+        - id: console
+          desc: |
+            To send status notifications using the AWS Console:
+
+            1. Open the AWS Directory Service console and select the directory.
+            2. Open the **Maintenance** tab. Under **Directory monitoring**, choose **Actions**, then **Create notification**.
+            3. Create a new topic with a mail address of the responsible team, or select an existing topic.
+            4. Choose **Create**, and confirm the subscription in the message that arrives.
+        - id: cli
+          desc: |
+            To send status notifications using the AWS CLI, create a topic with a subscriber and register it:
+
+            ```bash
+            aws sns create-topic --name DirectoryMonitoring_<directory-id>
+
+            aws sns subscribe --topic-arn <topic-arn> --protocol email --notification-endpoint <mail-address>
+
+            aws ds register-event-topic --directory-id <directory-id> --topic-name DirectoryMonitoring_<directory-id>
+            ```
+        # No Terraform remediation: Terraform has no resource that registers a topic for a directory.
+        # No CloudFormation remediation: CloudFormation has no resource for the event topics of a directory.
+    refs:
+      - url: https://docs.aws.amazon.com/directoryservice/latest/admin-guide/ms_ad_enable_notifications.html
+        title: Enabling AWS Managed Microsoft AD directory status notifications with Amazon Simple Notification Service
   # No Terraform variants: Terraform has no resource for the certificates of a directory, and their expiration is only known at run time.
   - uid: mondoo-aws-security-directoryservice-certificate-not-expiring
     title: Ensure certificates registered in Directory Service do not expire soon
@@ -132582,8 +134629,208 @@ queries:
       cloudformation.template.resources.where(type == "AWS::Bedrock::Flow").all(
         properties['CustomerEncryptionKeyArn'] != empty
       )
+  - uid: mondoo-aws-security-bedrock-prompt-cmk-encryption
+    title: Ensure Bedrock prompts use a customer managed KMS key
+    impact: 80
+    tags:
+      compliance/bsi-c5: bsi-c5-cry-05
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-2-iv-access-control-encryption-and-decryption
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-1
+      compliance/nist-csf-2: nist-csf-2-pr-ds-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-28
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-8
+      compliance/owasp-llm-top-10-2025: owasp-llm-top-10-2025-llm02
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-3-5-1
+      compliance/soc2-2017: soc2-control-cc6-1-11
+      compliance/vda-isa-5: vda-isa-5-5-1-1
+    variants:
+      - uid: mondoo-aws-security-bedrock-prompt-cmk-encryption-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-bedrock-prompt-cmk-encryption-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-bedrock-prompt-cmk-encryption-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-bedrock-prompt-cmk-encryption-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-bedrock-prompt-cmk-encryption-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that prompts in Amazon Bedrock Prompt management are encrypted with a KMS key that you control.
+
+        Prompt management stores the text of prompts, their variables, and the model settings, so that applications and flows can share them. The key is chosen when a prompt is created, under **KMS key selection** with **Customize encryption settings (advanced)**. Without a choice, Bedrock uses a key that belongs to AWS.
+
+        **Why this matters**
+
+        A prompt often holds more than a question. Teams write business rules, examples from real cases, and the limits of the assistant into it. An attacker who reads it learns which instructions to work around.
+
+        With a key of AWS, the permission `bedrock:GetPrompt` is enough to read the text. With your own key, the caller also needs the right to decrypt, so a role with wide Bedrock permissions alone gets nothing. CloudTrail records each use of the key, and disabling the key blocks all reads at once.
+
+        Give the key policy only to the roles that edit prompts and to the services and applications that run them. A flow that uses the prompt needs the right to decrypt too. For prompts that contain only public text, the key of AWS can be enough.
+      audit: |
+        ### Audit via Console
+
+        1. Open the Amazon Bedrock console at https://console.aws.amazon.com/bedrock/ and choose **Prompt management**.
+        2. Select each prompt and read its KMS key.
+        3. Open the key in the AWS KMS console and confirm that it is listed under **Customer managed keys**.
+
+        A passing prompt shows a customer managed key. A failing prompt shows no key, or a key that AWS manages.
+
+        ### Audit via CLI
+
+        1. In each region, list the prompts:
+
+        ```bash
+        aws bedrock-agent list-prompts --query "promptSummaries[].[id,name]" --output text
+        ```
+
+        2. For each prompt, read the key and who manages it:
+
+        ```bash
+        aws bedrock-agent get-prompt --prompt-identifier <prompt-id> --query "customerEncryptionKeyArn"
+        aws kms describe-key --key-id <key-arn> --query "KeyMetadata.KeyManager"
+        ```
+
+        A passing prompt returns a key ARN with the manager `CUSTOMER`. A failing prompt returns `null` for the key, or the manager `AWS`.
+      remediation:
+        - id: console
+          desc: |
+            To encrypt a prompt with your own key using the AWS Console:
+
+            1. Create a symmetric key in AWS KMS and allow the roles that edit and run prompts to use it.
+            2. Open the Amazon Bedrock console, choose **Prompt management**, then **Create prompt**.
+            3. Under **KMS key selection**, select **Customize encryption settings (advanced)** and choose the key.
+            4. Copy the content of the old prompt to the new one and create a version.
+            5. Change the applications and flows to the new prompt, then delete the old one.
+        - id: cli
+          desc: |
+            To encrypt an existing prompt with your own key using the AWS CLI, save its variants first:
+
+            ```bash
+            aws bedrock-agent get-prompt --prompt-identifier <prompt-id> --query variants > variants.json
+            ```
+
+            Update the prompt. The update keeps only the fields that you pass, so also pass the description if the prompt has one:
+
+            ```bash
+            aws bedrock-agent update-prompt --prompt-identifier <prompt-id> --name <prompt-name> \
+              --default-variant <variant-name> --variants file://variants.json \
+              --customer-encryption-key-arn <key-arn>
+            ```
+
+            Create a new version and change the applications and flows to it:
+
+            ```bash
+            aws bedrock-agent create-prompt-version --prompt-identifier <prompt-id>
+            ```
+        - id: terraform
+          desc: |
+            To encrypt a prompt with your own key using Terraform, set `customer_encryption_key_arn`:
+
+            ```hcl
+            resource "aws_kms_key" "prompts" {
+              description         = "Bedrock prompts"
+              enable_key_rotation = true
+            }
+
+            resource "aws_bedrockagent_prompt" "example" {
+              name            = "example"
+              default_variant = "default"
+
+              customer_encryption_key_arn = aws_kms_key.prompts.arn
+
+              variant {
+                name          = "default"
+                model_id      = "amazon.nova-lite-v1:0"
+                template_type = "TEXT"
+
+                template_configuration {
+                  text {
+                    text = "Summarize this text: {{text}}"
+
+                    input_variable {
+                      name = "text"
+                    }
+                  }
+                }
+              }
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To encrypt a prompt with your own key using CloudFormation, set `CustomerEncryptionKeyArn` to the ARN of the key:
+
+            ```yaml
+            Resources:
+              ExamplePrompt:
+                Type: AWS::Bedrock::Prompt
+                Properties:
+                  Name: example
+                  DefaultVariant: default
+                  CustomerEncryptionKeyArn: arn:aws:kms:us-east-1:123456789012:key/12345678-1234-1234-1234-123456789012
+                  Variants:
+                    - Name: default
+                      ModelId: amazon.nova-lite-v1:0
+                      TemplateType: TEXT
+                      TemplateConfiguration:
+                        Text:
+                          Text: "Summarize this text: {{text}}"
+                          InputVariables:
+                            - Name: text
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/bedrock/latest/userguide/prompt-management-create.html
+        title: Create a prompt using Prompt management
+      - url: https://docs.aws.amazon.com/bedrock/latest/userguide/data-encryption.html
+        title: Data encryption in Amazon Bedrock
+  - uid: mondoo-aws-security-bedrock-prompt-cmk-encryption-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.bedrock.prompts.all(
+        customerEncryptionKey != empty && customerEncryptionKey.keyManager == "CUSTOMER"
+      )
+  - uid: mondoo-aws-security-bedrock-prompt-cmk-encryption-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_bedrockagent_prompt")
+    mql: |
+      terraform.resources("aws_bedrockagent_prompt").all(
+        arguments["customer_encryption_key_arn"] != empty
+      )
+  - uid: mondoo-aws-security-bedrock-prompt-cmk-encryption-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_bedrockagent_prompt")
+    mql: |
+      # A key that is created in the same plan has no ARN yet.
+      terraform.plan.resourceChanges.where(type == "aws_bedrockagent_prompt" && change.actions.any(_ != /delete|forget/)).all(
+        change.after["customer_encryption_key_arn"] != empty ||
+          change.afterUnknown["customer_encryption_key_arn"] == true
+      )
+  - uid: mondoo-aws-security-bedrock-prompt-cmk-encryption-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_bedrockagent_prompt")
+    mql: |
+      terraform.state.resources.where(type == "aws_bedrockagent_prompt").all(values["customer_encryption_key_arn"] != empty)
+  - uid: mondoo-aws-security-bedrock-prompt-cmk-encryption-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::Bedrock::Prompt")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::Bedrock::Prompt").all(
+        properties['CustomerEncryptionKeyArn'] != empty
+      )
   - uid: mondoo-aws-security-bedrock-flow-prompt-guardrail-attached
-    title: Ensure prompt nodes of Bedrock flows have a guardrail attached
+    title: Ensure Bedrock flow nodes that call a model have a guardrail attached
     impact: 80
     tags:
       compliance/bsi-sys-1-5: false
@@ -132624,13 +134871,13 @@ queries:
           mondoo.com/filter-icon: cloudformation
     docs:
       desc: |
-        This check verifies that a guardrail filters every model call that a prompt node of an Amazon Bedrock flow makes.
+        This check verifies that a guardrail filters the model calls that prompt and knowledge base nodes of an Amazon Bedrock flow make.
 
-        A flow connects prompts, knowledge bases, agents, and functions. Each prompt node has its own **Guardrail details** in the flow builder, with a guardrail and a version. A guardrail on another node or on an agent does not cover it. The check reads the working draft of the flow, including the nodes inside of loops. Knowledge base nodes can have a guardrail as well. They are not evaluated.
+        A flow connects prompts, knowledge bases, agents, and functions. Each prompt node has its own **Guardrail details** in the flow builder, with a guardrail and a version. A knowledge base node has the same setting when it uses a model to write an answer. A guardrail on another node or on an agent does not cover it. The check reads the working draft of the flow, including the nodes inside of loops. A knowledge base node that only returns the search results calls no model, so it needs no guardrail and is not evaluated.
 
         **Why this matters**
 
-        The input of a prompt node often comes from outside: a question of a user, a document, or the result of an earlier step. An attacker who writes instructions into that text can make the model ignore its task. The answer goes to the next node, which may be a function with access to data, so the manipulation continues through the flow.
+        The input of these nodes often comes from outside: a question of a user, a document from the knowledge base, or the result of an earlier step. An attacker who writes instructions into that text can make the model ignore its task. The answer goes to the next node, which may be a function with access to data, so the manipulation continues through the flow.
 
         A guardrail checks the input for prompt attacks and the output for sensitive information and blocked topics, before the next node sees it. Without one, only the system prompt stands in the way, and that is text that the model may be talked out of.
 
@@ -132639,10 +134886,10 @@ queries:
         ### Audit via Console
 
         1. Open the Amazon Bedrock console at https://console.aws.amazon.com/bedrock/ and choose **Flows**.
-        2. Open a flow in the flow builder and select each prompt node.
+        2. Open a flow in the flow builder and select each prompt node and each knowledge base node that generates a response with a model.
         3. Read **Guardrail details** in the configuration of the node.
 
-        A passing flow has a guardrail on every prompt node, or has no prompt node. A failing flow has a prompt node without a guardrail.
+        A passing flow has a guardrail on each of these nodes, or has no such node. A failing flow has one without a guardrail.
 
         ### Audit via CLI
 
@@ -132660,26 +134907,34 @@ queries:
           --output text
         ```
 
-        A passing flow returns a guardrail for every prompt node. A failing flow returns `None` for one of them. Nodes inside of a loop are listed in `configuration.loop.definition.nodes` of the loop node.
+        3. List the knowledge base nodes that use a model with their guardrail:
+
+        ```bash
+        aws bedrock-agent get-flow --flow-identifier <flow-id> \
+          --query "definition.nodes[?type=='KnowledgeBase' && configuration.knowledgeBase.modelId].[name,configuration.knowledgeBase.guardrailConfiguration.guardrailIdentifier]" \
+          --output text
+        ```
+
+        A passing flow returns a guardrail for every node in both lists. A failing flow returns `None` for one of them. Nodes inside of a loop are listed in `configuration.loop.definition.nodes` of the loop node.
       remediation:
         - id: console
           desc: |
-            To attach a guardrail to a prompt node using the AWS Console:
+            To attach a guardrail to a node using the AWS Console:
 
             1. Open the Amazon Bedrock console, choose **Flows**, and open the flow in the flow builder.
-            2. Select the prompt node.
+            2. Select the prompt node or the knowledge base node.
             3. Under **Guardrail details**, choose a guardrail and a version.
             4. Give the service role of the flow the `bedrock:ApplyGuardrail` permission on the guardrail.
             5. Save and prepare the flow, test it, create a new version, and move the alias to it.
         - id: cli
           desc: |
-            To attach a guardrail to a prompt node using the AWS CLI, save the definition of the flow:
+            To attach a guardrail to a node using the AWS CLI, save the definition of the flow:
 
             ```bash
             aws bedrock-agent get-flow --flow-identifier <flow-id> --query definition > flow-definition.json
             ```
 
-            In the file, add this block to `configuration.prompt` of each prompt node:
+            In the file, add this block to `configuration.prompt` of each prompt node, and to `configuration.knowledgeBase` of each knowledge base node that has a `modelId`:
 
             ```json
             {
@@ -132702,7 +134957,7 @@ queries:
             Give the service role the `bedrock:ApplyGuardrail` permission on the guardrail. Then create a new version and move the alias to it.
         - id: terraform
           desc: |
-            To attach a guardrail to a prompt node using Terraform, add `guardrail_configuration` to the node:
+            To attach a guardrail to a node using Terraform, add `guardrail_configuration` to its `prompt` or `knowledge_base` block:
 
             ```hcl
             resource "aws_bedrockagent_flow" "example" {
@@ -132759,7 +135014,7 @@ queries:
             ```
         - id: cloudformation
           desc: |
-            To attach a guardrail to a prompt node using CloudFormation, add `GuardrailConfiguration` to the node:
+            To attach a guardrail to a node using CloudFormation, add `GuardrailConfiguration` to its `Prompt` or `KnowledgeBase` configuration:
 
             ```yaml
             Resources:
@@ -132802,7 +135057,10 @@ queries:
     filters: asset.platform == "aws"
     mql: |
       aws.bedrock.flows.all(
-        nodes.where(type == "Prompt").all(guardrail != empty)
+        # A KnowledgeBase node without a model only returns search results.
+        nodes
+          .where(type == "Prompt" || type == "KnowledgeBase" && modelId != empty)
+          .all(guardrail != empty)
       )
   - uid: mondoo-aws-security-bedrock-flow-prompt-guardrail-attached-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_bedrockagent_flow")
@@ -132815,17 +135073,32 @@ queries:
                 blocks.where(type == "guardrail_configuration") != empty
               )
             )
-          )
+          ) &&
+            blocks.where(type == "node" && arguments["type"] == "KnowledgeBase").all(
+              blocks.where(type == "configuration").all(
+                blocks.where(type == "knowledge_base").all(
+                  arguments["model_id"] == empty ||
+                    blocks.where(type == "guardrail_configuration") != empty
+                )
+              )
+            )
         )
       )
   - uid: mondoo-aws-security-bedrock-flow-prompt-guardrail-attached-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_bedrockagent_flow")
     mql: |
-      terraform.plan.resourceChanges.where(type == "aws_bedrockagent_flow" && change.after != empty).where(change.after["definition"] != empty).all(
+      terraform.plan.resourceChanges.where(type == "aws_bedrockagent_flow" && change.actions.any(_ != /delete|forget/)).where(change.after["definition"] != empty).all(
         change.after["definition"].all(
           _["node"] == empty ||
             _["node"].where(_["type"] == "Prompt").all(
               _["configuration"].any(_["prompt"].any(_["guardrail_configuration"] != empty))
+            ) &&
+            _["node"].where(_["type"] == "KnowledgeBase").all(
+              _["configuration"].all(
+                _["knowledge_base"].all(
+                  _["model_id"] == empty || _["guardrail_configuration"] != empty
+                )
+              )
             )
         )
       )
@@ -132837,6 +135110,13 @@ queries:
           _["node"] == empty ||
             _["node"].where(_["type"] == "Prompt").all(
               _["configuration"].any(_["prompt"].any(_["guardrail_configuration"] != empty))
+            ) &&
+            _["node"].where(_["type"] == "KnowledgeBase").all(
+              _["configuration"].all(
+                _["knowledge_base"].all(
+                  _["model_id"] == empty || _["guardrail_configuration"] != empty
+                )
+              )
             )
         )
       )
@@ -132846,7 +135126,11 @@ queries:
       cloudformation.template.resources.where(type == "AWS::Bedrock::Flow").where(properties['Definition']['Nodes'] != empty).all(
         properties['Definition']['Nodes'].where(_['Type'] == "Prompt").all(
           _['Configuration']['Prompt']['GuardrailConfiguration'] != empty
-        )
+        ) &&
+          properties['Definition']['Nodes'].where(_['Type'] == "KnowledgeBase").all(
+            _['Configuration']['KnowledgeBase']['ModelId'] == empty ||
+              _['Configuration']['KnowledgeBase']['GuardrailConfiguration'] != empty
+          )
       )
   # No Terraform variants: the aws_sagemaker_domain docker_settings block exposes
   # only enable_docker_access and vpc_only_trusted_accounts, not the rootless
