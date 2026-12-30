@@ -20,6 +20,7 @@ import (
 	"go.mondoo.com/cnspec"
 	"go.mondoo.com/cnspec/cli/launcher/agent"
 	"go.mondoo.com/cnspec/cli/launcher/forms"
+	"go.mondoo.com/cnspec/cli/launcher/mqlshell"
 )
 
 // AskOptions run one request non-interactively.
@@ -35,6 +36,9 @@ type AskOptions struct {
 	// that run commands are declined, as if the user denied them, or run.
 	Commands string
 	Modes    map[string][]string
+	// Mode is auto (the default) or approve: whether the agent's queries
+	// that contact the network run, or are declined for want of a user.
+	Mode mqlshell.Mode
 }
 
 // AskTranscript is what a non-interactive run prints, as JSON.
@@ -49,9 +53,12 @@ type AskTranscript struct {
 	ToolCalls        []AskCall  `json:"tool_calls"`
 	ScanOffers       []AskOffer `json:"scan_offers"`
 	DeclinedCommands []string   `json:"declined_commands"`
-	Stopped          string     `json:"stopped"`
-	Error            string     `json:"error"`
-	DurationMs       int64      `json:"duration_ms"`
+	// DeclinedNetwork are the queries declined only because they contact the
+	// network, in approve mode.
+	DeclinedNetwork []string `json:"declined_network,omitempty"`
+	Stopped         string   `json:"stopped"`
+	Error           string   `json:"error"`
+	DurationMs      int64    `json:"duration_ms"`
 }
 
 // AskCall is one call of a cnspec tool.
@@ -146,7 +153,7 @@ func newAsker(catalog []forms.Connector, opts AskOptions, found []agent.Found, h
 	r := &asker{opts: opts, msgs: make(chan tea.Msg, 256), done: make(chan struct{})}
 	r.t = AskTranscript{Version: 1, CnspecVersion: cnspec.GetVersion(), Agent: opts.Agent, Request: opts.Request,
 		ToolCalls: []AskCall{}, ScanOffers: []AskOffer{}, DeclinedCommands: []string{}}
-	m := newModel(catalog, Options{Modes: opts.Modes})
+	m := newModel(catalog, Options{Modes: opts.Modes, Mode: opts.Mode})
 	m.width, m.height = 120, 40 // layout code expects a size; nothing is drawn
 	r.m = m
 	r.f, r.err = pickAgent(found, hints, opts.Agent)
@@ -354,13 +361,17 @@ func (r *asker) handle(msg tea.Msg) {
 			}
 		}
 	case approveMsg:
-		if r.opts.Commands == "allow" {
+		switch commands := len(msg.needs.Commands) > 0; {
+		case r.opts.Commands == "allow" && len(msg.needs.Network) == 0:
 			msg.q.approved = true
 			r.exec(m.runOnly(msg.q, msg.conn))
-		} else {
+			return
+		case commands && r.opts.Commands != "allow":
 			r.t.DeclinedCommands = append(r.t.DeclinedCommands, hideSecrets(msg.q.src))
-			r.exec(m.queryDone(queryDoneMsg{pendingQuery: msg.q, err: deniedErr(msg.uses)}))
+		default:
+			r.t.DeclinedNetwork = append(r.t.DeclinedNetwork, hideSecrets(msg.q.src))
 		}
+		r.exec(m.queryDone(queryDoneMsg{pendingQuery: msg.q, err: deniedErr(msg.needs)}))
 		return
 	case agentFormMsg, agentScanMsg:
 		return // recorded with the scan call; nobody opens it

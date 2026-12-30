@@ -307,3 +307,35 @@ func TestUntimed(t *testing.T) {
 	assert.Equal(t, "1 package · name, version", untimed("1 package · name, version · 1m2.5s"))
 	assert.Equal(t, "1 package · name, version", untimed("1 package · name, version"))
 }
+
+func TestAskModes(t *testing.T) {
+	const get = `http.get("https://a.example").body`
+	const both = `command("id").stdout == http.get("https://a.example").body`
+	script := func(_ context.Context, call toolCaller, send func(acp.SessionUpdate)) acp.StopReason {
+		for _, src := range []string{get, both} {
+			args, _ := json.Marshal(map[string]string{"mql": src})
+			_, _ = call("query", string(args))
+		}
+		return acp.StopReasonEndTurn
+	}
+	for name, c := range map[string]struct {
+		opts              AskOptions
+		commands, network []string
+		ran               []string
+	}{
+		"auto":                      {AskOptions{}, []string{both}, nil, []string{get}},
+		"auto, commands allowed":    {AskOptions{Commands: "allow"}, []string{}, nil, []string{get, both}},
+		"approve":                   {AskOptions{Mode: mqlshell.ModeApprove}, []string{both}, []string{get}, nil},
+		"approve, commands allowed": {AskOptions{Mode: mqlshell.ModeApprove, Commands: "allow"}, []string{}, []string{get, both}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c.opts.Request = "what does the page say?"
+			out, code, ran := testAsk(t, c.opts, script)
+			tr := decode(t, out)
+			assert.Equal(t, 0, code)
+			assert.Equal(t, c.commands, tr.DeclinedCommands)
+			assert.Equal(t, c.network, tr.DeclinedNetwork)
+			assert.Equal(t, c.ran, *ran)
+		})
+	}
+}

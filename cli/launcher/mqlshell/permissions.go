@@ -38,6 +38,47 @@ type ResourcePermissions struct {
 // once the user approves it. Aliases (os.base.command) resolve to these.
 var Approval = []string{"command", "powershell", "vsphere.host.command", "esxi.command"}
 
+// Network are the resources that contact an address, or look up a name, of
+// the query's choosing. Resources that read the connected target, over its
+// API included, are not among them.
+var Network = []string{
+	"http.get", "tls", "smtp", "dns", "domainName", "container.image",
+	"nmap.network", "nmap.host", "shodan.host", "shodan.domain", "ipinfo",
+}
+
+// Mode is what the agent's queries wait for the user's approval for. The
+// user picks it; no tool of the agent's reads or changes it.
+type Mode string
+
+const (
+	// ModeAuto asks before a query that runs commands (Approval).
+	ModeAuto Mode = "auto"
+	// ModeApprove asks before those, and before a query that contacts the
+	// network (Network).
+	ModeApprove Mode = "approve"
+)
+
+// ParseMode is the mode named s; empty is ModeAuto.
+func ParseMode(s string) (Mode, error) {
+	switch m := Mode(strings.ToLower(strings.TrimSpace(s))); m {
+	case "":
+		return ModeAuto, nil
+	case ModeAuto, ModeApprove:
+		return m, nil
+	}
+	return "", fmt.Errorf("the mode is %s or %s, not %q", ModeAuto, ModeApprove, s)
+}
+
+// Needed is what a query needs the user's approval for: the resources it
+// uses that run commands, and those that contact the network.
+type Needed struct{ Commands, Network []string }
+
+// None tells whether the query runs without asking.
+func (n Needed) None() bool { return len(n.Commands)+len(n.Network) == 0 }
+
+// Uses are the resources, commands first.
+func (n Needed) Uses() []string { return slices.Concat(n.Commands, n.Network) }
+
 // Uses lists which of names a compiled query uses, as canonical ids.
 func Uses(bundle *llx.CodeBundle, schema resources.ResourcesSchema, names []string) []string {
 	var out []string

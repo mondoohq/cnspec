@@ -180,9 +180,12 @@ func (f *formModel) render(sw, sh int, subtitle string) formView {
 			tail = append(tail, desc[:min(len(desc), 3)]...)
 		}
 	}
+	var runs []string // stays on screen however small it is
 	for i, fd := range f.fields {
 		if f.visible(i) && forms.RunsCommand(f.conn, fd) && strings.TrimSpace(f.values[i]) != "" {
-			tail = append(tail, "", styleWarn.Render(ansi.Truncate("⚠ "+fd.Label+" runs as a command on this computer: check it", inner, "…")))
+			line := styleWarn.Render(ansi.Truncate("⚠ "+fd.Label+" runs as a command on this computer: check it", inner, "…"))
+			runs = append(runs, line)
+			tail = append(tail, "", line)
 		}
 	}
 	if f.err != "" {
@@ -201,6 +204,7 @@ func (f *formModel) render(sw, sh int, subtitle string) formView {
 		if f.err != "" {
 			tail = append([]string{styleError.Render(ansi.Truncate(f.err, inner, "…"))}, tail...)
 		}
+		tail = append(runs, tail...)
 		room = maxH - 2 - len(head) - len(tail)
 	}
 	room = max(room, 1)

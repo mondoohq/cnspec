@@ -137,6 +137,7 @@ func (a *llmAdapter) Prompt(ctx context.Context, req acp.PromptRequest) (acp.Pro
 	a.turn = cancel
 	a.history = append(a.history, llmMsg{Role: "user", Content: promptText(req.Prompt)})
 	kept := len(a.history)
+	tools := a.mcp // Close clears it, also while the turn runs
 	a.mu.Unlock()
 	defer func() {
 		a.mu.Lock()
@@ -144,7 +145,10 @@ func (a *llmAdapter) Prompt(ctx context.Context, req acp.PromptRequest) (acp.Pro
 		a.mu.Unlock()
 	}()
 
-	stop, err := a.loop(ctx)
+	if tools == nil {
+		return acp.PromptResponse{}, errors.New("the session is closed")
+	}
+	stop, err := a.loop(ctx, tools)
 	if ctx.Err() != nil {
 		stop, err = acp.StopReasonCancelled, nil
 	}
@@ -157,7 +161,7 @@ func (a *llmAdapter) Prompt(ctx context.Context, req acp.PromptRequest) (acp.Pro
 }
 
 // loop asks the model and runs its tool calls until it answers.
-func (a *llmAdapter) loop(ctx context.Context) (acp.StopReason, error) {
+func (a *llmAdapter) loop(ctx context.Context, tools *mcpClient) (acp.StopReason, error) {
 	update := func(u acp.SessionUpdate) {
 		_ = a.sink.SessionUpdate(ctx, acp.SessionNotification{SessionId: a.session, Update: u})
 	}
@@ -173,7 +177,7 @@ func (a *llmAdapter) loop(ctx context.Context) (acp.StopReason, error) {
 		a.mu.Lock()
 		msgs := append([]llmMsg{}, a.history...)
 		a.mu.Unlock()
-		turn, err := a.api.chat(ctx, msgs, a.mcp.tools, out)
+		turn, err := a.api.chat(ctx, msgs, tools.tools, out)
 		if err != nil {
 			return "", a.serverError(err)
 		}
@@ -187,7 +191,10 @@ func (a *llmAdapter) loop(ctx context.Context) (acp.StopReason, error) {
 			return acp.StopReasonEndTurn, nil
 		}
 		for _, c := range turn.Calls {
-			result := a.run(ctx, c, update)
+			if ctx.Err() != nil {
+				return acp.StopReasonCancelled, nil
+			}
+			result := a.run(ctx, tools, c, update)
 			if ctx.Err() != nil {
 				return acp.StopReasonCancelled, nil
 			}
@@ -200,7 +207,7 @@ func (a *llmAdapter) loop(ctx context.Context) (acp.StopReason, error) {
 
 // run runs one tool call, showing it in the chat, and returns what the
 // model reads.
-func (a *llmAdapter) run(ctx context.Context, c llmCall, update func(acp.SessionUpdate)) string {
+func (a *llmAdapter) run(ctx context.Context, tools *mcpClient, c llmCall, update func(acp.SessionUpdate)) string {
 	id := acp.ToolCallId(c.ID)
 	var input any
 	valid := json.Unmarshal([]byte(cmpOr(c.Args, "{}")), &input) == nil
@@ -212,7 +219,7 @@ func (a *llmAdapter) run(ctx context.Context, c llmCall, update func(acp.Session
 		text = "the arguments are not valid JSON; call the tool again with a JSON object"
 	default:
 		var err error
-		text, isErr, err = a.mcp.callTool(ctx, c.Name, json.RawMessage(cmpOr(c.Args, "{}")))
+		text, isErr, err = tools.callTool(ctx, c.Name, json.RawMessage(cmpOr(c.Args, "{}")))
 		if err != nil {
 			text = err.Error()
 		}
@@ -497,6 +504,9 @@ func (c *ollamaChat) chat(ctx context.Context, msgs []llmMsg, tools []Tool, out 
 			var s string
 			if json.Unmarshal(tc.Function.Arguments, &s) == nil {
 				args = s // some models send the arguments as a string
+			}
+			if tc.Function.Name == "" {
+				continue
 			}
 			id := tc.ID
 			if id == "" {

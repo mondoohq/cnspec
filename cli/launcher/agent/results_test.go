@@ -200,3 +200,13 @@ func TestResultsShow(t *testing.T) {
 	_, err = callResults(t, host, `{"action":"show","check":"`+worst.ID+`","reason":"r"}`)
 	assert.ErrorContains(t, err, "no results yet")
 }
+
+func TestOutputOffsetOutOfRange(t *testing.T) {
+	scans := []Scan{{ID: 1, Mode: "sbom", Output: "NAME VERSION"}}
+	out, err := output(scans, 0, -1)
+	require.NoError(t, err)
+	assert.Contains(t, out, "NAME VERSION")
+	out, err = output(scans, 0, 1000)
+	require.NoError(t, err)
+	assert.NotContains(t, out, "NAME VERSION")
+}
