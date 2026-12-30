@@ -20,7 +20,7 @@ func TestDraftCheck(t *testing.T) {
 	host := &fakeHost{schema: testutils.LinuxMock().Schema(), draftRun: DraftRun{Target: "box", Result: "fail", Out: "false"}}
 	draft := func(change map[string]any) (string, error) {
 		args := map[string]any{"title": "Only root has uid 0", "desc": "Others would be root too.", "impact": 90,
-			"mql": `users.where(uid==0).all(name == "root")`, "filter": `asset.family.contains("linux")`}
+			"mql": `users.where(uid==0).all(name == "root")`, "filter": `asset.kind == "baremetal"`}
 		for k, v := range change {
 			args[k] = v
 		}

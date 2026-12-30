@@ -21,7 +21,9 @@ import (
 // to be installed.
 func osSchema() resources.ResourcesSchema { return testutils.LinuxMock().Schema() }
 
-const linux = `asset.family.contains("linux")`
+// Lint knows the values of asset.platform and asset.family from the installed
+// providers, and the tests run without any.
+const baremetal = `asset.kind == "baremetal"`
 
 func TestVerdict(t *testing.T) {
 	schema := osSchema()
@@ -102,7 +104,7 @@ func TestVerdictOfShippedChecks(t *testing.T) {
 func TestPrepare(t *testing.T) {
 	schema := osSchema()
 	good := Draft{Title: " Root is the only\nuser with uid 0", Desc: "Others would be root too.",
-		MQL: "users.where( uid==0 ).all(name  ==  \"root\")\x1b[2K", Filter: linux, Impact: 90}
+		MQL: "users.where( uid==0 ).all(name  ==  \"root\")\x1b[2K", Filter: baremetal, Impact: 90}
 	_, err := Prepare(schema, good)
 	require.ErrorContains(t, err, "does not compile", "what is left of the escape sequence is seen")
 	good.MQL = strings.TrimSuffix(good.MQL, "\x1b[2K")
