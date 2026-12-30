@@ -5,7 +5,8 @@
 - **Deciders:** @chris-rock
 - **Consulted / Informed:** cnspec launcher owners, policy owners
 
-Not implemented. It builds on [0026](0026-agent-drafts-policy-checks.md).
+Only point 4 and 5 are implemented, with
+[0026](0026-agent-drafts-policy-checks.md).
 
 ## Context
 
@@ -47,8 +48,8 @@ What makes this work for the team:
 
 The agent has only cnspec's tools. It cannot open a file, and cnspec answers
 the Agent Client Protocol's `fs/read_text_file` and `fs/write_text_file` with
-"method not found". With 0026 a user can paste rows, and saves checks with
-`/save [file]` or from the offer in the dock.
+"method not found". With 0026 a user can paste rows, and save the checks from
+the chat.
 
 ### How Claude and the protocol read spreadsheets
 
@@ -80,15 +81,12 @@ program is cnspec.
    path after links are resolved, and the size. It is asked even when the user
    typed the path: a message can contain pasted text that the user did not
    write.
-4. **`save_checks` asks the user to save drafts.** It takes the drafts' titles
-   and a path, so "save them to policies/hardening.mql.yaml" works. This
-   changes point 4 of 0026: the agent may now propose the file. The question
-   shows the full path and whether the file is new. The tool saves checks that
-   went through `draft_check` and nothing else, only to `.mql.yaml` files, and
-   only adds. It is not a tool to write files.
-5. **One question can save many checks.** It lists each title with its result
-   on the target, and opens each check in full. A draft that did not run, or
-   that ended in an error, still gets a question of its own.
+4. **`save_policy` asks the user to save drafts.** It is part of
+   [0026](0026-agent-drafts-policy-checks.md), which describes it. It takes the
+   drafts' titles and a path, so "save them to policies/hardening.mql.yaml"
+   works. It is not a tool to write files.
+5. **One question can save many checks**, as long as each ran on the target.
+   This is what makes a list of 50 requirements practical.
 6. **cnspec keeps the list of requirements, not the agent.** Once a table is
    read, a tool `requirements` tells cnspec which columns hold the ID and the
    text, sets the outcome of rows, and returns the rows that are open.
@@ -101,7 +99,7 @@ program is cnspec.
    zip file, and only cell text is needed. A formula gives the value Excel
    stored with it.
 
-Order of work: `save_checks`; `read_file` for text and CSV; `.xlsx`; the list of
+Order of work: `read_file` for text and CSV; `.xlsx`; the list of
 requirements. Each step is useful without the next.
 
 ### Open questions
@@ -148,8 +146,8 @@ a schema lookup, a query and a draft. Two limits of today have to move:
 - The agent for model servers stops after 10 rounds of tool calls in a row.
   Working in groups of rows, with a message to the user in between, stays
   within it only for small groups.
-- The tool list is kept under 10,000 bytes for small models and is almost full.
-  Three more tools need a higher limit, or a list that depends on the session.
+- The tool list is kept small for small models: 10.4 KB, with a limit of 10.5.
+  Two more tools need a higher limit, or a list that depends on the session.
 
 ## Consequences
 
@@ -163,8 +161,6 @@ a schema lookup, a query and a draft. Two limits of today have to move:
 - cnspec opens the agent's first way to the user's files, even if a narrow one.
 - cnspec maintains a reader for a part of the `.xlsx` format. Dates come as
   numbers, because their display format is not read.
-- Saving many checks with one answer means less attention per check than 0026
-  asks for.
 
 ### Follow-up
 

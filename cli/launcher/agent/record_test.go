@@ -99,6 +99,7 @@ type fakeHost struct {
 	queryErr  error
 	drafts    []checkdraft.Draft
 	draftRun  DraftRun
+	saves     []string
 	scans     []Scan
 	policies  []PolicyRef
 	bundles   map[string]*policy.Bundle
@@ -149,6 +150,13 @@ func (h *fakeHost) Draft(_ context.Context, d checkdraft.Draft) (DraftRun, error
 	}
 	h.drafts = append(h.drafts, d)
 	return h.draftRun, nil
+}
+func (h *fakeHost) SavePolicy(_ context.Context, file string, titles []string) error {
+	if h.queryErr != nil {
+		return h.queryErr
+	}
+	h.saves = append(h.saves, file+": "+strings.Join(titles, ", "))
+	return nil
 }
 func (h *fakeHost) Show(v View) error {
 	if h.showErr != nil {

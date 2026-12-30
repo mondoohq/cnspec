@@ -6,6 +6,7 @@ package ui
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -21,10 +22,11 @@ import (
 )
 
 // Drafts are policy checks the agent wrote with its draft_check tool. Each was
-// linted and tried on the current target. They wait in the dock as one offer;
-// opening it, or /save, asks about each check in turn, all of it on screen,
-// and only the user's Save writes it. The file is the user's choice too: the
-// default below, or the one they give /save. The agent never names it.
+// linted and tried on the current target. They wait in the dock as one offer.
+// Opening it, /save, or the agent's save_policy asks the user to save them, all
+// of each check on screen, and only the user's Save writes the file. One
+// question covers the checks that passed or failed on the target; a check
+// without such a result has its own.
 
 // draftsFile is where checks are saved, in the current directory, unless the
 // user picks a file.
@@ -39,10 +41,24 @@ type draft struct {
 // draftState are the drafts and the review of them.
 type draftState struct {
 	waiting []draft
-	// reviewing counts the asks still open; saved and dropped are the
+}
+
+// review is one round of saving drafts to a file.
+type review struct {
+	file string
+	// open counts the questions not yet answered; saved and dropped are the
 	// titles answered so far, told to the agent once all are.
-	reviewing      int
+	open           int
 	saved, dropped []string
+	failed         []string // could not be written; they wait again
+}
+
+// savePolicyMsg is the agent asking to save drafts; the UI answers on reply
+// once the user is asked.
+type savePolicyMsg struct {
+	file   string
+	titles []string
+	reply  chan error
 }
 
 // draftMsg is a check for the user to review; the UI answers on reply once it
@@ -73,6 +89,13 @@ func (h *host) Draft(ctx context.Context, d checkdraft.Draft) (agent.DraftRun, e
 	return run, cmp.Or(failed, err)
 }
 
+// SavePolicy asks the user to save drafts to a policy file.
+func (h *host) SavePolicy(ctx context.Context, file string, titles []string) error {
+	err, failed := request(ctx, h, "save a policy", 5*time.Second,
+		func(reply chan error) tea.Msg { return savePolicyMsg{file: file, titles: titles, reply: reply} })
+	return cmp.Or(failed, err)
+}
+
 // addDraft offers a draft for review. One with the title of a waiting draft
 // replaces it: the agent corrected it.
 func (m *model) addDraft(d draft) {
@@ -90,27 +113,101 @@ func (m *model) offerDrafts() {
 	m.agent.offer(offer{kind: "draft", label: label, open: func(m *model) tea.Cmd { m.reviewDrafts(""); return nil }})
 }
 
-// reviewDrafts asks about each waiting draft, to save it to file.
+// reviewDrafts asks about the waiting drafts, to save them to file.
 func (m *model) reviewDrafts(file string) {
+	file, err := draftsPath(file)
+	if err == nil {
+		err = m.askSave(file, nil)
+	}
+	if err != nil {
+		m.note(visible(err.Error()))
+	}
+}
+
+// savePolicy is reviewDrafts for the agent, which gets the error. The agent
+// may name the file, but only one that is a policy by its name.
+func (m *model) savePolicy(name string, titles []string) error {
+	file, err := draftsPath(name)
+	if err != nil {
+		return err
+	}
+	if !strings.HasSuffix(file, ".mql.yaml") {
+		return errors.New("a policy file ends in .mql.yaml")
+	}
+	return m.askSave(file, titles)
+}
+
+// askSave asks to save the waiting drafts with these titles, all when empty.
+func (m *model) askSave(file string, titles []string) error {
 	a := m.agent
 	if len(a.drafts.waiting) == 0 {
-		m.note("no checks to save yet: ask the agent to write one")
-		return
+		return errors.New("no checks to save yet: ask the agent to write one")
 	}
-	file, err := draftsPath(file)
-	if err != nil {
-		m.note(err.Error())
-		return
+	for _, t := range titles {
+		if !slices.ContainsFunc(a.drafts.waiting, func(d draft) bool { return d.Title == t }) {
+			return fmt.Errorf("no check with the title %q waits to be saved", t)
+		}
 	}
-	drafts := a.drafts.waiting
-	a.drafts.waiting = nil
+	where := " (a new file)?"
+	if _, err := os.Lstat(file); err == nil {
+		where = ", which exists? They are added to it."
+	} else if _, err := os.Stat(filepath.Dir(file)); err != nil {
+		return fmt.Errorf("the directory %s does not exist", filepath.Base(filepath.Dir(file)))
+	}
+
+	var tried, untried, rest []draft
+	for _, d := range a.drafts.waiting {
+		switch {
+		case len(titles) > 0 && !slices.Contains(titles, d.Title):
+			rest = append(rest, d)
+		case d.run.Result == string(mqlshell.Pass) || d.run.Result == string(mqlshell.Fail):
+			tried = append(tried, d)
+		default:
+			untried = append(untried, d)
+		}
+	}
+	a.drafts.waiting = rest
 	a.offers = slicesDeleteKind(a.offers, "draft")
-	a.drafts.reviewing += len(drafts)
-	for _, d := range drafts {
-		a.push(ask{title: "Save this check to " + visible(file) + "?", detail: visible(d.Text() + "\n" + runText(d.run)),
-			yes: "Save", no: "Don't save",
-			done: func(m *model, yes bool) tea.Cmd { return m.draftAnswered(d, file, yes) }})
+	if len(rest) > 0 {
+		m.offerDrafts()
 	}
+	var groups [][]draft
+	if len(tried) > 0 {
+		groups = append(groups, tried)
+	}
+	for _, d := range untried {
+		groups = append(groups, []draft{d})
+	}
+	r := &review{file: file, open: len(groups)}
+	for _, g := range groups {
+		what := "this check"
+		if len(g) > 1 {
+			what = fmt.Sprintf("these %d checks", len(g))
+		}
+		a.push(ask{title: "Save " + what + " to " + visible(file) + where, detail: visible(draftsText(g)),
+			yes: "Save", no: "Don't save",
+			done: func(m *model, yes bool) tea.Cmd { return m.draftsAnswered(r, g, yes) }})
+	}
+	return nil
+}
+
+// draftsText is what the user reads before they save: a list of the checks
+// with their results when there are several, then each in full.
+func draftsText(g []draft) string {
+	var b strings.Builder
+	if len(g) > 1 {
+		for i, d := range g {
+			fmt.Fprintf(&b, "%d. %s: %s\n", i+1, d.Title, d.run.Result)
+		}
+		b.WriteString("\n")
+	}
+	for i, d := range g {
+		if i > 0 {
+			b.WriteString("\n\n")
+		}
+		b.WriteString(strings.TrimRight(d.Text(), "\n") + "\n" + runText(d.run))
+	}
+	return b.String()
 }
 
 // runText says how a draft did on the target it was tried on.
@@ -128,31 +225,39 @@ func runText(r agent.DraftRun) string {
 	return "On " + r.Target + ": " + r.Result
 }
 
-// draftAnswered saves a draft, or drops it, and after the last one tells the
-// agent and offers a scan with the file.
-func (m *model) draftAnswered(d draft, file string, yes bool) tea.Cmd {
+// draftsAnswered saves drafts, or drops them, and after the last question of
+// the review tells the agent and offers a scan with the file.
+func (m *model) draftsAnswered(r *review, g []draft, yes bool) tea.Cmd {
 	a := m.agent
-	s := &a.drafts
-	s.reviewing--
-	title := visible(d.Title)
-	if yes {
-		if _, err := bundle.AppendCheck(file, d.NewCheck()); err != nil {
-			m.note("could not save the check: " + visible(err.Error()) + "\n/save file.mql.yaml picks another file")
-			m.addDraft(d)
-		} else {
-			m.note("saved " + title + " to " + visible(file))
+	file := r.file
+	r.open--
+	var titles []string
+	for _, d := range g {
+		if yes {
+			if _, err := bundle.AppendCheck(file, d.NewCheck()); err != nil {
+				m.note("could not save " + visible(d.Title) + ": " + visible(err.Error()) + "\n/save file.mql.yaml picks another file")
+				r.failed = append(r.failed, d.Title)
+				m.addDraft(d)
+				continue
+			}
 			a.host.addSaved(file)
-			s.saved = append(s.saved, d.Title)
+			r.saved = append(r.saved, d.Title)
+		} else {
+			r.dropped = append(r.dropped, d.Title)
 		}
-	} else {
-		m.note("not saved: " + title)
-		s.dropped = append(s.dropped, d.Title)
+		titles = append(titles, visible(d.Title))
 	}
-	if s.reviewing > 0 {
+	if len(titles) > 0 {
+		if yes {
+			m.note("saved to " + visible(file) + ": " + strings.Join(titles, "; "))
+		} else {
+			m.note("not saved: " + strings.Join(titles, "; "))
+		}
+	}
+	if r.open > 0 {
 		return nil
 	}
-	saved, dropped := s.saved, s.dropped
-	s.saved, s.dropped = nil, nil
+	saved, dropped := r.saved, r.dropped
 	var told []string
 	if len(saved) > 0 {
 		told = append(told, fmt.Sprintf("The user saved to the policy %s: %s. cnspec offers them a scan with it; scan's policies takes the uid too.",
@@ -165,8 +270,8 @@ func (m *model) draftAnswered(d draft, file string, yes bool) tea.Cmd {
 	if len(dropped) > 0 {
 		told = append(told, "The user did not save: "+strings.Join(dropped, "; ")+". Ask what to change, do not propose the same again.")
 	}
-	if len(told) == 0 {
-		return nil
+	if len(r.failed) > 0 {
+		told = append(told, "cnspec could not write to that file, these still wait to be saved: "+strings.Join(r.failed, "; ")+". Ask the user for another file.")
 	}
 	return a.notify(strings.Join(told, " "))
 }
@@ -198,5 +303,13 @@ func draftsPath(file string) (string, error) {
 	if ext := filepath.Ext(file); ext != ".yaml" && ext != ".yml" {
 		file += ".mql.yaml"
 	}
-	return filepath.Abs(file)
+	file, err := filepath.Abs(file)
+	if err != nil {
+		return "", err
+	}
+	// The user is shown where the file really is.
+	if dir, err := filepath.EvalSymlinks(filepath.Dir(file)); err == nil {
+		file = filepath.Join(dir, filepath.Base(file))
+	}
+	return file, nil
 }

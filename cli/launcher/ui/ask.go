@@ -388,6 +388,9 @@ func (r *asker) handle(msg tea.Msg) {
 		return
 	case agentFormMsg, agentScanMsg:
 		return // recorded with the scan call; nobody opens it
+	case savePolicyMsg:
+		msg.reply <- errors.New("this run has no user to ask and saves nothing: put the checks in your answer")
+		return
 	case draftMsg:
 		r.t.CheckDrafts = append(r.t.CheckDrafts, AskDraft{msg.draft.Draft, msg.draft.run})
 		msg.reply <- nil

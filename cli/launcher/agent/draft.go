@@ -12,7 +12,8 @@ import (
 
 // draft_check is how a check gets from plain language into a policy file: the
 // agent writes it, cnspec judges and tries it, and the user reviews and saves
-// it. The tool never writes a file, and its result names none.
+// it. save_policy asks the user to save the drafts to a file, one the agent may
+// name. Neither tool writes a file: only the user's Save does.
 
 // DraftRun is a draft tried on the user's current target.
 type DraftRun struct {
@@ -49,6 +50,25 @@ func draftCheckTool(host Host) Tool {
 		})
 }
 
+func savePolicyTool(host Host) Tool {
+	type in struct {
+		File   string   `json:"file"`
+		Checks []string `json:"checks"`
+	}
+	return tool("save_policy",
+		"Ask the user to save the checks from draft_check to a policy file, new or existing. Only when they want to save.",
+		obj(map[string]any{
+			"file":   str("path the user named, ending in .mql.yaml; leave out for the default"),
+			"checks": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "titles; all when left out"},
+		}),
+		func(ctx context.Context, a in) (string, error) {
+			if err := host.SavePolicy(ctx, a.File, a.Checks); err != nil {
+				return "", err
+			}
+			return "cnspec asks the user now. Nothing is saved yet: a later message tells you what they answered.", nil
+		})
+}
+
 // draftReply tells the agent what its draft did, and what it does not prove.
 func draftReply(host Host, d checkdraft.Draft, run DraftRun) string {
 	var b strings.Builder
@@ -67,7 +87,7 @@ func draftReply(host Host, d checkdraft.Draft, run DraftRun) string {
 	default:
 		b.WriteString("On " + run.Target + " its result is: " + run.Result + ".")
 	}
-	b.WriteString(" The user was offered to review and save it; a later message tells you what they did. Until then nothing is saved.")
+	b.WriteString(" The user was offered to review it. Nothing is saved: when they want to save, call save_policy.")
 	if run.Out != "" {
 		b.WriteString("\n" + run.Out)
 	}

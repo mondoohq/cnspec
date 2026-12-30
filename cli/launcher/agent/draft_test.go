@@ -30,7 +30,7 @@ func TestDraftCheck(t *testing.T) {
 	out, err := draft(nil)
 	require.NoError(t, err)
 	assert.Contains(t, out, "It fails on box")
-	assert.Contains(t, out, "nothing is saved")
+	assert.Contains(t, out, "Nothing is saved")
 	require.Len(t, host.drafts, 1)
 	assert.Equal(t, `users.where(uid == 0).all(name == "root")`, host.drafts[0].MQL, "the host gets it as it is saved")
 	assert.Equal(t, 90, host.drafts[0].Impact)
@@ -43,6 +43,13 @@ func TestDraftCheck(t *testing.T) {
 		require.NoError(t, err)
 		assert.Contains(t, out, want)
 	}
+
+	out, err = callTool(t, host, "save_policy", `{"file":"policies/team.mql.yaml","checks":["A","B"]}`)
+	require.NoError(t, err)
+	assert.Contains(t, out, "Nothing is saved yet")
+	_, err = callTool(t, host, "save_policy", `{}`)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"policies/team.mql.yaml: A, B", ": "}, host.saves)
 
 	// what is wrong goes back to the agent, and the user is not asked
 	host.drafts = nil
@@ -57,6 +64,8 @@ func TestDraftCheck(t *testing.T) {
 	assert.Empty(t, host.drafts)
 	host.queryErr = errors.New("the user denied this query")
 	_, err = draft(nil)
+	assert.ErrorContains(t, err, "denied")
+	_, err = callTool(t, host, "save_policy", `{}`)
 	assert.ErrorContains(t, err, "denied")
 }
 

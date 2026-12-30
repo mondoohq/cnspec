@@ -36,11 +36,18 @@ file.
    apply. The result is read as a scan scores it: pass, fail, skip or error.
    It is called "passes on this target", not "verified": one target does not
    prove a check right.
-4. **The user saves.** Drafts wait in the chat as one offer. Opening it, or
-   `/save [file]`, asks about each check with all of it on screen. The default
-   file is `cnspec-checks.mql.yaml` in the current directory. The agent cannot
-   name the file, and hears the policy's uid, not its path. A check is added,
-   never replaced, and the file's comments stay.
+4. **The user saves, from the chat.** Drafts wait as one offer. The user opens
+   it, types `/save [file]`, or says so to the agent, which then calls
+   `save_policy`. All three ask the same question, and only its answer writes
+   the file. It shows the full path, whether the file exists, and every check
+   in full; Save counts only after the end was on screen. One question covers
+   all drafts that passed or failed on the target. A draft without such a
+   result has its own.
+   The agent may name the file, as the user asked for it, but only one that
+   ends in `.mql.yaml` in a directory that exists. The default is
+   `cnspec-checks.mql.yaml` in the current directory. Checks are added, never
+   replaced, and the file's comments stay. The agent hears what was saved, and
+   the policy's uid.
 5. **What the user reads is what is written.** The text on screen is the text
    the bundle formatter produces, without control characters.
 6. **Shipped checks come first.** The agent is told to search them before it
@@ -59,7 +66,13 @@ The agent reads text from the target, from policies and from documents the user
 pastes. Any of it can try to steer the agent into a check that looks right and
 is not, for example one that is always true. cnspec cannot tell a weak check
 from a good one; the review can, so it shows the full check and saves on an
-explicit answer only.
+explicit answer only. One answer for many checks makes it easier to miss a weak
+one. The list with results at the top, and separate questions for drafts that
+did not run, limit that; they do not remove it.
+
+The agent can propose a file that is already in use as a policy. The question
+says that the file exists and shows its path after links in the directory are
+resolved, and checks can only be added to it.
 
 The tool adds no way to write a file, start a process or reach the network
 without the user. A saved check later runs in every scan that uses the file,
@@ -73,8 +86,8 @@ An existing file that is a link, or that does not parse, is left as it is.
 
 A draft costs one compile, one lint of a single-check bundle and up to two
 queries. Prepared on a Linux host with the os provider, a draft took 20 ms
-including its queries. The agent's tool list grows from 9.2 KB to just under
-10 KB, which every session sends to its model once. The closest-match search
+including its queries. The agent's tool list grows from 9.2 KB to 10.4
+KB, which every session sends to its model once. The closest-match search
 builds its index per call, over the bundles already in memory.
 
 ## Consequences
@@ -99,9 +112,7 @@ builds its index per call, over the bundles already in memory.
 
 - Properties in drafts.
 - Changing a check that is already in a file.
-- Requirements from a file, and saving from the chat:
-  [0027](0027-policy-from-a-requirements-file.md) proposes both and changes
-  point 4.
+- Requirements from a file: [0027](0027-policy-from-a-requirements-file.md).
 
 ## Alternatives considered
 
@@ -113,10 +124,11 @@ retries, environment filtering and process handling for each agent CLI, all of
 which the session has, and the agent it starts has that CLI's own tools, which
 cnspec does not control.
 
-### Option B - A tool that writes the file
+### Option B - A tool that writes the file by itself
 
-Fewer steps for the user. A prompt injection could then change a policy that
+One step less for the user. A prompt injection could then change a policy that
 decides what a scan reports, and nobody would have read the change.
+`save_policy` asks instead, and it takes titles of drafts, not content.
 
 ### Option C - Accept a draft that lint only warns about
 

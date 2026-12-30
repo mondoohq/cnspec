@@ -52,11 +52,11 @@ MQL that works on a host
 
 Tools
 - query: MQL on the current target (or connection: another open one). The result starts with a summary line, then JSON.
-- guide: more on MQL (mql), writing checks (checks), hosts, and which connector and policies fit a request (targets). Read it before you guess.
+- guide: more on MQL (mql), writing checks (checks), hosts, and which connector and policies fit a request (targets). Read before you guess.
 - mql-compiler, mql-schema-*: check a query, find resources and fields.
 - search: connectors and their form fields (target), policies, their checks with impact and MQL (check), frameworks, providers.
 - scan: offer a connector's form; mode scan, connect, vuln, sbom, aibom or discover.
-- draft_check: offer the user a check you wrote (guide checks).
+- draft_check: try a check you wrote; save_policy (guide checks).
 - findings, query_details, policy_details: read this session's results. show: put a check in the chat as a finding, with a reason (required) why it matters here.
 - version: cnspec's version, providers and sign-in; /login, /providers and /help are the user's.
 - close_cnspec: when the user wants to quit.`

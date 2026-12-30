@@ -28,7 +28,9 @@ import (
 //     results, and show puts one in the chat as a finding (results.go);
 //   - query runs MQL live, and the mql-* tools read the MQL schema;
 //   - draft_check offers the user a policy check the agent wrote, to review
-//     and save (draft.go); no tool writes a file;
+//     and save (draft.go);
+//   - save_policy asks the user to save those checks to a policy file; no
+//     tool writes a file by itself;
 //   - version tells cnspec's version, providers and sign-in;
 //   - close_cnspec closes cnspec.
 //
@@ -81,6 +83,10 @@ type Host interface {
 	// Draft tries a check on the active target, as the agent's query, and
 	// offers it to the user to review and save.
 	Draft(ctx context.Context, d checkdraft.Draft) (DraftRun, error)
+	// SavePolicy asks the user to save the drafts with these titles, all
+	// when empty, to a policy file, the default one when empty. It returns
+	// once the user is asked, or says why it cannot ask.
+	SavePolicy(ctx context.Context, file string, titles []string) error
 }
 
 func obj(props map[string]any, required ...string) map[string]any {
@@ -205,6 +211,7 @@ func Tools(catalog []forms.Connector, host Host) []Tool {
 				return host.Query(ctx, a.MQL, a.Asset, a.Connection)
 			}),
 		draftCheckTool(host),
+		savePolicyTool(host),
 		tool("guide",
 			"How-to by topic: mql (syntax, filters, assertions), checks (writing policy checks), hosts (MQL for macOS, Linux and Windows questions), targets (which connector and policies fit a request).",
 			obj(map[string]any{"topic": str("mql, checks, hosts or targets")}, "topic"),

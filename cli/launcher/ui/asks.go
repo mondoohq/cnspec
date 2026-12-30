@@ -36,6 +36,7 @@ type ask struct {
 	nudged  bool // a key that answers nothing was pressed
 	unread  bool // the end of detail was not on screen yet
 	read    bool // it was
+	page    int  // the lines of detail on screen
 	// done acts on the answer; it runs on the UI goroutine.
 	done func(m *model, yes bool) tea.Cmd
 }
@@ -118,10 +119,14 @@ func (m *model) askKey(k tea.KeyMsg) tea.Cmd {
 		return m.answerAsk(q.onYes)
 	case "esc":
 		return m.answerAsk(false)
-	case "up", "pgup":
+	case "up":
 		a.scroll = max(a.scroll-1, 0)
-	case "down", "pgdown":
+	case "down":
 		a.scroll++
+	case "pgup":
+		a.scroll = max(a.scroll-max(q.page, 1), 0)
+	case "pgdown":
+		a.scroll += max(q.page, 1) // a page, so that no line is skipped
 	default:
 		q.nudged = true // the key help says how to answer
 	}
@@ -150,6 +155,7 @@ func (m *model) askView(w, h int) ([]string, []hit) {
 		room := max(h-len(lines)-2, 1)
 		if len(detail) > room { // scroll it with ↑↓; the buttons stay
 			shown := max(room-1, 1) // the marker has its own line
+			k.page = shown
 			off := min(m.agent.scroll, len(detail)-shown)
 			m.agent.scroll = off
 			end := off + shown

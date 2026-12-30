@@ -38,12 +38,16 @@ func TestDraftReview(t *testing.T) {
 	t.Chdir(t.TempDir())
 	dir, err := os.Getwd()
 	require.NoError(t, err)
+	dir, err = filepath.EvalSymlinks(dir)
+	require.NoError(t, err)
 	m, fake, _ := agentSession(t)
 	m.agent.busy = true // what the agent is told waits in queued
 	file := filepath.Join(dir, draftsFile)
 
 	m.Update(draftMsg{draft: testDraft("One"), reply: make(chan error, 1)})
-	m.Update(draftMsg{draft: testDraft("Two"), reply: make(chan error, 1)})
+	untried := testDraft("Two")
+	untried.run.Result = ""
+	m.Update(draftMsg{draft: untried, reply: make(chan error, 1)})
 	fixed := testDraft("One")
 	fixed.MQL = `users.all(uid >= 1)`
 	m.Update(draftMsg{draft: fixed, reply: make(chan error, 1)})
@@ -52,10 +56,10 @@ func TestDraftReview(t *testing.T) {
 	assert.Nil(t, m.agent.asking(), "nothing opens by itself")
 
 	openOffer(t, m)
-	require.Len(t, m.agent.asks, 2)
+	require.Len(t, m.agent.asks, 2, "the one that did not run has its own question")
 	k := m.agent.asking()
 	assert.Contains(t, k.title, file)
-	for _, s := range []string{"Two", "Why it matters.", "users.all(uid >= 0)", `asset.family.contains("linux")`, "Impact 70", "Passes on ubuntu-box"} {
+	for _, s := range []string{"One", "Why it matters.", "users.all(uid >= 1)", `asset.family.contains("linux")`, "Impact 70", "Passes on ubuntu-box"} {
 		assert.Contains(t, k.detail, s)
 	}
 	assert.NoFileExists(t, file)
@@ -67,14 +71,15 @@ func TestDraftReview(t *testing.T) {
 	assert.Len(t, bundle.QueryUIDs(b), 1)
 	assert.Empty(t, m.agent.queued, "the agent hears once, after the last one")
 
+	assert.Contains(t, m.agent.asking().detail, "Not tried")
 	later()
 	m.answerAsk(false)
 	b, err = bundle.LoadFile(file)
 	require.NoError(t, err)
 	assert.Len(t, bundle.QueryUIDs(b), 1)
 	told := strings.Join(m.agent.queued, " ")
-	assert.Contains(t, told, "saved to the policy cnspec-checks: Two")
-	assert.Contains(t, told, "did not save: One")
+	assert.Contains(t, told, "saved to the policy cnspec-checks: One")
+	assert.Contains(t, told, "did not save: Two")
 	assert.NotContains(t, told, dir, "the agent does not need the path")
 	assert.Len(t, fake.prompts, 1)
 
@@ -86,6 +91,72 @@ func TestDraftReview(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "cnspec-checks", pb.Policies[0].Uid)
 	assert.Nil(t, m.agent.asking())
+}
+
+// The agent asks to save in the user's words. One question covers the checks
+// that ran, and the file is only written after Save.
+func TestSavePolicy(t *testing.T) {
+	t.Chdir(t.TempDir())
+	m, _, _ := agentSession(t)
+	m.agent.busy = true
+	save := func(file string, titles ...string) error {
+		reply := make(chan error, 1)
+		m.Update(savePolicyMsg{file: file, titles: titles, reply: reply})
+		return <-reply
+	}
+	assert.ErrorContains(t, save(""), "no checks to save yet")
+
+	for _, title := range []string{"One", "Two", "Three"} {
+		d := testDraft(title)
+		if title == "Two" {
+			d.run.Result = "fail"
+		}
+		m.addDraft(d)
+	}
+	assert.ErrorContains(t, save("team", "Four"), `"Four"`)
+	assert.ErrorContains(t, save("deployment.yaml"), ".mql.yaml")
+	assert.ErrorContains(t, save("nope/team.mql.yaml"), "directory nope does not exist")
+	assert.Nil(t, m.agent.asking())
+	assert.Len(t, m.agent.drafts.waiting, 3, "an error keeps them")
+
+	require.NoError(t, save("team.mql.yaml", "One", "Two"))
+	require.Len(t, m.agent.asks, 1)
+	k := m.agent.asking()
+	assert.Contains(t, k.title, "these 2 checks")
+	assert.Contains(t, k.title, "team.mql.yaml (a new file)")
+	assert.Contains(t, k.detail, "1. One: pass\n2. Two: fail\n")
+	assert.Equal(t, 2, strings.Count(k.detail, "users.all(uid >= 0)"), "each is there in full")
+	assert.Contains(t, m.agent.offers[0].label, "the check", "Three still waits")
+
+	// Save counts only once the end was on screen; page down skips no line
+	later()
+	m.askView(100, 8)
+	m.answerAsk(true)
+	require.NotNil(t, m.agent.asking())
+	assert.NoFileExists(t, "team.mql.yaml")
+	seen := ""
+	for range 20 {
+		lines, _ := m.askView(100, 8)
+		seen += strings.Join(lines, "\n")
+		m.askKey(tea.KeyMsg{Type: tea.KeyPgDown})
+	}
+	for _, l := range strings.Split(k.detail, "\n") {
+		assert.Contains(t, seen, l)
+	}
+	m.answerAsk(true)
+	b, err := bundle.LoadFile("team.mql.yaml")
+	require.NoError(t, err)
+	assert.Len(t, bundle.QueryUIDs(b), 2)
+	assert.Contains(t, strings.Join(m.agent.queued, " "), "saved to the policy team: One; Two")
+
+	require.NoError(t, save("team.mql.yaml"))
+	assert.Contains(t, m.agent.asking().title, "which exists")
+	m.askView(100, 40)
+	later()
+	m.answerAsk(true)
+	b, err = bundle.LoadFile("team.mql.yaml")
+	require.NoError(t, err)
+	assert.Len(t, bundle.QueryUIDs(b), 3)
 }
 
 func TestSaveCommand(t *testing.T) {
@@ -101,7 +172,7 @@ func TestSaveCommand(t *testing.T) {
 	m.askView(100, 40)
 	later()
 	m.answerAsk(true)
-	assert.Contains(t, dockText(m), "could not save the check")
+	assert.Contains(t, dockText(m), "could not save One")
 	require.Len(t, m.agent.drafts.waiting, 1)
 
 	runLine(m, "/save Team")
@@ -218,6 +289,9 @@ func TestAskRecordsDrafts(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"title":"One","desc":"Why it matters.","mql":"users.all(uid \u003e= 0)","filter":"asset.family.contains(\"linux\")",
 		"impact":70,"run":{"target":"ubuntu-box","result":"pass"}}`, string(b))
+	reply := make(chan error, 1)
+	r.handle(savePolicyMsg{reply: reply})
+	assert.ErrorContains(t, <-reply, "saves nothing")
 	files, _ := os.ReadDir(".")
 	assert.Empty(t, files)
 }

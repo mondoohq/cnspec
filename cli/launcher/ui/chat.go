@@ -860,6 +860,10 @@ func toolWords(title string) string {
 		return "checked cnspec's version"
 	case "policy_details":
 		return "read a policy"
+	case "draft_check":
+		return "tried a check"
+	case "save_policy":
+		return "asked to save the checks"
 	}
 	if strings.HasPrefix(name, "mql-") {
 		return "checked the MQL"
