@@ -126,6 +126,8 @@ func TestRunsCommandWarning(t *testing.T) {
 		}
 	}
 	assert.Contains(t, ansi.Strip(m.View()), "runs as a command on this computer: check it")
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 12}) // no room for the help
+	assert.Contains(t, ansi.Strip(m.View()), "runs as a command on this computer: check it")
 }
 
 // An export never writes through a link or over a file that is there.

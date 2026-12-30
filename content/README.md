@@ -35,6 +35,7 @@ Our comprehensive collection of security policies covers major platforms and ser
 
 - **Alibaba Cloud** - `mondoo-alibaba-security.mql.yaml` - Secure Alibaba Cloud identity, storage, compute, database, registry, serverless, AI, key management, and network resources
 - **AWS** - `mondoo-aws-security.mql.yaml` - Comprehensive AWS security baseline and best practices
+- **AWS Resilience** - `mondoo-aws-resilience.mql.yaml` - AWS availability, backup, and recovery checks for databases, compute, networking, and storage
 - **Azure** - `mondoo-azure-security.mql.yaml` - Microsoft Azure security configuration and compliance checks
 - **DigitalOcean** - `mondoo-digitalocean-security.mql.yaml` - DigitalOcean Droplets, Databases, Load Balancers, DOKS, Spaces, and App Platform security
 - **Exoscale** - `mondoo-exoscale-security.mql.yaml` - Exoscale security groups, compute instances, SKS clusters, managed databases, KMS keys, and IAM security
@@ -129,6 +130,7 @@ Our comprehensive collection of security policies covers major platforms and ser
 - **HashiCorp Vault** - `mondoo-vault-security.mql.yaml` - Secure HashiCorp Vault listeners, seal, audit logging, secrets engines, auth roles, and PKI certificate authorities
 - **NextDNS** - `mondoo-nextdns-security.mql.yaml` - Secure NextDNS profiles by enforcing threat protection, filtering integrity, and query logging
 - **Traefik** - `mondoo-traefik-security.mql.yaml` - Secure the Traefik API and dashboard, TLS, backend verification, client address trust, plugins, middlewares, and logging
+- **WordPress** - `mondoo-wordpress-security.mql.yaml` - Harden WordPress wp-config.php, transport security, users and registration, updates, installed software, and PHP
 
 ### Specialized Systems
 

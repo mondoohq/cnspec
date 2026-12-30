@@ -395,12 +395,23 @@ func limit(data string, max int) Result {
 func UserRule() Rule {
 	var p ResourcePermissions
 	_ = viper.UnmarshalKey("permissions", &p)
-	if len(p.Deny) == 1 && strings.Contains(p.Deny[0], ",") { // from the environment
+	if len(p.Deny) == 1 && strings.Contains(p.Deny[0], ",") {
 		p.Deny = strings.Split(p.Deny[0], ",")
+	}
+	// Read by name: UnmarshalKey does not look up the variables of nested keys.
+	// Like every variable, it takes the place of the config file's setting.
+	env := os.Getenv("MONDOO_PERMISSIONS_DENY")
+	if env != "" {
+		p.Deny = nil
+		for _, name := range strings.Split(env, ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				p.Deny = append(p.Deny, name)
+			}
+		}
 	}
 	source := ""
 	switch {
-	case os.Getenv("MONDOO_PERMISSIONS_DENY") != "":
+	case env != "":
 		source = "in MONDOO_PERMISSIONS_DENY"
 	case viper.ConfigFileUsed() != "":
 		source = "in " + viper.ConfigFileUsed()
@@ -408,14 +419,18 @@ func UserRule() Rule {
 	return Rule{Permissions: p, Source: source}
 }
 
-// Needs lists which of names the query uses, e.g. the resources in
-// Approval; it compiles the query without running it.
-func (s *Session) Needs(src string, names []string) ([]string, error) {
+// Needs is what src needs the user's approval for in mode, when the agent
+// wrote it; it compiles the query without running it.
+func (s *Session) Needs(src string, mode Mode) (Needed, error) {
 	c, err := s.compile(src)
 	if err != nil {
-		return nil, err
+		return Needed{}, &CompileError{err}
 	}
-	return Uses(c.bundle, s.schema(), names), nil
+	n := Needed{Commands: Uses(c.bundle, s.schema(), Approval)}
+	if mode != ModeAuto {
+		n.Network = Uses(c.bundle, s.schema(), Network)
+	}
+	return n, nil
 }
 
 // WithTestAssets gives a test session discovered assets: picking one

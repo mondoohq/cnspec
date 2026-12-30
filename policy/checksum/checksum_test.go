@@ -129,3 +129,43 @@ func TestEmptyContainersHashAsNil(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotEqual(t, dNil, dItem)
 }
+
+func TestHashFindingRow(t *testing.T) {
+	// Synthetic: every column is content, and the length-prefixed writes
+	// keep one column from running into the next.
+	base, err := HashFindingRow("yara", "finding", "f1", []byte{1, 2, 3})
+	require.NoError(t, err)
+
+	for name, other := range map[string]func() (uint64, error){
+		"source": func() (uint64, error) { return HashFindingRow("trivy", "finding", "f1", []byte{1, 2, 3}) },
+		"kind":   func() (uint64, error) { return HashFindingRow("yara", "vulnerability", "f1", []byte{1, 2, 3}) },
+		"id":     func() (uint64, error) { return HashFindingRow("yara", "finding", "f2", []byte{1, 2, 3}) },
+		"data":   func() (uint64, error) { return HashFindingRow("yara", "finding", "f1", []byte{1, 2, 4}) },
+		"shift":  func() (uint64, error) { return HashFindingRow("yaraf", "finding", "1", []byte{1, 2, 3}) },
+	} {
+		d, err := other()
+		require.NoError(t, err)
+		assert.NotEqual(t, base, d, name)
+	}
+
+	again, err := HashFindingRow("yara", "finding", "f1", []byte{1, 2, 3})
+	require.NoError(t, err)
+	assert.Equal(t, base, again)
+}
+
+func TestHashFindingSourceRow(t *testing.T) {
+	// Synthetic: the kind and the complete flag are content.
+	complete, err := HashFindingSourceRow("yara", "finding", true)
+	require.NoError(t, err)
+	incomplete, err := HashFindingSourceRow("yara", "finding", false)
+	require.NoError(t, err)
+	assert.NotEqual(t, complete, incomplete)
+
+	other, err := HashFindingSourceRow("trivy", "finding", true)
+	require.NoError(t, err)
+	assert.NotEqual(t, complete, other)
+
+	otherKind, err := HashFindingSourceRow("yara", "vulnerability", true)
+	require.NoError(t, err)
+	assert.NotEqual(t, complete, otherKind)
+}

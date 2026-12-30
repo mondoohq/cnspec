@@ -14,6 +14,7 @@ The policies are the product. A check that compiles but never matches an asset, 
 | **[`filters/`](filters)** | Is every multi-condition filter written so it means what it says? | Go, static | `filters/*_test.go` |
 | **[`icons/`](icons)** | Does every policy and query pack name the icon the console shows for it? | Go, static | `icons/*_test.go` |
 | **[`usage/`](usage)** | Can a usage check pass when its usage source is off? | Go, static | `usage/*_test.go` |
+| **[`plans/`](plans)** | Does a Terraform plan variant judge a resource that the plan destroys? | Go, static | `plans/*_test.go` |
 | **[`remediation/code/`](remediation/code)** | Is the fix we ship well-formed in its own language? | Python + each language's linter | `remediation/code/*.py` |
 | **[`remediation/commands/`](remediation/commands)** | Do the CLI and API calls we ship actually exist? | Python + CLI grammars / OpenAPI specs | `remediation/commands/*.py` |
 | **[`upstream/`](upstream)** | Is what we validate *against* still current? | Python, network | `upstream/*.py` |
@@ -49,6 +50,9 @@ content/validation/
 │
 ├── usage/                     static Go suite over usage checks, no providers
 │   └── usage_test.go
+│
+├── plans/                     static Go suite over Terraform plan variants, no providers
+│   └── plans_test.go
 │
 ├── remediation/
 │   ├── code/                  one validator per remediation language
@@ -138,7 +142,7 @@ python3 content/validation/remediation/commands/validate.py ?     # any unknown 
 | Workflow | Trigger | Runs | Blocking |
 |---|---|---|---|
 | `policies_lint.yaml` | PR + push to main, `content/**` | `cnspec policy lint`, uploaded as SARIF | yes, on `error` findings |
-| `pr-test-lint.yml` (Code Test) | PR + push | `go test ./...`, which includes `scans` (untagged), `compliance`, `filters`, `icons` and `usage` | yes |
+| `pr-test-lint.yml` (Code Test) | PR + push | `go test ./...`, which includes `scans` (untagged), `compliance`, `filters`, `icons`, `usage` and `plans` | yes |
 | `content-iac-tests.yaml` | PR + push to main, `content/**` | the five IaC suites, the coverage gate, and the closed loop, as a matrix | yes |
 | `validate-remediation.yaml` | PR + push to main, `content/**` | all seven code-block validators and the command validator, one job each | yes |
 | `spell-check.yaml` | PR | `crate-ci/typos` | yes |
@@ -315,6 +319,24 @@ A usage check's verdict depends on a last-used timestamp from a usage source the
 
 Static, like `filters/`: it reads the bundle files and needs no providers.
 
+### Terraform plan variants (`plans/`)
+
+A plan lists every change, also the resources it destroys. For those, `change.after` is null, so every field below it is null too. A variant that selects by type alone then judges a resource that will be gone: `change.after.encrypted == true` fails a plan that only removes an unencrypted volume, and `resourceChanges.where(type == "aws_securityhub_account").length > 0` passes a plan that removes Security Hub.
+
+`TestPlanVariantsSkipDestroyedResources` requires `change.actions.any(_ != /delete|forget/)` in the first selection of every read of `terraform.plan.resourceChanges`, in each branch of an `||`:
+
+```
+terraform.plan.resourceChanges.where(type == "aws_ebs_volume" && change.actions.any(_ != /delete|forget/)).all(
+  change.after.encrypted == true
+)
+```
+
+A replacement has the actions `delete` and `create` and stays selected. `change.after != empty` is not a substitute: a new resource whose arguments are all known only after apply has an empty `change.after`, for example an `aws_route53_query_log` created together with its zone and its log group, and would be skipped as if it were destroyed.
+
+The rule covers the policies in `guardedPolicies`, today the two AWS policies. Add a policy there once its plan variants have the guard. `TestUnguardedRejectsEachViolation` runs the rule over synthetic queries, so a rule that stops matching fails the suite.
+
+Static, like `filters/`: it reads the bundle files and needs no providers.
+
 ### Remediation code blocks (`remediation/code/`)
 
 Remediation that is *code* rather than a CLI invocation gets linted with the tool its ecosystem already uses. Each validator extracts the fenced blocks from one `- id:` and lints each snippet in isolation, so a snippet has to stand on its own.
@@ -358,7 +380,7 @@ It also reads commands written as **inline code spans in `desc:` and `audit:` pr
 - A span qualifies only when it reads as `<program> <word>` **and** names at least one `--flag`. Prose names command *paths* constantly, usually a group ("the `doctl compute firewall` commands"), and a group is indistinguishable from a misspelled leaf. Nobody writes `--read-acl` to gesture at a family of commands.
 - Completeness is not checked on a prose span. A sentence quoting `aws s3api put-bucket-policy --policy ...` is naming the call, not writing it out, so AWS required parameters and required request-body properties are skipped there. The flags it does name are still checked.
 
-For `aws` it also checks that the command supplies every parameter the operation **requires**. Naming only real flags is not enough: a snippet missing a required one is rejected by argument parsing before it reaches AWS, so the documented fix cannot run at all. Members carrying `idempotencyToken` are excluded, because botocore fills those in, and `AWS_CLI_DEFAULTED_PARAMS` in `commands/aws.py` lists the few the CLI itself defaults. Confirm a command really is rejected before adding an entry there — argument validation is client-side, so dummy credentials are enough to tell a `ParamValidation` error from one that means the command parsed.
+For `aws` it also checks that the command supplies every parameter the operation **requires**. Naming only real flags is not enough: a snippet missing a required one is rejected by argument parsing before it reaches AWS, so the documented fix cannot run at all. Which parameters are required comes from the CLI's own command index, so a parameter that the CLI fills in itself, such as the counts of `ec2 run-instances`, is not reported.
 
 ```bash
 python3 content/validation/remediation/commands/validate.py            # everything
@@ -377,7 +399,7 @@ Two parsing details follow from reading audit blocks, which are shaped different
 
 **Where the command data comes from** decides what you need installed and how it goes stale:
 
-- **Introspected live** (`aws`, `oci`, `gcp`, `digitalocean`, `openstack`, and the Cobra CLIs) — the grammar is built in memory at validation time from the installed CLI, so that CLI must be on PATH. `aws` reads the botocore service models, `oci` walks the Click command tree, `gcp` reads the SDK's static completion tree, `digitalocean` walks `doctl --help`, `openstack` reads the completion script `openstack complete` prints, and the Cobra CLIs walk the hidden `__complete` command with credentials stripped so positional-value completions stay empty.
+- **Introspected live** (`aws`, `oci`, `gcp`, `digitalocean`, `openstack`, and the Cobra CLIs) — the grammar is built in memory at validation time from the installed CLI, so that CLI must be on PATH. `aws` reads the command index that AWS CLI v2 ships for its autocompletion, `awscli/data/ac.index`, `oci` walks the Click command tree, `gcp` reads the SDK's static completion tree, `digitalocean` walks `doctl --help`, `openstack` reads the completion script `openstack complete` prints, and the Cobra CLIs walk the hidden `__complete` command with credentials stripped so positional-value completions stay empty.
 - **Checked-in grammar** (`azure`, `alicloud`, `vercel`, `nutanix`, `proxmox`) — in `data/`, regenerated by `upstream/dump/`. Azure CLI metadata is too slow to refresh every run; `vercel` is a Node.js CLI with no completion surface at all. `proxmox` is the one target that needs no CLI installed anywhere: Proxmox VE generates its API, its API viewer and its CLI tools from one JSON Schema, and `pvesh` takes API paths directly, so the published schema validates it outright.
 - **Pinned OpenAPI download** (`cloudflare`, `slack`, `grafana`, `meraki`, `mongodbatlas`) — fetched at validation time from a raw URL pinned to a commit SHA, cached under `~/.cache/cnspec-validation/`.
 - **Checked-in OpenAPI spec** (`tailscale`, `atlassian`, `vercel`, `codesphere`, `okta`, `portainer`) — checked into `data/` and refreshed with `upstream/dump/api_specs.py`, for one of two reasons. The first four are *unpinnable*: the vendor serves the spec from a live unversioned endpoint that can change without notice. The last two are *YAML*: the spec is pinned to an exact upstream revision, but the validators are stdlib-only and cannot parse YAML at validation time, so it is converted once and the revision recorded in the file's `_meta`.

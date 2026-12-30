@@ -173,7 +173,8 @@ computer, MQL.
 
 ## Slash commands for actions without a key
 
-`/export json|yaml`, `/disconnect [n|name]`, `/stop` (the agent's answer,
+`/mode auto|approve` (what the agent asks for; `/mode` alone says which is
+on, and a tap on its name in the chat's title switches it), `/export json|yaml`, `/disconnect [n|name]`, `/stop` (the agent's answer,
 or the scan), `/results`, `/scan` (the chip's target; `/scan name` finds
 another), `/mql`, `/connect` (the menu; `/connect n|name` switches),
 `/quit`, `/help` and the rest that `/` lists.
