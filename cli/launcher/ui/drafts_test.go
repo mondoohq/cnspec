@@ -72,6 +72,7 @@ func TestDraftReview(t *testing.T) {
 	assert.Empty(t, m.agent.queued, "the agent hears once, after the last one")
 
 	assert.Contains(t, m.agent.asking().detail, "Not tried")
+	assert.NotContains(t, m.agent.asking().title, "new file", "the first answer wrote it")
 	later()
 	m.answerAsk(false)
 	b, err = bundle.LoadFile(file)
