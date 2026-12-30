@@ -123,6 +123,9 @@ type queryInfo struct {
 type queryReply struct {
 	out string
 	err error
+	// verdict is the result read as a check, target where it ran
+	verdict mqlshell.Verdict
+	target  string
 }
 
 type (
@@ -134,6 +137,8 @@ type (
 		reply            chan queryReply
 		// silent is cnspec's own query, for the tools: not in the dock
 		silent bool
+		// quiet is the agent's query, with all its rules, but not in the dock
+		quiet bool
 	}
 	shellReadyMsg struct {
 		conn    *connection
@@ -564,7 +569,7 @@ func (m *model) queryDone(msg queryDoneMsg) tea.Cmd {
 		a.scroll = 0
 	}
 	if msg.reply != nil {
-		msg.reply <- queryReply{reply, msg.err}
+		msg.reply <- queryReply{out: reply, err: msg.err, verdict: msg.res.Verdict, target: msg.target}
 	}
 	return nil
 }

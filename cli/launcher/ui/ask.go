@@ -21,6 +21,7 @@ import (
 	"go.mondoo.com/cnspec/cli/launcher/agent"
 	"go.mondoo.com/cnspec/cli/launcher/forms"
 	"go.mondoo.com/cnspec/cli/launcher/mqlshell"
+	"go.mondoo.com/cnspec/internal/checkdraft"
 )
 
 // AskOptions run one request non-interactively.
@@ -56,9 +57,11 @@ type AskTranscript struct {
 	// DeclinedNetwork are the queries declined only because they contact the
 	// network, in approve mode.
 	DeclinedNetwork []string `json:"declined_network,omitempty"`
-	Stopped         string   `json:"stopped"`
-	Error           string   `json:"error"`
-	DurationMs      int64    `json:"duration_ms"`
+	// CheckDrafts are the policy checks the agent wrote; nothing saves them.
+	CheckDrafts []AskDraft `json:"check_drafts,omitempty"`
+	Stopped     string     `json:"stopped"`
+	Error       string     `json:"error"`
+	DurationMs  int64      `json:"duration_ms"`
 }
 
 // AskCall is one call of a cnspec tool.
@@ -78,6 +81,12 @@ type AskOffer struct {
 	Policies  []string       `json:"policies"`
 }
 
+// AskDraft is a policy check the agent wrote, and how it did on this computer.
+type AskDraft struct {
+	checkdraft.Draft
+	Run agent.DraftRun `json:"run"`
+}
+
 // How a run stopped.
 const (
 	stopDone      = "done"
@@ -93,6 +102,10 @@ const askTimeout = 5 * time.Minute
 // scanCancelled is what the agent hears after it offers a scan: nobody is
 // there to start it.
 const scanCancelled = "The user cancelled the offer: nothing ran. Answer from what you know."
+
+// draftUnreviewed is what the agent hears after it wrote a check: nobody is
+// there to save it.
+const draftUnreviewed = "This run has no user to review it and saves nothing: put the check, its filter and its impact in your answer."
 
 // Ask runs one request through an agent without a terminal, on This
 // computer, and writes the transcript to out as JSON. It returns the exit
@@ -375,6 +388,10 @@ func (r *asker) handle(msg tea.Msg) {
 		return
 	case agentFormMsg, agentScanMsg:
 		return // recorded with the scan call; nobody opens it
+	case draftMsg:
+		r.t.CheckDrafts = append(r.t.CheckDrafts, AskDraft{msg.draft.Draft, msg.draft.run})
+		msg.reply <- nil
+		return
 	case closeRequestMsg:
 		r.closing = true
 		msg.reply <- nil // the run ends with the turn
@@ -469,6 +486,9 @@ func (r *asker) record(tools []agent.Tool) []agent.Tool {
 			if t.Name == "scan" && !strings.HasPrefix(res, "This computer is connected already") {
 				r.offers = append(r.offers, scanOffer(args))
 				return scanCancelled, nil
+			}
+			if t.Name == "draft_check" {
+				return res + "\n" + draftUnreviewed, nil
 			}
 			return res, nil
 		}

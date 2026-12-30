@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"go.mondoo.com/cnspec/cli/launcher/forms"
+	"go.mondoo.com/cnspec/internal/checkdraft"
 	"go.mondoo.com/cnspec/policy"
 )
 
@@ -26,6 +27,8 @@ import (
 //   - findings, query_details and policy_details read the session's
 //     results, and show puts one in the chat as a finding (results.go);
 //   - query runs MQL live, and the mql-* tools read the MQL schema;
+//   - draft_check offers the user a policy check the agent wrote, to review
+//     and save (draft.go); no tool writes a file;
 //   - version tells cnspec's version, providers and sign-in;
 //   - close_cnspec closes cnspec.
 //
@@ -75,6 +78,9 @@ type Host interface {
 	// user sees it and its result. conn picks a connection by id or name,
 	// the active one when empty; asset, when set, must be its asset.
 	Query(ctx context.Context, mql, asset, conn string) (string, error)
+	// Draft tries a check on the active target, as the agent's query, and
+	// offers it to the user to review and save.
+	Draft(ctx context.Context, d checkdraft.Draft) (DraftRun, error)
 }
 
 func obj(props map[string]any, required ...string) map[string]any {
@@ -198,14 +204,15 @@ func Tools(catalog []forms.Connector, host Host) []Tool {
 				}
 				return host.Query(ctx, a.MQL, a.Asset, a.Connection)
 			}),
+		draftCheckTool(host),
 		tool("guide",
-			"How-to by topic: mql (syntax, filters, assertions), hosts (MQL for macOS, Linux and Windows questions), targets (which connector and policies fit a request).",
-			obj(map[string]any{"topic": str("mql, hosts or targets")}, "topic"),
+			"How-to by topic: mql (syntax, filters, assertions), checks (writing policy checks), hosts (MQL for macOS, Linux and Windows questions), targets (which connector and policies fit a request).",
+			obj(map[string]any{"topic": str("mql, checks, hosts or targets")}, "topic"),
 			func(_ context.Context, a struct{ Topic string }) (string, error) {
 				return Guide(a.Topic)
 			}),
 		tool("mql-compiler",
-			"Compile MQL against the installed providers' schema without running it: whether it compiles, what it returns, or the error and suggestions.",
+			"Compile MQL against the installed providers' schema without running it: whether it compiles, what it returns and whether it could be a check, or the error and suggestions.",
 			obj(map[string]any{"mql": str("the MQL query")}, "mql"),
 			func(_ context.Context, a struct{ MQL string }) (string, error) {
 				return mqlCompile(host.Schema(), a.MQL)

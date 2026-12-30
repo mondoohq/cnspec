@@ -412,7 +412,7 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 		m.policiesDone(msg)
 		return nil
 	case queryRequestMsg:
-		return m.query(pendingQuery{agent: !msg.silent, silent: msg.silent, src: msg.mql, asset: msg.asset, conn: msg.conn, reply: msg.reply})
+		return m.query(pendingQuery{agent: !msg.silent, silent: msg.silent || msg.quiet, src: msg.mql, asset: msg.asset, conn: msg.conn, reply: msg.reply})
 	case exportMsg:
 		m.export(msg.format)
 		return nil
@@ -458,6 +458,10 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 				m.agentForm = true // the agent hears that it started
 				return m.scanConn(c)
 			}})
+		return nil
+	case draftMsg:
+		m.addDraft(msg.draft)
+		msg.reply <- nil
 		return nil
 	case closeNowMsg:
 		return m.closeNow()

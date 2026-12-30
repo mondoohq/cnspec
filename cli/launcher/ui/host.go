@@ -171,10 +171,14 @@ func (h *host) Query(ctx context.Context, mql, asset, conn string) (string, erro
 // query asks the UI to run MQL; connecting, or the user's approval, can
 // take a while.
 func (h *host) query(ctx context.Context, req queryRequestMsg) (string, error) {
-	r, err := request(ctx, h, "run queries", mqlshell.DefaultTimeout+10*time.Minute,
-		func(reply chan queryReply) tea.Msg { req.reply = reply; return req })
+	r, err := h.run(ctx, req)
 	if err != nil {
 		return "", err
 	}
 	return r.out, r.err
+}
+
+func (h *host) run(ctx context.Context, req queryRequestMsg) (queryReply, error) {
+	return request(ctx, h, "run queries", mqlshell.DefaultTimeout+10*time.Minute,
+		func(reply chan queryReply) tea.Msg { req.reply = reply; return req })
 }

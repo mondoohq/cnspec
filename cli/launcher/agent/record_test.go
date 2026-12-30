@@ -19,6 +19,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.mondoo.com/cnspec/cli/launcher/forms"
+	"go.mondoo.com/cnspec/internal/checkdraft"
 	"go.mondoo.com/cnspec/internal/reportfixture"
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/mql/providers-sdk/v1/resources"
@@ -96,6 +97,8 @@ type fakeHost struct {
 	showErr   error
 	queries   []string
 	queryErr  error
+	drafts    []checkdraft.Draft
+	draftRun  DraftRun
 	scans     []Scan
 	policies  []PolicyRef
 	bundles   map[string]*policy.Bundle
@@ -139,6 +142,13 @@ func (h *fakeHost) Query(_ context.Context, mql, asset, _ string) (string, error
 		return "", h.queryErr
 	}
 	return `["ok"]`, nil
+}
+func (h *fakeHost) Draft(_ context.Context, d checkdraft.Draft) (DraftRun, error) {
+	if h.queryErr != nil {
+		return DraftRun{}, h.queryErr
+	}
+	h.drafts = append(h.drafts, d)
+	return h.draftRun, nil
 }
 func (h *fakeHost) Show(v View) error {
 	if h.showErr != nil {

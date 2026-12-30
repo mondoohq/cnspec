@@ -12,6 +12,8 @@ import (
 
 	"go.mondoo.com/cnspec/cli/launcher/forms"
 	"go.mondoo.com/cnspec/cli/launcher/mqlshell"
+	"go.mondoo.com/cnspec/internal/checkdraft"
+	"go.mondoo.com/cnspec/internal/textrank"
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/mql"
 	"go.mondoo.com/mql/mqlc"
@@ -194,6 +196,8 @@ type CheckRef struct {
 	MQL    string `json:"mql,omitempty"`
 	About  string `json:"about,omitempty"`
 	Source string `json:"source"`
+
+	desc string // in full, for the search
 }
 
 // maxChecks is how many checks search returns at most: enough to
@@ -224,7 +228,7 @@ func firstParagraph(s string, max int) string {
 // bundleChecks are the checks of a bundle's policies matching q, and of the
 // policy named by only when it is set. A group names its checks by UID or
 // MRN; the bundle's queries hold their text.
-func bundleChecks(b *policy.Bundle, source, q, only string, seen map[string]bool) []CheckRef {
+func bundleChecks(b *policy.Bundle, source, only string, seen map[string]bool) []CheckRef {
 	if b == nil {
 		return nil
 	}
@@ -262,11 +266,8 @@ func bundleChecks(b *policy.Bundle, source, q, only string, seen map[string]bool
 				if m.Docs != nil && m.Docs.Desc != "" {
 					desc = m.Docs.Desc
 				}
-				if !matchWords(q, id, m.Title, desc) {
-					continue
-				}
 				seen[id] = true
-				ref := CheckRef{UID: id, Title: m.Title, Policy: uid, MQL: strings.TrimSpace(m.Mql), About: firstParagraph(desc, 400), Source: source}
+				ref := CheckRef{UID: id, Title: m.Title, Policy: uid, MQL: strings.TrimSpace(m.Mql), About: firstParagraph(desc, 400), Source: source, desc: desc}
 				if m.Impact != nil && m.Impact.Value != nil {
 					ref.Impact = m.Impact.Value.Value
 				}
@@ -304,7 +305,7 @@ func checksCall(ctx context.Context, host Host, q, only string) (string, error) 
 				note(policyUID(p.Mrn))
 			}
 		}
-		found = append(found, bundleChecks(s.Report.Bundle, fmt.Sprintf("ran in scan %d", s.ID), q, only, seen)...)
+		found = append(found, bundleChecks(s.Report.Bundle, fmt.Sprintf("ran in scan %d", s.ID), only, seen)...)
 	}
 	defaults, err := host.Policies(ctx)
 	var failed []string
@@ -318,7 +319,7 @@ func checksCall(ctx context.Context, host Host, q, only string) (string, error) 
 			continue
 		}
 		note(p.UID)
-		found = append(found, bundleChecks(b, p.Source, q, only, seen)...)
+		found = append(found, bundleChecks(b, p.Source, only, seen)...)
 	}
 	if len(searched) == 0 {
 		if err != nil {
@@ -329,11 +330,16 @@ func checksCall(ctx context.Context, host Host, q, only string) (string, error) 
 		}
 		return "", fmt.Errorf("no policies to search: cnspec could not read %s", strings.Join(failed, ", "))
 	}
+	found, exact := rankChecks(found, q)
 	if len(found) == 0 {
 		return "", fmt.Errorf("no check matches %q in %s. Try fewer or other words; if none fits, tell the user that no policy check covers this before you give your own view", q, strings.Join(searched, ", "))
 	}
 	res := map[string]any{
 		"note": "these checks apply to the active target. Run a check's mql with query for its verdict, then answer with its title and impact",
+	}
+	if !exact {
+		res["note"] = "no check has all these words; these come closest, best first. Use one only if it checks what was asked: run its mql with query. If none does, tell the user that no policy check covers this"
+		found = found[:min(len(found), maxChecks)]
 	}
 	if len(found) > maxChecks {
 		res["more"] = len(found) - maxChecks
@@ -344,6 +350,31 @@ func checksCall(ctx context.Context, host Host, q, only string) (string, error) 
 		res["unread"] = failed
 	}
 	return jsonText(res), nil
+}
+
+// rankChecks are the checks with all of q's words, or, without one, those that
+// share the most telling words (exact is false then), best first. A plain
+// request, such as a line of a hardening guide, seldom has only words of the
+// check it asks for.
+func rankChecks(checks []CheckRef, q string) (out []CheckRef, exact bool) {
+	byID := map[string]CheckRef{}
+	docs := make([]textrank.Document, len(checks))
+	for i, c := range checks {
+		if matchWords(q, c.UID, c.Title, c.desc) {
+			out = append(out, c)
+		}
+		byID[c.UID] = c
+		docs[i] = textrank.Document{ID: c.UID, Parts: []textrank.WeightedText{
+			{Text: c.Title, Weight: 3}, {Text: c.UID, Weight: 1}, {Text: c.desc, Weight: 1}, {Text: c.MQL, Weight: 1},
+		}}
+	}
+	if len(out) > 0 {
+		return out, true
+	}
+	for _, s := range textrank.Build(docs).Search(q, maxChecks) {
+		out = append(out, byID[s.ID])
+	}
+	return out, false
 }
 
 // policyDetails describes a policy: from a scan of the session, with its
@@ -463,7 +494,11 @@ func mqlCompile(schema resources.ResourcesSchema, src string) (string, error) {
 		label := bundle.Labels.Labels[bundle.CodeV2.Checksums[ref]]
 		returns = append(returns, strings.TrimSpace(label+" "+types.Type(chunk.DereferencedTypeV2(bundle.CodeV2)).Label()))
 	}
-	return jsonText(map[string]any{"compiles": true, "returns": returns}), nil
+	res := map[string]any{"compiles": true, "returns": returns, "check": true}
+	if err := checkdraft.Verdict(bundle); err != nil {
+		res["check"] = "no: " + err.Error()
+	}
+	return jsonText(res), nil
 }
 
 func schemaProviders(schema resources.ResourcesSchema) string {

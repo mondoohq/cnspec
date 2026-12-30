@@ -1,0 +1,75 @@
+// Copyright Mondoo, Inc. 2024, 2026
+// SPDX-License-Identifier: BUSL-1.1
+
+package agent
+
+import (
+	"context"
+	"strings"
+
+	"go.mondoo.com/cnspec/internal/checkdraft"
+)
+
+// draft_check is how a check gets from plain language into a policy file: the
+// agent writes it, cnspec judges and tries it, and the user reviews and saves
+// it. The tool never writes a file, and its result names none.
+
+// DraftRun is a draft tried on the user's current target.
+type DraftRun struct {
+	Target string `json:"target"`
+	// Result is how a scan of the target would score the check: pass, fail,
+	// skip, error or a score; empty when the check's filter leaves the target
+	// out, so that a scan would not run it.
+	Result string `json:"result"`
+	// Out is the query's result as query returns it.
+	Out string `json:"-"`
+}
+
+func draftCheckTool(host Host) Tool {
+	return tool("draft_check",
+		"Propose a policy check you wrote: cnspec lints it, tries it on the current target and offers it to the user to review and save. "+
+			"One call per check. Read guide checks first.",
+		obj(map[string]any{
+			"title":  str("what must hold, up to 75 characters"),
+			"desc":   str("what it tests and why"),
+			"mql":    str("MQL that is true or false"),
+			"filter": str(`the assets it applies to, e.g. asset.family.contains("linux")`),
+			"impact": map[string]any{"type": "integer", "description": "1 to 100; 90 and up is critical"},
+		}, "title", "desc", "mql", "filter"),
+		func(ctx context.Context, d checkdraft.Draft) (string, error) {
+			d, err := checkdraft.Prepare(host.Schema(), d)
+			if err != nil {
+				return "", err
+			}
+			run, err := host.Draft(ctx, d)
+			if err != nil {
+				return "", err
+			}
+			return draftReply(host, d, run), nil
+		})
+}
+
+// draftReply tells the agent what its draft did, and what it does not prove.
+func draftReply(host Host, d checkdraft.Draft, run DraftRun) string {
+	var b strings.Builder
+	switch run.Result {
+	case "":
+		b.WriteString("Not tried: its filter leaves out the current target, " + run.Target + ". Tell the user it is untested, or have them connect a target it fits.")
+	case "pass":
+		b.WriteString("It passes on " + run.Target + ".")
+		if checkdraft.PassesEmpty(host.Schema(), d.MQL) {
+			b.WriteString(" all() and none() also pass on an empty list: make sure that the list has what you mean to check.")
+		}
+	case "fail":
+		b.WriteString("It fails on " + run.Target + ". Make sure that it fails for the right reason, not for a value that is null.")
+	case "skip":
+		b.WriteString("A scan would skip it on " + run.Target + ": its result there is null, neither true nor false. Compare against a value, e.g. == true.")
+	default:
+		b.WriteString("On " + run.Target + " its result is: " + run.Result + ".")
+	}
+	b.WriteString(" The user was offered to review and save it; a later message tells you what they did. Until then nothing is saved.")
+	if run.Out != "" {
+		b.WriteString("\n" + run.Out)
+	}
+	return b.String()
+}

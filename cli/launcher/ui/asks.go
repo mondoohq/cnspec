@@ -241,7 +241,7 @@ func permissionAsk(e agent.PermissionEvent) ask {
 // offer is something an agent's tool wants to show.
 type offer struct {
 	id    int
-	kind  string // "form", "scan", "finished"
+	kind  string // "form", "scan", "finished", "draft", "saved"
 	label string // "Open the SSH form the agent proposed"
 	open  func(m *model) tea.Cmd
 }
