@@ -41,6 +41,13 @@ func TestReadCSV(t *testing.T) {
 		require.NoError(t, err, name)
 		assert.Equal(t, want, d.Rows, name)
 	}
+	// blank lines are rows, lines within a cell are not
+	for _, end := range []string{"\n", "\r\n"} {
+		text := strings.ReplaceAll("\n\nID,Text\n\n1,\"a\n\nb\"\n\n\n2,c", "\n", end)
+		d, err := Read(write(t, "r.csv", []byte(text)), "")
+		require.NoError(t, err)
+		assert.Equal(t, []Row{{3, []string{"ID", "Text"}}, {5, []string{"1", "a\n\nb"}}, {8, []string{"2", "c"}}}, d.Rows)
+	}
 	utf16 := []byte{0xff, 0xfe}
 	for _, r := range "ID\tText\n1\tÜ" {
 		utf16 = append(utf16, byte(r), byte(r>>8))

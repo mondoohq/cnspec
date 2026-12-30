@@ -174,6 +174,19 @@ func readTable(text string, comma rune) (*Document, error) {
 	d := &Document{Table: true}
 	cells := 0
 	for n := 1; ; n++ {
+		// The reader skips blank lines; a spreadsheet shows them as rows.
+		rest := text[r.InputOffset():]
+		for {
+			after, blank := strings.CutPrefix(rest, "\n")
+			if !blank {
+				after, blank = strings.CutPrefix(rest, "\r\n")
+			}
+			if !blank {
+				break
+			}
+			rest = after
+			n++
+		}
 		rec, err := r.Read()
 		if err == io.EOF {
 			return d, nil
