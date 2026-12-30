@@ -31,7 +31,7 @@ have the names cnspec's tools already use, or from servers the user configures.
    | Effect | The call | Tools |
    |---|---|---|
    | `Reads` | reads what cnspec knows | search, findings, guide, `mql-*` and others |
-   | `Runs` | runs MQL on the target, under the user's rules (0025) | query, draft_check |
+   | `Runs` | runs MQL on the target or reads a file of the user, and waits for their approval where the rules ask for it (0025, 0027) | query, draft_check, read_file |
    | `Asks` | puts something to the user; only the answer has an effect | scan, save_policy |
    | `Changes` | changes the session at once | show, close_cnspec |
 
@@ -83,7 +83,7 @@ not only read, so that a change shows in review.
 ## Performance implications
 
 Reads no longer wait for a query or for the user. What the model reads about the
-tools is unchanged: 10.4 KB for 17 tools, tested against a limit of 10.5 KB. The
+tools is unchanged by the registry: 10.4 KB for 17 tools. The
 hint adds about 35 bytes per tool on the way to the agent's program. Whether an
 agent passes it on to its model was not checked.
 
@@ -108,8 +108,6 @@ offered by need, which is left for the first source that brings many.
 ### Follow-up
 
 - Mondoo Platform as a source.
-- `read_file` from [0027](0027-policy-from-a-requirements-file.md). It reads,
-  but asks first, so it is `Asks`.
 
 ## Alternatives considered
 

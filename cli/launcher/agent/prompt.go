@@ -46,7 +46,6 @@ MQL that works on a host
 - asset { platform version }
 - sshd.config.params["PermitRootLogin"]   (null: not set, the default applies)
 - file("/etc/passwd").permissions { string }
-- users.where(uid == 0).length
 - users.all(uid >= 0)   (an assertion: the result says which items failed)
 - macos.firewall { enabled }, macos.filevault { enabled }, macos.softwareupdate.updates   (empty: up to date)
 
@@ -56,7 +55,7 @@ Tools
 - mql-compiler, mql-schema-*: check a query, find resources and fields.
 - search: connectors and their form fields (target), policies, their checks with impact and MQL (check), frameworks, providers.
 - scan: offer a connector's form; mode scan, connect, vuln, sbom, aibom or discover.
-- draft_check: try a check you wrote; save_policy (guide checks).
+- draft_check: try a check you wrote; save_policy (guide checks). read_file: a file the user names.
 - findings, query_details, policy_details: read this session's results. show: put a check in the chat as a finding, with a reason (required) why it matters here.
 - version: cnspec's version, providers and sign-in; /login, /providers and /help are the user's.
 - close_cnspec: when the user wants to quit.`

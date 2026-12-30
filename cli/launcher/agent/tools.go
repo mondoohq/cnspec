@@ -31,6 +31,8 @@ import (
 //     and save (draft.go);
 //   - save_policy asks the user to save those checks to a policy file; no
 //     tool writes a file by itself;
+//   - read_file reads a file the user allows, such as their requirements
+//     (readfile.go);
 //   - version tells cnspec's version, providers and sign-in;
 //   - close_cnspec closes cnspec.
 //
@@ -87,6 +89,9 @@ type Host interface {
 	// when empty, to a policy file, the default one when empty. It returns
 	// once the user is asked, or says why it cannot ask.
 	SavePolicy(ctx context.Context, file string, titles []string) error
+	// AllowRead asks the user whether the agent may read a file, and returns
+	// their answer: nil, or why not.
+	AllowRead(ctx context.Context, f FileRef) error
 }
 
 func obj(props map[string]any, required ...string) map[string]any {
@@ -221,6 +226,7 @@ func Tools(catalog []forms.Connector, host Host) []Tool {
 			}),
 		draftCheckTool(host),
 		savePolicyTool(host),
+		readFileTool(host),
 		tool("guide",
 			Info{Effect: Reads, Did: "read the guide"},
 			"How-to by topic: mql (syntax, filters, assertions), checks (writing policy checks), hosts (MQL for macOS, Linux and Windows questions), targets (which connector and policies fit a request).",

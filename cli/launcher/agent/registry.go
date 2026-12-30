@@ -17,8 +17,8 @@ type Effect string
 const (
 	// Reads: reads what cnspec knows. Such calls may run at the same time.
 	Reads Effect = "reads"
-	// Runs: runs MQL on the user's target, under the user's permissions and
-	// approvals.
+	// Runs: runs MQL on the user's target or reads the user's files, under the
+	// user's permissions and approvals, which the call waits for.
 	Runs Effect = "runs"
 	// Asks: puts something to the user, and only their answer has an effect.
 	Asks Effect = "asks"

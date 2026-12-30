@@ -486,6 +486,7 @@ func (a *agentUI) reset() {
 	a.base += len(a.entries) // an old query's line never matches a new one
 	a.entries, a.queued, a.commands, a.offers, a.sized = nil, nil, nil, nil, 0
 	a.finding, a.noted, a.scroll = nil, false, 0
+	a.readable = nil
 	a.drafts.waiting = nil // those under review end with their asks
 }
 

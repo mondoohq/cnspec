@@ -100,6 +100,7 @@ type fakeHost struct {
 	drafts    []checkdraft.Draft
 	draftRun  DraftRun
 	saves     []string
+	reads     []FileRef
 	scans     []Scan
 	policies  []PolicyRef
 	bundles   map[string]*policy.Bundle
@@ -157,6 +158,10 @@ func (h *fakeHost) SavePolicy(_ context.Context, file string, titles []string) e
 	}
 	h.saves = append(h.saves, file+": "+strings.Join(titles, ", "))
 	return nil
+}
+func (h *fakeHost) AllowRead(_ context.Context, f FileRef) error {
+	h.reads = append(h.reads, f)
+	return h.queryErr
 }
 func (h *fakeHost) Show(v View) error {
 	if h.showErr != nil {

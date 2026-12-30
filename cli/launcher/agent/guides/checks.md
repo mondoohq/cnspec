@@ -5,7 +5,11 @@ the assets it applies to, and an impact. You write it; cnspec lints and tries
 it; the user reviews and saves it.
 
 Steps
-1. Split the text into single requirements. One check tests one thing. Name
+1. If the requirements are in a file, read it with read_file, all pages of it.
+   Tell the user how many there are and which columns you take as ID and text.
+   Work through them in groups of about ten, and account for each ID: a shipped
+   check, a new check, not testable and why, or open.
+   Split the text into single requirements. One check tests one thing. Name
    what MQL cannot see (training, processes, intent) and leave it out.
 2. search with searchType check for each: a shipped check that fits is better
    than a new one. Say so, and draft only what is missing.

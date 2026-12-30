@@ -130,7 +130,9 @@ type agentUI struct {
 	// ends or the conversation starts over.
 	asks   []*ask
 	offers []offer
-	drafts draftState // the agent's checks for the user to save (drafts.go)
+	// readable are the files the user let the agent read in this conversation
+	readable []string
+	drafts   draftState // the agent's checks for the user to save (drafts.go)
 	// base counts the entries trimmed from the front: references to
 	// entries (queries, taps) are absolute, base plus the index.
 	base, sized        int

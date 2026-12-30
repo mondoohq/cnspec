@@ -5,8 +5,9 @@
 - **Deciders:** @chris-rock
 - **Consulted / Informed:** cnspec launcher owners, policy owners
 
-Only point 4 and 5 are implemented, with
-[0026](0026-agent-drafts-policy-checks.md).
+Points 1 to 5 and 8 are implemented, 4 and 5 with
+[0026](0026-agent-drafts-policy-checks.md). The list of requirements (6 and 7)
+is not.
 
 ## Context
 
@@ -21,7 +22,7 @@ not cover.
 
 > **User:** Turn `hardening.xlsx` into a policy for our Linux servers.
 >
-> **cnspec:** *Let the agent read /home/me/hardening.xlsx? (2 sheets, 148 rows)*
+> **cnspec:** *Let the agent read /home/me/hardening.xlsx? (38 KB)*
 > [Read] [Don't read]
 >
 > **Agent:** The sheet "Controls" has 148 requirements. I take "Control ID" as
@@ -75,12 +76,13 @@ program is cnspec.
 2. **`read_file` reads a document the user has.** It takes a path, and for
    tables a sheet and a range of rows. It reads `.csv`, `.tsv`, `.xlsx`, `.md`,
    `.txt` and policy files (`.mql.yaml`), and returns text; a table comes in
-   pages with its size and header. Any other file is refused by its ending. For
+   pages, each with the number of rows and where the next page starts. Sheets that
+   Excel hides are named as hidden, and are only read when asked for. Any other file is refused by its ending. For
    `.xls` the answer is to save it as `.xlsx` or CSV.
 3. **The user allows each file once per session.** The question shows the full
    path after links are resolved, and the size. It is asked even when the user
    typed the path: a message can contain pasted text that the user did not
-   write.
+   write. A new conversation asks again. `--ask` has no user and reads no file.
 4. **`save_policy` asks the user to save drafts.** It is part of
    [0026](0026-agent-drafts-policy-checks.md), which describes it. It takes the
    drafts' titles and a path, so "save them to policies/hardening.mql.yaml"
@@ -95,12 +97,12 @@ program is cnspec.
 7. **The policy carries the link.** A check gets the IDs of its requirements as
    a tag. The full list with outcomes and reasons can be saved as CSV next to
    the policy.
-8. **cnspec reads `.xlsx` with the standard library.** The format is XML in a
+8. **cnspec reads `.xlsx` with the standard library** (`internal/document`). The format is XML in a
    zip file, and only cell text is needed. A formula gives the value Excel
    stored with it.
 
-Order of work: `read_file` for text and CSV; `.xlsx`; the list of
-requirements. Each step is useful without the next.
+Until the list of requirements exists, the guide the agent reads tells it to
+account for each ID. That depends on the model, so rows can be missed.
 
 ### Open questions
 
@@ -131,14 +133,15 @@ why untested checks are asked about one by one.
 in use. The tool only adds checks, does not follow links, refuses a file that
 does not parse, and shows that the file exists.
 
-**Parsing.** A zip file can expand to far more than its size. The reader stops
-at 16 MB per part. It does not run macros or load external links.
+**Parsing.** A zip file can expand to far more than its size. The reader takes
+files up to 16 MB, stops at 32 MB per part and at 500,000 cells, and returns at
+most 200 rows and about 24 KB per call. It does not run macros or load external links.
 
 ## Performance implications
 
-Measured with a 36-line prototype of the reader on Linux, amd64: a sheet with
-1,000 rows is read in 9 ms, and a 330 KB file that expands to 300 MB is refused
-after 27 ms.
+Measured on Linux, amd64: a sheet with 1,000 rows is read in 8 ms, one with
+490,000 cells in 0.8 s with 106 MB of memory for the process, and a 330 KB file
+that expands to 300 MB is refused after 0.3 s. Each page reads the file again.
 
 The model is the slow part. Each requirement needs at least a search and often
 a schema lookup, a query and a draft. Two limits of today have to move:
@@ -146,8 +149,8 @@ a schema lookup, a query and a draft. Two limits of today have to move:
 - The agent for model servers stops after 10 rounds of tool calls in a row.
   Working in groups of rows, with a message to the user in between, stays
   within it only for small groups.
-- The tool list is kept small for small models: 10.4 KB, with a limit of 10.5.
-  Two more tools need a higher limit, or a list that depends on the session.
+- The tool list is kept small for small models: 11.0 KB with `read_file`, which
+  is also the limit. Another tool needs a higher limit, or a list that depends on the session.
 
 ## Consequences
 

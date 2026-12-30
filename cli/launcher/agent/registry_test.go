@@ -70,7 +70,7 @@ func TestToolEffects(t *testing.T) {
 		}
 	}
 	assert.Equal(t, map[Effect][]string{
-		Runs: {"query", "draft_check"}, Asks: {"scan", "save_policy"}, Changes: {"show", "close_cnspec"},
+		Runs: {"query", "draft_check", "read_file"}, Asks: {"scan", "save_policy"}, Changes: {"show", "close_cnspec"},
 	}, got)
 }
 

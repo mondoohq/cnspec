@@ -380,6 +380,9 @@ func (r *asker) handle(msg tea.Msg) {
 		return
 	case agentFormMsg, agentScanMsg:
 		return // recorded with the scan call; nobody opens it
+	case readFileMsg:
+		msg.reply <- errors.New("this run has no user to allow it: answer without the file")
+		return
 	case savePolicyMsg:
 		msg.reply <- nil // the tool says that nobody is there
 		return
