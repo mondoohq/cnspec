@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-aws-resilience
     name: Mondoo AWS Resilience
-    version: 1.1.2
+    version: 1.2.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: best-practices
@@ -32,6 +32,7 @@ policies:
           - uid: mondoo-aws-resilience-rds-copy-tags-to-snapshots
           - uid: mondoo-aws-resilience-rds-critical-event-subscription
           - uid: mondoo-aws-resilience-rds-instance-enhanced-monitoring
+          - uid: mondoo-aws-resilience-rds-database-backup
       - title: Amazon DocumentDB
         filters: asset.platform == "aws" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
@@ -52,6 +53,7 @@ policies:
         filters: asset.platform == "aws" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
           - uid: mondoo-aws-resilience-elasticache-replication-group-multi-az
+          - uid: mondoo-aws-resilience-elasticache-replication-group-backup-retention
       - title: AWS Database Migration Service (DMS)
         filters: asset.platform == "aws" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
@@ -192,6 +194,10 @@ policies:
         filters: asset.platform == "aws" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
           - uid: mondoo-aws-resilience-wellarchitected-workload-no-open-risks
+      - title: AWS Network Firewall
+        filters: asset.platform == "aws" || asset.platform == "cloudformation" || asset.family.contains("terraform")
+        checks:
+          - uid: mondoo-aws-resilience-networkfirewall-firewall-multi-az
 queries:
   - uid: mondoo-aws-resilience-rds-instance-multi-az
     title: Ensure RDS DB instances have a standby in a second Availability Zone
@@ -10640,3 +10646,501 @@ queries:
     refs:
       - url: https://docs.aws.amazon.com/wellarchitected/latest/userguide/workloads.html
         title: Workloads in the AWS Well-Architected Tool
+  - uid: mondoo-aws-resilience-networkfirewall-firewall-multi-az
+    title: Ensure Network Firewall firewalls run in at least two Availability Zones
+    impact: 65
+    tags:
+      compliance/bsi-c5: bsi-c5-ps-02
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-bcr-11
+      compliance/dora: dora-art-11
+      compliance/hipaa: hipaa-security-ss164-308-a-7-i-contingency-plan
+      compliance/iso-27001-2022: iso-27001-2022-a-8-14
+      compliance/nis-2: nis-2-21-2-c
+      compliance/nist-csf-1: nist-csf-1-pr-pt-5
+      compliance/nist-csf-2: nist-csf-2-pr-ir-03
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cp-10
+      compliance/nist-sp-800-171: false
+      compliance/owasp-top-10-2025: false
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc9-1-1
+      compliance/vda-isa-5: false
+    variants:
+      - uid: mondoo-aws-resilience-networkfirewall-firewall-multi-az-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-resilience-networkfirewall-firewall-multi-az-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-resilience-networkfirewall-firewall-multi-az-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-resilience-networkfirewall-firewall-multi-az-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-resilience-networkfirewall-firewall-multi-az-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that every AWS Network Firewall firewall has endpoints in at least two Availability Zones.
+
+        A firewall filters traffic through endpoints, and it has one endpoint in each Availability Zone that you add. The VPC console shows them on the page of the firewall, under **Firewall details**, as the firewall subnets or the Availability Zones. AWS runs several firewall hosts behind an endpoint, but all of them are in the same zone. Firewalls that AWS Network Security Manager creates and manages are not checked.
+
+        **Why this matters**
+
+        All traffic that must be filtered goes through an endpoint. If the only endpoint is in a zone that fails, traffic from the healthy zones has no way out any more. Applications that run in several zones then fail together, because of one firewall.
+
+        In a hurry somebody often changes the routes so that they go around the firewall. Then the traffic flows again, but without any filter, and nobody remembers to change it back.
+
+        With one endpoint, traffic also crosses zones all the time, which costs money and adds delay. Add an endpoint in each zone that has workloads, and route each zone to its own endpoint. A single zone is fine for a test environment.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **Amazon VPC** console and choose **Firewalls** under **Network Firewall**.
+        2. Open each firewall and count the Availability Zones with an endpoint in **Firewall details**.
+
+        A passing firewall has endpoints in two or more zones. A failing firewall has one.
+
+        ### Audit via CLI
+
+        List the firewalls and read the zones of each one:
+
+        ```bash
+        aws network-firewall list-firewalls --query "Firewalls[].FirewallArn" --output text
+
+        aws network-firewall describe-firewall --firewall-arn <firewall-arn> \
+          --query "keys(FirewallStatus.SyncStates)"
+        ```
+
+        A passing firewall returns two or more zones. A failing firewall returns one.
+      remediation:
+        - id: console
+          desc: |
+            To add an Availability Zone using the AWS Console:
+
+            1. Create a small subnet for the firewall in another Availability Zone of the VPC.
+            2. Open the **Amazon VPC** console, choose **Firewalls**, and open the firewall.
+            3. Under **Firewall details**, choose **Edit** next to the associated subnets, and add the new subnet.
+            4. When the endpoint is ready, change the route tables of that zone so that they use the new endpoint.
+        - id: cli
+          desc: |
+            To add an Availability Zone using the AWS CLI, associate a subnet of another zone with the firewall:
+
+            ```bash
+            aws network-firewall associate-subnets --firewall-name <firewall-name> \
+              --subnet-mappings SubnetId=<subnet-id>
+            ```
+
+            For a firewall that is attached to a transit gateway, add the zone itself:
+
+            ```bash
+            aws network-firewall associate-availability-zones --firewall-name <firewall-name> \
+              --availability-zone-mappings AvailabilityZone=<zone-id>
+            ```
+
+            Then change the route tables of that zone so that they use the new endpoint.
+        - id: terraform
+          desc: |
+            To run a firewall in two Availability Zones using Terraform, add a `subnet_mapping` for a subnet of each zone:
+
+            ```hcl
+            resource "aws_networkfirewall_firewall" "example" {
+              name                = "example"
+              firewall_policy_arn = "arn:aws:network-firewall:us-east-1:123456789012:firewall-policy/example"
+              vpc_id              = "vpc-0123456789abcdef0"
+
+              subnet_mapping {
+                subnet_id = "subnet-0123456789abcdef0"
+              }
+
+              subnet_mapping {
+                subnet_id = "subnet-0fedcba9876543210"
+              }
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To run a firewall in two Availability Zones using CloudFormation, list a subnet of each zone in `SubnetMappings`:
+
+            ```yaml
+            Resources:
+              ExampleFirewall:
+                Type: AWS::NetworkFirewall::Firewall
+                Properties:
+                  FirewallName: example
+                  FirewallPolicyArn: arn:aws:network-firewall:us-east-1:123456789012:firewall-policy/example
+                  VpcId: vpc-0123456789abcdef0
+                  SubnetMappings:
+                    - SubnetId: subnet-0123456789abcdef0
+                    - SubnetId: subnet-0fedcba9876543210
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/network-firewall/latest/developerguide/arch-two-zone-igw.html
+        title: Multi zone architecture with an internet gateway
+      - url: https://docs.aws.amazon.com/network-firewall/latest/developerguide/vpc-config-subnets.html
+        title: VPC subnet configuration for AWS Network Firewall
+  - uid: mondoo-aws-resilience-networkfirewall-firewall-multi-az-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.networkfirewall.firewalls.where(firewallType != "IGW_FIREWALL" && status != "DELETING").all(
+        subnetMappings.length >= 2 || syncStates.length >= 2
+      )
+  - uid: mondoo-aws-resilience-networkfirewall-firewall-multi-az-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_networkfirewall_firewall")
+    mql: |
+      # A dynamic block is listed once, however many zones it creates, so it is accepted.
+      terraform.resources("aws_networkfirewall_firewall").all(
+        blocks.where(type == /^(subnet_mapping|availability_zone_mapping)$/).length >= 2 ||
+          blocks.any(type == /^(subnet_mapping|availability_zone_mapping)$/ && snippet == /^\s*\d+ \|\s*dynamic\s/)
+      )
+  - uid: mondoo-aws-resilience-networkfirewall-firewall-multi-az-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_networkfirewall_firewall")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_networkfirewall_firewall" && change.actions.any(_ != /delete|forget/)).all(
+        [change.after["subnet_mapping"], change.after["availability_zone_mapping"]].where(_ != empty).flat.length >= 2
+      )
+  - uid: mondoo-aws-resilience-networkfirewall-firewall-multi-az-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_networkfirewall_firewall")
+    mql: |
+      terraform.state.resources.where(type == "aws_networkfirewall_firewall").all(
+        [values["subnet_mapping"], values["availability_zone_mapping"]].where(_ != empty).flat.length >= 2
+      )
+  - uid: mondoo-aws-resilience-networkfirewall-firewall-multi-az-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::NetworkFirewall::Firewall")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::NetworkFirewall::Firewall").all(
+        [properties['SubnetMappings'], properties['AvailabilityZoneMappings']].where(_ != empty).flat.length >= 2
+      )
+  - uid: mondoo-aws-resilience-elasticache-replication-group-backup-retention
+    title: Ensure ElastiCache backups are kept for at least 7 days
+    impact: 50
+    tags:
+      compliance/bsi-c5: bsi-c5-ops-06
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-bcr-08
+      compliance/dora: dora-art-12
+      compliance/hipaa: hipaa-security-ss164-308-a-7-ii-a-contingency-plan-data-backup-plan
+      compliance/iso-27001-2022: iso-27001-2022-a-8-13
+      compliance/mitre-attack: mitre-attack-t1485
+      compliance/nis-2: nis-2-21-2-c
+      compliance/nist-csf-1: nist-csf-1-pr-ip-4
+      compliance/nist-csf-2: nist-csf-2-pr-ds-11
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cp-9
+      compliance/nist-sp-800-171: false
+      compliance/owasp-top-10-2025: false
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc9-1-1
+      compliance/vda-isa-5: false
+    props:
+      - uid: mondooAWSResilienceMinBackupRetentionDays
+        title: Minimum number of days that automated backups are kept
+        mql: "7"
+    variants:
+      - uid: mondoo-aws-resilience-elasticache-replication-group-backup-retention-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-resilience-elasticache-replication-group-backup-retention-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-resilience-elasticache-replication-group-backup-retention-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-resilience-elasticache-replication-group-backup-retention-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-resilience-elasticache-replication-group-backup-retention-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that ElastiCache for Redis OSS and Valkey makes automatic backups and keeps them for at least 7 days.
+
+        ElastiCache can write a backup of a cache once a day. The setting is **Backup retention period**, under **Backup** in the settings of the cache. A value of `0` turns automatic backups off, and this is the default in the API, in Terraform, and in CloudFormation. The minimum number of days can be changed. Memcached has no backups and is not checked.
+
+        **Why this matters**
+
+        Many teams start with a plain cache and later store sessions, counters, or queues in it that exist nowhere else. When someone runs `FLUSHALL` on the wrong system or a faulty release writes bad data, only a backup brings this data back.
+
+        One day of retention is often too short. A mistake that happens on Friday evening is found on Monday, and by then the only backup already contains the damage. Seven days cover a weekend and a holiday.
+
+        If a cache holds only copies of data from a database and can be filled again at any time, it needs no backup. Exclude it from this check.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **Amazon ElastiCache** console and choose **Valkey caches** or **Redis OSS caches**.
+        2. Open each cache and read **Backup retention period** under **Maintenance and backups**.
+
+        A passing cache keeps backups for 7 days or more. A failing cache keeps them for fewer days or has automatic backups turned off.
+
+        ### Audit via CLI
+
+        Read the retention of each cache in each region:
+
+        ```bash
+        aws elasticache describe-replication-groups --region <region> \
+          --query "ReplicationGroups[].[ReplicationGroupId,SnapshotRetentionLimit]" --output table
+        ```
+
+        A passing cache returns `7` or more. A failing cache returns a lower number. `0` means that automatic backups are off.
+      remediation:
+        - id: console
+          desc: |
+            To keep backups for 7 days using the AWS Console:
+
+            1. Open the **Amazon ElastiCache** console and select the cache.
+            2. Choose **Actions**, then **Modify**.
+            3. Under **Backup**, turn on automatic backups and set **Backup retention period** to `7` or more.
+            4. Choose a backup window at a quiet time, then choose **Preview changes** and **Modify**.
+        - id: cli
+          desc: |
+            To keep backups for 7 days using the AWS CLI:
+
+            ```bash
+            aws elasticache modify-replication-group --replication-group-id <replication-group-id> \
+              --snapshot-retention-limit 7 --apply-immediately
+            ```
+        - id: terraform
+          desc: |
+            To keep backups for 7 days using Terraform, set `snapshot_retention_limit`:
+
+            ```hcl
+            resource "aws_elasticache_replication_group" "example" {
+              replication_group_id       = "example"
+              description                = "Example cache"
+              engine                     = "valkey"
+              node_type                  = "cache.t4g.small"
+              num_cache_clusters         = 2
+              transit_encryption_enabled = true
+              snapshot_retention_limit   = 7
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To keep backups for 7 days using CloudFormation, set `SnapshotRetentionLimit`:
+
+            ```yaml
+            Resources:
+              ExampleCache:
+                Type: AWS::ElastiCache::ReplicationGroup
+                Properties:
+                  ReplicationGroupDescription: Example cache
+                  Engine: valkey
+                  CacheNodeType: cache.t4g.small
+                  NumCacheClusters: 2
+                  TransitEncryptionEnabled: true
+                  SnapshotRetentionLimit: 7
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/backups-automatic.html
+        title: Scheduling automatic backups
+  - uid: mondoo-aws-resilience-elasticache-replication-group-backup-retention-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.elasticache.replicationGroups.all(
+        snapshotRetentionLimit >= props.mondooAWSResilienceMinBackupRetentionDays
+      )
+  - uid: mondoo-aws-resilience-elasticache-replication-group-backup-retention-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_elasticache_replication_group")
+    mql: |
+      terraform.resources("aws_elasticache_replication_group").all(
+        arguments["snapshot_retention_limit"] >= props.mondooAWSResilienceMinBackupRetentionDays
+      )
+  - uid: mondoo-aws-resilience-elasticache-replication-group-backup-retention-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_elasticache_replication_group")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_elasticache_replication_group" && change.actions.any(_ != /delete|forget/)).all(
+        change.after["snapshot_retention_limit"] >= props.mondooAWSResilienceMinBackupRetentionDays
+      )
+  - uid: mondoo-aws-resilience-elasticache-replication-group-backup-retention-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_elasticache_replication_group")
+    mql: |
+      terraform.state.resources.where(type == "aws_elasticache_replication_group").all(
+        values["snapshot_retention_limit"] >= props.mondooAWSResilienceMinBackupRetentionDays
+      )
+  - uid: mondoo-aws-resilience-elasticache-replication-group-backup-retention-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::ElastiCache::ReplicationGroup")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::ElastiCache::ReplicationGroup").all(
+        properties['SnapshotRetentionLimit'] >= props.mondooAWSResilienceMinBackupRetentionDays
+      )
+  # No Terraform variants: backup plans often select databases by tag and live in another configuration, and a plan does not prove that a backup exists.
+  # No CloudFormation variant: the same reason, a template does not prove that a backup exists.
+  - uid: mondoo-aws-resilience-rds-database-backup
+    title: Ensure RDS databases have a recent AWS Backup recovery point
+    impact: 60
+    tags:
+      compliance/bsi-c5: bsi-c5-ops-06
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-bcr-08
+      compliance/dora: dora-art-12
+      compliance/hipaa: hipaa-security-ss164-308-a-7-ii-a-contingency-plan-data-backup-plan
+      compliance/iso-27001-2022: iso-27001-2022-a-8-13
+      compliance/mitre-attack: mitre-attack-t1485
+      compliance/nis-2: nis-2-21-2-c
+      compliance/nist-csf-1: nist-csf-1-pr-ip-4
+      compliance/nist-csf-2: nist-csf-2-pr-ds-11
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cp-9
+      compliance/nist-sp-800-171: false
+      compliance/owasp-top-10-2025: false
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc9-1-1
+      compliance/vda-isa-5: false
+    props:
+      - uid: mondooAWSResilienceMaxBackupAgeDays
+        title: Maximum age in days of the latest AWS Backup recovery point of a resource
+        mql: "35"
+    filters: asset.platform == "aws"
+    mql: |
+      recentBackups = aws.backup.protectedResources
+        .where(lastBackupAt > time.now - props.mondooAWSResilienceMaxBackupAgeDays * time.day)
+        .map(resourceArn)
+      aws.rds.instances
+        .where(engine == /^(postgres|mysql|mariadb|sqlserver|oracle|db2|custom)/ && dbCluster == empty && readReplicaSourceInstanceId == empty)
+        .where(createdAt == empty || createdAt < time.now - props.mondooAWSResilienceMaxBackupAgeDays * time.day)
+        .all(arn.in(recentBackups))
+      aws.rds.clusters
+        .where(engine == /^(aurora|postgres|mysql)/)
+        .where(createdAt == empty || createdAt < time.now - props.mondooAWSResilienceMaxBackupAgeDays * time.day)
+        .all(arn.in(recentBackups))
+    docs:
+      desc: |
+        This check verifies that AWS Backup has a recovery point of each RDS instance and Aurora cluster that is at most 35 days old.
+
+        AWS Backup copies databases into a **backup vault** on the schedule of a **backup plan**. The list **Protected resources** in the AWS Backup console shows each database that has a recovery point, with the time of the last backup. The check reads this list, so a plan that exists but fails does not count. Databases that are younger than 35 days, read replicas, and instances that belong to a cluster are not checked. The number of days can be changed.
+
+        **Why this matters**
+
+        RDS makes automated backups on its own, but they live with the database and last for 35 days at most. By default they disappear when the instance is deleted. An attacker or a script that can delete the database can take them along.
+
+        Recovery points in a vault are separate. They can be kept for years, copied to another Region or account, and locked, so that nobody with rights on the database can delete them.
+
+        If you protect your databases with another product or with snapshots that are copied to another account, exclude them from this check.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **AWS Backup** console and choose **Protected resources**.
+        2. Compare the list with the databases in the **Amazon RDS** console.
+        3. Read **Last backup** of each database.
+
+        A passing account shows each database with a backup of the last 35 days. A failing account has a database that is missing or has an older backup.
+
+        ### Audit via CLI
+
+        1. List the databases in each region:
+
+        ```bash
+        aws rds describe-db-instances --region <region> \
+          --query "DBInstances[?DBClusterIdentifier==null && ReadReplicaSourceDBInstanceIdentifier==null].DBInstanceArn"
+
+        aws rds describe-db-clusters --region <region> --query "DBClusters[].DBClusterArn"
+        ```
+
+        2. List the resources with a recovery point:
+
+        ```bash
+        aws backup list-protected-resources --region <region> \
+          --query "Results[?ResourceType=='RDS' || ResourceType=='Aurora'].[ResourceArn,LastBackupTime]" --output table
+        ```
+
+        A passing account returns each database in the second list with a time in the last 35 days. A failing account has a database that is missing there or has an older time.
+      remediation:
+        - id: console
+          desc: |
+            To back up RDS databases using the AWS Console:
+
+            1. Open the **AWS Backup** console and choose **Settings**. Under **Service opt-in**, turn on **RDS** and **Aurora**.
+            2. Choose **Backup plans** and open a plan, or create one with a daily rule.
+            3. Under **Resource assignments**, choose **Assign resources**.
+            4. Select the resource types **RDS** and **Aurora**, or select the databases by tag, and choose **Assign resources**.
+        - id: cli
+          desc: |
+            To back up RDS databases using the AWS CLI, turn on both services for AWS Backup in the region. The command changes only the services that it names:
+
+            ```bash
+            aws backup update-region-settings --resource-type-opt-in-preference RDS=true,Aurora=true
+            ```
+
+            Assign all databases to an existing backup plan:
+
+            ```bash
+            aws backup create-backup-selection --backup-plan-id <plan-id> \
+              --backup-selection '{"SelectionName":"rds-databases","IamRoleArn":"<backup-role-arn>","Resources":["arn:aws:rds:*:*:db:*","arn:aws:rds:*:*:cluster:*"]}'
+            ```
+        - id: terraform
+          desc: |
+            To back up RDS databases using Terraform, assign them to a backup plan. Replace the role with one that AWS Backup can assume:
+
+            ```hcl
+            resource "aws_backup_vault" "databases" {
+              name = "databases"
+            }
+
+            resource "aws_backup_plan" "databases" {
+              name = "databases-daily"
+
+              rule {
+                rule_name         = "daily"
+                target_vault_name = aws_backup_vault.databases.name
+                schedule          = "cron(0 3 * * ? *)"
+
+                lifecycle {
+                  delete_after = 35
+                }
+              }
+            }
+
+            resource "aws_backup_selection" "databases" {
+              name         = "rds-databases"
+              plan_id      = aws_backup_plan.databases.id
+              iam_role_arn = "arn:aws:iam::123456789012:role/service-role/AWSBackupDefaultServiceRole"
+              resources    = ["arn:aws:rds:*:*:db:*", "arn:aws:rds:*:*:cluster:*"]
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To back up RDS databases using CloudFormation, assign them to a backup plan:
+
+            ```yaml
+            Resources:
+              BackupVault:
+                Type: AWS::Backup::BackupVault
+                Properties:
+                  BackupVaultName: databases
+              BackupPlan:
+                Type: AWS::Backup::BackupPlan
+                Properties:
+                  BackupPlan:
+                    BackupPlanName: databases-daily
+                    BackupPlanRule:
+                      - RuleName: daily
+                        TargetBackupVault: !Ref BackupVault
+                        ScheduleExpression: cron(0 3 * * ? *)
+                        Lifecycle:
+                          DeleteAfterDays: 35
+              BackupSelection:
+                Type: AWS::Backup::BackupSelection
+                Properties:
+                  BackupPlanId: !Ref BackupPlan
+                  BackupSelection:
+                    SelectionName: rds-databases
+                    IamRoleArn: !Sub arn:aws:iam::${AWS::AccountId}:role/service-role/AWSBackupDefaultServiceRole
+                    Resources:
+                      - arn:aws:rds:*:*:db:*
+                      - arn:aws:rds:*:*:cluster:*
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/aws-backup/latest/devguide/assigning-resources.html
+        title: Assigning resources to a backup plan
+      - url: https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/AutomatedBackups.AWSBackup.html
+        title: Using AWS Backup to manage automated backups for Amazon RDS
