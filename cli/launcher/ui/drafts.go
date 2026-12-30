@@ -181,7 +181,10 @@ func (m *model) askSave(file string, titles []string) error {
 		groups = append(groups, []draft{d})
 	}
 	r := &review{file: file, open: len(groups)}
-	for _, g := range groups {
+	for i, g := range groups {
+		if i > 0 { // the first question said it, and may have written the file
+			where = "?"
+		}
 		what := "this check"
 		if len(g) > 1 {
 			what = fmt.Sprintf("these %d checks", len(g))
