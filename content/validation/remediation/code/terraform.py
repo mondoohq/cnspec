@@ -70,6 +70,7 @@ TARGETS = {
     "opensearch": [CONTENT_DIR / "mondoo-opensearch-security.mql.yaml"],
     "openstack": [CONTENT_DIR / "mondoo-openstack-security.mql.yaml"],
     "portainer": [CONTENT_DIR / "mondoo-portainer-security.mql.yaml"],
+    "smtp": [CONTENT_DIR / "mondoo-smtp-security.mql.yaml"],
     "snowflake": [CONTENT_DIR / "mondoo-snowflake-security.mql.yaml"],
     "stackit": [CONTENT_DIR / "mondoo-stackit-security.mql.yaml"],
     "supabase": [CONTENT_DIR / "mondoo-supabase-security.mql.yaml"],
