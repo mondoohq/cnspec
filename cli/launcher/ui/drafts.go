@@ -19,6 +19,7 @@ import (
 	"go.mondoo.com/cnspec/cli/launcher/mqlshell"
 	"go.mondoo.com/cnspec/internal/bundle"
 	"go.mondoo.com/cnspec/internal/checkdraft"
+	"go.mondoo.com/cnspec/internal/requirements"
 )
 
 // Drafts are policy checks the agent wrote with its draft_check tool. Each was
@@ -102,6 +103,7 @@ func (m *model) addDraft(d draft) {
 	s := &m.agent.drafts
 	s.waiting = slices.DeleteFunc(s.waiting, func(o draft) bool { return o.Title == d.Title })
 	s.waiting = append(s.waiting, d)
+	m.agent.host.list.Draft(d.Title, d.Requirements)
 	m.offerDrafts()
 }
 
@@ -234,16 +236,22 @@ func (m *model) draftsAnswered(r *review, g []draft, yes bool) tea.Cmd {
 	var titles []string
 	for _, d := range g {
 		if yes {
-			if _, err := bundle.AppendCheck(file, d.NewCheck()); err != nil {
+			uid, err := bundle.AppendCheck(file, d.NewCheck())
+			if err != nil {
 				m.note("could not save " + visible(d.Title) + ": " + visible(err.Error()) + "\n/save file.mql.yaml picks another file")
 				r.failed = append(r.failed, d.Title)
 				m.addDraft(d)
 				continue
 			}
 			a.host.addSaved(file)
+			a.host.list.Save(d.Title, requirements.Check{UID: uid, Policy: filepath.Base(file)})
 			r.saved = append(r.saved, d.Title)
 		} else {
 			r.dropped = append(r.dropped, d.Title)
+			// the agent may have written another one with the title since
+			if !slices.ContainsFunc(a.drafts.waiting, func(o draft) bool { return o.Title == d.Title }) {
+				a.host.list.Drop(d.Title)
+			}
 		}
 		titles = append(titles, visible(d.Title))
 	}
@@ -273,6 +281,9 @@ func (m *model) draftsAnswered(r *review, g []draft, yes bool) tea.Cmd {
 	if len(r.failed) > 0 {
 		told = append(told, "cnspec could not write to that file, these still wait to be saved: "+strings.Join(r.failed, "; ")+". Ask the user for another file.")
 	}
+	if c := a.host.list.Counts(); c.Total > 0 {
+		told = append(told, c.String()+".")
+	}
 	return a.notify(strings.Join(told, " "))
 }
 
@@ -293,6 +304,15 @@ func (m *model) scanWith(file string) tea.Cmd {
 // a YAML ending gets one.
 func draftsPath(file string) (string, error) {
 	file = cmp.Or(strings.TrimSpace(file), draftsFile)
+	if ext := filepath.Ext(file); ext != ".yaml" && ext != ".yml" {
+		file += ".mql.yaml"
+	}
+	return fullPath(file)
+}
+
+// fullPath is where a file the user or the agent named really is, which is what
+// the user is shown.
+func fullPath(file string) (string, error) {
 	if rest, ok := strings.CutPrefix(file, "~/"); ok {
 		home, err := os.UserHomeDir()
 		if err != nil {
@@ -300,14 +320,10 @@ func draftsPath(file string) (string, error) {
 		}
 		file = filepath.Join(home, rest)
 	}
-	if ext := filepath.Ext(file); ext != ".yaml" && ext != ".yml" {
-		file += ".mql.yaml"
-	}
 	file, err := filepath.Abs(file)
 	if err != nil {
 		return "", err
 	}
-	// The user is shown where the file really is.
 	if dir, err := filepath.EvalSymlinks(filepath.Dir(file)); err == nil {
 		file = filepath.Join(dir, filepath.Base(file))
 	}

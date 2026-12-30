@@ -33,8 +33,9 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 )
 
-// maxToolRounds bounds the model's tool calls in one turn.
-var maxToolRounds = 10
+// maxToolRounds bounds the model's tool calls in one turn. A group of ten
+// requirements takes a few calls each (guides/checks.md).
+var maxToolRounds = 40
 
 // idleTimeout ends a streamed answer that stops arriving.
 var idleTimeout = 2 * time.Minute

@@ -85,7 +85,7 @@ func TestSearchTargets(t *testing.T) {
 	}
 }
 
-// TestToolListSize keeps the tool list small: 18 tools, named after the
+// TestToolListSize keeps the tool list small: 19 tools, named after the
 // Mondoo Platform's MCP tools, in under 11 KB.
 func TestToolListSize(t *testing.T) {
 	reg, err := NewRegistry(Tools(forms.Catalog(forms.Embedded()), &fakeHost{})...)
@@ -95,7 +95,7 @@ func TestToolListSize(t *testing.T) {
 	for i, tl := range tools {
 		names[i] = tl.Name
 	}
-	assert.Equal(t, []string{"search", "scan", "findings", "query_details", "policy_details", "show", "query", "draft_check", "save_policy", "read_file", "guide",
+	assert.Equal(t, []string{"search", "scan", "findings", "query_details", "policy_details", "show", "query", "draft_check", "save_policy", "read_file", "requirements", "guide",
 		"mql-compiler", "mql-schema-providers", "mql-schema-overview", "mql-schema-resource", "mql-schema-suggestion",
 		"version", "close_cnspec"}, names)
 	// without the hints, which are for the agent's program, not its model

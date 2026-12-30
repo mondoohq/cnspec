@@ -51,19 +51,40 @@ func readFileTool(host Host) Tool {
 			"limit": numProp("rows, default 100, at most 200"),
 		}, "path"),
 		func(ctx context.Context, a in) (string, error) {
-			f, err := findFile(a.Path)
+			_, d, err := readAllowed(ctx, host, a.Path, a.Sheet)
 			if err != nil {
 				return "", err
-			}
-			if err := host.AllowRead(ctx, f); err != nil {
-				return "", err
-			}
-			d, err := document.Read(f.Path, a.Sheet)
-			if err != nil {
-				return "", fmt.Errorf("cannot read %s: %w", filepath.Base(f.Path), err)
 			}
 			return filePage(d, a.Row, a.Limit), nil
 		})
+}
+
+// readAllowed reads a file once the user allowed it.
+func readAllowed(ctx context.Context, host Host, path, sheet string) (FileRef, *document.Document, error) {
+	f, err := findFile(path)
+	if err != nil {
+		return f, nil, err
+	}
+	if err := host.AllowRead(ctx, f); err != nil {
+		return f, nil, err
+	}
+	d, err := document.Read(f.Path, sheet)
+	if err != nil {
+		return f, nil, fmt.Errorf("cannot read %s: %w", filepath.Base(f.Path), err)
+	}
+	return f, d, nil
+}
+
+// cutText is a text as the agent gets it: a long one is cut and ends with "…".
+func cutText(s string) string {
+	if len(s) <= maxCell {
+		return s
+	}
+	at := maxCell
+	for !utf8.RuneStart(s[at]) {
+		at--
+	}
+	return s[:at] + "…"
 }
 
 // findFile is the file at a path the user gave: from the home directory with ~,
@@ -125,14 +146,8 @@ func filePage(d *document.Document, row, limit int) string {
 		}
 		cells := make([]string, len(r.Cells))
 		for i, c := range r.Cells {
-			if len(c) > maxCell {
-				at := maxCell
-				for !utf8.RuneStart(c[at]) {
-					at--
-				}
-				c, cut = c[:at]+"…", true
-			}
-			cells[i] = c
+			cells[i] = cutText(c)
+			cut = cut || cells[i] != c
 		}
 		line := ""
 		if d.Table {

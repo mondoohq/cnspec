@@ -21,6 +21,7 @@ import (
 	"go.mondoo.com/cnspec/cli/launcher/forms"
 	"go.mondoo.com/cnspec/internal/checkdraft"
 	"go.mondoo.com/cnspec/internal/reportfixture"
+	"go.mondoo.com/cnspec/internal/requirements"
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/mql/providers-sdk/v1/resources"
 )
@@ -101,6 +102,7 @@ type fakeHost struct {
 	draftRun  DraftRun
 	saves     []string
 	reads     []FileRef
+	list      requirements.List
 	scans     []Scan
 	policies  []PolicyRef
 	bundles   map[string]*policy.Bundle
@@ -161,6 +163,11 @@ func (h *fakeHost) SavePolicy(_ context.Context, file string, titles []string) e
 }
 func (h *fakeHost) AllowRead(_ context.Context, f FileRef) error {
 	h.reads = append(h.reads, f)
+	return h.queryErr
+}
+func (h *fakeHost) Requirements() *requirements.List { return &h.list }
+func (h *fakeHost) SaveCoverage(_ context.Context, file string) error {
+	h.saves = append(h.saves, "coverage: "+file)
 	return h.queryErr
 }
 func (h *fakeHost) Show(v View) error {

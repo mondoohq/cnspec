@@ -383,6 +383,9 @@ func (r *asker) handle(msg tea.Msg) {
 	case readFileMsg:
 		msg.reply <- errors.New("this run has no user to allow it: answer without the file")
 		return
+	case saveCoverageMsg:
+		msg.reply <- errors.New("this run has no user and saves nothing")
+		return
 	case savePolicyMsg:
 		msg.reply <- nil // the tool says that nobody is there
 		return

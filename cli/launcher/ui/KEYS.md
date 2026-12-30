@@ -174,7 +174,7 @@ computer, MQL.
 ## Slash commands for actions without a key
 
 `/mode auto|approve` (what the agent asks for; `/mode` alone says which is
-on, and a tap on its name in the chat's title switches it), `/export json|yaml`, `/save [file]` (review the checks the agent wrote and save them to a policy file), `/disconnect [n|name]`, `/stop` (the agent's answer,
+on, and a tap on its name in the chat's title switches it), `/export json|yaml`, `/save [file]` (review the checks the agent wrote and save them to a policy file), `/requirements [file]` (what covers the requirements the agent works on; with a file, save it as CSV), `/disconnect [n|name]`, `/stop` (the agent's answer,
 or the scan), `/results`, `/scan` (the chip's target; `/scan name` finds
 another), `/mql`, `/connect` (the menu; `/connect n|name` switches),
 `/quit`, `/help` and the rest that `/` lists.

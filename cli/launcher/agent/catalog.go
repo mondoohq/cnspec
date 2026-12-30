@@ -286,44 +286,11 @@ func checksCall(ctx context.Context, host Host, q, only string) (string, error) 
 	if q == "" && only == "" {
 		return "", fmt.Errorf("query is required for searchType check: words about the setting, e.g. certificate key or ssh root login")
 	}
-	seen := map[string]bool{}
-	var found []CheckRef
-	var searched []string
-	note := func(uid string) {
-		if uid != "" && !slices.Contains(searched, uid) {
-			searched = append(searched, uid)
-		}
-	}
-	for _, s := range slices.Backward(host.Scans()) {
-		if s.Report == nil || s.Report.Bundle == nil {
-			continue
-		}
-		for _, p := range s.Report.Bundle.Policies {
-			if p.Uid != "" {
-				note(p.Uid)
-			} else {
-				note(policyUID(p.Mrn))
-			}
-		}
-		found = append(found, bundleChecks(s.Report.Bundle, fmt.Sprintf("ran in scan %d", s.ID), only, seen)...)
-	}
-	defaults, err := host.Policies(ctx)
-	var failed []string
-	for _, p := range defaults {
-		if only != "" && !strings.EqualFold(p.UID, only) {
-			continue
-		}
-		b, berr := host.PolicyBundle(ctx, p)
-		if berr != nil {
-			failed = append(failed, p.UID)
-			continue
-		}
-		note(p.UID)
-		found = append(found, bundleChecks(b, p.Source, only, seen)...)
-	}
+	all := knownChecks(ctx, host, only)
+	found, searched, failed := all.checks, all.policies, all.failed
 	if len(searched) == 0 {
-		if err != nil {
-			return "", err
+		if all.err != nil {
+			return "", all.err
 		}
 		if only != "" {
 			return "", fmt.Errorf("no policy %q; search with searchType policy lists them", only)
@@ -350,6 +317,56 @@ func checksCall(ctx context.Context, host Host, q, only string) (string, error) 
 		res["unread"] = failed
 	}
 	return jsonText(res), nil
+}
+
+// checkSet is every check cnspec knows in this session.
+type checkSet struct {
+	checks []CheckRef
+	// policies are the uids of the policies they are from, and failed those of
+	// the policies that could not be read. err says why the active target's
+	// policies are unknown.
+	policies, failed []string
+	err              error
+}
+
+// knownChecks are the checks of the policies the session's scans ran and of
+// those a scan of the active target runs; only of one policy when only is set.
+func knownChecks(ctx context.Context, host Host, only string) checkSet {
+	var res checkSet
+	seen := map[string]bool{}
+	note := func(uid string) {
+		if uid != "" && !slices.Contains(res.policies, uid) {
+			res.policies = append(res.policies, uid)
+		}
+	}
+	for _, s := range slices.Backward(host.Scans()) {
+		if s.Report == nil || s.Report.Bundle == nil {
+			continue
+		}
+		for _, p := range s.Report.Bundle.Policies {
+			if p.Uid != "" {
+				note(p.Uid)
+			} else {
+				note(policyUID(p.Mrn))
+			}
+		}
+		res.checks = append(res.checks, bundleChecks(s.Report.Bundle, fmt.Sprintf("ran in scan %d", s.ID), only, seen)...)
+	}
+	defaults, err := host.Policies(ctx)
+	for _, p := range defaults {
+		if only != "" && !strings.EqualFold(p.UID, only) {
+			continue
+		}
+		b, berr := host.PolicyBundle(ctx, p)
+		if berr != nil {
+			res.failed = append(res.failed, p.UID)
+			continue
+		}
+		note(p.UID)
+		res.checks = append(res.checks, bundleChecks(b, p.Source, only, seen)...)
+	}
+	res.err = err
+	return res
 }
 
 // rankChecks are the checks with all of q's words, or, without one, those that

@@ -10,6 +10,7 @@ package checkdraft
 import (
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/cockroachdb/errors"
@@ -31,6 +32,8 @@ type Draft struct {
 	Filter string `json:"filter"`
 	// Impact is 1 to 100; 0 leaves it out.
 	Impact int `json:"impact,omitempty"`
+	// Requirements are the IDs of the requirements it covers.
+	Requirements []string `json:"requirements,omitempty"`
 	// Provider is the provider the query's resources come from; Prepare sets
 	// it.
 	Provider string `json:"-"`
@@ -47,6 +50,13 @@ func Prepare(schema resources.ResourcesSchema, d Draft) (Draft, error) {
 	d.Desc = strings.TrimSpace(bundle.SanitizeText(d.Desc))
 	d.MQL = strings.TrimSpace(bundle.SanitizeText(d.MQL))
 	d.Filter = strings.TrimSpace(bundle.SanitizeText(d.Filter))
+	var ids []string
+	for _, id := range d.Requirements {
+		if id = strings.Join(strings.Fields(bundle.SanitizeText(id)), " "); id != "" && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	d.Requirements = ids
 	switch {
 	case d.Title == "":
 		return d, errors.New("title is required")
@@ -121,7 +131,7 @@ func asSaved(schema resources.ResourcesSchema, d Draft) (Draft, error) {
 
 // NewCheck is the draft as a bundle takes it, its uid derived from the title.
 func (d Draft) NewCheck() bundle.NewCheck {
-	return bundle.NewCheck{UID: bundle.CheckUIDForTitle(d.Title), Title: d.Title, Desc: d.Desc, MQL: d.MQL, Filter: d.Filter, Provider: d.Provider, Impact: d.Impact}
+	return bundle.NewCheck{UID: bundle.CheckUIDForTitle(d.Title), Title: d.Title, Desc: d.Desc, MQL: d.MQL, Filter: d.Filter, Provider: d.Provider, Impact: d.Impact, Requirements: d.Requirements}
 }
 
 // compile compiles a query as the policy linter does.
@@ -271,6 +281,9 @@ func (d Draft) Text() string {
 	fmt.Fprintf(&b, "\nMQL\n%s\n\nRuns on\n%s\n", indent(d.MQL), indent(d.Filter))
 	if d.Impact > 0 {
 		fmt.Fprintf(&b, "\nImpact %d of 100\n", d.Impact)
+	}
+	if len(d.Requirements) > 0 {
+		fmt.Fprintf(&b, "\nRequirements %s\n", strings.Join(d.Requirements, ", "))
 	}
 	return b.String()
 }

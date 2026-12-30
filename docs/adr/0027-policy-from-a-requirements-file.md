@@ -5,9 +5,8 @@
 - **Deciders:** @chris-rock
 - **Consulted / Informed:** cnspec launcher owners, policy owners
 
-Points 1 to 5 and 8 are implemented, 4 and 5 with
-[0026](0026-agent-drafts-policy-checks.md). The list of requirements (6 and 7)
-is not.
+All points are implemented, 4 and 5 with
+[0026](0026-agent-drafts-policy-checks.md).
 
 ## Context
 
@@ -89,27 +88,38 @@ program is cnspec.
    works. It is not a tool to write files.
 5. **One question can save many checks**, as long as each ran on the target.
    This is what makes a list of 50 requirements practical.
-6. **cnspec keeps the list of requirements, not the agent.** Once a table is
-   read, a tool `requirements` tells cnspec which columns hold the ID and the
-   text, sets the outcome of rows, and returns the rows that are open.
-   `draft_check` takes the IDs a check covers. cnspec counts, so the number of
-   open rows does not depend on what the model remembers.
-7. **The policy carries the link.** A check gets the IDs of its requirements as
-   a tag. The full list with outcomes and reasons can be saved as CSV next to
-   the policy.
+6. **cnspec keeps the list of requirements, not the agent**
+   (`internal/requirements`). With the tool `requirements` the agent says which
+   columns hold the ID and the text, gets the open rows ten at a time, and
+   records what covers each. `draft_check` takes the IDs a check covers. cnspec
+   counts, so the number of open rows does not depend on what the model
+   remembers, and `/requirements` shows it to the user without a model.
+   - A row is `open`, `shipped` (with the uids of the checks, which must be in a
+     policy of the session), `drafted`, `saved` or `untestable` (with a reason).
+   - The agent cannot set `drafted` or `saved`: they follow from the check and
+     the user's answer. A check the user does not save leaves its rows open.
+   - A row without an ID gets its row number as ID, and a repeated ID gets it
+     added. Rows without a text are not taken; the agent is told which.
+   - The list belongs to the conversation and is not kept after it.
+7. **The policy carries the link.** A check gets the IDs of its requirements in
+   the tag `mondoo.com/requirements`, separated by commas. After a question, the
+   full list with checks and reasons is saved as a CSV file. It replaces an
+   earlier coverage file, and no other file.
 8. **cnspec reads `.xlsx` with the standard library** (`internal/document`). The format is XML in a
    zip file, and only cell text is needed. A formula gives the value Excel
    stored with it.
 
-Until the list of requirements exists, the guide the agent reads tells it to
-account for each ID. That depends on the model, so rows can be missed.
+Whether a check tests what its row says is still the model's judgement, and the
+user's when they save. cnspec knows that a row has a check, not that it is the
+right one.
 
 ### Open questions
 
-- **Shipped checks that cover a row.** The new policy could refer to them, or
-  the list could only name them. Whether a local bundle can refer to a single
+- **Shipped checks that cover a row.** The coverage names them, and the new policy
+  does not have them: the team runs the shipped policy as well. Whether a local bundle can refer to a single
   check of a policy in the registry has not been tried.
-- **The name of the tag** for requirement IDs.
+- **Going on in a later session.** The coverage file has what is needed to load
+  the list again. Nothing reads it yet.
 - **Without a person, for example in CI.** `--ask` cannot answer a question. A
   flag that names the file to read, and drafts returned in the transcript,
   would do. It is left for a later decision.
@@ -133,6 +143,9 @@ why untested checks are asked about one by one.
 in use. The tool only adds checks, does not follow links, refuses a file that
 does not parse, and shows that the file exists.
 
+**The coverage file.** Its text comes from the table and from the model. A cell
+that a spreadsheet would run as a formula gets a quote in front.
+
 **Parsing.** A zip file can expand to far more than its size. The reader takes
 files up to 16 MB, stops at 32 MB per part and at 500,000 cells, and returns at
 most 200 rows and about 24 KB per call. It does not run macros or load external links.
@@ -144,13 +157,16 @@ Measured on Linux, amd64: a sheet with 1,000 rows is read in 8 ms, one with
 that expands to 300 MB is refused after 0.3 s. Each page reads the file again.
 
 The model is the slow part. Each requirement needs at least a search and often
-a schema lookup, a query and a draft. Two limits of today have to move:
+a schema lookup, a query and a draft.
 
-- The agent for model servers stops after 10 rounds of tool calls in a row.
-  Working in groups of rows, with a message to the user in between, stays
-  within it only for small groups.
-- The tool list is kept small for small models: 11.0 KB with `read_file`, which
-  is also the limit. Another tool needs a higher limit, or a list that depends on the session.
+- The agent for model servers stopped after 10 rounds of tool calls in a row. It
+  is 40 now, for a group of ten rows with a few calls each. A model that loops
+  runs longer before it is stopped; the user can stop it at any time.
+- The tool list is kept small for small models. `requirements` is about 1.2 KB.
+  The other tools' texts were cut where they repeated the instructions, so the
+  list stays within 11 KB. That worked once: the next tool needs a higher
+  limit, or a list that depends on the session. How the shorter texts do with
+  small models was not measured.
 
 ## Consequences
 

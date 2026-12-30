@@ -50,6 +50,9 @@ type NewCheck struct {
 	Provider string
 	// Impact is 1 to 100; 0 leaves it out.
 	Impact int
+	// Requirements are the IDs of the requirements it covers, for its
+	// RequirementsTag.
+	Requirements []string
 }
 
 // AppendCheck adds a check to a bundle file, creating the file if there is
@@ -73,7 +76,7 @@ func AppendCheck(file string, c NewCheck) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return c.UID, writeFileAtomic(file, out)
+	return c.UID, WriteFileAtomic(file, out)
 }
 
 // AddCheck places a check inside a policy group. A check that is only in the
@@ -100,6 +103,9 @@ func AddCheck(b *Bundle, policyUID string, c NewCheck) error {
 	if strings.TrimSpace(c.Desc) != "" {
 		q.Docs = &MqueryDocs{Desc: c.Desc}
 	}
+	if len(c.Requirements) > 0 {
+		q.Tags = map[string]string{RequirementsTag: strings.Join(c.Requirements, ", ")}
+	}
 	if c.Impact > 0 {
 		q.Impact = &Impact{Value: &ImpactValue{Value: int32(c.Impact)}}
 	}
@@ -110,6 +116,10 @@ func AddCheck(b *Bundle, policyUID string, c NewCheck) error {
 	CompletePolicy(policy, c.Provider, c.Filter)
 	return nil
 }
+
+// RequirementsTag is the tag of a check with the IDs of the requirements it
+// covers, in the terms of whoever wrote them, separated by commas.
+const RequirementsTag = "mondoo.com/requirements"
 
 // Policy tags lint requires on every policy (policy-required-tags-missing).
 const (
@@ -337,10 +347,10 @@ func NextFreeUID(uid string, taken map[string]bool) string {
 	}
 }
 
-// writeFileAtomic writes data to path via a temp file in the same directory
+// WriteFileAtomic writes data to path via a temp file in the same directory
 // followed by a rename, so an interrupted or failed write cannot truncate or
-// corrupt the existing policy file. The rename is atomic on the same filesystem.
-func writeFileAtomic(path string, data []byte) error {
+// corrupt the existing file. The rename is atomic on the same filesystem.
+func WriteFileAtomic(path string, data []byte) error {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".gen-*")
 	if err != nil {

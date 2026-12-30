@@ -31,7 +31,7 @@ have the names cnspec's tools already use, or from servers the user configures.
    | Effect | The call | Tools |
    |---|---|---|
    | `Reads` | reads what cnspec knows | search, findings, guide, `mql-*` and others |
-   | `Runs` | runs MQL on the target or reads a file of the user, and waits for their approval where the rules ask for it (0025, 0027) | query, draft_check, read_file |
+   | `Runs` | runs MQL on the target or reads a file of the user, and waits for their approval where the rules ask for it (0025, 0027) | query, draft_check, read_file, requirements |
    | `Asks` | puts something to the user; only the answer has an effect | scan, save_policy |
    | `Changes` | changes the session at once | show, close_cnspec |
 

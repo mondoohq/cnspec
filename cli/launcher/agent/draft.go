@@ -35,15 +35,19 @@ func draftCheckTool(host Host) Tool {
 		"Propose a policy check you wrote: cnspec lints it, tries it on the current target and offers it to the user to review and save. "+
 			"One call per check. Read guide checks first.",
 		obj(map[string]any{
-			"title":  str("what must hold, up to 75 characters"),
-			"desc":   str("what it tests and why"),
-			"mql":    str("MQL that is true or false"),
-			"filter": str(`the assets it applies to, e.g. asset.family.contains("linux")`),
-			"impact": map[string]any{"type": "integer", "description": "1 to 100; 90 and up is critical"},
+			"title":        str("what must hold, up to 75 characters"),
+			"desc":         str("what it tests and why"),
+			"mql":          str("MQL that is true or false"),
+			"filter":       str(`the assets it applies to, e.g. asset.family.contains("linux")`),
+			"requirements": strList("IDs of the requirements it covers"),
+			"impact":       map[string]any{"type": "integer", "description": "1 to 100; 90 and up is critical"},
 		}, "title", "desc", "mql", "filter"),
 		func(ctx context.Context, d checkdraft.Draft) (string, error) {
 			d, err := checkdraft.Prepare(host.Schema(), d)
 			if err != nil {
+				return "", err
+			}
+			if err := host.Requirements().Known(d.Requirements); err != nil {
 				return "", err
 			}
 			run, err := host.Draft(ctx, d)
@@ -64,7 +68,7 @@ func savePolicyTool(host Host) Tool {
 		"Ask the user to save the checks from draft_check to a policy file, new or existing. Only when they want to save.",
 		obj(map[string]any{
 			"file":   str("path the user named, ending in .mql.yaml; leave out for the default"),
-			"checks": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "titles; all when left out"},
+			"checks": strList("titles; all when left out"),
 		}),
 		func(ctx context.Context, a in) (string, error) {
 			if err := host.SavePolicy(ctx, a.File, a.Checks); err != nil {
@@ -93,6 +97,9 @@ func draftReply(host Host, d checkdraft.Draft, run DraftRun) string {
 		b.WriteString("On " + run.Target + " its result is: " + run.Result + ".")
 	}
 	b.WriteString(" The user was offered to review it. Nothing is saved: when they want to save, call save_policy.")
+	if c := host.Requirements().Counts(); c.Total > 0 {
+		b.WriteString(" " + c.String() + ".")
+	}
 	if run.Out != "" {
 		b.WriteString("\n" + run.Out)
 	}

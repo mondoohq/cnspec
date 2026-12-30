@@ -5,11 +5,8 @@ the assets it applies to, and an impact. You write it; cnspec lints and tries
 it; the user reviews and saves it.
 
 Steps
-1. If the requirements are in a file, read it with read_file, all pages of it.
-   Tell the user how many there are and which columns you take as ID and text.
-   Work through them in groups of about ten, and account for each ID: a shipped
-   check, a new check, not testable and why, or open.
-   Split the text into single requirements. One check tests one thing. Name
+1. If the requirements are in a table, see "A table of requirements" below.
+   Else split the text into single requirements. One check tests one thing. Name
    what MQL cannot see (training, processes, intent) and leave it out.
 2. search with searchType check for each: a shipped check that fits is better
    than a new one. Say so, and draft only what is missing.
@@ -21,6 +18,23 @@ Steps
    it again. Tell the user what passes, what fails and what was not tried.
 6. When the user wants to save, call save_policy, with the file if they named
    one. cnspec asks them to confirm. Never say it is saved before you are told.
+
+A table of requirements
+1. read_file with limit 10 shows the columns. Then requirements with action load,
+   the header of the ID column and of the text; more takes others that help,
+   such as severity. Tell the user how many rows there are, which columns you
+   took, and which other sheets the file has.
+2. list returns the next open ones, 10 at a time; query picks a topic. For each,
+   follow the steps above, then record what covers it:
+   - a shipped check that tests all of it: set, status shipped, with its uid;
+   - a new check: draft_check with its ID in requirements;
+   - cnspec cannot see it: set, status untestable, with the reason;
+   - you need the user or another target: set, status open, with the reason.
+   Shipped checks depend on the current target: for another system, the user
+   connects one first.
+3. After each group tell the user the counts the tool gives, never your own, ask
+   to save the new checks, and go on when they want to.
+4. At the end, offer the coverage: action save asks them to save it as CSV.
 
 Title and impact
 - The title says what must hold: "SSH root login is disabled".

@@ -16,6 +16,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"go.mondoo.com/cnspec/cli/launcher/agent"
 	"go.mondoo.com/cnspec/cli/launcher/mqlshell"
+	"go.mondoo.com/cnspec/internal/requirements"
 	"go.mondoo.com/cnspec/policy"
 )
 
@@ -28,6 +29,7 @@ type host struct {
 	report   *policy.ReportCollection
 	scans    []agent.Scan
 	scanning bool
+	list     requirements.List // has its own lock
 }
 
 // Scans are the session's scans, oldest first.
