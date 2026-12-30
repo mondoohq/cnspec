@@ -412,7 +412,7 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 		m.policiesDone(msg)
 		return nil
 	case queryRequestMsg:
-		return m.query(pendingQuery{agent: !msg.silent, silent: msg.silent || msg.quiet, src: msg.mql, asset: msg.asset, conn: msg.conn, reply: msg.reply})
+		return m.query(pendingQuery{agent: !msg.silent, silent: msg.silent || msg.quiet, src: msg.mql, asset: msg.asset, conn: msg.conn, check: msg.check, reply: msg.reply})
 	case exportMsg:
 		m.export(msg.format)
 		return nil
@@ -466,12 +466,21 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 		msg.reply <- m.saveCoverage(msg.file)
 		return nil
 	case savePolicyMsg:
-		msg.reply <- m.savePolicy(msg.file, msg.titles)
-		return nil
+		return m.savePolicy(msg.req, true, func(err error) { msg.reply <- err })
+	case policyAskMsg:
+		return m.askSave(msg)
+	case policyMsg:
+		return m.policyMade(msg)
 	case draftMsg:
-		m.addDraft(msg.draft)
 		msg.reply <- nil
-		return nil
+		return m.addDraft(msg.draft)
+	case shippedMsg:
+		msg.reply <- nil
+		return m.addShipped(msg.checks)
+	case dropMsg:
+		cmd, err := m.dropDrafts(msg.titles)
+		msg.reply <- err
+		return cmd
 	case closeNowMsg:
 		return m.closeNow()
 	case splashDoneMsg:

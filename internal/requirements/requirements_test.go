@@ -129,7 +129,7 @@ func TestStatus(t *testing.T) {
 	assert.Equal(t, Saved, status("1.1"))
 
 	require.NoError(t, l.Set([]string{"1.2", "ROW 7"}, Untestable, nil, "training"))
-	assert.Equal(t, "4 requirements: 1 by new checks, 2 not testable, 1 open", l.Counts().String())
+	assert.Equal(t, "4 requirements: 1 covered by a saved policy, 2 not testable, 1 open", l.Counts().String())
 	l.Draft("Trained", []string{"1.2"})
 	assert.Equal(t, Drafted, status("1.2"), "it can be tested after all")
 	require.NoError(t, l.Set([]string{"row 7"}, Shipped, []Check{{"c", "p"}}, ""))
@@ -193,4 +193,24 @@ func TestCoverage(t *testing.T) {
 	if os.Symlink(file, link) == nil {
 		assert.ErrorContains(t, l.Write(link), "regular file")
 	}
+}
+
+// A row is saved once all shipped checks for it are copied to a policy.
+func TestSaveCopy(t *testing.T) {
+	l := loaded(t)
+	a, b, own := Check{"a", "linux"}, Check{"b", "linux"}, Check{"a", "team.mql.yaml"}
+	require.NoError(t, l.Set([]string{"1.1", "1.2"}, Shipped, []Check{a}, ""))
+	require.NoError(t, l.Set([]string{"row 7"}, Shipped, []Check{b, a, a}, ""))
+	assert.Equal(t, []Covers{{a, []string{"1.1", "row 7", "1.2"}}, {b, []string{"row 7"}}}, l.ShippedChecks())
+	l.SaveCopy(a, own)
+	assert.Equal(t, []Covers{{b, []string{"row 7"}}}, l.ShippedChecks())
+	assert.Equal(t, 2, l.Counts().By[Saved])
+	l.SaveCopy(b, Check{"b", "team.mql.yaml"})
+	assert.Equal(t, 3, l.Counts().By[Saved])
+	assert.Empty(t, l.ShippedChecks())
+
+	// another check for it is not in the policy yet
+	require.NoError(t, l.Set([]string{"1.1"}, Shipped, []Check{b}, ""))
+	assert.Equal(t, Shipped, l.Items("", "")[0].Status)
+	assert.Len(t, l.ShippedChecks(), 1)
 }

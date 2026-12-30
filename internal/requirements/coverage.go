@@ -21,7 +21,7 @@ import (
 // mark tells Excel that a CSV file is UTF-8.
 const mark = "\xef\xbb\xbf"
 
-var header = []string{"Requirement ID", "Requirement", "Status", "Shipped checks", "New checks", "Reason", "Source", "Source row"}
+var header = []string{"Requirement ID", "Requirement", "Status", "Shipped checks", "Checks in the saved policy", "Reason", "Source", "Source row"}
 
 // Coverage is the list as CSV.
 func (l *List) Coverage() ([]byte, error) {
@@ -30,11 +30,11 @@ func (l *List) Coverage() ([]byte, error) {
 	w := csv.NewWriter(&b)
 	_ = w.Write(header) // the errors are in w.Error
 	for _, it := range l.Items("", "") {
-		added := names(it.Saved)
+		saved := names(it.Saved)
 		for _, t := range it.Drafts {
-			added = append(added, "not saved: "+t)
+			saved = append(saved, "not saved: "+t)
 		}
-		row := []string{it.ID, it.Text, string(it.Status), strings.Join(names(it.Shipped), "\n"), strings.Join(added, "\n"), it.Reason, it.Source, strconv.Itoa(it.Row)}
+		row := []string{it.ID, it.Text, string(it.Status), strings.Join(names(it.Shipped), "\n"), strings.Join(saved, "\n"), it.Reason, it.Source, strconv.Itoa(it.Row)}
 		for i := range row {
 			row[i] = plain(row[i])
 		}

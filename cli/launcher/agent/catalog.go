@@ -198,6 +198,7 @@ type CheckRef struct {
 	Source string `json:"source"`
 
 	desc string // in full, for the search
+	from *policy.Bundle
 }
 
 // maxChecks is how many checks search returns at most: enough to
@@ -267,7 +268,7 @@ func bundleChecks(b *policy.Bundle, source, only string, seen map[string]bool) [
 					desc = m.Docs.Desc
 				}
 				seen[id] = true
-				ref := CheckRef{UID: id, Title: m.Title, Policy: uid, MQL: strings.TrimSpace(m.Mql), About: firstParagraph(desc, 400), Source: source, desc: desc}
+				ref := CheckRef{UID: id, Title: m.Title, Policy: uid, MQL: strings.TrimSpace(m.Mql), About: firstParagraph(desc, 400), Source: source, desc: desc, from: b}
 				if m.Impact != nil && m.Impact.Value != nil {
 					ref.Impact = m.Impact.Value.Value
 				}

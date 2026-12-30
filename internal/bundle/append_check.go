@@ -4,10 +4,12 @@
 package bundle
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/cockroachdb/errors"
@@ -22,23 +24,6 @@ var ErrUIDExists = errors.New("uid already used in this bundle")
 
 // GeneratedGroupTitle names the group generated checks are appended to.
 const GeneratedGroupTitle = "Generated checks"
-
-// LoadFile reads a bundle, treating a missing file as an empty one so a check
-// can be written into a path that does not exist yet.
-func LoadFile(file string) (*Bundle, error) {
-	data, err := os.ReadFile(file)
-	if os.IsNotExist(err) {
-		return &Bundle{}, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	b, err := ParseYaml(data)
-	if err != nil {
-		return nil, errors.Wrapf(err, "could not parse %s", file)
-	}
-	return b, nil
-}
 
 // NewCheck is a check to add to a bundle.
 type NewCheck struct {
@@ -55,28 +40,88 @@ type NewCheck struct {
 	Requirements []string
 }
 
-// AppendCheck adds a check to a bundle file, creating the file if there is
-// none. It keeps the file's comments, writes it in the format of `cnspec
-// policy format`, and replaces it in one step. A check whose uid is taken gets
-// the next free one. It returns the uid.
-func AppendCheck(file string, c NewCheck) (string, error) {
-	// A link could lead anywhere, and the rename would replace it.
-	if info, err := os.Lstat(file); err == nil && !info.Mode().IsRegular() {
-		return "", errors.Newf("%s is not a regular file", file)
+// Plan is a bundle file with checks added to it, not written yet.
+type Plan struct {
+	File string
+	// Data is what Write writes, in the format of `cnspec policy format`.
+	Data []byte
+	// Before is what the file holds now, nil when there is none.
+	Before []byte
+	// Checks and Copies are the uids of the checks in the file, in the order
+	// they were given.
+	Checks, Copies []string
+	// Added are the uids of the queries the file does not have yet: checks and
+	// the variants of copied ones.
+	Added []string
+}
+
+// PlanChecks adds checks to a bundle file, or to a new one if there is none. It
+// keeps the file's comments. A check whose uid is taken gets the next free one.
+// Nothing is written until Write.
+func PlanChecks(file string, checks []NewCheck, copies []CopiedCheck) (*Plan, error) {
+	p := &Plan{File: file}
+	var err error
+	if p.Before, err = readRegular(file); err != nil {
+		return nil, err
 	}
-	b, err := LoadFile(file)
+	b, err := ParseYaml(p.Before)
 	if err != nil {
-		return "", err
+		return nil, errors.Wrapf(err, "could not parse %s", file)
 	}
-	c.UID = NextFreeUID(c.UID, QueryUIDs(b))
-	if err := AddCheck(b, PolicyUIDForFile(file), c); err != nil {
-		return "", err
+	taken := QueryUIDs(b)
+	for _, c := range checks {
+		c.UID = NextFreeUID(c.UID, taken)
+		if err := AddCheck(b, PolicyUIDForFile(file), c); err != nil {
+			return nil, err
+		}
+		taken[c.UID] = true
+		p.Checks, p.Added = append(p.Checks, c.UID), append(p.Added, c.UID)
 	}
-	out, err := FormatBundle(b, false)
+	for _, c := range copies {
+		uids, added, err := addCopy(b, PolicyUIDForFile(file), c)
+		if err != nil {
+			return nil, err
+		}
+		p.Copies = append(p.Copies, uids[0])
+		if added {
+			p.Added = append(p.Added, uids...)
+		}
+	}
+	p.Data, err = FormatBundle(b, false)
+	return p, err
+}
+
+// Write writes the plan in one step. It fails when the file changed since the
+// plan was made: what is written is what was planned and shown.
+func (p *Plan) Write() error {
+	now, err := readRegular(p.File)
 	if err != nil {
-		return "", err
+		return err
 	}
-	return c.UID, WriteFileAtomic(file, out)
+	if (now == nil) != (p.Before == nil) || !bytes.Equal(now, p.Before) {
+		return errors.Newf("%s changed in the meantime", filepath.Base(p.File))
+	}
+	return WriteFileAtomic(p.File, p.Data)
+}
+
+// readRegular reads a file, nil when there is none. A link could lead anywhere,
+// and the rename of WriteFileAtomic would replace it.
+func readRegular(file string) ([]byte, error) {
+	info, err := os.Lstat(file)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.Newf("%s is not a regular file", file)
+	}
+	data, err := os.ReadFile(file)
+	if err == nil && data == nil {
+		data = []byte{}
+	}
+	return data, err
 }
 
 // AddCheck places a check inside a policy group. A check that is only in the
@@ -387,25 +432,28 @@ func WriteFileAtomic(path string, data []byte) error {
 // fail lint (query-uid-unique).
 func QueryUIDs(b *Bundle) map[string]bool {
 	out := map[string]bool{}
-	add := func(qs []*Mquery) {
-		for _, q := range qs {
-			if q != nil && q.Uid != "" {
-				out[q.Uid] = true
-			}
+	for _, q := range queriesOf(b) {
+		if q.Uid != "" {
+			out[q.Uid] = true
 		}
 	}
+	return out
+}
+
+// queriesOf are a bundle's queries, wherever they are.
+func queriesOf(b *Bundle) []*Mquery {
+	var out []*Mquery
 	if b == nil {
 		return out
 	}
-	add(b.Queries)
+	out = append(out, b.Queries...)
 	for _, p := range b.Policies {
 		if p == nil {
 			continue
 		}
 		for _, g := range p.Groups {
 			if g != nil {
-				add(g.Checks)
-				add(g.Queries)
+				out = append(append(out, g.Checks...), g.Queries...)
 			}
 		}
 	}
@@ -413,14 +461,14 @@ func QueryUIDs(b *Bundle) map[string]bool {
 		if pack == nil {
 			continue
 		}
-		add(pack.Queries)
+		out = append(out, pack.Queries...)
 		for _, g := range pack.Groups {
 			if g != nil {
-				add(g.Queries)
+				out = append(out, g.Queries...)
 			}
 		}
 	}
-	return out
+	return slices.DeleteFunc(out, func(q *Mquery) bool { return q == nil })
 }
 
 // SanitizeText is s as FormatBundle writes it: tabs expanded, trailing

@@ -41,7 +41,7 @@ var localCommands = []slashCmd{
 	{name: "new", args: "", desc: "start a new conversation", needsAgent: true},
 	{name: "stop", args: "", desc: "stop the agent's answer, or the scan"},
 	{name: "export", args: "json|yaml", desc: "write the results on screen to a file"},
-	{name: "save", args: "[file]", desc: "review the checks the agent wrote and save them to a policy file", needsAgent: true},
+	{name: "save", args: "[file]", desc: "review the policy the agent drafted and save it to a file", needsAgent: true},
 	{name: "requirements", args: "[file]", desc: "what covers the requirements the agent works on; with a file, save it as CSV", needsAgent: true},
 	{name: "disconnect", args: "[n|name]", desc: "close a connection: the current target, or one by number or name"},
 	{name: "expand", args: "", desc: "expand the chat"},
@@ -383,7 +383,7 @@ func (m *model) runLocal(name, args string) tea.Cmd {
 		return func() tea.Msg { return exportMsg{format} }
 	case "save":
 		a.expanded, m.dockFocus = true, true
-		m.reviewDrafts(args)
+		return m.reviewDrafts(args)
 	case "requirements":
 		m.requirementsCommand(args)
 	case "disconnect":
@@ -491,7 +491,7 @@ func (a *agentUI) reset() {
 	a.finding, a.noted, a.scroll = nil, false, 0
 	a.readable = nil
 	a.host.list.Clear()
-	a.drafts.waiting = nil // those under review end with their asks
+	a.drafts = draftState{round: a.drafts.round + 1}
 }
 
 // permissionsText is what /permissions shows.

@@ -26,7 +26,7 @@ const (
 	Open       Status = "open"
 	Shipped    Status = "shipped"    // a check cnspec ships covers it
 	Drafted    Status = "drafted"    // a new check for it waits to be saved
-	Saved      Status = "saved"      // a new check for it is in a policy file
+	Saved      Status = "saved"      // a check for it is in a policy file
 	Untestable Status = "untestable" // cnspec cannot test it
 )
 
@@ -67,6 +67,9 @@ type Item struct {
 	// Reason says why it is not testable or still open.
 	Reason string `json:"reason,omitempty"`
 
+	// copied are the shipped checks that are in Saved as copies
+	copied []Check
+
 	// said is what the agent set: Untestable or Open, else empty.
 	said Status
 }
@@ -77,7 +80,7 @@ func (it *Item) update() {
 		it.Status = it.said
 	case len(it.Drafts) > 0: // not settled, whatever else covers it
 		it.Status = Drafted
-	case len(it.Saved) > 0:
+	case len(it.Saved) > 0 && !slices.ContainsFunc(it.Shipped, func(c Check) bool { return !slices.Contains(it.copied, c) }):
 		it.Status = Saved
 	case len(it.Shipped) > 0:
 		it.Status = Shipped
@@ -277,7 +280,7 @@ func (c Counts) String() string {
 		status Status
 		words  string
 	}{
-		{Shipped, "covered by shipped checks"}, {Saved, "by new checks"}, {Drafted, "with a new check not saved yet"},
+		{Saved, "covered by a saved policy"}, {Shipped, "by shipped checks not saved in it"}, {Drafted, "by new checks not saved yet"},
 		{Untestable, "not testable"}, {Open, "open"},
 	} {
 		if n := c.By[s.status]; n > 0 || s.status == Open {
@@ -386,6 +389,7 @@ func (l *List) Set(ids []string, status Status, checks []Check, reason string) e
 		if status == Shipped {
 			it.said, it.Shipped = "", slices.Clone(checks)
 		}
+		it.copied = slices.DeleteFunc(it.copied, func(c Check) bool { return !slices.Contains(it.Shipped, c) })
 		it.update()
 	}
 	return nil
@@ -413,6 +417,53 @@ func (l *List) Save(title string, c Check) {
 	defer l.mu.Unlock()
 	for _, it := range l.drop(title) {
 		it.Saved = append(it.Saved, c)
+		it.update()
+	}
+}
+
+// ShippedChecks are the shipped checks that cover a requirement and were not
+// copied to a saved policy, each with the IDs of those it covers, in the order
+// of the list.
+func (l *List) ShippedChecks() []Covers {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []Covers
+	for _, it := range l.items {
+		for _, c := range it.Shipped {
+			if slices.Contains(it.copied, c) {
+				continue
+			}
+			i := slices.IndexFunc(out, func(o Covers) bool { return o.Check == c })
+			if i < 0 {
+				i = len(out)
+				out = append(out, Covers{Check: c})
+			}
+			if !slices.Contains(out[i].IDs, it.ID) {
+				out[i].IDs = append(out[i].IDs, it.ID)
+			}
+		}
+	}
+	return out
+}
+
+// Covers is a check and the requirements it covers.
+type Covers struct {
+	Check
+	IDs []string
+}
+
+// SaveCopy records that a shipped check was copied to a policy file, as c.
+func (l *List) SaveCopy(from, c Check) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, it := range l.items {
+		if !slices.Contains(it.Shipped, from) || slices.Contains(it.copied, from) {
+			continue
+		}
+		it.copied = append(it.copied, from)
+		if !slices.Contains(it.Saved, c) {
+			it.Saved = append(it.Saved, c)
+		}
 		it.update()
 	}
 }

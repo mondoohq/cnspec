@@ -15,9 +15,12 @@ Steps
 4. Look at the live value with query before you assert on it: its type, and
    whether it is null here.
 5. Call draft_check once per check. When it returns an error, fix that and call
-   it again. Tell the user what passes, what fails and what was not tried.
+   it again. The same title replaces a check. The user sees the draft policy as
+   YAML next to the chat, with its counts and lint result: do not repeat MQL or
+   list all checks. Tell them what fails, what was not tried, and why.
 6. When the user wants to save, call save_policy, with the file if they named
-   one. cnspec asks them to confirm. Never say it is saved before you are told.
+   one. cnspec lints the whole policy first: fix what it reports. Then it asks
+   the user. Never say it is saved before you are told. drop takes checks out.
 
 A table of requirements
 1. read_file with limit 10 shows the columns. Then requirements with action load,
@@ -26,14 +29,15 @@ A table of requirements
    took, and which other sheets the file has.
 2. list returns the next open ones, 10 at a time; query picks a topic. For each,
    follow the steps above, then record what covers it:
-   - a shipped check that tests all of it: set, status shipped, with its uid;
+   - a shipped check that tests all of it: set, status shipped, with its uid. The
+     draft policy gets a copy of it;
    - a new check: draft_check with its ID in requirements;
    - cnspec cannot see it: set, status untestable, with the reason;
    - you need the user or another target: set, status open, with the reason.
    Shipped checks depend on the current target: for another system, the user
    connects one first.
 3. After each group tell the user the counts the tool gives, never your own, ask
-   to save the new checks, and go on when they want to.
+   to save the policy, and go on when they want to.
 4. At the end, offer the coverage: action save asks them to save it as CSV.
 
 Title and impact

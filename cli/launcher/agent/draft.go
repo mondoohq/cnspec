@@ -5,8 +5,10 @@ package agent
 
 import (
 	"context"
+	"slices"
 	"strings"
 
+	"go.mondoo.com/cnspec/internal/bundle"
 	"go.mondoo.com/cnspec/internal/checkdraft"
 )
 
@@ -32,7 +34,7 @@ const noReview = "This run has no user to review it and saves nothing: put the c
 func draftCheckTool(host Host) Tool {
 	return tool("draft_check",
 		Info{Effect: Runs, Did: "tried a check", Unattended: func(result string) string { return result + "\n" + noReview }},
-		"Propose a policy check you wrote: cnspec lints it, tries it on the current target and offers it to the user to review and save. "+
+		"Add a check you wrote to the draft policy: cnspec lints it and tries it on the current target. "+
 			"One call per check. Read guide checks first.",
 		obj(map[string]any{
 			"title":        str("what must hold, up to 75 characters"),
@@ -58,20 +60,55 @@ func draftCheckTool(host Host) Tool {
 		})
 }
 
+// SaveRequest is what the agent asks the user to save.
+type SaveRequest struct {
+	File string // the default one when empty
+	// Titles are the drafts to save. With none, and no Copies, it is all of
+	// them and the shipped checks that cover a requirement.
+	Titles []string
+	// Copies are the shipped checks to save, by themselves or with Titles.
+	Copies []bundle.CopiedCheck
+}
+
 func savePolicyTool(host Host) Tool {
 	type in struct {
 		File   string   `json:"file"`
 		Checks []string `json:"checks"`
+		Drop   []string `json:"drop"`
 	}
 	return tool("save_policy",
-		Info{Effect: Asks, Did: "asked to save the checks", Unattended: func(string) string { return noReview }},
-		"Ask the user to save the checks from draft_check to a policy file, new or existing. Only when they want to save.",
+		Info{Effect: Asks, Did: "asked to save the policy", Unattended: func(string) string { return noReview }},
+		"Ask the user to save the draft policy to a file. Only when they want to save.",
 		obj(map[string]any{
-			"file":   str("path the user named, ending in .mql.yaml; leave out for the default"),
-			"checks": strList("titles; all when left out"),
+			"file":   str("path the user named, .mql.yaml"),
+			"checks": strList("only these: draft titles or shipped uids"),
+			"drop":   strList("draft titles to remove instead"),
 		}),
 		func(ctx context.Context, a in) (string, error) {
-			if err := host.SavePolicy(ctx, a.File, a.Checks); err != nil {
+			if len(a.Drop) > 0 {
+				if err := host.DropDrafts(ctx, a.Drop); err != nil {
+					return "", err
+				}
+				return "Removed from the draft. Nothing was saved.", nil
+			}
+			req := SaveRequest{File: a.File}
+			var known []CheckRef
+			if len(a.Checks) > 0 {
+				known = knownChecks(ctx, host, "").checks
+			}
+			for _, name := range a.Checks {
+				i := slices.IndexFunc(known, func(c CheckRef) bool { return c.UID == name })
+				if i < 0 {
+					req.Titles = append(req.Titles, name) // the UI knows the drafts
+					continue
+				}
+				c, err := bundle.CopyCheck(known[i].from, known[i].Policy, name)
+				if err != nil {
+					return "", err
+				}
+				req.Copies = append(req.Copies, c)
+			}
+			if err := host.SavePolicy(ctx, req); err != nil {
 				return "", err
 			}
 			return "cnspec asks the user now. Nothing is saved yet: a later message tells you what they answered.", nil
@@ -96,7 +133,7 @@ func draftReply(host Host, d checkdraft.Draft, run DraftRun) string {
 	default:
 		b.WriteString("On " + run.Target + " its result is: " + run.Result + ".")
 	}
-	b.WriteString(" The user was offered to review it. Nothing is saved: when they want to save, call save_policy.")
+	b.WriteString(" The user sees it in the draft policy next to the chat: do not repeat its MQL. Nothing is saved: when they want to save, call save_policy.")
 	if c := host.Requirements().Counts(); c.Total > 0 {
 		b.WriteString(" " + c.String() + ".")
 	}

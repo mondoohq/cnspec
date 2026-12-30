@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"go.mondoo.com/cnspec/cli/launcher/forms"
+	"go.mondoo.com/cnspec/internal/bundle"
 	"go.mondoo.com/cnspec/internal/checkdraft"
 	"go.mondoo.com/cnspec/internal/requirements"
 	"go.mondoo.com/cnspec/policy"
@@ -88,10 +89,14 @@ type Host interface {
 	// Draft tries a check on the active target, as the agent's query, and
 	// offers it to the user to review and save.
 	Draft(ctx context.Context, d checkdraft.Draft) (DraftRun, error)
-	// SavePolicy asks the user to save the drafts with these titles, all
-	// when empty, to a policy file, the default one when empty. It returns
+	// SavePolicy asks the user to save the draft of the policy. It returns
 	// once the user is asked, or says why it cannot ask.
-	SavePolicy(ctx context.Context, file string, titles []string) error
+	SavePolicy(ctx context.Context, req SaveRequest) error
+	// DropDrafts takes the checks with these titles out of the draft.
+	DropDrafts(ctx context.Context, titles []string) error
+	// ShippedChecks gives the UI the text of shipped checks that now cover a
+	// requirement: they are part of the draft.
+	ShippedChecks(ctx context.Context, checks []bundle.CopiedCheck) error
 	// AllowRead asks the user whether the agent may read a file, and returns
 	// their answer: nil, or why not.
 	AllowRead(ctx context.Context, f FileRef) error

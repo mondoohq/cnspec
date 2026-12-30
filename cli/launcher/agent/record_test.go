@@ -19,6 +19,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.mondoo.com/cnspec/cli/launcher/forms"
+	"go.mondoo.com/cnspec/internal/bundle"
 	"go.mondoo.com/cnspec/internal/checkdraft"
 	"go.mondoo.com/cnspec/internal/reportfixture"
 	"go.mondoo.com/cnspec/internal/requirements"
@@ -102,6 +103,8 @@ type fakeHost struct {
 	draftRun  DraftRun
 	saves     []string
 	reads     []FileRef
+	dropped   []string
+	shipped   []bundle.CopiedCheck
 	list      requirements.List
 	scans     []Scan
 	policies  []PolicyRef
@@ -154,12 +157,24 @@ func (h *fakeHost) Draft(_ context.Context, d checkdraft.Draft) (DraftRun, error
 	h.drafts = append(h.drafts, d)
 	return h.draftRun, nil
 }
-func (h *fakeHost) SavePolicy(_ context.Context, file string, titles []string) error {
+func (h *fakeHost) SavePolicy(_ context.Context, r SaveRequest) error {
 	if h.queryErr != nil {
 		return h.queryErr
 	}
-	h.saves = append(h.saves, file+": "+strings.Join(titles, ", "))
+	s := r.File + ": " + strings.Join(r.Titles, ", ")
+	for _, c := range r.Copies {
+		s += " + " + c.Policy + "/" + c.UID
+	}
+	h.saves = append(h.saves, s)
 	return nil
+}
+func (h *fakeHost) DropDrafts(_ context.Context, titles []string) error {
+	h.dropped = append(h.dropped, titles...)
+	return h.queryErr
+}
+func (h *fakeHost) ShippedChecks(_ context.Context, checks []bundle.CopiedCheck) error {
+	h.shipped = append(h.shipped, checks...)
+	return h.queryErr
 }
 func (h *fakeHost) AllowRead(_ context.Context, f FileRef) error {
 	h.reads = append(h.reads, f)

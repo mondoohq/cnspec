@@ -4,6 +4,7 @@
 package ui
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -33,7 +34,25 @@ func testDraft(title string) draft {
 	}
 }
 
-// The user sees all of a check before it is written, and only Save writes it.
+// send delivers a message and all that follows from it.
+func send(m *model, msg tea.Msg) {
+	_, cmd := m.Update(msg)
+	drive(m, cmd)
+}
+
+func addTestDraft(m *model, d draft) { send(m, draftMsg{draft: d, reply: make(chan error, 1)}) }
+
+// answerPolicy answers the question about the policy after it was on screen.
+func answerPolicy(t *testing.T, m *model, yes bool) {
+	t.Helper()
+	require.NotNil(t, m.agent.asking())
+	m.askView(100, 60)
+	later()
+	drive(m, m.answerAsk(yes))
+}
+
+// The draft is a file the user sees beside the chat, with one card in it. Only
+// Save writes it, and it writes what was shown.
 func TestDraftReview(t *testing.T) {
 	t.Chdir(t.TempDir())
 	dir, err := os.Getwd()
@@ -41,68 +60,101 @@ func TestDraftReview(t *testing.T) {
 	dir, err = filepath.EvalSymlinks(dir)
 	require.NoError(t, err)
 	m, fake, _ := agentSession(t)
+	send(m, tea.WindowSizeMsg{Width: 160, Height: 60})
 	m.agent.busy = true // what the agent is told waits in queued
 	file := filepath.Join(dir, draftsFile)
 
-	m.Update(draftMsg{draft: testDraft("One"), reply: make(chan error, 1)})
+	addTestDraft(m, testDraft("One"))
 	untried := testDraft("Two")
 	untried.run.Result = ""
-	m.Update(draftMsg{draft: untried, reply: make(chan error, 1)})
+	untried.MQL = `command("id").stdout != ""`
+	addTestDraft(m, untried)
 	fixed := testDraft("One")
 	fixed.MQL = `users.all(uid >= 1)`
-	m.Update(draftMsg{draft: fixed, reply: make(chan error, 1)})
+	addTestDraft(m, fixed)
 	require.Len(t, m.agent.offers, 1)
-	assert.Contains(t, m.agent.offers[0].label, "2 checks", "the corrected one replaced the first")
-	assert.Nil(t, m.agent.asking(), "nothing opens by itself")
+	assert.Contains(t, m.agent.offers[0].label, "2 new checks", "the corrected one replaced the first")
+	assert.Nil(t, m.agent.asking(), "nothing asks by itself")
+	chat := dockText(m)
+	assert.Equal(t, 1, strings.Count(chat, "Policy draft"), "one card")
+	assert.Contains(t, chat, "New checks on ubuntu-box: 1 pass, 0 fail, 1 without a result")
+	assert.Contains(t, chat, "Lint: no problems")
+	assert.NotContains(t, chat, "users.all", "the chat has the summary only")
+	assert.Contains(t, screenText(m), "users.all(uid >= 1)", "the file is beside it")
+	assert.NotContains(t, screenText(m), "users.all(uid >= 0)")
+	assert.False(t, m.paneFocus, "the user keeps the focus")
 
 	openOffer(t, m)
-	require.Len(t, m.agent.asks, 2, "the one that did not run has its own question")
+	require.Len(t, m.agent.asks, 1)
 	k := m.agent.asking()
-	assert.Contains(t, k.title, file)
-	for _, s := range []string{"One", "Why it matters.", "users.all(uid >= 1)", `asset.family.contains("linux")`, "Impact 70", "Passes on ubuntu-box"} {
-		assert.Contains(t, k.detail, s)
-	}
+	assert.Contains(t, k.title, file+" (a new file)")
+	assert.Contains(t, k.detail, "run commands:\n  - Two")
+	assert.Contains(t, k.detail, "without a result, so nobody saw them work:\n  - Two")
+	assert.NotContains(t, k.detail, "users.all")
+	assert.Contains(t, screenText(m), "users.all(uid >= 1)")
+	assert.Contains(t, screenText(m), "beside this")
 	assert.NoFileExists(t, file)
-	m.askView(100, 40) // on screen to its end
-	later()
-	m.answerAsk(true)
-	b, err := bundle.LoadFile(file)
-	require.NoError(t, err)
-	assert.Len(t, bundle.QueryUIDs(b), 1)
-	assert.Empty(t, m.agent.queued, "the agent hears once, after the last one")
 
-	assert.Contains(t, m.agent.asking().detail, "Not tried")
-	assert.NotContains(t, m.agent.asking().title, "new file", "the first answer wrote it")
-	later()
-	m.answerAsk(false)
-	b, err = bundle.LoadFile(file)
+	// what changes during the question is for the next one
+	addTestDraft(m, testDraft("Three"))
+	answerPolicy(t, m, false)
+	assert.NoFileExists(t, file)
+	assert.Contains(t, strings.Join(m.agent.queued, " "), "did not save")
+	assert.Len(t, m.agent.drafts.waiting, 3, "no keeps the draft")
+	assert.Contains(t, m.agent.offers[0].label, "3 new checks")
+	reply := make(chan error, 1)
+	send(m, dropMsg{titles: []string{"Four"}, reply: reply})
+	require.ErrorContains(t, <-reply, `"Four"`)
+	send(m, dropMsg{titles: []string{"Two"}, reply: reply})
+	require.NoError(t, <-reply)
+
+	m.agent.queued = nil
+	openOffer(t, m)
+	shown := m.agent.entry(m.agent.drafts.card).pol.text
+	answerPolicy(t, m, true)
+	data, err := os.ReadFile(file)
 	require.NoError(t, err)
-	assert.Len(t, bundle.QueryUIDs(b), 1)
+	assert.Equal(t, shown, string(data))
+	b, err := bundle.ParseYaml(data)
+	require.NoError(t, err)
+	assert.Len(t, bundle.QueryUIDs(b), 2)
 	told := strings.Join(m.agent.queued, " ")
-	assert.Contains(t, told, "saved to the policy cnspec-checks: One")
-	assert.Contains(t, told, "did not save: Two")
+	assert.Contains(t, told, "saved the policy cnspec-checks: 2 new checks")
 	assert.NotContains(t, told, dir, "the agent does not need the path")
 	assert.Len(t, fake.prompts, 1)
+	assert.Contains(t, dockText(m), "Policy saved")
+	assert.NotContains(t, dockText(m), "Policy draft")
 
 	// the file is a policy the tools know now
 	urls, err := m.agent.host.bundles([]string{"cnspec-checks"})
 	require.NoError(t, err)
 	assert.Equal(t, []string{file}, urls)
-	pb, err := m.agent.host.PolicyBundle(t.Context(), agent.PolicyRef{UID: "cnspec-checks", URL: file})
-	require.NoError(t, err)
-	assert.Equal(t, "cnspec-checks", pb.Policies[0].Uid)
-	assert.Nil(t, m.agent.asking())
+
+	// the next draft adds to it: a card of its own, and marks in the file
+	addTestDraft(m, testDraft("Five"))
+	chat = dockText(m)
+	assert.Contains(t, chat, "Policy saved")
+	assert.Contains(t, chat, "1 new check · added to the 2 checks in the file")
+	var added, old int
+	for _, l := range strings.Split(screenText(m), "\n") {
+		if _, body, ok := strings.Cut(l, "││"); ok && strings.HasPrefix(strings.TrimLeft(body, " ▌"), "+ ") {
+			added++
+		} else if strings.Contains(l, "uid: one") {
+			old++
+		}
+	}
+	assert.Greater(t, added, 5)
+	assert.Equal(t, 1, old)
 }
 
-// The agent asks to save in the user's words. One question covers the checks
-// that ran, and the file is only written after Save.
+// The agent asks to save in the user's words, and hears why it cannot.
 func TestSavePolicy(t *testing.T) {
 	t.Chdir(t.TempDir())
 	m, _, _ := agentSession(t)
 	m.agent.busy = true
 	save := func(file string, titles ...string) error {
 		reply := make(chan error, 1)
-		m.Update(savePolicyMsg{file: file, titles: titles, reply: reply})
+		send(m, savePolicyMsg{req: agent.SaveRequest{File: file, Titles: titles}, reply: reply})
 		return <-reply
 	}
 	assert.ErrorContains(t, save(""), "no checks to save yet")
@@ -112,7 +164,7 @@ func TestSavePolicy(t *testing.T) {
 		if title == "Two" {
 			d.run.Result = "fail"
 		}
-		m.addDraft(d)
+		addTestDraft(m, d)
 	}
 	assert.ErrorContains(t, save("team", "Four"), `"Four"`)
 	assert.ErrorContains(t, save("deployment.yaml"), ".mql.yaml")
@@ -122,42 +174,120 @@ func TestSavePolicy(t *testing.T) {
 
 	require.NoError(t, save("team.mql.yaml", "One", "Two"))
 	require.Len(t, m.agent.asks, 1)
+	assert.ErrorContains(t, save("team.mql.yaml"), "wait for the answer")
 	k := m.agent.asking()
-	assert.Contains(t, k.title, "these 2 checks")
 	assert.Contains(t, k.title, "team.mql.yaml (a new file)")
-	assert.Contains(t, k.detail, "1. One: pass\n2. Two: fail\n")
-	assert.Equal(t, 2, strings.Count(k.detail, "users.all(uid >= 0)"), "each is there in full")
-	assert.Contains(t, m.agent.offers[0].label, "the check", "Three still waits")
-
-	// Save counts only once the end was on screen; page down skips no line
-	later()
-	m.askView(100, 8)
-	m.answerAsk(true)
-	require.NotNil(t, m.agent.asking())
-	assert.NoFileExists(t, "team.mql.yaml")
-	seen := ""
-	for range 20 {
-		lines, _ := m.askView(100, 8)
-		seen += strings.Join(lines, "\n")
-		m.askKey(tea.KeyMsg{Type: tea.KeyPgDown})
-	}
-	for _, l := range strings.Split(k.detail, "\n") {
-		assert.Contains(t, seen, l)
-	}
-	m.answerAsk(true)
-	b, err := bundle.LoadFile("team.mql.yaml")
-	require.NoError(t, err)
+	assert.Contains(t, k.detail, "2 new checks\nNew checks on ubuntu-box: 1 pass, 1 fail\nLint: no problems")
+	answerPolicy(t, m, true)
+	b := savedBundle(t, "team.mql.yaml")
 	assert.Len(t, bundle.QueryUIDs(b), 2)
-	assert.Contains(t, strings.Join(m.agent.queued, " "), "saved to the policy team: One; Two")
+	assert.Contains(t, m.agent.offers[len(m.agent.offers)-1].label, "1 new check", "Three still waits")
 
-	require.NoError(t, save("team.mql.yaml"))
-	assert.Contains(t, m.agent.asking().title, "which exists")
-	m.askView(100, 40)
-	later()
-	m.answerAsk(true)
-	b, err = bundle.LoadFile("team.mql.yaml")
+	// it goes to the same file, unless that changed since the question
+	require.NoError(t, save(""))
+	assert.Contains(t, m.agent.asking().title, "team.mql.yaml, which exists")
+	data, err := os.ReadFile("team.mql.yaml")
 	require.NoError(t, err)
-	assert.Len(t, bundle.QueryUIDs(b), 3)
+	require.NoError(t, os.WriteFile("team.mql.yaml", append([]byte("# mine\n"), append(data, "# last\n"...)...), 0o600))
+	answerPolicy(t, m, true)
+	assert.Contains(t, dockText(m), "could not save the policy: team.mql.yaml changed")
+	require.NoError(t, save(""))
+	assert.Contains(t, m.agent.asking().detail, "Comments in the file that saving removes:\n  - # last", "the formatter keeps the other one")
+	answerPolicy(t, m, true)
+	assert.Len(t, bundle.QueryUIDs(savedBundle(t, "team.mql.yaml")), 3)
+	data, err = os.ReadFile("team.mql.yaml")
+	require.NoError(t, err)
+	assert.Contains(t, string(data), "# mine")
+
+	// lint reads all of the policy: what saving would break goes to the agent
+	bad := testDraft("Bad")
+	bad.MQL = "users.all(nope == 1)"
+	addTestDraft(m, bad)
+	assert.Contains(t, dockText(m), "Lint: ")
+	assert.ErrorContains(t, save(""), "policy lint finds errors in team.mql.yaml")
+	assert.Nil(t, m.agent.asking())
+	// a file with problems of its own can still get checks
+	require.NoError(t, os.WriteFile("old.mql.yaml", bytes.ReplaceAll(data, []byte("uid >= 0"), []byte("nope >= 0")), 0o600))
+	addTestDraft(m, testDraft("Good"))
+	require.NoError(t, save("old.mql.yaml", "Good"))
+	assert.Contains(t, m.agent.asking().detail, "Lint: no new problems (")
+}
+
+func savedBundle(t *testing.T, file string) *bundle.Bundle {
+	t.Helper()
+	data, err := os.ReadFile(file)
+	require.NoError(t, err)
+	b, err := bundle.ParseYaml(data)
+	require.NoError(t, err)
+	return b
+}
+
+// Without room beside the chat the policy opens over the question, and only
+// goes back to it. The keys never answer by accident.
+func TestPolicyOverQuestion(t *testing.T) {
+	t.Chdir(t.TempDir())
+	m, _, _ := agentSession(t)
+	send(m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	addTestDraft(m, testDraft("One"))
+	assert.Nil(t, m.details, "it does not cover the chat by itself")
+	runKey := func(k string) { m.View(); send(m, key(k)) }
+	openOffer(t, m)
+	later()
+	assert.Contains(t, screenText(m), "Show the whole policy")
+	assert.NotContains(t, screenText(m), "users.all")
+	runKey("v")
+	assert.Contains(t, screenText(m), "- uid: ")
+	top := m.details.top
+	runKey("pgdown")
+	assert.Greater(t, m.details.top, top)
+	assert.Contains(t, screenText(m), "users.all(uid >= 0)")
+	runKey("tab")
+	assert.False(t, m.agent.asking().onYes)
+	runKey("enter")
+	assert.NotNil(t, m.agent.asking(), "back to the question")
+	assert.Contains(t, screenText(m), "Save the policy to")
+	runKey("v")
+	runKey("esc")
+	require.NotNil(t, m.agent.asking())
+	runKey("tab")
+	runKey("enter")
+	assert.Nil(t, m.agent.asking())
+	assert.FileExists(t, draftsFile)
+	assert.Contains(t, screenText(m), "Policy saved", "the chat is back")
+}
+
+// The pane follows the agent until the user moves in the file, and stays closed
+// once they closed it.
+func TestPolicyPane(t *testing.T) {
+	t.Chdir(t.TempDir())
+	m, _, _ := agentSession(t)
+	send(m, tea.WindowSizeMsg{Width: 160, Height: 24})
+	for _, title := range []string{"One", "Two", "Three", "Four"} {
+		addTestDraft(m, testDraft(title))
+		assert.Contains(t, screenText(m), "title: "+title)
+	}
+	m.focusPane(true)
+	send(m, key("home"))
+	addTestDraft(m, testDraft("Five"))
+	assert.NotContains(t, screenText(m), "title: Five")
+	assert.Contains(t, screenText(m), "uid: cnspec-checks")
+
+	var copiedText string
+	m.copyText = func(s string) { copiedText = s }
+	send(m, key("c"))
+	assert.Contains(t, copiedText, "title: Five")
+	send(m, key("s"))
+	require.NotNil(t, m.agent.asking())
+	answerPolicy(t, m, false)
+
+	m.closeDetails()
+	addTestDraft(m, testDraft("Six"))
+	assert.Nil(t, m.details)
+	runLine(m, "/save") // the question is about it
+	assert.NotNil(t, m.details)
+	m.agent.reset()
+	assert.Zero(t, m.agent.drafts.waiting)
+	assert.False(t, m.agent.drafts.asking)
 }
 
 func TestSaveCommand(t *testing.T) {
@@ -168,19 +298,15 @@ func TestSaveCommand(t *testing.T) {
 
 	// a file it cannot write to keeps the check for another try
 	require.NoError(t, os.Mkdir("taken.mql.yaml", 0o700))
-	m.addDraft(testDraft("One"))
+	addTestDraft(m, testDraft("One"))
 	runLine(m, "/save taken")
-	m.askView(100, 40)
-	later()
-	m.answerAsk(true)
-	assert.Contains(t, dockText(m), "could not save One")
+	assert.Nil(t, m.agent.asking())
+	assert.Contains(t, dockText(m), "not a regular file")
 	require.Len(t, m.agent.drafts.waiting, 1)
 
 	runLine(m, "/save Team")
 	assert.Contains(t, m.agent.asking().title, "Team.mql.yaml")
-	m.askView(100, 40)
-	later()
-	m.answerAsk(true)
+	answerPolicy(t, m, true)
 	assert.FileExists(t, "Team.mql.yaml")
 
 	// the offer scans the current target with that file only
@@ -193,10 +319,6 @@ func TestSaveCommand(t *testing.T) {
 	argv := strings.Join(started.argv(), " ")
 	assert.True(t, strings.HasPrefix(argv, "scan local --policy-bundle "), argv)
 	assert.True(t, strings.HasSuffix(argv, "Team.mql.yaml"), argv)
-
-	m.addDraft(testDraft("Two"))
-	m.agent.reset()
-	assert.Empty(t, m.agent.drafts.waiting, "a new conversation starts without the old one's checks")
 }
 
 // A draft's filter runs first and the check only where it is true, both under
@@ -256,7 +378,7 @@ func TestDraftRuns(t *testing.T) {
 	assert.Equal(t, m.targetName(), run.Target)
 	assert.Contains(t, ran, linux)
 	assert.Contains(t, ran, `users.length > 0`)
-	assert.Contains(t, dockText(m), "users.length > 0")
+	assert.Contains(t, dockText(m), "tried users.length > 0 · passes", "its title, which is the MQL here")
 	assert.NotContains(t, dockText(m), "asset.family", "only the check shows in the chat")
 
 	run, err = try(`users.length > 1`, windows)

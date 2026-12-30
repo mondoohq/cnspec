@@ -205,14 +205,22 @@ func TestSanitizeTextMatchesFormatBundle(t *testing.T) {
 	}
 }
 
-// AppendCheck creates the file, adds to it, keeps its comments, and never
-// takes a uid twice or writes through a link. Synthetic.
-func TestAppendCheck(t *testing.T) {
+// A plan creates the file or adds to it, keeps its comments, never takes a uid
+// twice or writes through a link, and writes only what was planned. Synthetic.
+func TestPlanChecks(t *testing.T) {
+	add := func(file string, c NewCheck) (string, error) {
+		p, err := PlanChecks(file, []NewCheck{c}, nil)
+		if err != nil {
+			return "", err
+		}
+		assert.Equal(t, p.Checks, p.Added)
+		return p.Checks[0], p.Write()
+	}
 	dir := t.TempDir()
 	file := filepath.Join(dir, "team-checks.mql.yaml")
 	c := NewCheck{UID: "no-guest", Title: "No guest", Desc: "Guests are shared.", MQL: "users.none(name == \"guest\")\nusers.all(uid >= 0)",
 		Filter: `asset.family.contains("linux")`, Provider: "os", Impact: 70}
-	uid, err := AppendCheck(file, c)
+	uid, err := add(file, c)
 	require.NoError(t, err)
 	assert.Equal(t, "no-guest", uid)
 
@@ -220,7 +228,7 @@ func TestAppendCheck(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(file, append([]byte("# ours\n"), data...), 0o600))
 	require.NoError(t, os.Chmod(file, 0o600))
-	uid, err = AppendCheck(file, c)
+	uid, err = add(file, c)
 	require.NoError(t, err)
 	assert.Equal(t, "no-guest-2", uid)
 
@@ -244,14 +252,35 @@ func TestAppendCheck(t *testing.T) {
 
 		link := filepath.Join(dir, "link.mql.yaml")
 		require.NoError(t, os.Symlink(file, link))
-		_, err = AppendCheck(link, c)
+		_, err = add(link, c)
 		assert.ErrorContains(t, err, "not a regular file")
 	}
 
 	bad := filepath.Join(dir, "bad.mql.yaml")
 	require.NoError(t, os.WriteFile(bad, []byte("policies: 3\n"), 0o600))
-	_, err = AppendCheck(bad, c)
+	_, err = add(bad, c)
 	require.Error(t, err)
 	data, _ = os.ReadFile(bad)
 	assert.Equal(t, "policies: 3\n", string(data), "a file it cannot read stays as it is")
+
+	// what the user was shown is written, or nothing
+	plan, err := PlanChecks(file, []NewCheck{c, c}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"no-guest-3", "no-guest-4"}, plan.Checks)
+	before, err := os.ReadFile(file)
+	require.NoError(t, err)
+	assert.Equal(t, before, plan.Before, "planning writes nothing")
+	require.NoError(t, os.WriteFile(file, append(before, "# edited\n"...), 0o600))
+	require.ErrorContains(t, plan.Write(), "changed in the meantime")
+	require.NoError(t, os.WriteFile(file, before, 0o600))
+	require.NoError(t, plan.Write())
+	after, err := os.ReadFile(file)
+	require.NoError(t, err)
+	assert.Equal(t, string(plan.Data), string(after))
+
+	plan, err = PlanChecks(filepath.Join(dir, "new.mql.yaml"), []NewCheck{c}, nil)
+	require.NoError(t, err)
+	assert.Nil(t, plan.Before)
+	require.NoError(t, os.WriteFile(plan.File, nil, 0o600))
+	require.ErrorContains(t, plan.Write(), "changed", "a file that appeared since")
 }

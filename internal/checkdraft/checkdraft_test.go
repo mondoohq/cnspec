@@ -116,15 +116,14 @@ func TestPrepare(t *testing.T) {
 
 	// what is reviewed is what the file gets
 	file := filepath.Join(t.TempDir(), "x.mql.yaml")
-	_, err = bundle.AppendCheck(file, d.NewCheck())
+	plan, err := bundle.PlanChecks(file, []bundle.NewCheck{d.NewCheck()}, nil)
 	require.NoError(t, err)
-	b, err := bundle.LoadFile(file)
+	b, err := bundle.ParseYaml(plan.Data)
 	require.NoError(t, err)
 	q := b.Policies[0].Groups[0].Checks[0]
 	assert.Equal(t, d.MQL, strings.TrimSpace(q.Mql))
-	for _, s := range []string{d.Title, d.Desc, d.MQL, d.Filter, "Impact 90"} {
-		assert.Contains(t, d.Text(), s)
-	}
+	assert.Equal(t, d.Title, q.Title)
+	assert.Equal(t, d.Desc, strings.TrimSpace(q.Docs.Desc))
 
 	for want, change := range map[string]func(*Draft){
 		"title is required":        func(d *Draft) { d.Title = " \n" },

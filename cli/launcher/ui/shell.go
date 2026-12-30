@@ -98,10 +98,11 @@ type pendingQuery struct {
 	src, asset string
 	conn       string // the agent's connection: an id or a name
 	reply      chan queryReply
-	entry      int  // its line in the dock, -1 without one
-	local      bool // it runs on this computer
-	silent     bool // cnspec's own: not in the dock
-	approved   bool // the user approved the commands it runs
+	entry      int    // its line in the dock, -1 without one
+	local      bool   // it runs on this computer
+	silent     bool   // cnspec's own: not in the dock
+	check      string // the title of the check it tries
+	approved   bool   // the user approved the commands it runs
 	took       time.Duration
 	target     string // where it ran
 }
@@ -139,6 +140,8 @@ type (
 		silent bool
 		// quiet is the agent's query, with all its rules, but not in the dock
 		quiet bool
+		// check is the title of the check the query tries
+		check string
 	}
 	shellReadyMsg struct {
 		conn    *connection
@@ -283,7 +286,7 @@ func (m *model) query(q pendingQuery) tea.Cmd {
 	q.byAgent = q.byAgent || q.agent
 	if !q.silent {
 		q.entry = m.agent.base + len(m.agent.entries)
-		m.agent.entries = append(m.agent.entries, chatEntry{kind: chatMQL, text: clean(q.src), byAgent: q.byAgent, summary: "running…"})
+		m.agent.entries = append(m.agent.entries, chatEntry{kind: chatMQL, text: clean(q.src), byAgent: q.byAgent, check: visible(q.check), summary: "running…"})
 	}
 	c := m.shell.active
 	if q.conn != "" {
@@ -556,6 +559,10 @@ func (m *model) queryDone(msg queryDoneMsg) tea.Cmd {
 			}
 			if ran != nil {
 				ran.q = info
+				if msg.check != "" {
+					ran.summary = verdictText(msg.res.Verdict)
+					break // the details have the result
+				}
 				if i := msg.entry + 1 - a.base; i < len(a.entries) && a.entries[i].kind == chatAsMQL {
 					a.entries = slices.Insert(a.entries, i, res) // under its line, above "ask instead"
 					break
@@ -572,6 +579,19 @@ func (m *model) queryDone(msg queryDoneMsg) tea.Cmd {
 		msg.reply <- queryReply{out: reply, err: msg.err, verdict: msg.res.Verdict, target: msg.target}
 	}
 	return nil
+}
+
+// verdictText is a check's result in a word.
+func verdictText(v mqlshell.Verdict) string {
+	switch v {
+	case mqlshell.Pass:
+		return "passes"
+	case mqlshell.Fail:
+		return "fails"
+	case mqlshell.Skip:
+		return "skipped"
+	}
+	return string(v)
 }
 
 // needsRoot tells whether a query failed for want of privileges.

@@ -12,6 +12,7 @@ import (
 	"go.mondoo.com/cnspec/internal/bundle"
 	"go.mondoo.com/cnspec/internal/document"
 	"go.mondoo.com/cnspec/internal/requirements"
+	"go.mondoo.com/cnspec/policy"
 )
 
 // From a list to a policy whose checks name their requirements, and a coverage
@@ -22,14 +23,12 @@ func TestRequirementsCoverage(t *testing.T) {
 	m.agent.busy = true // what the agent is told waits in queued
 	answer := func(yes bool) {
 		require.NotNil(t, m.agent.asking())
-		m.askView(100, 60)
-		later()
-		m.answerAsk(yes)
+		answerPolicy(t, m, yes)
 	}
 	offer := func(title string, ids ...string) {
 		d := testDraft(title)
 		d.Requirements = ids
-		m.Update(draftMsg{draft: d, reply: make(chan error, 1)})
+		addTestDraft(m, d)
 	}
 	save := func(file string) error {
 		reply := make(chan error, 1)
@@ -46,18 +45,34 @@ func TestRequirementsCoverage(t *testing.T) {
 	offer("One", "A-1", "A-2")
 	assert.Equal(t, 2, list.Counts().By[requirements.Drafted])
 	runLine(m, "/save team")
-	assert.Contains(t, m.agent.asking().detail, "Requirements A-1, A-2")
 	answer(true)
 	assert.Equal(t, 2, list.Counts().By[requirements.Saved])
-	b, err := bundle.LoadFile("team.mql.yaml")
-	require.NoError(t, err)
+	b := savedBundle(t, "team.mql.yaml")
 	assert.Equal(t, "A-1, A-2", b.Policies[0].Groups[0].Checks[0].Tags[bundle.RequirementsTag])
-	assert.Contains(t, m.agent.queued[len(m.agent.queued)-1], "3 requirements: 2 by new checks, 1 open")
+	assert.Contains(t, m.agent.queued[len(m.agent.queued)-1], "3 requirements: 2 covered by a saved policy, 1 open")
 
 	offer("Three", "A-3")
 	runLine(m, "/save team")
 	answer(false)
-	assert.Equal(t, 1, list.Counts().By[requirements.Open], "not saved is open")
+	assert.Equal(t, 1, list.Counts().By[requirements.Drafted], "not saved stays in the draft")
+	_, err = m.dropDrafts([]string{"Three"})
+	require.NoError(t, err)
+	assert.Equal(t, 1, list.Counts().By[requirements.Open])
+
+	// a shipped check for a row is copied into the policy, also without a new one
+	shipped, err := bundle.CopyCheck(&policy.Bundle{Policies: []*policy.Policy{{Uid: "linux", Name: "Linux", Groups: []*policy.PolicyGroup{
+		{Checks: []*policy.Mquery{{Uid: "linux-no-guest", Title: "No guest", Mql: "users.none(uid == 1)"}}}}}}}, "linux", "linux-no-guest")
+	require.NoError(t, err)
+	require.NoError(t, list.Set([]string{"A-3"}, requirements.Shipped, []requirements.Check{{UID: "linux-no-guest", Policy: "linux"}}, ""))
+	send(m, shippedMsg{checks: []bundle.CopiedCheck{shipped}, reply: make(chan error, 1)})
+	assert.Contains(t, dockText(m), "1 shipped check, copied · added to the 1 check in the file")
+	runLine(m, "/save")
+	answer(true)
+	assert.Equal(t, 3, list.Counts().By[requirements.Saved])
+	b = savedBundle(t, "team.mql.yaml")
+	require.Len(t, b.Policies[0].Groups, 2)
+	assert.Equal(t, map[string]string{bundle.RequirementsTag: "A-3", bundle.CopiedFromTag: "linux/linux-no-guest@"}, b.Policies[0].Groups[1].Checks[0].Tags)
+	assert.Empty(t, m.shippedCopies(), "it is not offered again")
 
 	assert.ErrorContains(t, save("r.txt"), "ends in .csv")
 	require.NoError(t, os.WriteFile("r.csv", []byte("mine"), 0o600))

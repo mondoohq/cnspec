@@ -23,11 +23,10 @@ import (
 )
 
 // Drafts are policy checks the agent wrote with its draft_check tool. Each was
-// linted and tried on the current target. They wait in the dock as one offer.
-// Opening it, /save, or the agent's save_policy asks the user to save them, all
-// of each check on screen, and only the user's Save writes the file. One
-// question covers the checks that passed or failed on the target; a check
-// without such a result has its own.
+// linted and tried on the current target. They wait in the draft of the policy
+// (policydraft.go), with an offer in the dock. Opening it, /save, or the agent's
+// save_policy asks the user to save the policy, and only the user's Save writes
+// the file. The answer no keeps the draft.
 
 // draftsFile is where checks are saved, in the current directory, unless the
 // user picks a file.
@@ -37,27 +36,46 @@ const draftsFile = "cnspec-checks.mql.yaml"
 type draft struct {
 	checkdraft.Draft
 	run agent.DraftRun
+	id  int // a corrected one gets a new id
 }
 
-// draftState are the drafts and the review of them.
+// tried tells whether it passed or failed on a target.
+func (d draft) tried() bool {
+	return d.run.Result == string(mqlshell.Pass) || d.run.Result == string(mqlshell.Fail)
+}
+
+// draftState is the draft of the policy.
 type draftState struct {
+	round   int // the conversation: its last views are of no use in the next
+	lastID  int
 	waiting []draft
+	// shipped are the texts of the shipped checks in the requirements
+	shipped map[requirements.Check]bundle.CopiedCheck
+	file    string // where it is saved, unless the user names another file
+	// card is the entry of its card, once carded; opened is set once the pane
+	// opened by itself.
+	card           int
+	carded, opened bool
+	// planning is set while a view is made, asking while the user is asked;
+	// again then says that the draft changed.
+	planning, asking, again bool
 }
 
-// review is one round of saving drafts to a file.
-type review struct {
-	file string
-	// open counts the questions not yet answered; saved and dropped are the
-	// titles answered so far, told to the agent once all are.
-	open           int
-	saved, dropped []string
-	failed         []string // could not be written; they wait again
-}
-
-// savePolicyMsg is the agent asking to save drafts; the UI answers on reply
+// savePolicyMsg is the agent asking to save the policy; the UI answers on reply
 // once the user is asked.
 type savePolicyMsg struct {
-	file   string
+	req   agent.SaveRequest
+	reply chan error
+}
+
+// shippedMsg has the texts of shipped checks that cover a requirement.
+type shippedMsg struct {
+	checks []bundle.CopiedCheck
+	reply  chan error
+}
+
+// dropMsg takes checks out of the draft.
+type dropMsg struct {
 	titles []string
 	reply  chan error
 }
@@ -79,215 +97,266 @@ func (h *host) Draft(ctx context.Context, d checkdraft.Draft) (agent.DraftRun, e
 	}
 	run := agent.DraftRun{Target: fits.target}
 	if fits.verdict == mqlshell.Pass {
-		r, err := h.run(ctx, queryRequestMsg{mql: d.MQL})
+		r, err := h.run(ctx, queryRequestMsg{mql: d.MQL, check: d.Title})
 		if err = cmp.Or(err, r.err); err != nil {
 			return agent.DraftRun{}, fmt.Errorf("the mql does not run: %w", err)
 		}
 		run.Result, run.Out = string(r.verdict), r.out
 	}
 	err, failed := request(ctx, h, "offer checks", 5*time.Second,
-		func(reply chan error) tea.Msg { return draftMsg{draft: draft{d, run}, reply: reply} })
+		func(reply chan error) tea.Msg { return draftMsg{draft: draft{Draft: d, run: run}, reply: reply} })
 	return run, cmp.Or(failed, err)
 }
 
-// SavePolicy asks the user to save drafts to a policy file.
-func (h *host) SavePolicy(ctx context.Context, file string, titles []string) error {
-	err, failed := request(ctx, h, "save a policy", 5*time.Second,
-		func(reply chan error) tea.Msg { return savePolicyMsg{file: file, titles: titles, reply: reply} })
+// SavePolicy asks the user to save the policy. cnspec lints all of it first.
+func (h *host) SavePolicy(ctx context.Context, req agent.SaveRequest) error {
+	err, failed := request(ctx, h, "save a policy", time.Minute,
+		func(reply chan error) tea.Msg { return savePolicyMsg{req: req, reply: reply} })
 	return cmp.Or(failed, err)
 }
 
-// addDraft offers a draft for review. One with the title of a waiting draft
+// ShippedChecks gives the UI the texts of shipped checks.
+func (h *host) ShippedChecks(ctx context.Context, checks []bundle.CopiedCheck) error {
+	err, failed := request(ctx, h, "add shipped checks", 5*time.Second,
+		func(reply chan error) tea.Msg { return shippedMsg{checks: checks, reply: reply} })
+	return cmp.Or(failed, err)
+}
+
+// DropDrafts takes checks out of the draft.
+func (h *host) DropDrafts(ctx context.Context, titles []string) error {
+	err, failed := request(ctx, h, "change the draft", 5*time.Second,
+		func(reply chan error) tea.Msg { return dropMsg{titles: titles, reply: reply} })
+	return cmp.Or(failed, err)
+}
+
+// addDraft adds a check to the draft. One with the title of a waiting check
 // replaces it: the agent corrected it.
-func (m *model) addDraft(d draft) {
+func (m *model) addDraft(d draft) tea.Cmd {
 	s := &m.agent.drafts
+	s.lastID++
+	d.id = s.lastID
 	s.waiting = slices.DeleteFunc(s.waiting, func(o draft) bool { return o.Title == d.Title })
 	s.waiting = append(s.waiting, d)
 	m.agent.host.list.Draft(d.Title, d.Requirements)
-	m.offerDrafts()
+	return m.refreshPolicy()
 }
 
-func (m *model) offerDrafts() {
-	label := "Review the check the agent wrote"
-	if n := len(m.agent.drafts.waiting); n > 1 {
-		label = fmt.Sprintf("Review the %d checks the agent wrote", n)
+// addShipped keeps the texts of shipped checks; the requirements say which are
+// part of the draft. It is also called when they no longer name one.
+func (m *model) addShipped(checks []bundle.CopiedCheck) tea.Cmd {
+	s := &m.agent.drafts
+	if s.shipped == nil {
+		s.shipped = map[requirements.Check]bundle.CopiedCheck{}
 	}
-	m.agent.offer(offer{kind: "draft", label: label, open: func(m *model) tea.Cmd { m.reviewDrafts(""); return nil }})
+	for _, c := range checks {
+		s.shipped[requirements.Check{UID: c.UID, Policy: c.Policy}] = c
+	}
+	if len(checks) == 0 && !s.carded {
+		return nil
+	}
+	return m.refreshPolicy()
 }
 
-// reviewDrafts asks about the waiting drafts, to save them to file.
-func (m *model) reviewDrafts(file string) {
-	file, err := draftsPath(file)
-	if err == nil {
-		err = m.askSave(file, nil)
-	}
-	if err != nil {
-		m.note(visible(err.Error()))
-	}
-}
-
-// savePolicy is reviewDrafts for the agent, which gets the error. The agent
-// may name the file, but only one that is a policy by its name.
-func (m *model) savePolicy(name string, titles []string) error {
-	file, err := draftsPath(name)
-	if err != nil {
-		return err
-	}
-	if !strings.HasSuffix(file, ".mql.yaml") {
-		return errors.New("a policy file ends in .mql.yaml")
-	}
-	return m.askSave(file, titles)
-}
-
-// askSave asks to save the waiting drafts with these titles, all when empty.
-func (m *model) askSave(file string, titles []string) error {
-	a := m.agent
-	if len(a.drafts.waiting) == 0 {
-		return errors.New("no checks to save yet: ask the agent to write one")
+// dropDrafts takes the checks with these titles out of the draft.
+func (m *model) dropDrafts(titles []string) (tea.Cmd, error) {
+	s := &m.agent.drafts
+	if s.asking {
+		return nil, errAsking
 	}
 	for _, t := range titles {
-		if !slices.ContainsFunc(a.drafts.waiting, func(d draft) bool { return d.Title == t }) {
-			return fmt.Errorf("no check with the title %q waits to be saved", t)
+		if _, err := s.find(t); err != nil {
+			return nil, err
 		}
 	}
-	where := " (a new file)?"
-	if _, err := os.Lstat(file); err == nil {
-		where = ", which exists? They are added to it."
-	} else if _, err := os.Stat(filepath.Dir(file)); err != nil {
-		return fmt.Errorf("the directory %s does not exist", filepath.Base(filepath.Dir(file)))
+	s.waiting = slices.DeleteFunc(s.waiting, func(d draft) bool { return slices.Contains(titles, d.Title) })
+	for _, t := range titles {
+		m.agent.host.list.Drop(t)
 	}
+	return m.refreshPolicy(), nil
+}
 
-	var tried, untried, rest []draft
-	for _, d := range a.drafts.waiting {
-		switch {
-		case len(titles) > 0 && !slices.Contains(titles, d.Title):
-			rest = append(rest, d)
-		case d.run.Result == string(mqlshell.Pass) || d.run.Result == string(mqlshell.Fail):
-			tried = append(tried, d)
-		default:
-			untried = append(untried, d)
+var errAsking = errors.New("the user is asked to save the policy: wait for the answer")
+
+// find is the waiting draft with this title.
+func (s *draftState) find(title string) (draft, error) {
+	i := slices.IndexFunc(s.waiting, func(d draft) bool { return d.Title == title })
+	if i < 0 {
+		return draft{}, fmt.Errorf("the draft has no check with the title %q", title)
+	}
+	return s.waiting[i], nil
+}
+
+func (m *model) offerDrafts(v *policyView) {
+	label := "Review and save the policy"
+	if v.plan != nil {
+		label += ": " + v.checksText()
+	}
+	m.agent.offer(offer{kind: "draft", label: label, open: func(m *model) tea.Cmd { return m.reviewDrafts("") }})
+}
+
+// reviewDrafts asks the user to save the policy to file.
+func (m *model) reviewDrafts(file string) tea.Cmd {
+	return m.savePolicy(agent.SaveRequest{File: file}, false, func(err error) {
+		if err != nil {
+			m.note(visible(err.Error()))
+		}
+	})
+}
+
+// savePolicy asks to save the policy; reply hears why it cannot, or nil once
+// the user is asked. The agent may name the file, but only one that is a policy
+// by its name.
+func (m *model) savePolicy(req agent.SaveRequest, byAgent bool, reply func(error)) tea.Cmd {
+	s := &m.agent.drafts
+	draft, err := m.saveRequest(req, byAgent)
+	if err != nil {
+		reply(err)
+		if len(s.waiting) > 0 {
+			return m.refreshPolicy() // the offer that was taken comes back
+		}
+		return nil
+	}
+	h, round := m.agent.host, s.round
+	return func() tea.Msg { return policyAskMsg{policyMsg{round, makePolicy(h.Schema(), draft)}, reply} }
+}
+
+func (m *model) saveRequest(req agent.SaveRequest, byAgent bool) (policyRequest, error) {
+	s := &m.agent.drafts
+	out := m.draftRequest()
+	if s.asking {
+		return out, errAsking
+	}
+	file, err := draftsPath(cmp.Or(strings.TrimSpace(req.File), s.file))
+	if err != nil {
+		return out, err
+	}
+	out.file = file
+	if byAgent && !strings.HasSuffix(file, ".mql.yaml") {
+		return out, errors.New("a policy file ends in .mql.yaml")
+	}
+	if len(req.Titles)+len(req.Copies) > 0 {
+		all := out.copies
+		out.drafts, out.copies = nil, nil
+		for _, t := range req.Titles {
+			d, err := s.find(t)
+			if err != nil {
+				return out, err
+			}
+			if !slices.ContainsFunc(out.drafts, func(o draft) bool { return o.id == d.id }) {
+				out.drafts = append(out.drafts, d)
+			}
+		}
+		for _, c := range req.Copies {
+			from := requirements.Check{UID: c.UID, Policy: c.Policy}
+			for _, known := range all {
+				if known.from == from {
+					c.Requirements = known.Requirements
+				}
+			}
+			out.copies = append(out.copies, copied{c, from})
 		}
 	}
-	a.drafts.waiting = rest
+	if len(out.drafts)+len(out.copies) == 0 {
+		return out, errors.New("no checks to save yet: ask the agent to write one")
+	}
+	if _, err := os.Stat(filepath.Dir(file)); err != nil {
+		return out, fmt.Errorf("the directory %s does not exist", filepath.Base(filepath.Dir(file)))
+	}
+	return out, nil
+}
+
+// askSave asks the user to save the view, unless saving would add an error to
+// the policy: the agent has to fix it first.
+func (m *model) askSave(msg policyAskMsg) tea.Cmd {
+	a := m.agent
+	s := &a.drafts
+	v := msg.view
+	err := v.err
+	switch {
+	case msg.round != s.round:
+		err = errors.New("the conversation ended")
+	case s.asking:
+		err = errAsking
+	case err == nil && v.errs > 0:
+		err = fmt.Errorf("not asked: cnspec policy lint finds errors in %s: %s", filepath.Base(v.file), strings.Join(v.lint[:v.errs], "; "))
+	case err == nil && slices.ContainsFunc(v.drafts, func(d draft) bool {
+		return !slices.ContainsFunc(s.waiting, func(o draft) bool { return o.id == d.id })
+	}):
+		err = errors.New("a check changed in the meantime: ask again")
+	}
+	msg.reply(err)
+	if err != nil {
+		return m.refreshPolicy()
+	}
 	a.offers = slicesDeleteKind(a.offers, "draft")
-	if len(rest) > 0 {
-		m.offerDrafts()
+	s.asking = true
+	m.showPolicy(v)
+	where := " (a new file)?"
+	if v.plan.Before != nil {
+		where = ", which exists? The checks are added to it."
 	}
-	var groups [][]draft
-	if len(tried) > 0 {
-		groups = append(groups, tried)
-	}
-	for _, d := range untried {
-		groups = append(groups, []draft{d})
-	}
-	r := &review{file: file, open: len(groups)}
-	for i, g := range groups {
-		if i > 0 { // the first question said it, and may have written the file
-			where = "?"
+	a.push(ask{title: "Save the policy to " + visible(v.file) + where, detail: v.question(), yes: "Save", no: "Not now", policy: true,
+		done: func(m *model, yes bool) tea.Cmd { return m.saveAnswered(msg.policyMsg, yes) }})
+	if m.details == nil { // beside the question, where there is room
+		if m.details = m.policyPane(); !m.paneSplit() {
+			m.details = nil
 		}
-		what := "this check"
-		if len(g) > 1 {
-			what = fmt.Sprintf("these %d checks", len(g))
-		}
-		a.push(ask{title: "Save " + what + " to " + visible(file) + where, detail: visible(draftsText(g)),
-			yes: "Save", no: "Don't save",
-			done: func(m *model, yes bool) tea.Cmd { return m.draftsAnswered(r, g, yes) }})
 	}
 	return nil
 }
 
-// draftsText is what the user reads before they save: a list of the checks
-// with their results when there are several, then each in full.
-func draftsText(g []draft) string {
-	var b strings.Builder
-	if len(g) > 1 {
-		for i, d := range g {
-			fmt.Fprintf(&b, "%d. %s: %s\n", i+1, d.Title, d.run.Result)
-		}
-		b.WriteString("\n")
-	}
-	for i, d := range g {
-		if i > 0 {
-			b.WriteString("\n\n")
-		}
-		b.WriteString(strings.TrimRight(d.Text(), "\n") + "\n" + runText(d.run))
-	}
-	return b.String()
-}
-
-// runText says how a draft did on the target it was tried on.
-func runText(r agent.DraftRun) string {
-	switch r.Result {
-	case "":
-		return "Not tried: it does not apply to " + r.Target
-	case string(mqlshell.Pass):
-		return "Passes on " + r.Target
-	case string(mqlshell.Fail):
-		return "Fails on " + r.Target
-	case string(mqlshell.Skip):
-		return "Skipped on " + r.Target + ": the result is neither true nor false"
-	}
-	return "On " + r.Target + ": " + r.Result
-}
-
-// draftsAnswered saves drafts, or drops them, and after the last question of
-// the review tells the agent and offers a scan with the file.
-func (m *model) draftsAnswered(r *review, g []draft, yes bool) tea.Cmd {
+// saveAnswered writes the view the user saw, tells the agent, and offers a scan
+// with the file. With no, the draft stays as it is.
+func (m *model) saveAnswered(msg policyMsg, yes bool) tea.Cmd {
 	a := m.agent
-	file := r.file
-	r.open--
-	var titles []string
-	for _, d := range g {
-		if yes {
-			uid, err := bundle.AppendCheck(file, d.NewCheck())
-			if err != nil {
-				m.note("could not save " + visible(d.Title) + ": " + visible(err.Error()) + "\n/save file.mql.yaml picks another file")
-				r.failed = append(r.failed, d.Title)
-				m.addDraft(d)
-				continue
-			}
-			a.host.addSaved(file)
-			a.host.list.Save(d.Title, requirements.Check{UID: uid, Policy: filepath.Base(file)})
-			r.saved = append(r.saved, d.Title)
-		} else {
-			r.dropped = append(r.dropped, d.Title)
-			// the agent may have written another one with the title since
-			if !slices.ContainsFunc(a.drafts.waiting, func(o draft) bool { return o.Title == d.Title }) {
-				a.host.list.Drop(d.Title)
-			}
+	s := &a.drafts
+	v := msg.view
+	if msg.round != s.round {
+		return nil // the conversation ended with the question open
+	}
+	s.asking = false
+	list := &a.host.list
+	var told string
+	switch {
+	case !yes:
+		m.note("not saved: the checks stay in the draft, /save asks again")
+		told = "The user did not save the policy. The draft is as it was: ask what to change. draft_check with the same title replaces a check, save_policy with drop removes one."
+	default:
+		if err := v.plan.Write(); err != nil {
+			m.note("could not save the policy: " + visible(err.Error()) + "\n/save asks again, /save file.mql.yaml picks another file")
+			told = "cnspec could not write the policy: " + err.Error() + ". Nothing is saved. Ask the user for another file, or to try again."
+			break
 		}
-		titles = append(titles, visible(d.Title))
-	}
-	if len(titles) > 0 {
-		if yes {
-			m.note("saved to " + visible(file) + ": " + strings.Join(titles, "; "))
-		} else {
-			m.note("not saved: " + strings.Join(titles, "; "))
+		file := filepath.Base(v.file)
+		s.waiting = slices.DeleteFunc(s.waiting, func(d draft) bool {
+			return slices.ContainsFunc(v.drafts, func(o draft) bool { return o.id == d.id })
+		})
+		for i, d := range v.drafts {
+			list.Save(d.Title, requirements.Check{UID: v.plan.Checks[i], Policy: file})
 		}
-	}
-	if r.open > 0 {
-		return nil
-	}
-	saved, dropped := r.saved, r.dropped
-	var told []string
-	if len(saved) > 0 {
-		told = append(told, fmt.Sprintf("The user saved to the policy %s: %s. cnspec offers them a scan with it; scan's policies takes the uid too.",
-			bundle.PolicyUIDForFile(file), strings.Join(saved, "; ")))
+		for _, d := range s.waiting { // corrected while the user was asked
+			list.Draft(d.Title, d.Requirements)
+		}
+		for i, c := range v.copies {
+			list.SaveCopy(c.from, requirements.Check{UID: v.plan.Copies[i], Policy: file})
+		}
+		a.host.addSaved(v.file)
+		saved := *v
+		saved.saved = true
+		m.showPolicy(&saved)
+		s.carded = false // what comes next is another draft
+		s.file = v.file
+		told = fmt.Sprintf("The user saved the policy %s: %s. cnspec offers them a scan with it; scan's policies takes the uid too.",
+			bundle.PolicyUIDForFile(v.file), v.checksText())
 		if m.shell.active != nil {
-			a.offer(offer{kind: "saved", label: "Scan " + m.targetName() + " with " + visible(filepath.Base(file)),
-				open: func(m *model) tea.Cmd { return m.scanWith(file) }})
+			a.offer(offer{kind: "saved", label: "Scan " + m.targetName() + " with " + visible(file),
+				open: func(m *model) tea.Cmd { return m.scanWith(v.file) }})
 		}
 	}
-	if len(dropped) > 0 {
-		told = append(told, "The user did not save: "+strings.Join(dropped, "; ")+". Ask what to change, do not propose the same again.")
+	if c := list.Counts(); c.Total > 0 {
+		told += " " + c.String() + "."
 	}
-	if len(r.failed) > 0 {
-		told = append(told, "cnspec could not write to that file, these still wait to be saved: "+strings.Join(r.failed, "; ")+". Ask the user for another file.")
-	}
-	if c := a.host.list.Counts(); c.Total > 0 {
-		told = append(told, c.String()+".")
-	}
-	return a.notify(strings.Join(told, " "))
+	return tea.Batch(m.refreshPolicy(), a.notify(told))
 }
 
 // scanWith scans the current target with only the policies in file.

@@ -389,6 +389,13 @@ func (r *asker) handle(msg tea.Msg) {
 	case savePolicyMsg:
 		msg.reply <- nil // the tool says that nobody is there
 		return
+	case shippedMsg:
+		msg.reply <- nil // no policy to add them to
+		return
+	case dropMsg:
+		r.t.CheckDrafts = slices.DeleteFunc(r.t.CheckDrafts, func(d AskDraft) bool { return slices.Contains(msg.titles, d.Title) })
+		msg.reply <- nil
+		return
 	case draftMsg:
 		r.t.CheckDrafts = append(r.t.CheckDrafts, AskDraft{msg.draft.Draft, msg.draft.run})
 		msg.reply <- nil

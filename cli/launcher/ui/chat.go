@@ -45,6 +45,7 @@ const (
 	chatScan    // a scan: live while it runs, then one line (scanlog.go)
 	chatConnect // a connection opening, then whether it did
 	chatFinding // a check (or results) the agent's show tool put in the chat (finding.go)
+	chatPolicy  // the draft of a policy, or a saved one (policydraft.go)
 )
 
 type chatEntry struct {
@@ -68,6 +69,10 @@ type chatEntry struct {
 	scan *scanInfo
 	// find is what a finding's card shows and its pane opens at
 	find *findingInfo
+	// pol is the policy a card shows
+	pol *policyView
+	// check is the title of the check that a query tries
+	check string
 	// sel marks the step selected in the transcript (alt+↑↓)
 	sel bool
 	// a thought's first and latest chunk, and how many came
@@ -682,7 +687,11 @@ func (a *agentUI) draw(i, width int) ([]string, []hit) {
 			if e.status == acp.ToolCallStatusFailed {
 				mark = toolMark(acp.ToolCallStatusFailed)
 			}
-			out = stepHead(mark, styleDim.Render("ran "+e.text+tail), width)
+			what := "ran " + e.text
+			if e.check != "" { // its MQL is in the details and in the policy
+				what = "tried " + e.check
+			}
+			out = stepHead(mark, styleDim.Render(what+tail), width)
 			hits = append(hits, hit{0, 0, ansi.StringWidth(out[0]), fmt.Sprintf("step:%d", a.base+i)})
 			if e.status == acp.ToolCallStatusFailed && e.detail != "" {
 				out = append(out, stepBody(stepText(e.detail, width, styleWarn.Render))...)
@@ -762,6 +771,8 @@ func (a *agentUI) draw(i, width int) ([]string, []hit) {
 		}
 	case chatFinding:
 		return findingStep(e, a.base+i, width)
+	case chatPolicy:
+		return policyStep(e.pol, a.base+i, width)
 	case chatScan:
 		if e.scan != nil {
 			return scanStep(e, a.base+i, width)

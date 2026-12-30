@@ -8,7 +8,6 @@
 package checkdraft
 
 import (
-	"fmt"
 	"path"
 	"slices"
 	"strings"
@@ -127,6 +126,11 @@ func asSaved(schema resources.ResourcesSchema, d Draft) (Draft, error) {
 		d.Filter = strings.TrimSpace(f.Mql)
 	}
 	return d, nil
+}
+
+// Code is the check, compiled.
+func (d Draft) Code(schema resources.ResourcesSchema) (*llx.CodeBundle, error) {
+	return compile(schema, d.MQL)
 }
 
 // NewCheck is the draft as a bundle takes it, its uid derived from the title.
@@ -270,22 +274,3 @@ func provider(schema resources.ResourcesSchema, b *llx.CodeBundle) string {
 	}
 	return ""
 }
-
-// Text is the draft in full, for review: all that is saved.
-func (d Draft) Text() string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "%s\n", d.Title)
-	if d.Desc != "" {
-		fmt.Fprintf(&b, "%s\n", d.Desc)
-	}
-	fmt.Fprintf(&b, "\nMQL\n%s\n\nRuns on\n%s\n", indent(d.MQL), indent(d.Filter))
-	if d.Impact > 0 {
-		fmt.Fprintf(&b, "\nImpact %d of 100\n", d.Impact)
-	}
-	if len(d.Requirements) > 0 {
-		fmt.Fprintf(&b, "\nRequirements %s\n", strings.Join(d.Requirements, ", "))
-	}
-	return b.String()
-}
-
-func indent(s string) string { return "  " + strings.ReplaceAll(s, "\n", "\n  ") }
