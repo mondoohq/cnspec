@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-aws-security
     name: Mondoo AWS Security
-    version: 14.20.2
+    version: 14.21.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -162,6 +162,7 @@ policies:
           - uid: mondoo-aws-security-iam-bedrock-agentcore-full-access-not-attached
           - uid: mondoo-aws-security-iam-securityaudit-role-exists
           - uid: mondoo-aws-security-iam-bedrock-api-key-expires
+          - uid: mondoo-aws-security-iam-bedrock-no-active-long-term-api-keys
       - title: AWS Lambda Function
         filters: asset.platform == "aws-lambda-function" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
@@ -249,7 +250,9 @@ policies:
           - uid: mondoo-aws-security-vpc-ec2-api-endpoint
           - uid: mondoo-aws-security-vpc-endpoint-service-acceptance-required
           - uid: mondoo-aws-security-vpc-endpoint-service-restrict-principals
+          - uid: mondoo-aws-security-vpc-endpoint-service-trusted-accounts
           - uid: mondoo-aws-security-vpc-endpoint-no-wildcard-policy
+          - uid: mondoo-aws-security-vpc-endpoint-policy-trusted-accounts
           - uid: mondoo-aws-security-vpc-subnet-flow-logs-enabled
           - uid: mondoo-aws-security-vpc-flow-logs-iam-role
           - uid: mondoo-aws-security-client-vpn-security-groups
@@ -285,6 +288,7 @@ policies:
           - uid: mondoo-aws-security-rds-snapshot-not-shared
           - uid: mondoo-aws-security-rds-instance-auto-minor-version-upgrade
           - uid: mondoo-aws-security-rds-instance-certificate-not-expiring
+          - uid: mondoo-aws-security-rds-instance-tls-required
           - uid: mondoo-aws-security-rds-instance-engine-version-not-deprecated
           - uid: mondoo-aws-security-rds-instance-log-exports-enabled
           - uid: mondoo-aws-security-rds-instance-no-active-security-recommendation
@@ -469,6 +473,7 @@ policies:
           - uid: mondoo-aws-security-opensearch-anonymous-auth-disabled
           - uid: mondoo-aws-security-opensearch-cmk-encryption
           - uid: mondoo-aws-security-opensearch-auto-software-update
+          - uid: mondoo-aws-security-opensearch-domain-no-pending-software-update
           - uid: mondoo-aws-security-opensearch-custom-endpoint-certificate-valid
       - title: AWS KMS Key
         filters: asset.platform == "aws-kms-key" || asset.platform == "cloudformation" || asset.family.contains("terraform")
@@ -581,6 +586,7 @@ policies:
           - uid: mondoo-aws-security-guardduty-enabled
           - uid: mondoo-aws-security-guardduty-centrally-managed
           - uid: mondoo-aws-security-guardduty-findings-publishing-frequency
+          - uid: mondoo-aws-security-guardduty-no-active-high-severity-findings
           - uid: mondoo-aws-security-guardduty-all-features-enabled
           - uid: mondoo-aws-security-guardduty-ai-protection-enabled
       - title: AWS Security Hub
@@ -743,6 +749,7 @@ policies:
           - uid: mondoo-aws-security-ssm-document-shared-only-with-trusted-accounts
           - uid: mondoo-aws-security-ssm-document-no-secrets
           - uid: mondoo-aws-security-ssm-patch-baseline-reject-action
+          - uid: mondoo-aws-security-ssm-managed-node-patch-compliant
           - uid: mondoo-aws-security-ssm-maintenance-window-no-unassociated
       - title: AWS Database Migration Service (DMS)
         filters: asset.platform == "aws" || asset.platform == "cloudformation" || asset.family.contains("terraform")
@@ -1029,6 +1036,7 @@ policies:
           - uid: mondoo-aws-security-bedrock-guardrail-cmk-encryption
           - uid: mondoo-aws-security-bedrock-guardrail-contextual-grounding-enabled
           - uid: mondoo-aws-security-bedrock-guardrail-sensitive-information-filter-enabled
+          - uid: mondoo-aws-security-bedrock-guardrail-prompt-attack-filter-high
           - uid: mondoo-aws-security-bedrock-guardrail-sensitive-information-filter-enforced
           - uid: mondoo-aws-security-bedrock-agent-cmk-encryption
           - uid: mondoo-aws-security-bedrock-flow-cmk-encryption
@@ -1045,6 +1053,8 @@ policies:
           - uid: mondoo-aws-security-bedrock-agentcore-gateway-no-debug-exceptions
           - uid: mondoo-aws-security-bedrock-agentcore-gateway-waf-fail-closed
           - uid: mondoo-aws-security-bedrock-agent-role-not-admin
+          - uid: mondoo-aws-security-bedrock-agent-role-least-privilege
+          - uid: mondoo-aws-security-bedrock-agent-role-permissions-boundary
           - uid: mondoo-aws-security-bedrock-agent-role-not-shared
           - uid: mondoo-aws-security-bedrock-agent-guardrail-attached
           - uid: mondoo-aws-security-bedrock-data-retention-no-provider-sharing
@@ -1206,6 +1216,7 @@ policies:
           - uid: mondoo-aws-security-organizations-tag-policies-attached
           - uid: mondoo-aws-security-organizations-scp-restrict-regions
           - uid: mondoo-aws-security-organizations-delegated-admins-active
+          - uid: mondoo-aws-security-organizations-delegated-admins-trusted
           - uid: mondoo-aws-security-organizations-security-services-delegated-admin
           - uid: mondoo-aws-security-organizations-centralized-root-access
       - title: AWS CloudFormation
@@ -30872,6 +30883,100 @@ queries:
       cloudformation.template.resources.where(type == "AWS::GuardDuty::Detector").all(
         properties['FindingPublishingFrequency'] == "FIFTEEN_MINUTES"
       )
+  # No Terraform variants: findings are results of the running service, not a setting.
+  - uid: mondoo-aws-security-guardduty-no-active-high-severity-findings
+    title: Ensure GuardDuty has no active findings of high or critical severity
+    impact: 85
+    tags:
+      compliance/bsi-c5: bsi-c5-sim-03
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-sef-06
+      compliance/dora: dora-art-17
+      compliance/hipaa: hipaa-security-ss164-308-a-6-ii-security-incident-procedures-response-and-reporting
+      compliance/iso-27001-2022: iso-27001-2022-a-5-26
+      compliance/mitre-attack: mitre-attack-t1078-004
+      compliance/nis-2: nis-2-21-2-b
+      compliance/nist-csf-1: nist-csf-1-rs-mi-2
+      compliance/nist-csf-2: nist-csf-2-rs-mi-02
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ir-4
+      compliance/nist-sp-800-171: nist-sp-800-171--3-6-1
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a09
+      compliance/pci-dss-4: pcidss-requirement-12-10-5
+      compliance/soc2-2017: soc2-control-cc7-4-3
+      compliance/vda-isa-5: vda-isa-5-1-6-1
+    filters: asset.platform == "aws"
+    mql: |
+      aws.guardduty.detectors.where(status == "ENABLED").all(
+        findings.none(severity >= 7)
+      )
+    docs:
+      desc: |
+        This check verifies that Amazon GuardDuty has no open findings with high or critical severity.
+
+        GuardDuty watches API calls, network traffic, and DNS requests of the account and reports what looks like an attack. **Findings** in the GuardDuty console lists them with a severity from 1 to 10. Findings of 7 and above are high, and findings of 9 and above are critical. A finding stays open until somebody archives it or a suppression rule does. Archived findings are not counted. Regions where GuardDuty is off are the subject of a separate check.
+
+        **Why this matters**
+
+        A high severity finding means that a resource is probably under the control of someone else at this moment. Typical examples are an instance that talks to a known command server, credentials of an instance that are used from outside AWS, or a user who turns off logging.
+
+        GuardDuty reports, but it does not stop anything. If nobody reads the finding, the attacker keeps the access and the time to move on to other systems. Old findings that nobody closed also hide the new one that matters.
+
+        Investigate each finding, fix the cause, and then archive it. If a finding is expected, for example from a penetration test, archive it or write a suppression rule that is as narrow as possible. Sample findings that were created for a test count too until they are archived.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **Amazon GuardDuty** console and choose **Findings**.
+        2. Keep the status **Current** and filter by the severities **High** and **Critical**.
+        3. Repeat this in each region where GuardDuty is on.
+
+        A passing account shows no finding. A failing account shows at least one.
+
+        ### Audit via CLI
+
+        1. Get the detector of each region:
+
+        ```bash
+        aws guardduty list-detectors --region <region> --query "DetectorIds[0]" --output text
+        ```
+
+        2. List the open findings with a severity of 7 or more:
+
+        ```bash
+        aws guardduty list-findings --region <region> --detector-id <detector-id> \
+          --finding-criteria '{"Criterion":{"service.archived":{"Eq":["false"]},"severity":{"Gte":7}}}'
+        ```
+
+        A passing account returns an empty list in `FindingIds`. A failing account returns at least one ID.
+      remediation:
+        - id: console
+          desc: |
+            To work through a finding using the AWS Console:
+
+            1. Open the **Amazon GuardDuty** console, choose **Findings**, and open the finding.
+            2. Read the affected resource and the remote address, and choose **Investigate with Detective** if you use Amazon Detective.
+            3. Contain the resource: isolate the instance with a security group without rules, or disable the access key.
+            4. Remove the cause and replace the credentials that the attacker could have read.
+            5. Select the finding and choose **Actions**, then **Archive**.
+        - id: cli
+          desc: |
+            To work through a finding using the AWS CLI, read its details first:
+
+            ```bash
+            aws guardduty get-findings --region <region> --detector-id <detector-id> --finding-ids <finding-id>
+            ```
+
+            After the cause is removed, archive the finding:
+
+            ```bash
+            aws guardduty archive-findings --region <region> --detector-id <detector-id> --finding-ids <finding-id>
+            ```
+        # No Terraform remediation: a finding is worked through by a person, there is no setting to change.
+        # No CloudFormation remediation: the same reason.
+    refs:
+      - url: https://docs.aws.amazon.com/guardduty/latest/ug/guardduty_findings-severity.html
+        title: Severity levels of GuardDuty findings
+      - url: https://docs.aws.amazon.com/guardduty/latest/ug/guardduty_remediate.html
+        title: Remediating security issues discovered by GuardDuty
   - uid: mondoo-aws-security-securityhub-enabled
     title: Ensure AWS Security Hub is enabled
     impact: 80
@@ -55366,6 +55471,80 @@ queries:
         properties['SoftwareUpdateOptions'] != empty &&
         properties['SoftwareUpdateOptions']['AutoSoftwareUpdateEnabled'] == true
       )
+  # No Terraform variants: whether an update is waiting is a state of the running domain, not a setting. The check on automatic software updates covers the configuration.
+  - uid: mondoo-aws-security-opensearch-domain-no-pending-software-update
+    title: Ensure OpenSearch domains run the latest service software
+    impact: 60
+    tags:
+      compliance/bsi-c5: bsi-c5-ops-28
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-tvm-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-308-a-1-ii-b-security-management-process-risk-management
+      compliance/iso-27001-2022: iso-27001-2022-a-8-8
+      compliance/mitre-attack: mitre-attack-t1210
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-rs-mi-3
+      compliance/nist-csf-2: nist-csf-2-id-ra-06
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-si-2
+      compliance/nist-sp-800-171: nist-sp-800-171--3-14-1
+      compliance/owasp-top-10-2025: false
+      compliance/pci-dss-4: pcidss-requirement-6-3-3
+      compliance/soc2-2017: soc2-control-cc7-4-8
+      compliance/vda-isa-5: vda-isa-5-5-2-5
+    filters: asset.platform == "aws-opensearch-domain"
+    mql: |
+      aws.opensearch.domain.serviceSoftwareUpdateAvailable == false
+    docs:
+      desc: |
+        This check verifies that no service software update is waiting for an OpenSearch domain.
+
+        Service software is the part of a domain that AWS maintains, below the OpenSearch or Elasticsearch version that you choose. AWS publishes updates with security fixes and improvements. The domain page shows them as **Service software version**, with a note when an update is available. Automatic updates are optional, and an update that nobody starts stays open for a long time.
+
+        **Why this matters**
+
+        A domain often holds logs or customer records and answers requests from many applications. A known flaw in its software stays usable for an attacker until the update runs, and release notes tell the attacker what was fixed.
+
+        AWS installs some updates on its own after a deadline. If you wait for that, AWS chooses the time, and the domain does a blue/green deployment in the middle of your busiest hours.
+
+        A new update can appear at any time, so a domain can fail for a few days until its next off-peak window. Plan the update there and turn on automatic software updates.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **Amazon OpenSearch Service** console and choose **Domains**.
+        2. Open the domain and read **Service software version** in the general information.
+
+        A passing domain shows no available update. A failing domain shows **Update available**.
+
+        ### Audit via CLI
+
+        Read the software state of each domain:
+
+        ```bash
+        aws opensearch describe-domain --domain-name <domain> \
+          --query "DomainStatus.ServiceSoftwareOptions.{Current:CurrentVersion,New:NewVersion,UpdateAvailable:UpdateAvailable}"
+        ```
+
+        A passing domain returns `false` for `UpdateAvailable`. A failing domain returns `true`.
+      remediation:
+        - id: console
+          desc: |
+            To update the service software using the AWS Console:
+
+            1. Open the **Amazon OpenSearch Service** console, choose **Domains**, and open the domain.
+            2. Choose **Actions**, then **Update**.
+            3. Choose **Apply update now** or schedule the update in the off-peak window, and confirm.
+        - id: cli
+          desc: |
+            To update the service software using the AWS CLI, schedule the update in the next off-peak window:
+
+            ```bash
+            aws opensearch start-service-software-update --domain-name <domain> --schedule-at OFF_PEAK_WINDOW
+            ```
+        # No Terraform remediation: Terraform cannot start a service software update. The check on automatic software updates shows the setting.
+    refs:
+      - url: https://docs.aws.amazon.com/opensearch-service/latest/developerguide/service-software.html
+        title: Service software updates in Amazon OpenSearch Service
   # No Terraform variants: Certificate expiry is runtime telemetry from ACM (`notAfter` timestamp on the resolved `aws.acm.certificate`). Terraform stores only the certificate ARN under `aws_opensearch_domain.domain_endpoint_options.custom_endpoint_certificate_arn` and cannot represent the cert's validity window.
   # No CloudFormation variants: same reason — `AWS::OpenSearchService::Domain.DomainEndpointOptions.CustomEndpointCertificateArn` is just an ARN reference and cannot expose the cert expiry timestamp.
   - uid: mondoo-aws-security-opensearch-custom-endpoint-certificate-valid
@@ -83821,6 +84000,278 @@ queries:
     filters: asset.platform == "aws-vpc"
     mql: |
       aws.vpc.endpoints.all(hasWildcardPolicy == false)
+  - uid: mondoo-aws-security-vpc-endpoint-policy-trusted-accounts
+    title: Ensure VPC endpoint policies allow only trusted accounts
+    impact: 70
+    tags:
+      compliance/bsi-c5: false
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-5-15
+      compliance/mitre-attack: mitre-attack-t1199
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-3
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-1
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-1
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    props:
+      - uid: mondooAWSSecurityTrustedAccountIds
+        title: AWS account IDs that are trusted for cross-account access, each as a 12-digit string
+        desc: Empty means that no other account is trusted.
+        mql: |
+          # An empty list of strings. A bare `[]` has no element type, and a
+          # list of account IDs set in its place then fails to compile.
+          return [""].where(_ != "")
+    variants:
+      - uid: mondoo-aws-security-vpc-endpoint-policy-trusted-accounts-aws
+        tags:
+          mondoo.com/filter-title: AWS VPC
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-vpc-endpoint-policy-trusted-accounts-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-vpc-endpoint-policy-trusted-accounts-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-vpc-endpoint-policy-trusted-accounts-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-vpc-endpoint-policy-trusted-accounts-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that the policies of VPC endpoints name only principals of this account or of trusted accounts.
+
+        A VPC endpoint is a private way from a VPC to an AWS service. Its **Policy** tab in the VPC console decides who can use this way and for what. The check reads the account IDs in the principals and in the condition `aws:PrincipalAccount` of each statement that allows access. A statement that is limited to your organization with `aws:PrincipalOrgID` or `aws:PrincipalOrgPaths` passes. An open policy with the principal `*` is the subject of a separate check.
+
+        The list of trusted accounts is a property of this check and is empty by default, so every other account fails until it is added. In Terraform and CloudFormation the account that owns the resources is often not known before the deployment. An account ID in the code then passes only when it is on the list.
+
+        **Why this matters**
+
+        An endpoint policy is one of the few controls against data theft from inside a network. When an attacker runs code on a host in the VPC, they can bring credentials of their own AWS account and copy data to it through the endpoint. The traffic never reaches the internet, so a firewall or proxy does not see it.
+
+        A foreign account in the policy keeps this way open. Such entries often come from a project with a partner that ended long ago.
+
+        Add the accounts of partners that really need access to the list, and remove the rest from the policy.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **Amazon VPC** console and choose **Endpoints**.
+        2. Select each endpoint and open the **Policy** tab.
+        3. Compare the account IDs under `Principal` and `aws:PrincipalAccount` with this account and your list of trusted accounts.
+
+        A passing endpoint names only these accounts. A failing endpoint names another account.
+
+        ### Audit via CLI
+
+        Read the policies of the endpoints in each region:
+
+        ```bash
+        aws ec2 describe-vpc-endpoints --region <region> \
+          --query "VpcEndpoints[].[VpcEndpointId,ServiceName,PolicyDocument]" --output text
+        ```
+
+        A passing endpoint names only this account or trusted accounts in `Principal` and `aws:PrincipalAccount`. A failing endpoint names another account.
+      remediation:
+        - id: console
+          desc: |
+            To remove an untrusted account using the AWS Console:
+
+            1. Open the **Amazon VPC** console and choose **Endpoints**.
+            2. Select the endpoint and choose **Actions**, then **Manage policy**.
+            3. Remove the principals of the untrusted account, or limit the statement to your organization with the condition `aws:PrincipalOrgID`.
+            4. Choose **Save**.
+        - id: cli
+          desc: |
+            To remove an untrusted account using the AWS CLI, write the corrected policy to `policy.json` and apply it:
+
+            ```bash
+            aws ec2 modify-vpc-endpoint --vpc-endpoint-id <endpoint-id> --policy-document file://policy.json
+            ```
+        - id: terraform
+          desc: |
+            To limit an endpoint policy to your organization using Terraform, add the condition `aws:PrincipalOrgID`. Replace the value with the ID of your organization:
+
+            ```hcl
+            resource "aws_vpc_endpoint" "example" {
+              vpc_id            = "vpc-0123456789abcdef0"
+              service_name      = "com.amazonaws.us-east-1.s3"
+              vpc_endpoint_type = "Gateway"
+
+              policy = jsonencode({
+                Version = "2012-10-17"
+                Statement = [
+                  {
+                    Effect    = "Allow"
+                    Principal = "*"
+                    Action    = "s3:GetObject"
+                    Resource  = "arn:aws:s3:::example-bucket/*"
+                    Condition = {
+                      StringEquals = {
+                        "aws:PrincipalOrgID" = "o-exampleorgid"
+                      }
+                    }
+                  }
+                ]
+              })
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To limit an endpoint policy to your organization using CloudFormation, add the condition `aws:PrincipalOrgID`. Replace the value with the ID of your organization:
+
+            ```yaml
+            Resources:
+              ExampleEndpoint:
+                Type: AWS::EC2::VPCEndpoint
+                Properties:
+                  VpcId: vpc-0123456789abcdef0
+                  ServiceName: com.amazonaws.us-east-1.s3
+                  VpcEndpointType: Gateway
+                  PolicyDocument:
+                    Version: "2012-10-17"
+                    Statement:
+                      - Effect: Allow
+                        Principal: "*"
+                        Action: s3:GetObject
+                        Resource: arn:aws:s3:::example-bucket/*
+                        Condition:
+                          StringEquals:
+                            aws:PrincipalOrgID: "o-exampleorgid"
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-access.html
+        title: Control access to VPC endpoints using endpoint policies
+      - url: https://docs.aws.amazon.com/whitepapers/latest/building-a-data-perimeter-on-aws/building-a-data-perimeter-on-aws.html
+        title: Building a data perimeter on AWS
+  - uid: mondoo-aws-security-vpc-endpoint-policy-trusted-accounts-aws
+    filters: asset.platform == "aws-vpc"
+    mql: |
+      aws.vpc.endpoints.all(
+        policyStatements.where(effect == "Allow").where(
+          conditions == empty || conditions.values.none(_.keys.any(_ == /^aws:PrincipalOrg(ID|Paths)$/i))
+        ).all(
+          [principals["AWS"]].flat.where(_ == /\d{12}/).map(_.find(/\d{12}/).first).all(_ == aws.account.id || _.in(props.mondooAWSSecurityTrustedAccountIds))
+        )
+      )
+      aws.vpc.endpoints.all(
+        policyStatements.where(effect == "Allow" && conditions != empty).all(
+          conditions.values.map(_["aws:PrincipalAccount"]).flat.where(_ != empty).all(
+            _ == aws.account.id || _.in(props.mondooAWSSecurityTrustedAccountIds)
+          )
+        )
+      )
+  - uid: mondoo-aws-security-vpc-endpoint-policy-trusted-accounts-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_vpc_endpoint") || asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_vpc_endpoint_policy")
+    mql: |
+      terraform.resources("aws_vpc_endpoint").where(arguments["policy"].first["Statement"] != null).all(
+        [arguments["policy"].first["Statement"]].flat.where(_["Effect"] == "Allow" && _["Principal"] != "*").where(
+          _["Condition"] == empty || _["Condition"].values.none(_.keys.any(_ == /^aws:PrincipalOrg(ID|Paths)$/i))
+        ).all(
+          [_["Principal"]["AWS"]].flat.where(_ == /\d{12}/).map(_.find(/\d{12}/).first).all(_.in(props.mondooAWSSecurityTrustedAccountIds))
+        )
+      )
+      terraform.resources("aws_vpc_endpoint").where(arguments["policy"].first["Statement"] != null).all(
+        [arguments["policy"].first["Statement"]].flat.where(_["Effect"] == "Allow" && _["Condition"] != empty).all(
+          _["Condition"].values.map(_["aws:PrincipalAccount"]).flat.where(_ == /^\d{12}$/).all(_.in(props.mondooAWSSecurityTrustedAccountIds))
+        )
+      )
+      terraform.resources("aws_vpc_endpoint_policy").where(arguments["policy"].first["Statement"] != null).all(
+        [arguments["policy"].first["Statement"]].flat.where(_["Effect"] == "Allow" && _["Principal"] != "*").where(
+          _["Condition"] == empty || _["Condition"].values.none(_.keys.any(_ == /^aws:PrincipalOrg(ID|Paths)$/i))
+        ).all(
+          [_["Principal"]["AWS"]].flat.where(_ == /\d{12}/).map(_.find(/\d{12}/).first).all(_.in(props.mondooAWSSecurityTrustedAccountIds))
+        )
+      )
+      terraform.resources("aws_vpc_endpoint_policy").where(arguments["policy"].first["Statement"] != null).all(
+        [arguments["policy"].first["Statement"]].flat.where(_["Effect"] == "Allow" && _["Condition"] != empty).all(
+          _["Condition"].values.map(_["aws:PrincipalAccount"]).flat.where(_ == /^\d{12}$/).all(_.in(props.mondooAWSSecurityTrustedAccountIds))
+        )
+      )
+  - uid: mondoo-aws-security-vpc-endpoint-policy-trusted-accounts-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_vpc_endpoint") || asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_vpc_endpoint_policy")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_vpc_endpoint" && change.actions.any(_ != /delete|forget/)).where(change.after["policy"] != empty).all(
+        [change.after["policy"].json["Statement"]].flat.where(_["Effect"] == "Allow" && _["Principal"] != "*").where(
+          _["Condition"] == empty || _["Condition"].values.none(_.keys.any(_ == /^aws:PrincipalOrg(ID|Paths)$/i))
+        ).map(_["Principal"]["AWS"]).flat.where(_ == /\d{12}/).map(_.find(/\d{12}/).first).containsOnly(
+          props.mondooAWSSecurityTrustedAccountIds + [change.after["arn"]].where(_ != empty).map(_.split(":")[4])
+        )
+      )
+      terraform.plan.resourceChanges.where(type == "aws_vpc_endpoint" && change.actions.any(_ != /delete|forget/)).where(change.after["policy"] != empty).all(
+        [change.after["policy"].json["Statement"]].flat.where(_["Effect"] == "Allow" && _["Condition"] != empty).map(_["Condition"].values).flat.map(
+          _["aws:PrincipalAccount"]
+        ).flat.where(_ == /^\d{12}$/).map(_.trim).containsOnly(
+          props.mondooAWSSecurityTrustedAccountIds + [change.after["arn"]].where(_ != empty).map(_.split(":")[4])
+        )
+      )
+      terraform.plan.resourceChanges.where(type == "aws_vpc_endpoint_policy" && change.actions.any(_ != /delete|forget/)).where(change.after["policy"] != empty).all(
+        [change.after["policy"].json["Statement"]].flat.where(_["Effect"] == "Allow" && _["Principal"] != "*").where(
+          _["Condition"] == empty || _["Condition"].values.none(_.keys.any(_ == /^aws:PrincipalOrg(ID|Paths)$/i))
+        ).all(
+          [_["Principal"]["AWS"]].flat.where(_ == /\d{12}/).map(_.find(/\d{12}/).first).all(_.in(props.mondooAWSSecurityTrustedAccountIds))
+        )
+      )
+      terraform.plan.resourceChanges.where(type == "aws_vpc_endpoint_policy" && change.actions.any(_ != /delete|forget/)).where(change.after["policy"] != empty).all(
+        [change.after["policy"].json["Statement"]].flat.where(_["Effect"] == "Allow" && _["Condition"] != empty).all(
+          _["Condition"].values.map(_["aws:PrincipalAccount"]).flat.where(_ == /^\d{12}$/).all(_.in(props.mondooAWSSecurityTrustedAccountIds))
+        )
+      )
+  - uid: mondoo-aws-security-vpc-endpoint-policy-trusted-accounts-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_vpc_endpoint") || asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_vpc_endpoint_policy")
+    mql: |
+      terraform.state.resources.where(type == "aws_vpc_endpoint").where(values["policy"] != empty).all(
+        [values["policy"].json["Statement"]].flat.where(_["Effect"] == "Allow" && _["Principal"] != "*").where(
+          _["Condition"] == empty || _["Condition"].values.none(_.keys.any(_ == /^aws:PrincipalOrg(ID|Paths)$/i))
+        ).map(_["Principal"]["AWS"]).flat.where(_ == /\d{12}/).map(_.find(/\d{12}/).first).containsOnly(
+          props.mondooAWSSecurityTrustedAccountIds + [values["arn"]].where(_ != empty).map(_.split(":")[4])
+        )
+      )
+      terraform.state.resources.where(type == "aws_vpc_endpoint").where(values["policy"] != empty).all(
+        [values["policy"].json["Statement"]].flat.where(_["Effect"] == "Allow" && _["Condition"] != empty).map(_["Condition"].values).flat.map(
+          _["aws:PrincipalAccount"]
+        ).flat.where(_ == /^\d{12}$/).map(_.trim).containsOnly(
+          props.mondooAWSSecurityTrustedAccountIds + [values["arn"]].where(_ != empty).map(_.split(":")[4])
+        )
+      )
+      terraform.state.resources.where(type == "aws_vpc_endpoint_policy").where(values["policy"] != empty).all(
+        [values["policy"].json["Statement"]].flat.where(_["Effect"] == "Allow" && _["Principal"] != "*").where(
+          _["Condition"] == empty || _["Condition"].values.none(_.keys.any(_ == /^aws:PrincipalOrg(ID|Paths)$/i))
+        ).all(
+          [_["Principal"]["AWS"]].flat.where(_ == /\d{12}/).map(_.find(/\d{12}/).first).all(_.in(props.mondooAWSSecurityTrustedAccountIds))
+        )
+      )
+      terraform.state.resources.where(type == "aws_vpc_endpoint_policy").where(values["policy"] != empty).all(
+        [values["policy"].json["Statement"]].flat.where(_["Effect"] == "Allow" && _["Condition"] != empty).all(
+          _["Condition"].values.map(_["aws:PrincipalAccount"]).flat.where(_ == /^\d{12}$/).all(_.in(props.mondooAWSSecurityTrustedAccountIds))
+        )
+      )
+  - uid: mondoo-aws-security-vpc-endpoint-policy-trusted-accounts-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::EC2::VPCEndpoint")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::EC2::VPCEndpoint").where(properties['PolicyDocument']['Statement'] != null).all(
+        [properties['PolicyDocument']['Statement']].flat.where(_["Effect"] == "Allow" && _["Principal"] != "*").where(
+          _["Condition"] == empty || _["Condition"].values.none(_.keys.any(_ == /^aws:PrincipalOrg(ID|Paths)$/i))
+        ).all(
+          [_["Principal"]["AWS"]].flat.where(_ == /\d{12}/).map(_.find(/\d{12}/).first).all(_.in(props.mondooAWSSecurityTrustedAccountIds))
+        )
+      )
+      cloudformation.template.resources.where(type == "AWS::EC2::VPCEndpoint").where(properties['PolicyDocument']['Statement'] != null).all(
+        [properties['PolicyDocument']['Statement']].flat.where(_["Effect"] == "Allow" && _["Condition"] != empty).all(
+          _["Condition"].values.map(_["aws:PrincipalAccount"]).flat.where(_ == /^\d{12}$/).all(_.in(props.mondooAWSSecurityTrustedAccountIds))
+        )
+      )
   - uid: mondoo-aws-security-vpc-endpoint-security-groups
     title: Ensure VPC endpoints have security groups attached
     impact: 80
@@ -85924,6 +86375,131 @@ queries:
       cloudformation.template.resources.where(type == "AWS::SSM::PatchBaseline").all(
         properties['RejectedPatchesAction'] != "ALLOW_AS_DEPENDENCY"
       )
+  # No Terraform variants: the compliance status is the result of a patch scan on a running node, not a setting.
+  # No CloudFormation variant: the same reason.
+  - uid: mondoo-aws-security-ssm-managed-node-patch-compliant
+    title: Ensure managed nodes comply with their Systems Manager patch baseline
+    impact: 80
+    tags:
+      compliance/bsi-c5: bsi-c5-ops-28
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-tvm-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-308-a-1-ii-b-security-management-process-risk-management
+      compliance/iso-27001-2022: iso-27001-2022-a-8-8
+      compliance/mitre-attack: mitre-attack-t1210
+      compliance/nis-2: nis-2-21-2-e
+      compliance/nist-csf-1: nist-csf-1-rs-mi-3
+      compliance/nist-csf-2: nist-csf-2-id-ra-06
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-si-2
+      compliance/nist-sp-800-171: nist-sp-800-171--3-14-1
+      compliance/owasp-top-10-2025: false
+      compliance/pci-dss-4: pcidss-requirement-6-3-3
+      compliance/soc2-2017: soc2-control-cc7-4-8
+      compliance/vda-isa-5: vda-isa-5-5-2-5
+    filters: asset.platform == "aws"
+    mql: |
+      aws.ssm.complianceSummaries.where(complianceType == "Patch").all(status == "COMPLIANT")
+    docs:
+      desc: |
+        This check verifies that every node managed by AWS Systems Manager is compliant with its patch baseline.
+
+        **Patch Manager** compares the software on a node with a patch baseline, the list of patches that must be installed. The result is a compliance status for each node, shown under **Compliance** in the Systems Manager console with the compliance type **Patch**. A node is non-compliant when an approved patch is missing, when an installation failed, or when a rejected patch is installed. Nodes that Patch Manager has never scanned have no status and are not part of this check.
+
+        **Why this matters**
+
+        Attackers scan for known flaws within hours of their release. A node that misses an approved patch is open to an attack that a fix already exists for.
+
+        A patch job that runs is no proof that the node is patched. Installations fail when the disk is full, when a package source cannot be reached, or when the reboot never happens. The compliance status shows the result instead of the attempt.
+
+        A node can be non-compliant for a short time after a patch is approved and before the next maintenance window. If this happens often, make the time between approval and installation shorter.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **AWS Systems Manager** console and choose **Compliance**.
+        2. Filter by the compliance type **Patch**.
+        3. Read the list of non-compliant resources in each region that has managed nodes.
+
+        A passing account shows no non-compliant resource. A failing account shows at least one.
+
+        ### Audit via CLI
+
+        List the nodes that are not compliant in each region that has managed nodes:
+
+        ```bash
+        aws ssm list-resource-compliance-summaries --region <region> \
+          --filters Key=ComplianceType,Values=Patch,Type=EQUAL Key=Status,Values=NON_COMPLIANT,Type=EQUAL \
+          --query "ResourceComplianceSummaryItems[].[ResourceId,NonCompliantSummary.NonCompliantCount]" --output table
+        ```
+
+        A passing account returns an empty list. A failing account returns the nodes with their number of non-compliant patches.
+      remediation:
+        - id: console
+          desc: |
+            To bring a node into compliance using the AWS Console:
+
+            1. Open the **AWS Systems Manager** console and choose **Patch Manager**.
+            2. Choose **Patch now**.
+            3. Select **Scan and install**, choose when to reboot, and select the non-compliant nodes.
+            4. Choose **Patch now** and wait for the result.
+            5. Open **Compliance** and check the status of the nodes again.
+        - id: cli
+          desc: |
+            To bring a node into compliance using the AWS CLI, install the missing patches. The node reboots if a patch needs it:
+
+            ```bash
+            aws ssm send-command --document-name AWS-RunPatchBaseline \
+              --targets "Key=InstanceIds,Values=<instance-id>" \
+              --parameters "Operation=Install,RebootOption=RebootIfNeeded"
+            ```
+        - id: terraform
+          desc: |
+            To install patches on a schedule using Terraform, add a State Manager association that runs the patch baseline. This example selects nodes with the tag `patch` and the value `weekly`:
+
+            ```hcl
+            resource "aws_ssm_association" "patch" {
+              name                = "AWS-RunPatchBaseline"
+              association_name    = "weekly-patching"
+              schedule_expression = "cron(0 3 ? * SUN *)"
+
+              parameters = {
+                Operation    = "Install"
+                RebootOption = "RebootIfNeeded"
+              }
+
+              targets {
+                key    = "tag:patch"
+                values = ["weekly"]
+              }
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To install patches on a schedule using CloudFormation, add a State Manager association that runs the patch baseline. This example selects nodes with the tag `patch` and the value `weekly`:
+
+            ```yaml
+            Resources:
+              WeeklyPatching:
+                Type: AWS::SSM::Association
+                Properties:
+                  Name: AWS-RunPatchBaseline
+                  AssociationName: weekly-patching
+                  ScheduleExpression: cron(0 3 ? * SUN *)
+                  Parameters:
+                    Operation:
+                      - Install
+                    RebootOption:
+                      - RebootIfNeeded
+                  Targets:
+                    - Key: tag:patch
+                      Values:
+                        - weekly
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/systems-manager/latest/userguide/patch-manager.html
+        title: AWS Systems Manager Patch Manager
+      - url: https://docs.aws.amazon.com/systems-manager/latest/userguide/patch-manager-compliance-states.html
+        title: Patch compliance state values
   - uid: mondoo-aws-security-ssm-maintenance-window-no-unassociated
     title: Ensure SSM maintenance windows do not allow unassociated targets
     impact: 70
@@ -87096,6 +87672,189 @@ queries:
       )
       cloudformation.template.resources.where(type == "AWS::EC2::VPCEndpointServicePermissions").all(
         properties['AllowedPrincipals'].none(_ == "*")
+      )
+  - uid: mondoo-aws-security-vpc-endpoint-service-trusted-accounts
+    title: Ensure VPC endpoint services allow only principals of trusted accounts
+    impact: 70
+    tags:
+      compliance/bsi-c5: false
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-5-15
+      compliance/mitre-attack: mitre-attack-t1199
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-3
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-1
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-1
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    props:
+      - uid: mondooAWSSecurityTrustedAccountIds
+        title: AWS account IDs that are trusted for cross-account access, each as a 12-digit string
+        desc: Empty means that no other account is trusted.
+        mql: |
+          # An empty list of strings. A bare `[]` has no element type, and a
+          # list of account IDs set in its place then fails to compile.
+          return [""].where(_ != "")
+    variants:
+      - uid: mondoo-aws-security-vpc-endpoint-service-trusted-accounts-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-vpc-endpoint-service-trusted-accounts-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-vpc-endpoint-service-trusted-accounts-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-vpc-endpoint-service-trusted-accounts-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-vpc-endpoint-service-trusted-accounts-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that VPC endpoint services can be found and used only by this account or by trusted accounts.
+
+        With an endpoint service you offer an application behind a load balancer to other VPCs over AWS PrivateLink. The **Allow principals** tab of the endpoint service in the VPC console lists who can create an endpoint to it. The check reads the account ID from each principal. A service without principals passes, because nobody else can connect to it. An open service with the principal `*` is the subject of a separate check.
+
+        The list of trusted accounts is a property of this check and is empty by default, so every other account fails until it is added. In Terraform and CloudFormation the account that owns the resources is often not known before the deployment. An account ID in the code then passes only when it is on the list.
+
+        **Why this matters**
+
+        Each account on this list has a private network path to the application behind the load balancer. The path does not cross the internet, so controls at the edge of your network do not see it.
+
+        When a customer or partner leaves and the entry stays, their account can still reach the application. If someone takes over that account, they get the same path. Requiring acceptance for new endpoints helps, but endpoints that were accepted earlier keep working.
+
+        If you offer a service to customers, add their accounts to the list as part of the onboarding and remove them when the contract ends.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **Amazon VPC** console and choose **Endpoint services**.
+        2. Select each service and open the **Allow principals** tab.
+        3. Compare the account IDs with this account and your list of trusted accounts.
+
+        A passing service lists only these accounts, or none. A failing service lists another account.
+
+        ### Audit via CLI
+
+        1. List the endpoint services of this account in each region:
+
+        ```bash
+        aws ec2 describe-vpc-endpoint-service-configurations --region <region> \
+          --query "ServiceConfigurations[].ServiceId" --output text
+        ```
+
+        2. Read the principals of each service:
+
+        ```bash
+        aws ec2 describe-vpc-endpoint-service-permissions --region <region> --service-id <service-id> \
+          --query "AllowedPrincipals[].Principal"
+        ```
+
+        A passing service returns only principals of this account or of trusted accounts, or an empty list. A failing service returns a principal of another account.
+      remediation:
+        - id: console
+          desc: |
+            To remove an untrusted account using the AWS Console:
+
+            1. Open the **Amazon VPC** console and choose **Endpoint services**.
+            2. Select the service and open the **Allow principals** tab.
+            3. Select the principal and choose **Actions**, then **Delete**.
+            4. Open the **Endpoint connections** tab and reject connections that already exist from that account.
+        - id: cli
+          desc: |
+            To remove an untrusted account using the AWS CLI, delete the principal and reject its existing endpoint:
+
+            ```bash
+            aws ec2 modify-vpc-endpoint-service-permissions --service-id <service-id> \
+              --remove-allowed-principals <principal-arn>
+
+            aws ec2 reject-vpc-endpoint-connections --service-id <service-id> --vpc-endpoint-ids <endpoint-id>
+            ```
+        - id: terraform
+          desc: |
+            To allow only this account using Terraform, take its ID from the `aws_caller_identity` data source:
+
+            ```hcl
+            data "aws_caller_identity" "current" {}
+
+            resource "aws_vpc_endpoint_service" "example" {
+              acceptance_required        = true
+              network_load_balancer_arns = ["arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/net/example/0123456789abcdef"]
+              allowed_principals         = ["arn:aws:iam::${data.aws_caller_identity.current.account_id}:root"]
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To allow only this account using CloudFormation, use the pseudo parameter `AWS::AccountId`:
+
+            ```yaml
+            Resources:
+              ExampleServicePermissions:
+                Type: AWS::EC2::VPCEndpointServicePermissions
+                Properties:
+                  ServiceId: vpce-svc-0123456789abcdef0
+                  AllowedPrincipals:
+                    - !Sub arn:aws:iam::${AWS::AccountId}:root
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/vpc/latest/privatelink/configure-endpoint-service.html
+        title: Configure an endpoint service
+  - uid: mondoo-aws-security-vpc-endpoint-service-trusted-accounts-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.ec2.vpcEndpointServiceConfigurations.all(
+        allowedPrincipals.where(_ == /\d{12}/).map(_.find(/\d{12}/).first).all(
+          _ == aws.account.id || _.in(props.mondooAWSSecurityTrustedAccountIds)
+        )
+      )
+  - uid: mondoo-aws-security-vpc-endpoint-service-trusted-accounts-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_vpc_endpoint_service") || asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_vpc_endpoint_service_allowed_principal")
+    mql: |
+      terraform.resources("aws_vpc_endpoint_service").where(arguments["allowed_principals"] != empty).all(
+        arguments["allowed_principals"].where(_ == /\d{12}/).map(_.find(/\d{12}/).first).all(_.in(props.mondooAWSSecurityTrustedAccountIds))
+      )
+      terraform.resources("aws_vpc_endpoint_service_allowed_principal").all(
+        [arguments["principal_arn"]].where(_ == /\d{12}/).map(_.find(/\d{12}/).first).all(_.in(props.mondooAWSSecurityTrustedAccountIds))
+      )
+  - uid: mondoo-aws-security-vpc-endpoint-service-trusted-accounts-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_vpc_endpoint_service") || asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_vpc_endpoint_service_allowed_principal")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_vpc_endpoint_service" && change.actions.any(_ != /delete|forget/)).where(change.after["allowed_principals"] != empty).all(
+        change.after["allowed_principals"].where(_ == /\d{12}/).map(_.find(/\d{12}/).first).containsOnly(
+          props.mondooAWSSecurityTrustedAccountIds + [change.after["arn"], change.after["network_load_balancer_arns"], change.after["gateway_load_balancer_arns"]].flat.where(_ != empty).map(_.split(":")[4])
+        )
+      )
+      terraform.plan.resourceChanges.where(type == "aws_vpc_endpoint_service_allowed_principal" && change.actions.any(_ != /delete|forget/)).all(
+        [change.after["principal_arn"]].where(_ == /\d{12}/).map(_.find(/\d{12}/).first).all(_.in(props.mondooAWSSecurityTrustedAccountIds))
+      )
+  - uid: mondoo-aws-security-vpc-endpoint-service-trusted-accounts-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_vpc_endpoint_service") || asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_vpc_endpoint_service_allowed_principal")
+    mql: |
+      terraform.state.resources.where(type == "aws_vpc_endpoint_service").where(values["allowed_principals"] != empty).all(
+        values["allowed_principals"].where(_ == /\d{12}/).map(_.find(/\d{12}/).first).containsOnly(
+          props.mondooAWSSecurityTrustedAccountIds + [values["arn"], values["network_load_balancer_arns"], values["gateway_load_balancer_arns"]].flat.where(_ != empty).map(_.split(":")[4])
+        )
+      )
+      terraform.state.resources.where(type == "aws_vpc_endpoint_service_allowed_principal").all(
+        [values["principal_arn"]].where(_ == /\d{12}/).map(_.find(/\d{12}/).first).all(_.in(props.mondooAWSSecurityTrustedAccountIds))
+      )
+  - uid: mondoo-aws-security-vpc-endpoint-service-trusted-accounts-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::EC2::VPCEndpointServicePermissions")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::EC2::VPCEndpointServicePermissions").where(properties['AllowedPrincipals'] != empty).all(
+        properties['AllowedPrincipals'].where(_ == /\d{12}/).map(_.find(/\d{12}/).first).all(_.in(props.mondooAWSSecurityTrustedAccountIds))
       )
   - uid: mondoo-aws-security-sfn-logging-enabled
     title: Ensure Step Functions state machines have logging enabled
@@ -124069,6 +124828,202 @@ queries:
         title: Using SSL/TLS to encrypt a connection to a DB instance or cluster
       - url: https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.SSL-certificate-rotation.html
         title: Rotating your SSL/TLS certificate
+  - uid: mondoo-aws-security-rds-instance-tls-required
+    title: Ensure RDS database instances reject unencrypted client connections
+    impact: 80
+    tags:
+      compliance/bsi-c5: bsi-c5-cry-04
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-04
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/mitre-attack: mitre-attack-t1040
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-2
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-8
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-8
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1
+      compliance/soc2-2017: soc2-control-cc6-7-2
+      compliance/vda-isa-5: vda-isa-5-5-1-2
+    variants:
+      - uid: mondoo-aws-security-rds-instance-tls-required-aws
+        tags:
+          mondoo.com/filter-title: Amazon RDS DB Instance
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-rds-instance-tls-required-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-rds-instance-tls-required-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-rds-instance-tls-required-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-rds-instance-tls-required-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that RDS database instances accept only client connections that use TLS.
+
+        RDS offers TLS on every instance, but by default several engines also accept a client that does not ask for it. A parameter in the **parameter group** of the instance turns TLS from an offer into a rule. PostgreSQL and SQL Server use `rds.force_ssl` with the value `1`. MySQL and MariaDB use `require_secure_transport` with the value `1`. PostgreSQL 15 and later has the value `1` by default. Instances of Oracle and Db2 are not checked, because they set TLS in another way, and instances of an Aurora cluster follow the parameter group of the cluster.
+
+        **Why this matters**
+
+        A database password and every row that a query returns travel over this connection. Without TLS, someone who can read traffic in the network, for example on a compromised host or a mirrored interface, sees both in clear text.
+
+        Offering TLS is not enough. One old driver or a script with a wrong option falls back to clear text, and nobody notices, because the query still works. When the server refuses such a connection, the mistake shows up on the first try.
+
+        Check that all clients support TLS before you change the parameter. A client that cannot use TLS loses its connection.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **Amazon RDS** console and choose **Databases**.
+        2. Open the instance and choose **Configuration**. Note the engine and open the **DB instance parameter group**.
+        3. Search for `rds.force_ssl` for PostgreSQL and SQL Server, or for `require_secure_transport` for MySQL and MariaDB.
+
+        A passing instance shows the value `1`. A failing instance shows `0` or no value.
+
+        ### Audit via CLI
+
+        1. List the instances with their engine and parameter group:
+
+        ```bash
+        aws rds describe-db-instances \
+          --query "DBInstances[?DBClusterIdentifier==null].[DBInstanceIdentifier,Engine,DBParameterGroups[0].DBParameterGroupName]" --output table
+        ```
+
+        2. Read the parameter of each group:
+
+        ```bash
+        aws rds describe-db-parameters --db-parameter-group-name <parameter-group> \
+          --query "Parameters[?ParameterName=='rds.force_ssl' || ParameterName=='require_secure_transport'].[ParameterName,ParameterValue]" --output table
+        ```
+
+        A passing instance has a group with the value `1`. A failing instance has a group with the value `0` or an empty value.
+      remediation:
+        - id: console
+          desc: |
+            To require TLS using the AWS Console:
+
+            1. Open the **Amazon RDS** console and choose **Parameter groups**.
+            2. If the instance uses a default group, choose **Create parameter group** and create one for the engine version. Default groups cannot be changed.
+            3. Open the group, choose **Edit**, and set `rds.force_ssl` or `require_secure_transport` to `1`. Choose **Save changes**.
+            4. Open the instance, choose **Modify**, select the group under **DB parameter group**, and apply the change.
+            5. Reboot the instance if its parameter group shows **Pending reboot**.
+        - id: cli
+          desc: |
+            To require TLS using the AWS CLI, create a parameter group, set the parameter, and assign the group. This example is for PostgreSQL 14. Use `require_secure_transport` for MySQL and MariaDB:
+
+            ```bash
+            aws rds create-db-parameter-group --db-parameter-group-name require-tls \
+              --db-parameter-group-family postgres14 --description "Require TLS"
+
+            aws rds modify-db-parameter-group --db-parameter-group-name require-tls \
+              --parameters "ParameterName=rds.force_ssl,ParameterValue=1,ApplyMethod=pending-reboot"
+
+            aws rds modify-db-instance --db-instance-identifier <instance> \
+              --db-parameter-group-name require-tls --apply-immediately
+            ```
+
+            Reboot the instance so that it loads the new group:
+
+            ```bash
+            aws rds reboot-db-instance --db-instance-identifier <instance>
+            ```
+        - id: terraform
+          desc: |
+            To require TLS using Terraform, set the parameter in the parameter group and assign the group to the instance with `parameter_group_name`:
+
+            ```hcl
+            resource "aws_db_parameter_group" "example" {
+              name   = "example"
+              family = "postgres14"
+
+              parameter {
+                name  = "rds.force_ssl"
+                value = "1"
+              }
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To require TLS using CloudFormation, set the parameter in the parameter group and assign the group to the instance with `DBParameterGroupName`:
+
+            ```yaml
+            Resources:
+              ExampleParameterGroup:
+                Type: AWS::RDS::DBParameterGroup
+                Properties:
+                  Description: Example parameters
+                  Family: postgres14
+                  Parameters:
+                    rds.force_ssl: "1"
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/PostgreSQL.Concepts.General.SSL.html
+        title: Using SSL with a PostgreSQL DB instance
+      - url: https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/mysql-ssl-connections.require-ssl.html
+        title: Requiring SSL/TLS for all connections to a MySQL DB instance
+      - url: https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/SQLServer.Concepts.General.SSL.Using.html
+        title: Using SSL with a Microsoft SQL Server DB instance
+  - uid: mondoo-aws-security-rds-instance-tls-required-aws
+    filters: asset.platform == "aws-rds-dbinstance"
+    mql: |
+      aws.rds.dbinstance.engine != /^(postgres|mysql|mariadb|sqlserver)/ ||
+        aws.rds.dbinstance.dbCluster != empty ||
+        aws.rds.dbinstance.parameterGroups.any(
+          parameters.where(name == /^(rds[.]force_ssl|require_secure_transport)$/).any(value == /^(1|on)$/i)
+        )
+  - uid: mondoo-aws-security-rds-instance-tls-required-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_db_parameter_group")
+    mql: |
+      terraform.resources("aws_db_parameter_group").where(arguments["family"] == /^(postgres(9|1[0-4])|mysql|mariadb|sqlserver)/).all(
+        blocks.where(type == "parameter" && arguments["name"] == /^(rds[.]force_ssl|require_secure_transport)$/).any(
+          arguments["value"] == "1" || arguments["value"] == 1 || arguments["value"] == /^on$/i
+        )
+      )
+      terraform.resources("aws_db_parameter_group").where(arguments["family"] == /^postgres(1[5-9]|[2-9][0-9])/).all(
+        blocks.where(type == "parameter" && arguments["name"] == "rds.force_ssl").none(
+          arguments["value"] == "0" || arguments["value"] == 0
+        )
+      )
+  - uid: mondoo-aws-security-rds-instance-tls-required-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_db_parameter_group")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_db_parameter_group" && change.actions.any(_ != /delete|forget/)).where(change.after["family"] == /^(postgres(9|1[0-4])|mysql|mariadb|sqlserver)/).all(
+        change.after["parameter"].where(_["name"] == /^(rds[.]force_ssl|require_secure_transport)$/).any(_["value"] == /^(1|on)$/i)
+      )
+      terraform.plan.resourceChanges.where(type == "aws_db_parameter_group" && change.actions.any(_ != /delete|forget/)).where(change.after["family"] == /^postgres(1[5-9]|[2-9][0-9])/).all(
+        change.after["parameter"].none(_["name"] == "rds.force_ssl" && _["value"] == "0")
+      )
+  - uid: mondoo-aws-security-rds-instance-tls-required-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_db_parameter_group")
+    mql: |
+      terraform.state.resources.where(type == "aws_db_parameter_group").where(values["family"] == /^(postgres(9|1[0-4])|mysql|mariadb|sqlserver)/).all(
+        values["parameter"].where(_["name"] == /^(rds[.]force_ssl|require_secure_transport)$/).any(_["value"] == /^(1|on)$/i)
+      )
+      terraform.state.resources.where(type == "aws_db_parameter_group").where(values["family"] == /^postgres(1[5-9]|[2-9][0-9])/).all(
+        values["parameter"].none(_["name"] == "rds.force_ssl" && _["value"] == "0")
+      )
+  - uid: mondoo-aws-security-rds-instance-tls-required-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::RDS::DBParameterGroup")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::RDS::DBParameterGroup").where(properties['Family'] == /^(postgres(9|1[0-4])|mysql|mariadb|sqlserver)/).all(
+        properties['Parameters'] != empty &&
+          properties['Parameters'].where(key == /^(rds[.]force_ssl|require_secure_transport)$/).values.any(_ == "1" || _ == 1 || _ == /^on$/i)
+      )
+      cloudformation.template.resources.where(type == "AWS::RDS::DBParameterGroup").where(properties['Family'] == /^postgres(1[5-9]|[2-9][0-9])/).all(
+        properties['Parameters'] == empty ||
+          properties['Parameters'].where(key == "rds.force_ssl").values.none(_ == "0" || _ == 0)
+      )
   # No Terraform or CloudFormation variants: the status of an engine version is known only to the RDS API and differs
   # per region and over time. A configuration shows the version but not the status.
   - uid: mondoo-aws-security-rds-instance-engine-version-not-deprecated
@@ -129343,6 +130298,196 @@ queries:
           properties['SensitiveInformationPolicyConfig']['PiiEntitiesConfig'] != empty ||
             properties['SensitiveInformationPolicyConfig']['RegexesConfig'] != empty
         )
+  - uid: mondoo-aws-security-bedrock-guardrail-prompt-attack-filter-high
+    title: Ensure Bedrock guardrails block prompt attacks at high strength
+    impact: 75
+    tags:
+      compliance/bsi-c5: false
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: false
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: false
+      compliance/nis-2: false
+      compliance/nist-csf-1: false
+      compliance/nist-csf-2: false
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-si-10
+      compliance/nist-sp-800-171: false
+      compliance/owasp-llm-top-10-2025: owasp-llm-top-10-2025-llm01
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a02
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: false
+      compliance/vda-isa-5: false
+    variants:
+      - uid: mondoo-aws-security-bedrock-guardrail-prompt-attack-filter-high-aws
+        tags:
+          mondoo.com/filter-title: Amazon Bedrock Guardrail
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-bedrock-guardrail-prompt-attack-filter-high-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-bedrock-guardrail-prompt-attack-filter-high-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-bedrock-guardrail-prompt-attack-filter-high-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-bedrock-guardrail-prompt-attack-filter-high-cloudformation
+        tags:
+          mondoo.com/filter-title: CloudFormation
+          mondoo.com/filter-icon: cloudformation
+    docs:
+      desc: |
+        This check verifies that every Amazon Bedrock guardrail blocks prompt attacks in user input with the highest filter strength.
+
+        A guardrail checks what goes into a model and what comes out. Its **Prompt attacks** filter looks for text that tries to make the model ignore its instructions, take another role, or give away its system prompt. The Amazon Bedrock console offers it in the guardrail under **Content filters**, with the strengths None, Low, Medium, and High. The filter must be on, set to **High**, and its action must be **Block**. With the action **Detect** the guardrail only writes a note and lets the text through.
+
+        **Why this matters**
+
+        Prompt injection is the first entry of the OWASP Top 10 for LLM Applications. It needs no stolen password, only a text field. A user can type the attack, or hide it in a document that the model reads later.
+
+        If the attack works, the model may reveal data of other customers from its knowledge base or call a tool that the user should not reach. At lower strengths the filter acts only when it is very sure, so a cleverly worded attack gets through.
+
+        High strength can block harmless input, for example in an application where people discuss security. Test it with real questions before you go live. The filter works only on text that is marked as user input, so set input tags when the application calls the model directly.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **Amazon Bedrock** console and choose **Guardrails**.
+        2. Open each guardrail and then its working draft.
+        3. Read the **Prompt attacks** filter under **Content filters**.
+
+        A passing guardrail shows the filter with the strength **High** and the action **Block**. A failing guardrail shows no such filter, a lower strength, or the action **Detect**.
+
+        ### Audit via CLI
+
+        1. List the guardrails in each region:
+
+        ```bash
+        aws bedrock list-guardrails --region <region> --query "guardrails[].id" --output text
+        ```
+
+        2. Read the prompt attack filter of each guardrail:
+
+        ```bash
+        aws bedrock get-guardrail --region <region> --guardrail-identifier <guardrail-id> \
+          --query "contentPolicy.filters[?type=='PROMPT_ATTACK']"
+        ```
+
+        A passing guardrail returns a filter with `inputStrength` set to `HIGH`. A failing guardrail returns an empty list, a lower strength, `inputEnabled` set to `false`, or `inputAction` set to `NONE`.
+      remediation:
+        - id: console
+          desc: |
+            To block prompt attacks using the AWS Console:
+
+            1. Open the **Amazon Bedrock** console, choose **Guardrails**, and open the guardrail.
+            2. Open the working draft and choose **Edit** next to **Content filters**.
+            3. Turn on **Prompt attacks**, set the strength to **High**, and set the action to **Block**.
+            4. Save the draft, test it, and create a new version for your application.
+        - id: cli
+          desc: |
+            To block prompt attacks using the AWS CLI, update the guardrail with a `PROMPT_ATTACK` filter. The call replaces the whole configuration, so include the other filters and policies that the guardrail already has:
+
+            ```bash
+            aws bedrock update-guardrail --guardrail-identifier <guardrail-id> --name <name> \
+              --blocked-input-messaging "Your request cannot be processed." \
+              --blocked-outputs-messaging "The response was blocked." \
+              --content-policy-config '{"filtersConfig":[{"type":"PROMPT_ATTACK","inputStrength":"HIGH","outputStrength":"NONE"}]}'
+            ```
+        - id: terraform
+          desc: |
+            To block prompt attacks using Terraform, add a `PROMPT_ATTACK` filter with the strength `HIGH`:
+
+            ```hcl
+            resource "aws_bedrock_guardrail" "example" {
+              name                      = "example"
+              blocked_input_messaging   = "Your request cannot be processed."
+              blocked_outputs_messaging = "The response was blocked."
+
+              content_policy_config {
+                filters_config {
+                  type            = "PROMPT_ATTACK"
+                  input_strength  = "HIGH"
+                  output_strength = "NONE"
+                }
+              }
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To block prompt attacks using CloudFormation, add a `PROMPT_ATTACK` filter with the strength `HIGH`:
+
+            ```yaml
+            Resources:
+              ExampleGuardrail:
+                Type: AWS::Bedrock::Guardrail
+                Properties:
+                  Name: example
+                  BlockedInputMessaging: "Your request cannot be processed."
+                  BlockedOutputsMessaging: "The response was blocked."
+                  ContentPolicyConfig:
+                    FiltersConfig:
+                      - Type: PROMPT_ATTACK
+                        InputStrength: HIGH
+                        OutputStrength: NONE
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails-prompt-attack.html
+        title: Detect prompt attacks with Amazon Bedrock Guardrails
+      - url: https://genai.owasp.org/llmrisk/llm01-prompt-injection/
+        title: LLM01:2025 Prompt Injection
+  - uid: mondoo-aws-security-bedrock-guardrail-prompt-attack-filter-high-aws
+    filters: asset.platform == "aws-bedrock-guardrail"
+    mql: |
+      aws.bedrock.guardrail.contentPolicy != empty
+      aws.bedrock.guardrail.contentPolicy["Filters"] != empty &&
+        aws.bedrock.guardrail.contentPolicy["Filters"].any(
+          _["Type"] == "PROMPT_ATTACK" && _["InputStrength"] == "HIGH" && _["InputEnabled"] != false && _["InputAction"] != "NONE"
+        )
+  - uid: mondoo-aws-security-bedrock-guardrail-prompt-attack-filter-high-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_bedrock_guardrail")
+    mql: |
+      terraform.resources("aws_bedrock_guardrail").all(
+        blocks.where(type == "content_policy_config").any(
+          blocks.where(type == "filters_config").any(
+            arguments["type"] == "PROMPT_ATTACK" && arguments["input_strength"] == "HIGH" &&
+              arguments["input_enabled"] != false && arguments["input_action"] != "NONE"
+          )
+        )
+      )
+  - uid: mondoo-aws-security-bedrock-guardrail-prompt-attack-filter-high-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_bedrock_guardrail")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_bedrock_guardrail" && change.actions.any(_ != /delete|forget/)).all(
+        change.after["content_policy_config"] != empty &&
+          change.after["content_policy_config"].any(
+            _["filters_config"] != empty && _["filters_config"].any(
+              _["type"] == "PROMPT_ATTACK" && _["input_strength"] == "HIGH" && _["input_enabled"] != false && _["input_action"] != "NONE"
+            )
+          )
+      )
+  - uid: mondoo-aws-security-bedrock-guardrail-prompt-attack-filter-high-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_bedrock_guardrail")
+    mql: |
+      terraform.state.resources.where(type == "aws_bedrock_guardrail").all(
+        values["content_policy_config"] != empty &&
+          values["content_policy_config"].any(
+            _["filters_config"] != empty && _["filters_config"].any(
+              _["type"] == "PROMPT_ATTACK" && _["input_strength"] == "HIGH" && _["input_enabled"] != false && _["input_action"] != "NONE"
+            )
+          )
+      )
+  - uid: mondoo-aws-security-bedrock-guardrail-prompt-attack-filter-high-cloudformation
+    filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::Bedrock::Guardrail")
+    mql: |
+      cloudformation.template.resources.where(type == "AWS::Bedrock::Guardrail").all(
+        properties['ContentPolicyConfig']['FiltersConfig'] != empty &&
+          properties['ContentPolicyConfig']['FiltersConfig'].any(
+            _["Type"] == "PROMPT_ATTACK" && _["InputStrength"] == "HIGH" && _["InputEnabled"] != false && _["InputAction"] != "NONE"
+          )
+      )
   - uid: mondoo-aws-security-bedrock-guardrail-sensitive-information-filter-enforced
     title: Ensure Bedrock guardrail sensitive information filters act on model output
     impact: 70
@@ -131570,6 +132715,304 @@ queries:
       aws.bedrock.agents.all(
         iamRole == empty || iamRole.attachedPolicies.none(name == "AdministratorAccess")
       )
+  # No Terraform variants: the role and its policies are linked to the agent by references and often live in another configuration, so the rights of the agent cannot be read from the code.
+  # No CloudFormation variant: the same reason.
+  - uid: mondoo-aws-security-bedrock-agent-role-least-privilege
+    title: Ensure Bedrock agent service roles follow least privilege
+    impact: 80
+    tags:
+      compliance/bsi-c5: bsi-c5-iam-06
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-8-2
+      compliance/mitre-attack: mitre-attack-t1078-004
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-6
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-5
+      compliance/owasp-llm-top-10-2025: owasp-llm-top-10-2025-llm06
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-5
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    filters: asset.platform == "aws"
+    mql: |
+      aws.bedrock.agents.where(iamRole != empty).all(
+        iamRole.attachedPolicies.none(arn == /^arn:[^:]*:iam::aws:policy\/.*FullAccess$/)
+      )
+      aws.bedrock.agents.where(iamRole != empty).all(
+        iamRole.attachedPolicies.all(privilegeEscalationPaths.none(_["prerequisite"] == ""))
+      )
+      aws.bedrock.agents.where(iamRole != empty).all(
+        iamRole.inlinePolicyDetails.all(privilegeEscalationPaths.none(_["prerequisite"] == ""))
+      )
+    docs:
+      desc: |
+        This check verifies that the service role of each Amazon Bedrock agent has no full access policy and no rights that let it raise its own permissions.
+
+        An agent works with the rights of its **Service role**, which its page in the Amazon Bedrock console shows. The check looks at all policies of that role, attached and inline. It fails when an AWS managed policy whose name ends in `FullAccess` is attached. It also fails when a policy grants a known way to more rights, for example `iam:CreatePolicyVersion`, `iam:AttachRolePolicy`, or `*` on all actions.
+
+        **Why this matters**
+
+        An agent decides on its own which action comes next, and it reads text from people and documents that you do not control. Someone can hide an instruction in an email or a web page, and the agent may follow it. What happens then depends only on the rights of the role.
+
+        With `AmazonS3FullAccess` the agent can read and delete every bucket in the account. With the right to change IAM policies it can make itself an administrator, and a manipulated prompt becomes a takeover of the account.
+
+        Give the role the right to invoke its model, to read its knowledge base, and nothing else. Actions run in Lambda functions, which have roles of their own.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **Amazon Bedrock** console and choose **Agents**.
+        2. Open each agent and follow the link of its **Service role** to the IAM console.
+        3. Read the attached and inline policies under **Permissions**.
+
+        A passing role has no policy whose name ends in `FullAccess` and no right to change IAM permissions. A failing role has one of them.
+
+        ### Audit via CLI
+
+        1. List the agents and read the role of each one:
+
+        ```bash
+        aws bedrock-agent list-agents --query "agentSummaries[].agentId" --output text
+
+        aws bedrock-agent get-agent --agent-id <agent-id> --query "agent.agentResourceRoleArn" --output text
+        ```
+
+        2. List the policies of the role and read the documents of the ones that you wrote:
+
+        ```bash
+        aws iam list-attached-role-policies --role-name <role-name>
+
+        aws iam list-role-policies --role-name <role-name>
+
+        aws iam get-role-policy --role-name <role-name> --policy-name <policy-name>
+        ```
+
+        A passing role has no policy whose name ends in `FullAccess` and no right to change IAM permissions. A failing role has one of them.
+      remediation:
+        - id: console
+          desc: |
+            To limit the role of an agent using the AWS Console:
+
+            1. Open the **IAM** console, choose **Roles**, and open the service role of the agent.
+            2. Remove the policies whose names end in `FullAccess` and the policies that can change IAM permissions.
+            3. Choose **Add permissions**, then **Create inline policy**.
+            4. Allow `bedrock:InvokeModel` for the model of the agent, and `bedrock:Retrieve` for its knowledge base.
+            5. Test the agent in the Amazon Bedrock console.
+        - id: cli
+          desc: |
+            To limit the role of an agent using the AWS CLI, detach the broad policy and add a narrow one:
+
+            ```bash
+            aws iam detach-role-policy --role-name <role-name> --policy-arn arn:aws:iam::aws:policy/AmazonBedrockFullAccess
+
+            aws iam put-role-policy --role-name <role-name> --policy-name invoke-model \
+              --policy-document '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"bedrock:InvokeModel","Resource":"<model-arn>"}]}'
+            ```
+        - id: terraform
+          desc: |
+            To give the role of an agent only the right to invoke its model using Terraform, attach a narrow inline policy:
+
+            ```hcl
+            resource "aws_iam_role_policy" "agent" {
+              name = "invoke-model"
+              role = aws_iam_role.agent.id
+
+              policy = jsonencode({
+                Version = "2012-10-17"
+                Statement = [
+                  {
+                    Effect   = "Allow"
+                    Action   = "bedrock:InvokeModel"
+                    Resource = "arn:aws:bedrock:us-east-1::foundation-model/amazon.nova-lite-v1:0"
+                  }
+                ]
+              })
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To give the role of an agent only the right to invoke its model using CloudFormation, use a narrow inline policy:
+
+            ```yaml
+            Resources:
+              AgentRole:
+                Type: AWS::IAM::Role
+                Properties:
+                  AssumeRolePolicyDocument:
+                    Version: "2012-10-17"
+                    Statement:
+                      - Effect: Allow
+                        Principal:
+                          Service: bedrock.amazonaws.com
+                        Action: sts:AssumeRole
+                  Policies:
+                    - PolicyName: invoke-model
+                      PolicyDocument:
+                        Version: "2012-10-17"
+                        Statement:
+                          - Effect: Allow
+                            Action: bedrock:InvokeModel
+                            Resource: !Sub arn:aws:bedrock:${AWS::Region}::foundation-model/amazon.nova-lite-v1:0
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/bedrock/latest/userguide/agents-permissions.html
+        title: Create a service role for Amazon Bedrock Agents
+      - url: https://genai.owasp.org/llmrisk/llm062025-excessive-agency/
+        title: LLM06:2025 Excessive Agency
+  # No Terraform variants: the role and its policies are linked to the agent by references and often live in another configuration, so the rights of the agent cannot be read from the code.
+  # No CloudFormation variant: the same reason.
+  - uid: mondoo-aws-security-bedrock-agent-role-permissions-boundary
+    title: Ensure Bedrock agent service roles have a permissions boundary
+    impact: 40
+    tags:
+      compliance/bsi-c5: bsi-c5-iam-06
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-8-2
+      compliance/mitre-attack: mitre-attack-t1078-004
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-6
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-5
+      compliance/owasp-llm-top-10-2025: owasp-llm-top-10-2025-llm06
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-5
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    filters: asset.platform == "aws"
+    mql: |
+      aws.bedrock.agents.where(iamRole != empty).all(
+        iamRole.permissionsBoundary != empty
+      )
+    docs:
+      desc: |
+        This check verifies that the service role of each Amazon Bedrock agent has a permissions boundary.
+
+        A permissions boundary is a policy that sets the upper limit for a role. The role can do only what its own policies and the boundary both allow. The IAM console shows it on the page of the role under **Permissions boundary**. The agent page in the Amazon Bedrock console links to its role as **Service role**.
+
+        **Why this matters**
+
+        The policies of a role grow over time. Someone adds a right for a test and forgets it, or a new feature of the agent needs one more service. A boundary holds the line when that happens, because rights outside it have no effect.
+
+        This is worth more for an agent than for an ordinary application. An agent acts on text from outside, and a manipulated prompt can make it use every right it has.
+
+        A boundary is an additional safety net. A role with narrow policies is already in good shape without one. Skip this check if your organization limits roles in another way, for example with service control policies.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **Amazon Bedrock** console and choose **Agents**.
+        2. Open each agent and follow the link of its **Service role** to the IAM console.
+        3. Read **Permissions boundary** on the **Permissions** tab.
+
+        A passing role shows a boundary policy. A failing role shows that the boundary is not set.
+
+        ### Audit via CLI
+
+        1. List the agents and read the role of each one:
+
+        ```bash
+        aws bedrock-agent list-agents --query "agentSummaries[].agentId" --output text
+
+        aws bedrock-agent get-agent --agent-id <agent-id> --query "agent.agentResourceRoleArn" --output text
+        ```
+
+        2. Read the boundary of the role:
+
+        ```bash
+        aws iam get-role --role-name <role-name> --query "Role.PermissionsBoundary"
+        ```
+
+        A passing role returns the ARN of a policy. A failing role returns `null`.
+      remediation:
+        - id: console
+          desc: |
+            To set a permissions boundary using the AWS Console:
+
+            1. Open the **IAM** console, choose **Roles**, and open the service role of the agent.
+            2. Under **Permissions boundary**, choose **Set permissions boundary**.
+            3. Select the policy that lists the services the agent may use, and choose **Set boundary**.
+        - id: cli
+          desc: |
+            To set a permissions boundary using the AWS CLI:
+
+            ```bash
+            aws iam put-role-permissions-boundary --role-name <role-name> --permissions-boundary <policy-arn>
+            ```
+        - id: terraform
+          desc: |
+            To set a permissions boundary using Terraform, add `permissions_boundary` to the role:
+
+            ```hcl
+            resource "aws_iam_policy" "agent_boundary" {
+              name = "bedrock-agent-boundary"
+
+              policy = jsonencode({
+                Version = "2012-10-17"
+                Statement = [
+                  {
+                    Effect   = "Allow"
+                    Action   = ["bedrock:InvokeModel", "bedrock:Retrieve"]
+                    Resource = "*"
+                  }
+                ]
+              })
+            }
+
+            resource "aws_iam_role" "agent" {
+              name                 = "bedrock-agent"
+              permissions_boundary = aws_iam_policy.agent_boundary.arn
+
+              assume_role_policy = jsonencode({
+                Version = "2012-10-17"
+                Statement = [
+                  {
+                    Effect    = "Allow"
+                    Principal = { Service = "bedrock.amazonaws.com" }
+                    Action    = "sts:AssumeRole"
+                  }
+                ]
+              })
+            }
+            ```
+        - id: cloudformation
+          desc: |
+            To set a permissions boundary using CloudFormation, add `PermissionsBoundary` to the role:
+
+            ```yaml
+            Resources:
+              AgentBoundary:
+                Type: AWS::IAM::ManagedPolicy
+                Properties:
+                  PolicyDocument:
+                    Version: "2012-10-17"
+                    Statement:
+                      - Effect: Allow
+                        Action:
+                          - bedrock:InvokeModel
+                          - bedrock:Retrieve
+                        Resource: "*"
+              AgentRole:
+                Type: AWS::IAM::Role
+                Properties:
+                  PermissionsBoundary: !Ref AgentBoundary
+                  AssumeRolePolicyDocument:
+                    Version: "2012-10-17"
+                    Statement:
+                      - Effect: Allow
+                        Principal:
+                          Service: bedrock.amazonaws.com
+                        Action: sts:AssumeRole
+            ```
+    refs:
+      - url: https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_boundaries.html
+        title: Permissions boundaries for IAM entities
   # No Terraform variants: agents that share a role are often declared in different configurations, so one configuration does not show the sharing.
   # No CloudFormation variant: agents that share a role are often declared in different stacks, so one template does not show the sharing.
   - uid: mondoo-aws-security-bedrock-agent-role-not-shared
@@ -134093,6 +135536,142 @@ queries:
         .all(
           values.credential_age_days != empty
         )
+  # No CloudFormation variant: CloudFormation has no resource type for IAM service-specific credentials.
+  - uid: mondoo-aws-security-iam-bedrock-no-active-long-term-api-keys
+    title: Ensure no long-term Amazon Bedrock API keys are active
+    impact: 70
+    tags:
+      compliance/bsi-c5: bsi-c5-iam-09
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: false
+      compliance/dora: dora-art-9
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-5-17
+      compliance/mitre-attack: mitre-attack-t1078-004
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-1
+      compliance/nist-csf-2: nist-csf-2-pr-aa-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-5
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-12
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a07
+      compliance/pci-dss-4: pcidss-requirement-8-6-3
+      compliance/soc2-2017: soc2-control-cc6-1-9
+      compliance/vda-isa-5: vda-isa-5-4-1-3
+    variants:
+      - uid: mondoo-aws-security-iam-bedrock-no-active-long-term-api-keys-aws
+        tags:
+          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-icon: aws
+      - uid: mondoo-aws-security-iam-bedrock-no-active-long-term-api-keys-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-iam-bedrock-no-active-long-term-api-keys-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-aws-security-iam-bedrock-no-active-long-term-api-keys-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+    docs:
+      desc: |
+        This check verifies that no IAM user has an active long-term API key for Amazon Bedrock.
+
+        Bedrock offers two kinds of API keys. A short-term key is made from the credentials of a role and works for 12 hours at most. A long-term key belongs to an IAM user and works until its end date, or forever. AWS recommends long-term keys only for trying out the service. They are listed in the IAM console on the **Security credentials** tab of a user, under **API keys for Amazon Bedrock**. Keys that are inactive or past their end date pass.
+
+        **Why this matters**
+
+        An API key is a single string that works from anywhere, without a second factor and without a signature on the request. Such strings end up in source code, notebooks, and chat messages. Attackers search public repositories for them all the time.
+
+        Someone who finds a key can use expensive models at your cost and can send prompts under your name. Stolen access to language models is sold, and the bill can reach thousands of dollars in a day. An end date limits this, but a key with 90 days left still gives an attacker 90 days.
+
+        Applications on AWS do not need a key, because they can use the role of their environment. A person who tests the service for a short time can be excluded from this check.
+      audit: |
+        ### Audit via Console
+
+        1. Open the **IAM** console and choose **Users**.
+        2. Open each user and choose the **Security credentials** tab.
+        3. Read the list under **API keys for Amazon Bedrock**.
+
+        A passing account shows no active key that is still valid. A failing account shows at least one.
+
+        ### Audit via CLI
+
+        List the long-term keys of all users:
+
+        ```bash
+        aws iam list-service-specific-credentials --all-users --service-name bedrock.amazonaws.com \
+          --query "ServiceSpecificCredentials[?Status=='Active'].[UserName,ServiceSpecificCredentialId,ExpirationDate]" --output table
+        ```
+
+        A passing account returns no key, or only keys with an `ExpirationDate` in the past. A failing account returns a key with a later date or without a date.
+      remediation:
+        - id: console
+          desc: |
+            To remove a long-term key using the AWS Console:
+
+            1. Change the application to the credentials of an IAM role, or to a short-term key.
+            2. Open the **IAM** console, choose **Users**, and open the user.
+            3. On the **Security credentials** tab, select the key under **API keys for Amazon Bedrock**.
+            4. Choose **Actions**, then **Deactivate**, and check that nothing stops working.
+            5. Choose **Actions**, then **Delete**.
+        - id: cli
+          desc: |
+            To remove a long-term key using the AWS CLI, deactivate it first and delete it when nothing needs it any more:
+
+            ```bash
+            aws iam update-service-specific-credential --user-name <user> \
+              --service-specific-credential-id <credential-id> --status Inactive
+
+            aws iam delete-service-specific-credential --user-name <user> \
+              --service-specific-credential-id <credential-id>
+            ```
+        - id: terraform
+          desc: |
+            To turn off a long-term key using Terraform, set its `status` to `Inactive`. Delete the resource when nothing needs the key any more:
+
+            ```hcl
+            resource "aws_iam_user" "example" {
+              name = "example"
+            }
+
+            resource "aws_iam_service_specific_credential" "example" {
+              service_name = "bedrock.amazonaws.com"
+              user_name    = aws_iam_user.example.name
+              status       = "Inactive"
+            }
+            ```
+        # No CloudFormation remediation: CloudFormation has no resource type for IAM service-specific credentials.
+    refs:
+      - url: https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys.html
+        title: API keys for Amazon Bedrock
+      - url: https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_service-specific-creds.html
+        title: Service-specific credentials for IAM users
+  - uid: mondoo-aws-security-iam-bedrock-no-active-long-term-api-keys-aws
+    filters: asset.platform == "aws"
+    mql: |
+      aws.iam.bedrockApiKeys.where(status == "Active").all(
+        expiresAt != empty && expiresAt < time.now
+      )
+  - uid: mondoo-aws-security-iam-bedrock-no-active-long-term-api-keys-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_iam_service_specific_credential")
+    mql: |
+      terraform.resources("aws_iam_service_specific_credential").where(arguments["service_name"] == "bedrock.amazonaws.com").all(
+        arguments["status"] == "Inactive"
+      )
+  - uid: mondoo-aws-security-iam-bedrock-no-active-long-term-api-keys-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_iam_service_specific_credential")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "aws_iam_service_specific_credential" && change.actions.any(_ != /delete|forget/)).where(change.after["service_name"] == "bedrock.amazonaws.com").all(
+        change.after["status"] == "Inactive"
+      )
+  - uid: mondoo-aws-security-iam-bedrock-no-active-long-term-api-keys-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_iam_service_specific_credential")
+    mql: |
+      terraform.state.resources.where(type == "aws_iam_service_specific_credential").where(values["service_name"] == "bedrock.amazonaws.com").all(
+        values["status"] == "Inactive"
+      )
   # No Terraform variants: the hashicorp/aws provider has no resource for Q Business application permissions, and AWS::QBusiness::Permission declares one statement at a time with intrinsic functions in its principal.
   - uid: mondoo-aws-security-qbusiness-application-not-public
     title: Ensure Amazon Q Business applications are not publicly accessible
@@ -138707,6 +140286,14 @@ queries:
   - uid: mondoo-aws-security-organizations-scp-restrict-regions
     title: Ensure service control policies restrict usable AWS regions
     impact: 60
+    props:
+      - uid: mondooAWSSecurityAllowedRegions
+        title: AWS Regions that the organization approves, for example eu-central-1
+        desc: Empty means that any service control policy with a Region condition passes. With a list, one policy must deny requests outside exactly these Regions.
+        mql: |
+          # An empty list of strings. A bare `[]` has no element type, and a
+          # list of values set in its place then fails to compile.
+          return [""].where(_ != "")
     variants:
       - uid: mondoo-aws-security-organizations-scp-restrict-regions-aws
         tags:
@@ -138723,6 +140310,8 @@ queries:
     docs:
       desc: |
         This check verifies that at least one service control policy denies API activity based on the requested region. Region-restricting SCPs prevent resources (and attackers) from using unmonitored regions where logging, scanning, and guardrails are typically not set up. The check evaluates on the organization's management account, where service control policies are readable.
+
+        By default, any policy with a condition on the Region passes. The approved Regions can be set as a property of this check. One policy must then deny requests outside exactly these Regions, so a policy that leaves an additional Region open fails.
 
         The check ships Terraform plan and state variants but intentionally no Terraform HCL variant: in HCL the policy content is usually an unresolved `jsonencode()` expression, so the `aws:RequestedRegion` condition only becomes matchable in the rendered plan or state.
       audit: |
@@ -138763,21 +140352,38 @@ queries:
     mql: |
       aws.organization.serviceControlPolicies.any(
         statements.any(
-          effect == "Deny" && conditions.values.any(_.keys.any(_ == "aws:RequestedRegion"))
+          effect == "Deny" && props.mondooAWSSecurityAllowedRegions == empty &&
+            conditions != empty && conditions.values.any(_.keys.any(_ == "aws:RequestedRegion")) ||
+          effect == "Deny" && props.mondooAWSSecurityAllowedRegions != empty && conditions != empty &&
+            conditions.where(key == /StringNot/).values.map(_["aws:RequestedRegion"]).flat.where(_ != empty).map(_.trim).containsAll(props.mondooAWSSecurityAllowedRegions) &&
+            conditions.where(key == /StringNot/).values.map(_["aws:RequestedRegion"]).flat.where(_ != empty).map(_.trim).containsOnly(props.mondooAWSSecurityAllowedRegions)
         )
       )
   - uid: mondoo-aws-security-organizations-scp-restrict-regions-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_organizations_policy")
     mql: |
       terraform.plan.resourceChanges.where(type == "aws_organizations_policy" && change.actions.any(_ != /delete|forget/)).any(
-        change.after.type == "SERVICE_CONTROL_POLICY" &&
-        change.after.content.contains("aws:RequestedRegion")
+        change.after.type == "SERVICE_CONTROL_POLICY" && change.after.content != empty &&
+        [change.after.content.json["Statement"]].flat.any(
+          _["Effect"] == "Deny" && props.mondooAWSSecurityAllowedRegions == empty &&
+            _["Condition"] != empty && _["Condition"].values.any(_.keys.any(_ == "aws:RequestedRegion")) ||
+          _["Effect"] == "Deny" && props.mondooAWSSecurityAllowedRegions != empty && _["Condition"] != empty &&
+            _["Condition"].where(key == /StringNot/).values.map(_["aws:RequestedRegion"]).flat.where(_ != empty).map(_.trim).containsAll(props.mondooAWSSecurityAllowedRegions) &&
+            _["Condition"].where(key == /StringNot/).values.map(_["aws:RequestedRegion"]).flat.where(_ != empty).map(_.trim).containsOnly(props.mondooAWSSecurityAllowedRegions)
+        )
       )
   - uid: mondoo-aws-security-organizations-scp-restrict-regions-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_organizations_policy")
     mql: |
       terraform.state.resources.where(type == "aws_organizations_policy").any(
-        values.type == "SERVICE_CONTROL_POLICY" && values.content.contains("aws:RequestedRegion")
+        values.type == "SERVICE_CONTROL_POLICY" && values.content != empty &&
+        [values.content.json["Statement"]].flat.any(
+          _["Effect"] == "Deny" && props.mondooAWSSecurityAllowedRegions == empty &&
+            _["Condition"] != empty && _["Condition"].values.any(_.keys.any(_ == "aws:RequestedRegion")) ||
+          _["Effect"] == "Deny" && props.mondooAWSSecurityAllowedRegions != empty && _["Condition"] != empty &&
+            _["Condition"].where(key == /StringNot/).values.map(_["aws:RequestedRegion"]).flat.where(_ != empty).map(_.trim).containsAll(props.mondooAWSSecurityAllowedRegions) &&
+            _["Condition"].where(key == /StringNot/).values.map(_["aws:RequestedRegion"]).flat.where(_ != empty).map(_.trim).containsOnly(props.mondooAWSSecurityAllowedRegions)
+        )
       )
   - uid: mondoo-aws-security-organizations-delegated-admins-active
     title: Ensure delegated administrators are active and reviewed
@@ -138795,6 +140401,99 @@ queries:
         From the management account, run `aws organizations list-delegated-administrators` and review each entry's status and owning team.
       remediation: |
         Remove stale delegations with `aws organizations deregister-delegated-administrator --account-id <id> --service-principal <service>` from the management account.
+  # No Terraform variants: many services register their administrator through a resource of their own, so the configuration shows only a part of the list.
+  - uid: mondoo-aws-security-organizations-delegated-admins-trusted
+    title: Ensure only approved accounts are delegated administrators
+    impact: 60
+    tags:
+      compliance/bsi-c5: bsi-c5-iam-06
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-iam-05
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-a-1-access-control
+      compliance/iso-27001-2022: iso-27001-2022-a-8-2
+      compliance/mitre-attack: mitre-attack-t1098
+      compliance/nis-2: nis-2-21-2-i
+      compliance/nist-csf-1: nist-csf-1-pr-ac-4
+      compliance/nist-csf-2: nist-csf-2-pr-aa-05
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ac-6
+      compliance/nist-sp-800-171: nist-sp-800-171--3-1-5
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a01
+      compliance/pci-dss-4: pcidss-requirement-7-2-5
+      compliance/soc2-2017: soc2-control-cc6-1-3
+      compliance/vda-isa-5: vda-isa-5-4-2-1
+    props:
+      - uid: mondooAWSSecurityTrustedDelegatedAdministrators
+        title: AWS account IDs that are approved as delegated administrators, each as a 12-digit string
+        desc: Empty means that no account is approved.
+        mql: |
+          # An empty list of strings. A bare `[]` has no element type, and a
+          # list of values set in its place then fails to compile.
+          return [""].where(_ != "")
+    filters: |
+      asset.platform == "aws" &&
+      aws.account.organization != empty &&
+      aws.organization.masterAccountId == aws.account.id
+    mql: |
+      aws.organization.delegatedAdministrators.all(
+        accountId.in(props.mondooAWSSecurityTrustedDelegatedAdministrators)
+      )
+    docs:
+      desc: |
+        This check verifies that every delegated administrator of the organization is on a list of approved accounts.
+
+        A delegated administrator is a member account that manages an AWS service, such as GuardDuty or IAM Identity Center, for the whole organization. AWS recommends this so that daily work does not happen in the management account. **Settings** and **Services** in the AWS Organizations console show the registered accounts. The list is readable in the management account.
+
+        The list of approved accounts is a property of this check and is empty by default. Every delegated administrator therefore fails until its account ID is added.
+
+        **Why this matters**
+
+        A delegated administrator has rights that reach into every account. For IAM Identity Center it can give people access to other accounts. For CloudFormation StackSets it can create resources in all of them, and for GuardDuty it can turn detection off.
+
+        An attacker who gets into such an account controls the service everywhere. An attacker who already has the management account for a short time can register their own member account and come back through it later. Nobody looks at this list on a normal day.
+
+        Approve a small number of accounts, usually one for security and one for shared services, and protect them like the management account.
+      audit: |
+        ### Audit via Console
+
+        1. Sign in to the management account and open the **AWS Organizations** console.
+        2. Choose **Services** and open each service with trusted access.
+        3. Read the registered delegated administrators and compare them with your approved accounts.
+
+        A passing organization shows only approved accounts. A failing organization shows another account.
+
+        ### Audit via CLI
+
+        Run these commands in the management account. List the delegated administrators and the services of each one:
+
+        ```bash
+        aws organizations list-delegated-administrators --query "DelegatedAdministrators[].[Id,Name]" --output table
+
+        aws organizations list-delegated-services-for-account --account-id <account-id> \
+          --query "DelegatedServices[].ServicePrincipal"
+        ```
+
+        A passing organization returns only approved accounts. A failing organization returns another account.
+      remediation:
+        - id: console
+          desc: |
+            To remove a delegated administrator using the AWS Console:
+
+            1. Sign in to the management account and open the console of the service, for example **Amazon GuardDuty**.
+            2. Open its settings for the organization and find the delegated administrator.
+            3. Choose **Remove**, and register an approved account in its place if the service still needs one.
+        - id: cli
+          desc: |
+            To remove a delegated administrator using the AWS CLI, run this command in the management account for each service. Some services, such as GuardDuty, have their own command for this:
+
+            ```bash
+            aws organizations deregister-delegated-administrator --account-id <account-id> --service-principal <service-principal>
+            ```
+        # No Terraform remediation: the fix is to remove a registration, and Terraform does that by deleting the resource block.
+        # No CloudFormation remediation: CloudFormation has no resource type for delegated administrators.
+    refs:
+      - url: https://docs.aws.amazon.com/organizations/latest/userguide/orgs_integrate_delegated_admin.html
+        title: Delegated administrator for AWS services that work with Organizations
   # No Terraform variants: the check compares the trusted access of the whole organization with all delegated administrators, which are usually spread over several configurations.
   # No CloudFormation variant: trusted access for a service cannot be declared in a template.
   - uid: mondoo-aws-security-organizations-security-services-delegated-admin
