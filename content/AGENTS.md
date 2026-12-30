@@ -27,7 +27,7 @@ The parts you can't infer from reading a policy file:
 
 - **`checks:` score, `queries:` don't.** A `queries:` entry collects data. It never passes or fails.
 - **`filters:` is asset selection, not logic.** A filter picks *which assets a check applies to* (`asset.platform == "aws"`). Predicates (`field != empty`, `flag == true`, a threshold) belong in `mql:`. Lifting a predicate into `filters:` doesn't make the check stricter, it drops the failing assets from scoring, so the policy reports compliant on assets it never evaluated.
-- **Multi-line `filters:` join with an explicit `&&`.** Multi-line `mql:` uses newline-as-AND. One exception, and it's a trap: a filter compiles as a single MQL snippet, so its lines also join with newline-as-AND. When a later line is itself an `||` chain (`platform == "terraform-hcl"` on one line, `resources.contains(a) || resources.contains(b)` on the next), adding the `&&` regroups it, because `&&` binds tighter: `platform && a || b` means `(platform && a) || b`, which matches any platform. MQL has no parens to restore the grouping, so leave those filters on separate lines.
+- **Multi-line `filters:` join with an explicit `&&`.** Multi-line `mql:` uses newline-as-AND. One exception, and it's a trap: a filter compiles as a single MQL snippet, so its lines also join with newline-as-AND. When a later line is itself an `||` chain (`platform == "terraform-hcl"` on one line, `resources.contains(a) || resources.contains(b)` on the next), adding the `&&` regroups it, because `&&` binds tighter: `platform && a || b` means `(platform && a) || b`, which matches any platform. Put the chain in parentheses: `platform && (a || b)`.
 - **A list of filters is an OR, not an AND.** `filters:` written as `- mql: a` / `- mql: b` applies the check when *either* item matches: the resolver takes the first hit (`policy.Filters.Supports`). It reads like "this asset type, and this condition", which is exactly how it gets misused, and then the broad item matches alone and the narrowing one never takes effect. Write an AND as one expression with a trailing `&&`, and a real OR with an explicit `||`. `content/validation/filters` rejects the list form outright.
 - **A group filter reads only the asset. Each check under it carries the resource condition, together with the asset condition.** A group `filters:` uses only `asset.*` (`asset.platform`, `asset.family`, `asset.kind`). A group filter has no filter in front of it, so a client that runs the asset filters level by level runs it on every asset, and it installs every provider that the filter reads: a group filter with `gcp.project.gkeService...` makes a scan of a macOS host install the gcp provider. The filter of a check runs only after a filter of its group matched. So a condition on a resource goes on each check, query or variant of the group, in one `&&` expression with the asset condition first:
 
@@ -42,7 +42,7 @@ The parts you can't infer from reading a policy file:
       filters: asset.platform == "gcp-gke-cluster" && gcp.project.gkeService.cluster.autopilotEnabled == true
   ```
 
-  Keep the asset condition in the check filter: the filter then says by itself which assets it is for. Write it with `&&`, not on separate lines: `&&` stops after a false left side, and separate lines all run. Expand a resource condition that has `||` at its top level: `asset.platform == "x" && a || asset.platform == "x" && b`.
+  Keep the asset condition in the check filter: the filter then says by itself which assets it is for. Write it with `&&`, not on separate lines: `&&` stops after a false left side, and separate lines all run. Put a resource condition that has `||` at its top level in parentheses: `asset.platform == "x" && (a || b)`.
 - **A check that can only read its data as root runs only in a root scan.** Some sources are closed to other users: `/etc/sudoers`, a 0600 config file, `systemsetup`, `profiles`. In a non-root scan the check can't reach a verdict and scores `error`. Filter it with `os.base.elevated == true`, after the asset condition, so a non-root scan skips it instead. Don't filter on the file existing: it exists, it just isn't readable.
 - **A check's `mql:` can hold several top-level statements.** Each is scored as its own datapoint and the check passes only if all of them pass. It is *not* "last expression wins". Use it when you want each assertion to surface separately in scan output; collapse to one `&&`-joined expression if you want a single datapoint.
 - **`summary:` is required, 130 chars max.** See below.
@@ -364,19 +364,23 @@ HCL, plan, and state variants of one check are not interchangeable. The usual bu
 
 Most of these don't fail lint and don't error at scan time. They return a verdict and the verdict is wrong, which is worse than a broken check because nothing signals it. Read this before writing a query.
 
-Check the field exists first. The installed provider schema is what lint resolves against: `~/.config/mondoo/providers/<name>/<name>.resources.json`. Source of truth: `providers/<name>/resources/<name>.lr` in the [mql repo](https://github.com/mondoohq/mql). Prove the query end to end with `cnquery run <provider> -c '<mql>'` and read the verdict as `[ok]` / `[failed]`. A check asserting `x == false` prints `[ok] value: false` when it passes, so "value: false" in the output is not a failure.
+Check the field exists first. The installed provider schema is what lint resolves against: `~/.config/mondoo/providers/<name>/<name>.resources.json`. Source of truth: `providers/<name>/resources/<name>.lr` in the [mql repo](https://github.com/mondoohq/mql). Prove the query end to end with `cnspec run <provider> -c '<mql>'` and read the verdict as `[ok]` / `[failed]`. A check asserting `x == false` prints `[ok] value: false` when it passes, so "value: false" in the output is not a failure.
 
-### There is no parenthesized grouping
+### Group with parentheses only where they change the result
 
-`(` is not a valid operand anywhere in MQL. This one *is* a compile error, listed here because the usual response to it is wrong:
+`&&` binds tighter than `||`, so `a || b && c` already parses as `a || (b && c)`. Parentheses override that, in assertions, in filters and inside `.where()` / `.all()`:
 
+```coffee
+asset.platform == "terraform-hcl" && (a || b)                     # both alternatives need the platform
+users.where((name == "root" || name == "toor") && uid == 0)
 ```
-(a == 1) || (a == 2)          -> expected operand, got token "("
-[1,2].all((_ == 1) || _ == 2) -> expected closing ')', got '('
-[1,2].all(_ == 1 || (_ == 2)) -> expected operand, got token "("
-```
 
-Rely on `&&` binding tighter than `||`, so `a || b && c` already parses as `a || (b && c)`, or split the assertion into separate `.any()` / `.all()` calls. Never add parens "for clarity", and decline review suggestions asking for them.
+Without them the first line reads `(platform && a) || b`, which matches any platform. Don't add them where precedence already says the same, and decline review suggestions that ask for them "for clarity".
+
+Two limits:
+
+- **There is no `!( ... )`.** `!` exists only in `!=`. Negate the comparison, or write `x.contains("y") == false`.
+- **cnspec 13.x can't parse grouping parentheses.** Its compiler reports `expected operand, got token "("`. Test with a binary built from this repo.
 
 ### A guard chain is not a skipped check
 
@@ -399,11 +403,11 @@ aws.batch.jobDefinition.container.jobRole.attachedPolicies.all(...)
 | yes | no | yes | `[ok]` |
 | no | - | - | `[ok]` via the guard |
 
-No input makes the guard-chain form pass where a "fully parenthesized" form would fail. Before claiming a precedence bug, build that table and name the differing row. No differing row, no bug.
+No input makes the guard-chain form pass where `guard || guard || guard || (D && E)` would fail: they are the same query. Before claiming a precedence bug, build that table and name the differing row. No differing row, no bug.
 
 Two corollaries:
 
-- The suggested fix usually isn't expressible, since MQL rejects `(` and the grouping has to come from precedence.
+- Parentheses in the wrong place do change it. `(guard || D) && E` applies `E` to the assets the guard exempts, so an asset with no role fails.
 - A guard chain and a pure `&&` chain differ in what an **absent** field means, not in precedence. `role == null ||` *passes* an asset with no role; a pure `&&` chain *fails* it. That's a deliberate decision about absent data, so don't unify the two shapes.
 
 ### Don't verify a literal by eye in a rendered diff
@@ -437,6 +441,28 @@ setting != empty && setting != "insecure"
 ```
 
 Prefer `!= empty` over `!= ""` for the same reason: `"" == empty` is true, but so is `null != ""`.
+
+### A null operand of `&&` or `||` counts as false
+
+Two fields that never resolved can't pass a check by themselves. With `m = {"a": 1}`:
+
+| Written as | Verdict |
+|---|---|
+| `m["b"] && m["c"]` | **fails** |
+| `m["b"] && true` | **fails** |
+| `m["b"] \|\| false` | **fails** |
+| `m["b"] \|\| true` | passes |
+| `m["b"] == m["c"]` | **passes**, both are null and `null == null` is true |
+
+cnspec 13.x differs in two rows: there `null && null` is true and `null || true` is false. Don't add a guard for those two in new content. The comparison traps above are the same in both.
+
+### A query that only lists gives no verdict
+
+`users.where(uid == 0)` compiles and passes lint. As the only statement of a check it's data, not an assertion, so the scan reports the check as skipped. End a check in a comparison or in `.all()`, `.any()`, `.none()`, `.one()` or `.contains()`:
+
+```coffee
+users.where(uid == 0).all(name == "root")
+```
 
 ### `.all()` and `.none()` treat null and empty differently
 
@@ -499,7 +525,7 @@ azure.subscription.sqlService.servers.all(
 
 Starting the query at the private sub-resource is not a fix, however the value is named: `azure.subscription.sqlService.server.failoverGroup.readWriteListener.failoverPolicy` compiles, but its first chunk is still a bare `...server.failoverGroup` that no accessor ever filled.
 
-Two things that will mislead you while checking this. A released `cnspec` 13.x binary still carries the old greedy compiler, because mql#10349 shipped on the v14 line and is not in mql v13.38.1, so a local `cnquery run <provider> --ast -c '<query>'` can disagree with what CI compiles. And `cnspec providers resources <provider> --json` lists only public resources, so a private sub-resource is absent from it; name the resource explicitly, as above, to see it.
+Two things that will mislead you while checking this. A released `cnspec` 13.x binary still carries the old greedy compiler, because mql#10349 shipped on the v14 line and is not in mql v13.38.1, so a local `cnspec run <provider> --ast -c '<query>'` can disagree with what CI compiles. And `cnspec providers resources <provider> --json` lists only public resources, so a private sub-resource is absent from it; name the resource explicitly, as above, to see it.
 
 Cloudflare adds a second, unrelated failure mode: a 401/403 degrades to an empty list rather than an error, so an unauthorized scan passes vacuously.
 
@@ -509,7 +535,7 @@ Cloudflare adds a second, unrelated failure mode: a 401/403 degrades to an empty
 - **Flatten with `.flat`, not `.flatten`**, and guard the nested key first.
 - **`map[string][]string` is filtered, never indexed.** Use `keys` / `values` / `where(key ...)` / `flat`. Indexing a missing key returns `null`, which collides with a legitimately empty list.
 - **`terraform.resources()` takes a positional type argument**: `terraform.resources("aws_s3_bucket")`. The named form doesn't compile.
-- **`parse.int` fails inside variant queries.** Use date arithmetic or a string match. Port ranges have no string-to-int conversion at all, so match with an anchored regex.
+- **Convert a string with `int(...)`, not `parse.int`**, which doesn't compile. `int("22") == 22` passes. A string that isn't one number, such as the port range `"80-90"`, is an error, so match those with an anchored regex.
 - **GCP dict fields omit defaults.** `protoToDict` drops `false`, `0`, and `""` and camelCases keys, so assert presence rather than `== false`.
 - **`.one()` means exactly one** and is almost never what a presence check wants. `files.one(name.in(["dependabot.yaml", "dependabot.yml"]))` fails a repo holding both. Use `.any()` for "at least one exists"; reserve `.one()` for genuine uniqueness.
 - **`.any()` fails on an empty list**, which is usually the verdict you want. It's the right operation for "something must exist", precisely because `.all()` and `.none()` pass vacuously there. Verified: `[1,2,3].where(_ > 99).any(_ > 0)` fails, while the same filter with `.all()` returns `[ok] value: true`.
