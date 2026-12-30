@@ -67,6 +67,10 @@ type Item struct {
 	// Reason says why it is not testable or still open.
 	Reason string `json:"reason,omitempty"`
 
+	// impact is its severity, 1 to 100, for the copies of shipped checks; 0
+	// when the user's table has none
+	impact int
+
 	// copied are the shipped checks that are in Saved as copies
 	copied []Check
 
@@ -364,8 +368,9 @@ func (l *List) Known(ids []string) error {
 
 // Set records what became of requirements: Shipped with its checks, or
 // Untestable or Open with a reason. Of an unknown ID nothing is recorded. The
-// other statuses follow from the checks the user saves.
-func (l *List) Set(ids []string, status Status, checks []Check, reason string) error {
+// other statuses follow from the checks the user saves. impact is the severity
+// the user gave them, for shipped checks; 0 when they gave none.
+func (l *List) Set(ids []string, status Status, checks []Check, impact int, reason string) error {
 	if len(ids) == 0 {
 		return errors.New("ids is required")
 	}
@@ -373,6 +378,8 @@ func (l *List) Set(ids []string, status Status, checks []Check, reason string) e
 	switch {
 	case status == Shipped && len(checks) == 0:
 		return errors.New("name the shipped checks that cover it, by uid")
+	case impact < 0 || impact > 100:
+		return errors.New("impact is 1 to 100")
 	case status == Untestable && reason == "":
 		return errors.New("give a reason: the user reads it")
 	case status != Shipped && status != Untestable && status != Open:
@@ -385,9 +392,9 @@ func (l *List) Set(ids []string, status Status, checks []Check, reason string) e
 		return err
 	}
 	for _, it := range items {
-		it.said, it.Reason, it.Shipped = status, reason, nil
+		it.said, it.Reason, it.Shipped, it.impact = status, reason, nil, 0
 		if status == Shipped {
-			it.said, it.Shipped = "", slices.Clone(checks)
+			it.said, it.Shipped, it.impact = "", slices.Clone(checks), impact
 		}
 		it.copied = slices.DeleteFunc(it.copied, func(c Check) bool { return !slices.Contains(it.Shipped, c) })
 		it.update()
@@ -441,6 +448,7 @@ func (l *List) ShippedChecks() []Covers {
 			if !slices.Contains(out[i].IDs, it.ID) {
 				out[i].IDs = append(out[i].IDs, it.ID)
 			}
+			out[i].Impact = max(out[i].Impact, it.impact)
 		}
 	}
 	return out
@@ -450,6 +458,8 @@ func (l *List) ShippedChecks() []Covers {
 type Covers struct {
 	Check
 	IDs []string
+	// Impact is the highest of the requirements that have one, else 0.
+	Impact int
 }
 
 // SaveCopy records that a shipped check was copied to a policy file, as c.

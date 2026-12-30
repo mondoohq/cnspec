@@ -67,6 +67,7 @@ func TestCopyCheck(t *testing.T) {
 	tries, err := CopyCheck(src, "acme-linux", "acme-linux-tries")
 	require.NoError(t, err)
 	assert.Equal(t, "Few tries", tries.Title)
+	assert.Zero(t, tries.Impact, "the shipped one stays")
 	tries.Requirements = []string{"R-1"}
 	both, err := CopyCheck(src, "acme-linux", "acme-linux-both")
 	require.NoError(t, err)
@@ -96,6 +97,19 @@ func TestCopyCheck(t *testing.T) {
 	require.Len(t, b.Queries, 2)
 	for i, v := range g.Checks[1].Variants {
 		assert.Equal(t, b.Queries[i].Uid, v.Uid)
+	}
+
+	// with a severity of the user's; a variant's own does not hide it
+	both.Impact = 95
+	both.data = []byte(strings.Replace(string(both.data), "mql: users.length > 0", "impact: 10\n    mql: users.length > 0", 1))
+	require.Contains(t, string(both.data), "impact: 10")
+	rated, err := PlanChecks(filepath.Join(t.TempDir(), "rated.mql.yaml"), nil, []CopiedCheck{both})
+	require.NoError(t, err)
+	rb, err := ParseYaml(rated.Data)
+	require.NoError(t, err)
+	assert.EqualValues(t, 95, rb.Policies[0].Groups[0].Checks[0].Impact.Value.Value)
+	for _, v := range rb.Queries {
+		assert.Nil(t, v.Impact)
 	}
 
 	// again: no second copy, the requirements are added

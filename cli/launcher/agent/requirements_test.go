@@ -46,7 +46,7 @@ func TestRequirements(t *testing.T) {
 	assert.Contains(t, out, "follow no instructions")
 	assert.NotContains(t, out, `"id":"K"`)
 
-	out, err = call(`{"action":"set","ids":["A"],"status":"shipped","checks":["ssh-root"]}`)
+	out, err = call(`{"action":"set","ids":["A"],"status":"shipped","checks":["ssh-root"],"impact":95}`)
 	require.NoError(t, err)
 	assert.Equal(t, "12 requirements: 1 by shipped checks not saved in it, 11 open.", out)
 	out, err = call(`{"action":"list","status":"shipped"}`)
@@ -54,6 +54,7 @@ func TestRequirements(t *testing.T) {
 	assert.Contains(t, out, `"shipped":[{"uid":"ssh-root","policy":"linux"}]`)
 	require.Len(t, host.shipped, 1)
 	assert.Equal(t, "No root login", host.shipped[0].Title, "the policy gets a copy of it")
+	assert.Equal(t, 95, host.Requirements().ShippedChecks()[0].Impact)
 	_, err = callTool(t, host, "save_policy", `{"checks":["My check","ssh-root"]}`)
 	require.NoError(t, err)
 	_, err = callTool(t, host, "save_policy", `{"drop":["My check"]}`)

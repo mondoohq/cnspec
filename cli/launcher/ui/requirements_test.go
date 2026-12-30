@@ -63,7 +63,7 @@ func TestRequirementsCoverage(t *testing.T) {
 	shipped, err := bundle.CopyCheck(&policy.Bundle{Policies: []*policy.Policy{{Uid: "linux", Name: "Linux", Groups: []*policy.PolicyGroup{
 		{Checks: []*policy.Mquery{{Uid: "linux-no-guest", Title: "No guest", Mql: "users.none(uid == 1)"}}}}}}}, "linux", "linux-no-guest")
 	require.NoError(t, err)
-	require.NoError(t, list.Set([]string{"A-3"}, requirements.Shipped, []requirements.Check{{UID: "linux-no-guest", Policy: "linux"}}, ""))
+	require.NoError(t, list.Set([]string{"A-3"}, requirements.Shipped, []requirements.Check{{UID: "linux-no-guest", Policy: "linux"}}, 90, ""))
 	send(m, shippedMsg{checks: []bundle.CopiedCheck{shipped}, reply: make(chan error, 1)})
 	assert.Contains(t, dockText(m), "1 shipped check, copied · added to the 1 check in the file")
 	runLine(m, "/save")
@@ -72,6 +72,7 @@ func TestRequirementsCoverage(t *testing.T) {
 	b = savedBundle(t, "team.mql.yaml")
 	require.Len(t, b.Policies[0].Groups, 2)
 	assert.Equal(t, map[string]string{bundle.RequirementsTag: "A-3", bundle.CopiedFromTag: "linux/linux-no-guest@"}, b.Policies[0].Groups[1].Checks[0].Tags)
+	assert.EqualValues(t, 90, b.Policies[0].Groups[1].Checks[0].Impact.Value.Value, "the user's severity")
 	assert.Empty(t, m.shippedCopies(), "it is not offered again")
 
 	assert.ErrorContains(t, save("r.txt"), "ends in .csv")

@@ -27,6 +27,8 @@ type CopiedCheck struct {
 	UID, Policy, Name, Version string
 	// Requirements are the IDs of the requirements it covers.
 	Requirements []string
+	// Impact is 1 to 100 and replaces the check's own; 0 keeps that.
+	Impact int
 
 	// Title is the check's title.
 	Title string
@@ -198,6 +200,15 @@ func addCopy(b *Bundle, policyUID string, c CopiedCheck) (uids []string, added b
 	}
 	q.Tags[CopiedFromTag] = c.origin() + "@" + c.Version
 	tagRequirements(q, c.Requirements)
+	if c.Impact > 0 {
+		if q.Impact == nil {
+			q.Impact = &Impact{}
+		}
+		q.Impact.Value = &ImpactValue{Value: int32(c.Impact)}
+		for _, v := range src.Queries[1:] {
+			v.Impact = nil // a variant without one has the check's
+		}
+	}
 	for _, v := range q.Variants {
 		v.Uid = renamed[v.Uid]
 	}

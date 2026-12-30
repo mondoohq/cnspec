@@ -65,7 +65,7 @@ func TestLoad(t *testing.T) {
 	_, err := l.Load("a.xlsx", controls, Columns{Text: "Description"})
 	require.NoError(t, err)
 	assert.Equal(t, "row 5", l.Items("", "")[0].ID)
-	require.NoError(t, l.Set([]string{"row 5"}, Open, nil, "ask"))
+	require.NoError(t, l.Set([]string{"row 5"}, Open, nil, 0, "ask"))
 	_, err = l.Load("a.xlsx", controls, Columns{ID: "Control ID", Text: "Description"})
 	assert.ErrorContains(t, err, "loaded already")
 
@@ -128,20 +128,21 @@ func TestStatus(t *testing.T) {
 	l.Drop("SSH too")
 	assert.Equal(t, Saved, status("1.1"))
 
-	require.NoError(t, l.Set([]string{"1.2", "ROW 7"}, Untestable, nil, "training"))
+	require.NoError(t, l.Set([]string{"1.2", "ROW 7"}, Untestable, nil, 0, "training"))
 	assert.Equal(t, "4 requirements: 1 covered by a saved policy, 2 not testable, 1 open", l.Counts().String())
 	l.Draft("Trained", []string{"1.2"})
 	assert.Equal(t, Drafted, status("1.2"), "it can be tested after all")
-	require.NoError(t, l.Set([]string{"row 7"}, Shipped, []Check{{"c", "p"}}, ""))
+	require.NoError(t, l.Set([]string{"row 7"}, Shipped, []Check{{"c", "p"}}, 0, ""))
 	assert.Equal(t, Shipped, status("row 7"))
 
 	// what is wrong changes nothing
 	for want, err := range map[string]error{
-		"the ID 7, 8":     l.Set([]string{"row 7", "7", "8"}, Open, nil, ""),
-		"shipped checks":  l.Set([]string{"row 7"}, Shipped, nil, ""),
-		"give a reason":   l.Set([]string{"row 7"}, Untestable, nil, " "),
-		"draft_check":     l.Set([]string{"row 7"}, Saved, nil, ""),
-		"ids is required": l.Set(nil, Open, nil, ""),
+		"the ID 7, 8":     l.Set([]string{"row 7", "7", "8"}, Open, nil, 0, ""),
+		"shipped checks":  l.Set([]string{"row 7"}, Shipped, nil, 0, ""),
+		"1 to 100":        l.Set([]string{"row 7"}, Shipped, []Check{{"c", "p"}}, 101, ""),
+		"give a reason":   l.Set([]string{"row 7"}, Untestable, nil, 0, " "),
+		"draft_check":     l.Set([]string{"row 7"}, Saved, nil, 0, ""),
+		"ids is required": l.Set(nil, Open, nil, 0, ""),
 		"the ID A-1":      l.Known([]string{"1.1", "A-1"}),
 	} {
 		assert.ErrorContains(t, err, want)
@@ -151,7 +152,7 @@ func TestStatus(t *testing.T) {
 
 	// open ones that wait for something come last
 	l = loaded(t)
-	require.NoError(t, l.Set([]string{"1.1"}, Open, nil, "which hosts?"))
+	require.NoError(t, l.Set([]string{"1.1"}, Open, nil, 0, "which hosts?"))
 	assert.Equal(t, []string{"1.1 (row 6)", "row 7", "1.2", "1.1"}, ids(l.Items(Open, "")))
 }
 
@@ -159,8 +160,8 @@ func TestCoverage(t *testing.T) {
 	l := &List{}
 	_, err := l.Load("r.csv", table([]string{"A", `=HYPERLINK("x")`}, []string{"B", "two"}, []string{"C", "three"}, []string{"D", "Über"}), Columns{ID: "1", Text: "2"})
 	require.NoError(t, err)
-	require.NoError(t, l.Set([]string{"A"}, Shipped, []Check{{"s1", "linux"}, {"s2", "linux"}}, ""))
-	require.NoError(t, l.Set([]string{"C"}, Untestable, nil, "-training"))
+	require.NoError(t, l.Set([]string{"A"}, Shipped, []Check{{"s1", "linux"}, {"s2", "linux"}}, 0, ""))
+	require.NoError(t, l.Set([]string{"C"}, Untestable, nil, 0, "-training"))
 	l.Draft("New", []string{"B"})
 	l.Save("New", Check{"new", "team.mql.yaml"})
 	l.Draft("Waits", []string{"D"})
@@ -199,18 +200,19 @@ func TestCoverage(t *testing.T) {
 func TestSaveCopy(t *testing.T) {
 	l := loaded(t)
 	a, b, own := Check{"a", "linux"}, Check{"b", "linux"}, Check{"a", "team.mql.yaml"}
-	require.NoError(t, l.Set([]string{"1.1", "1.2"}, Shipped, []Check{a}, ""))
-	require.NoError(t, l.Set([]string{"row 7"}, Shipped, []Check{b, a, a}, ""))
-	assert.Equal(t, []Covers{{a, []string{"1.1", "row 7", "1.2"}}, {b, []string{"row 7"}}}, l.ShippedChecks())
+	require.NoError(t, l.Set([]string{"1.1", "1.2"}, Shipped, []Check{a}, 70, ""))
+	require.NoError(t, l.Set([]string{"1.2"}, Shipped, []Check{a}, 90, ""))
+	require.NoError(t, l.Set([]string{"row 7"}, Shipped, []Check{b, a, a}, 0, ""))
+	assert.Equal(t, []Covers{{a, []string{"1.1", "row 7", "1.2"}, 90}, {b, []string{"row 7"}, 0}}, l.ShippedChecks())
 	l.SaveCopy(a, own)
-	assert.Equal(t, []Covers{{b, []string{"row 7"}}}, l.ShippedChecks())
+	assert.Equal(t, []Covers{{b, []string{"row 7"}, 0}}, l.ShippedChecks())
 	assert.Equal(t, 2, l.Counts().By[Saved])
 	l.SaveCopy(b, Check{"b", "team.mql.yaml"})
 	assert.Equal(t, 3, l.Counts().By[Saved])
 	assert.Empty(t, l.ShippedChecks())
 
 	// another check for it is not in the policy yet
-	require.NoError(t, l.Set([]string{"1.1"}, Shipped, []Check{b}, ""))
+	require.NoError(t, l.Set([]string{"1.1"}, Shipped, []Check{b}, 0, ""))
 	assert.Equal(t, Shipped, l.Items("", "")[0].Status)
 	assert.Len(t, l.ShippedChecks(), 1)
 }

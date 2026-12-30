@@ -30,7 +30,8 @@ A table of requirements
 2. list returns the next open ones, 10 at a time; query picks a topic. For each,
    follow the steps above, then record what covers it:
    - a shipped check that tests all of it: set, status shipped, with its uid. The
-     draft policy gets a copy of it;
+     draft policy gets a copy of it. When the table has a severity, give it as
+     impact, or the copy keeps the shipped one: one call per severity;
    - a new check: draft_check with its ID in requirements;
    - cnspec cannot see it: set, status untestable, with the reason;
    - you need the user or another target: set, status open, with the reason.
@@ -43,6 +44,7 @@ A table of requirements
 Title and impact
 - The title says what must hold: "SSH root login is disabled".
 - Impact: 90 and up is critical, 70 high, 40 medium, below that low.
+  The user's own severity decides, also for shipped checks.
 
 A check must assert
 - `users.where(uid == 0)` only lists, it is no check. `users.where(uid == 0).all(name == "root")` is.

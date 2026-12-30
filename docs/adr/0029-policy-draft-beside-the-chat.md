@@ -59,6 +59,11 @@ had before, was not shown.
    from, so it runs on the same assets. The tag `mondoo.com/copied-from` has the
    policy, uid and version, and `mondoo.com/requirements` the rows. The coverage
    file names both checks.
+9. **The user's severity decides.** When the list has one, the copy gets it as
+   its impact: the agent translates the user's words or numbers, as it does for
+   new checks. A check for several requirements gets the highest of theirs. A
+   check that is in the file already keeps the impact it has there, since the
+   file's owner may have set it.
 
 ## Security implications
 

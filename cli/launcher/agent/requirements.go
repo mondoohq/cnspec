@@ -30,23 +30,26 @@ type requirementsArgs struct {
 	Action, File, Sheet, ID, Text, Status, Query, Reason string
 
 	More, IDs, Checks []string
+
+	Impact int
 }
 
 func requirementsTool(host Host) Tool {
 	return tool("requirements",
 		Info{Effect: Runs, Did: "worked through the requirements"},
-		"cnspec's list of the user's requirements and what covers each. load a table; list rows; set their status; save asks the user to write the coverage as CSV.",
+		"cnspec's list of the user's requirements and what covers each. save asks the user to write the coverage as CSV.",
 		obj(map[string]any{
-			"action": enum("what to do", "load", "list", "set", "save"),
+			"action": enum("what", "load", "list", "set", "save"),
 			"file":   str("load: the table; save: a .csv, optional"),
 			"sheet":  str("load: xlsx"),
-			"id":     str("load: header of the ID column; its number when there is none"),
+			"id":     str("load: header of the ID column, or its number"),
 			"text":   str("load: same for the requirement"),
-			"more":   strList("load: other columns to list, e.g. severity"),
+			"more":   strList("load: more columns, e.g. severity"),
 			"status": enum("list: default open; set: shipped, untestable or open", requirements.Statuses...),
 			"query":  str("list: words"),
 			"ids":    strList("set: which ones"),
-			"checks": strList("set shipped: check uids from search"),
+			"checks": strList("set shipped: uids from search"),
+			"impact": map[string]any{"type": "integer", "description": "set shipped: the row's severity"},
 			"reason": str("set untestable or open: why"),
 		}, "action"),
 		func(ctx context.Context, a requirementsArgs) (string, error) {
@@ -72,7 +75,7 @@ func requirementsTool(host Host) Tool {
 						checks = append(checks, requirements.Check{UID: c.UID, Policy: c.Policy})
 					}
 				}
-				if err := list.Set(a.IDs, status, checks, a.Reason); err != nil {
+				if err := list.Set(a.IDs, status, checks, a.Impact, a.Reason); err != nil {
 					return "", err
 				}
 				if err := host.ShippedChecks(ctx, copies); err != nil {
