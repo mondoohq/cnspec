@@ -6,7 +6,8 @@
 - **Consulted / Informed:** cnspec launcher owners, policy owners
 
 All points are implemented, 4 and 5 with
-[0026](0026-agent-drafts-policy-checks.md).
+[0026](0026-agent-drafts-policy-checks.md). [0029](0029-policy-draft-beside-the-chat.md)
+changes point 5 and answers the open question about shipped checks.
 
 ## Context
 

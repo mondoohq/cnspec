@@ -5,6 +5,9 @@
 - **Deciders:** @chris-rock
 - **Consulted / Informed:** cnspec launcher owners, policy owners
 
+How the user is asked to save (point 4) is changed by
+[0029](0029-policy-draft-beside-the-chat.md).
+
 ## Context
 
 Writing a policy check takes knowledge of MQL, of the provider schema and of
