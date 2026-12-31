@@ -1,0 +1,1175 @@
+# Copyright Mondoo, Inc. 2024, 2026
+# SPDX-License-Identifier: BUSL-1.1
+policies:
+  - uid: mondoo-smtp-security
+    name: Mondoo SMTP Security
+    version: 1.0.0
+    license: BUSL-1.1
+    tags:
+      mondoo.com/category: security
+      mondoo.com/platform: host
+      mondoo.com/icon: mail
+    require:
+      - provider: network
+    authors:
+      - name: Mondoo, Inc.
+        email: hello@mondoo.com
+    summary: Harden mail servers with STARTTLS, strong TLS, and valid certificates
+    docs:
+      desc: |
+        The Mondoo SMTP Security policy identifies weaknesses in how a domain's mail servers protect mail on its way to them. This policy helps organizations detect and remediate missing or weak transport encryption before attackers can exploit it to read mail, alter it, or collect mailbox passwords.
+
+        This policy provides security checks across key mail transport areas:
+
+        - Encryption on every mail server named in the domain's MX records
+        - Login mechanisms offered over unencrypted connections
+        - TLS versions, cipher suites, and forward secrecy
+        - Certificate validity, trust, and name
+
+        Scan the mail domain, for example `cnspec scan host example.com`. The policy finds the mail servers through the domain's MX records and connects to each of them on port 25, so the scanning host needs outbound access to that port. It sends no mail and does not attempt to log in. A domain without mail servers, or with a null MX record, is not assessed.
+
+        The Mondoo Email Security policy covers sender authentication with SPF, DKIM, and DMARC, and enforced encryption with MTA-STS and DANE. To assess a submission server on port 587 or 465, scan that port with the Mondoo TLS/SSL Security policy.
+
+        Have suggestions for new checks in this policy? Visit our [cnspec repository](https://github.com/mondoohq/cnspec).
+    # How each check treats the cases that have no TLS result:
+    #
+    #   no MX, or a null MX (RFC 7505)  the filter of every check excludes it
+    #   server unreachable on port 25   the check errors, see below
+    #   server without STARTTLS         starttls-offered fails. The TLS and
+    #                                   certificate checks look only at servers
+    #                                   that offer it, and are skipped when
+    #                                   none does.
+    #   MX lookup fails                 every filter errors, no check runs, and
+    #                                   the asset is unscored
+    #
+    # Reading an smtp field of an unreachable server inside .all(), .where() or
+    # .none() yields false or an empty value, so an assertion on its own can
+    # pass on a server that never answered. Every check that connects therefore
+    # starts with the statement
+    #
+    #   dns.mx.where(domainName != ".").map(smtp.banner).all(_ != empty)
+    #
+    # .map() keeps the connection error, and the check scores error. It also
+    # covers the domain where one mail server answers and another does not.
+    #
+    # The TLS and certificate checks read their data through .map() first for
+    # the same reason. A server that limits connections per client can refuse
+    # part of the handshakes, and Exim does so by default (smtp_accept_max). A
+    # refused handshake must not read as a missing TLS version.
+    #
+    # The filter of the TLS and certificate checks is false when no mail server
+    # can be reached. Those checks are then absent, and the checks without that
+    # condition report the error.
+    #
+    # MX records do not name submission servers, so ports 465 and 587 are not
+    # assessed here. An open relay test and VRFY/EXPN need commands that the
+    # smtp resource does not send, so no check covers them.
+    #
+    # The smtp resource needs version 14.5.1 of the network provider.
+    groups:
+      - title: Mail server encryption
+        filters: asset.platform == 'host' || asset.platform == 'domain'
+        checks:
+          - uid: mondoo-smtp-security-starttls-offered
+          - uid: mondoo-smtp-security-no-auth-before-starttls
+      - title: TLS configuration
+        filters: asset.platform == 'host' || asset.platform == 'domain'
+        checks:
+          - uid: mondoo-smtp-security-tls12-supported
+          - uid: mondoo-smtp-security-no-weak-tls-versions
+          - uid: mondoo-smtp-security-no-weak-ciphers
+          - uid: mondoo-smtp-security-forward-secrecy
+      - title: Mail server certificates
+        filters: asset.platform == 'host' || asset.platform == 'domain'
+        checks:
+          - uid: mondoo-smtp-security-cert-not-expired
+          - uid: mondoo-smtp-security-cert-trusted
+          - uid: mondoo-smtp-security-cert-matches-hostname
+    scoring_system: highest impact
+queries:
+  - uid: mondoo-smtp-security-starttls-offered
+    title: Ensure mail servers offer STARTTLS
+    impact: 80
+    filters: |
+      asset.platform == 'host' && dns.mx.where(domainName != ".") != empty ||
+      asset.platform == 'domain' && dns.mx.where(domainName != ".") != empty
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-2-ii-transmission-security-encryption
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-2
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-8
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-8
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1
+      compliance/soc2-2017: soc2-control-cc6-7-2
+      compliance/vda-isa-5: vda-isa-5-5-1-2
+    mql: |
+      dns.mx.where(domainName != ".").map(smtp.banner).all(_ != empty)
+      dns.mx.where(domainName != ".").all(smtp.startTlsOffered == true)
+    docs:
+      desc: |
+        This check verifies that every mail server the domain names in its MX records offers to encrypt the connection.
+
+        Mail between servers arrives on port 25, where each connection opens in cleartext. A server that supports TLS lists the `STARTTLS` keyword in its reply to `EHLO`, and the sending server then upgrades the connection before it transmits anything. Every mail exchanger of the domain must list the keyword, backup servers included. A server that cannot be reached on port 25 is reported as an error, because nothing is known about it. Many networks block outbound port 25, so confirm that the scanning host may open connections to it.
+
+        **Why this matters**
+
+        Without the upgrade, everything crosses the network in readable form: the envelope, the headers, the body, and every attachment. Anyone on the path between the two servers can copy it, and can change it before passing it on, and neither end sees anything unusual. Password reset links, invoices, and contracts all travel this way.
+
+        A sending server does not warn anybody when the upgrade is missing. It delivers in cleartext and records a successful delivery, so the exposure continues until someone looks at the receiving server.
+
+        Backup servers need the same treatment as the primary one. An attacker who can disrupt the path to the primary server moves the mail to the weakest server in the list.
+
+        `STARTTLS` on its own stops passive reading, not an attacker who removes the keyword from the reply. MTA-STS and DANE close that gap.
+
+        Where the mail exchanger belongs to a hosted mail provider or a filtering gateway, the provider controls this setting. Raise it with the provider, or publish mail exchangers that meet the requirement.
+      audit: |
+        ### Audit via CLI
+
+        1. List the mail exchangers of the domain:
+
+            ```bash
+            dig +short MX example.com
+            ```
+
+        2. Ask each one for the TLS upgrade:
+
+            ```bash
+            openssl s_client -connect mx1.example.com:25 -starttls smtp -brief </dev/null
+            ```
+
+        If every server completes a handshake and OpenSSL reports a protocol version, the check passes. If OpenSSL reports `Didn't find STARTTLS in server response` for any server, the check fails.
+      remediation:
+        - id: postfix
+          desc: |
+            To offer `STARTTLS` using Postfix:
+
+            1. Set the parameters in `/etc/postfix/main.cf`: Keep the level at `may` on port 25. A public mail exchanger must still accept mail from servers that cannot encrypt, so `encrypt` belongs on the submission service only.
+
+                ```bash
+                sudo postconf -e 'smtpd_tls_cert_file = /etc/letsencrypt/live/mx1.example.com/fullchain.pem'
+                sudo postconf -e 'smtpd_tls_key_file = /etc/letsencrypt/live/mx1.example.com/privkey.pem'
+                sudo postconf -e 'smtpd_tls_security_level = may'
+                ```
+
+            2. Check the configuration and reload Postfix:
+
+                ```bash
+                sudo postfix check
+                sudo postfix reload
+                ```
+        - id: exim
+          desc: |
+            To offer `STARTTLS` using Exim:
+
+            1. Set the certificate, the key, and the clients that are offered the upgrade in the main section of the Exim configuration. The Exim user must be able to read both files:
+
+                ```text
+                tls_advertise_hosts = *
+                tls_certificate = /etc/exim4/tls/fullchain.pem
+                tls_privatekey = /etc/exim4/tls/privkey.pem
+                ```
+
+            2. Check the configuration and restart Exim. The unit and binary are named `exim4` on Debian and Ubuntu and `exim` on most other systems:
+
+                ```bash
+                sudo exim4 -bV
+                sudo systemctl restart exim4
+                ```
+        - id: exchange-server
+          desc: |
+            To offer `STARTTLS` using Exchange Server, run these commands in the Exchange Management Shell:
+
+            1. Find the Receive connector that serves port 25 and confirm that `Tls` is among its authentication mechanisms:
+
+                ```powershell
+                Get-ReceiveConnector | Format-List Identity, Bindings, AuthMechanism
+                ```
+
+            2. Enable a certificate that covers the mail exchanger's name for SMTP. Replace the thumbprint with that of your certificate:
+
+                ```powershell
+                Enable-ExchangeCertificate -Thumbprint 5113ae0233a72fccb75b1d0198628675333d010e -Services SMTP
+                ```
+    refs:
+      - url: https://www.rfc-editor.org/rfc/rfc3207
+        title: 'RFC 3207: SMTP Service Extension for Secure SMTP over TLS'
+      - url: https://www.postfix.org/TLS_README.html
+        title: Postfix TLS Support
+      - url: https://www.exim.org/exim-html-current/doc/html/spec_html/ch-encrypted_smtp_connections_using_tlsssl.html
+        title: 'Exim Specification: Encrypted SMTP connections using TLS/SSL'
+      - url: https://learn.microsoft.com/en-us/powershell/module/exchangepowershell/enable-exchangecertificate
+        title: Enable-ExchangeCertificate
+  - uid: mondoo-smtp-security-no-auth-before-starttls
+    title: Ensure mail servers do not offer authentication before STARTTLS
+    impact: 85
+    filters: |
+      asset.platform == 'host' && dns.mx.where(domainName != ".") != empty ||
+      asset.platform == 'domain' && dns.mx.where(domainName != ".") != empty
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
+      compliance/iso-27001-2022: iso-27001-2022-a-8-5
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-2
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-ia-5
+      compliance/nist-sp-800-171: nist-sp-800-171--3-5-7
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-8-3-2
+      compliance/soc2-2017: soc2-control-cc6-6-2
+      compliance/vda-isa-5: vda-isa-5-4-1-3
+    mql: |
+      dns.mx.where(domainName != ".").map(smtp.banner).all(_ != empty)
+      dns.mx.where(domainName != ".").all(smtp.banner != empty && smtp.plaintextAuthMechanisms == empty)
+    docs:
+      desc: |
+        This check verifies that no mail server of the domain invites clients to log in over an unencrypted connection.
+
+        A server that accepts logins lists the `AUTH` keyword in its reply to `EHLO`, followed by the mechanisms it supports, such as `PLAIN` and `LOGIN`. The reply that arrives before `STARTTLS` must not list the keyword. A server that lists it only after the upgrade passes, and so does one that never lists it. A server that cannot be reached on port 25 is reported as an error.
+
+        **Why this matters**
+
+        `PLAIN` and `LOGIN` send the username and password as Base64, which is an encoding and not encryption. A client that accepts the invitation hands its credentials to everyone on the path: the operator of a wireless network, a compromised router, or anyone capturing traffic at a provider.
+
+        A mailbox password is worth more than the mailbox. It resets other accounts, it often opens the same user's VPN or cloud login, and it lets an attacker send mail from a genuine account that passes every sender authentication check.
+
+        Challenge-response mechanisms such as `CRAM-MD5` and `NTLM` do not put the password itself on the wire, but a captured exchange can be cracked offline, and an `NTLM` exchange can be relayed to another service. They belong behind the upgrade too.
+
+        A mail exchanger on port 25 receives mail from other servers and rarely needs to offer logins at all. Move users to the submission service on port 587 or 465.
+
+        Where the mail exchanger belongs to a hosted mail provider or a filtering gateway, the provider controls this setting. Raise it with the provider, or publish mail exchangers that meet the requirement.
+      audit: |
+        ### Audit via CLI
+
+        1. List the mail exchangers of the domain:
+
+            ```bash
+            dig +short MX example.com
+            ```
+
+        2. Read the reply to `EHLO` on the unencrypted connection of each one:
+
+            ```bash
+            { sleep 2; printf 'EHLO client.example.com\r\n'; sleep 2; printf 'QUIT\r\n'; sleep 1; } | nc mx1.example.com 25
+            ```
+
+        If no line of the reply starts with `250-AUTH` or `250 AUTH`, the check passes. If any server lists the keyword, the check fails.
+      remediation:
+        - id: postfix
+          desc: |
+            To withhold `AUTH` until the connection is encrypted using Postfix:
+
+            1. Set the parameters in `/etc/postfix/main.cf`:
+
+                ```bash
+                sudo postconf -e 'smtpd_tls_auth_only = yes'
+                ```
+
+            2. Check the configuration and reload Postfix:
+
+                ```bash
+                sudo postfix check
+                sudo postfix reload
+                ```
+        - id: exim
+          desc: |
+            To withhold `AUTH` until the connection is encrypted using Exim:
+
+            1. Make the advertisement depend on the cipher of the session, in the main section of the Exim configuration:
+
+                ```text
+                auth_advertise_hosts = ${if eq{$tls_in_cipher}{}{}{*}}
+                ```
+
+            2. Check the configuration and restart Exim. The unit and binary are named `exim4` on Debian and Ubuntu and `exim` on most other systems:
+
+                ```bash
+                sudo exim4 -bV
+                sudo systemctl restart exim4
+                ```
+        - id: exchange-server
+          desc: |
+            To withhold `AUTH` on port 25 using Exchange Server, run these commands in the Exchange Management Shell:
+
+            1. Find the Receive connector that serves port 25 and read its authentication mechanisms:
+
+                ```powershell
+                Get-ReceiveConnector | Format-List Identity, Bindings, AuthMechanism
+                ```
+
+            2. Remove `Integrated` and `BasicAuth` from that connector, and keep `Tls` and `ExchangeServer`. Clients that log in keep using the client connector on port 587. Replace the server name with your own:
+
+                ```powershell
+                Set-ReceiveConnector -Identity "EX01\Default Frontend EX01" -AuthMechanism Tls, ExchangeServer
+                ```
+    refs:
+      - url: https://www.rfc-editor.org/rfc/rfc4954
+        title: 'RFC 4954: SMTP Service Extension for Authentication'
+      - url: https://www.postfix.org/postconf.5.html
+        title: Postfix Configuration Parameters
+      - url: https://www.exim.org/exim-html-current/doc/html/spec_html/ch-main_configuration.html
+        title: 'Exim Specification: Main configuration'
+      - url: https://learn.microsoft.com/en-us/powershell/module/exchangepowershell/set-receiveconnector
+        title: Set-ReceiveConnector
+  - uid: mondoo-smtp-security-tls12-supported
+    title: Ensure mail servers support TLS 1.2 or later
+    impact: 75
+    filters: |
+      asset.platform == 'host' && dns.mx.where(domainName != ".").any(smtp.startTlsOffered == true) ||
+      asset.platform == 'domain' && dns.mx.where(domainName != ".").any(smtp.startTlsOffered == true)
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-04
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-2-ii-transmission-security-encryption
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-2
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-8
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-8
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1
+      compliance/soc2-2017: soc2-control-cc6-7-2
+      compliance/vda-isa-5: vda-isa-5-5-1-2
+    mql: |
+      dns.mx.where(domainName != ".").map(smtp.banner).all(_ != empty)
+      dns.mx.where(domainName != ".").where(smtp.startTlsOffered == true).map(smtp.tls.versions).all(_ != empty)
+      dns.mx.where(domainName != ".").where(smtp.startTlsOffered == true).all(smtp.tls.versions.any(_ == "tls1.2" || _ == "tls1.3"))
+    docs:
+      desc: |
+        This check verifies that every mail server of the domain that offers `STARTTLS` can negotiate a current TLS version.
+
+        After the upgrade, the sending and the receiving server settle on the highest version both support. Each mail exchanger must accept TLS 1.2 or TLS 1.3. A server that offers the upgrade and then refuses the handshakes is reported as an error. Servers that do not offer `STARTTLS` negotiate no TLS at all and are reported by the separate check for that upgrade.
+
+        **Why this matters**
+
+        Current mail software no longer speaks TLS 1.0 and TLS 1.1, and the IETF retired both in 2021. When a sending server meets a receiver that supports nothing newer, the handshake fails. What follows is usually worse than a bounce: most senders treat encryption as optional, retry without it, and deliver the message in cleartext.
+
+        So a server limited to old versions looks encrypted in its own configuration and receives readable mail from every modern sender. Senders that insist on encryption do not fall back, and their mail is delayed and returned instead.
+
+        Where the mail exchanger belongs to a hosted mail provider or a filtering gateway, the provider controls this setting. Raise it with the provider, or publish mail exchangers that meet the requirement.
+      audit: |
+        ### Audit via CLI
+
+        1. List the mail exchangers of the domain:
+
+            ```bash
+            dig +short MX example.com
+            ```
+
+        2. Request TLS 1.2 from each one:
+
+            ```bash
+            openssl s_client -connect mx1.example.com:25 -starttls smtp -tls1_2 -brief </dev/null
+            ```
+
+        If each server completes the handshake, the check passes. A server that accepts only TLS 1.3 also passes, which the same command with `-tls1_3` confirms. If a server accepts neither version, the check fails.
+      remediation:
+        - id: postfix
+          desc: |
+            To accept TLS 1.2 and TLS 1.3 using Postfix 3.6 or later:
+
+            1. Set the parameters in `/etc/postfix/main.cf`: Postfix takes the available versions from its OpenSSL library, so a host whose OpenSSL is older than 1.0.1 needs an upgrade first.
+
+                ```bash
+                sudo postconf -e 'smtpd_tls_protocols = >=TLSv1.2'
+                sudo postconf -e 'smtpd_tls_mandatory_protocols = >=TLSv1.2'
+                ```
+
+            2. Check the configuration and reload Postfix:
+
+                ```bash
+                sudo postfix check
+                sudo postfix reload
+                ```
+        - id: exim
+          desc: |
+            To accept TLS 1.2 and TLS 1.3 using Exim:
+
+            1. Find out which TLS library Exim uses and its version:
+
+                ```bash
+                exim4 -bV | grep -i 'library version'
+                ```
+
+            2. Upgrade Exim and that library through the package manager if the library predates TLS 1.2. OpenSSL supports it from version 1.0.1.
+
+            3. Remove `+no_tlsv1_2` from `openssl_options` if it is set, then restart Exim.
+        - id: exchange-server
+          desc: |
+            To accept TLS 1.2 using Exchange Server 2016 or later, run these commands in an elevated PowerShell session:
+
+            1. Enable TLS 1.2 for server connections in Schannel:
+
+                ```powershell
+                $path = "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.2\Server"
+                New-Item -Path $path -Force
+                Set-ItemProperty -Path $path -Name "DisabledByDefault" -Value 0 -Type DWord
+                Set-ItemProperty -Path $path -Name "Enabled" -Value 1 -Type DWord
+                ```
+
+            2. Restart the server so Schannel reads the change, then repeat the audit steps.
+    refs:
+      - url: https://www.rfc-editor.org/rfc/rfc8996
+        title: 'RFC 8996: Deprecating TLS 1.0 and TLS 1.1'
+      - url: https://www.postfix.org/postconf.5.html
+        title: Postfix Configuration Parameters
+      - url: https://www.exim.org/exim-html-current/doc/html/spec_html/ch-encrypted_smtp_connections_using_tlsssl.html
+        title: 'Exim Specification: Encrypted SMTP connections using TLS/SSL'
+      - url: https://learn.microsoft.com/en-us/exchange/plan-and-deploy/post-installation-tasks/security-best-practices/exchange-tls-configuration
+        title: Exchange Server TLS configuration best practices
+  - uid: mondoo-smtp-security-no-weak-tls-versions
+    title: Ensure mail servers refuse SSL 2.0, SSL 3.0, TLS 1.0, and TLS 1.1
+    impact: 60
+    filters: |
+      asset.platform == 'host' && dns.mx.where(domainName != ".").any(smtp.startTlsOffered == true) ||
+      asset.platform == 'domain' && dns.mx.where(domainName != ".").any(smtp.startTlsOffered == true)
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-04
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-2-ii-transmission-security-encryption
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-2
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-8
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-8
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1
+      compliance/soc2-2017: soc2-control-cc6-7-2
+      compliance/vda-isa-5: vda-isa-5-5-1-2
+    mql: |
+      dns.mx.where(domainName != ".").map(smtp.banner).all(_ != empty)
+      dns.mx.where(domainName != ".").where(smtp.startTlsOffered == true).map(smtp.tls.versions).all(_ != empty)
+      dns.mx.where(domainName != ".").where(smtp.startTlsOffered == true).all(smtp.tls.versions.containsOnly(["tls1.2", "tls1.3"]))
+    docs:
+      desc: |
+        This check verifies that every mail server of the domain that offers `STARTTLS` negotiates only TLS 1.2 and TLS 1.3.
+
+        The accepted versions come from one setting on the mail server, `smtpd_tls_protocols` in Postfix and `openssl_options` in Exim, or from Schannel on Exchange Server. SSL 2.0, SSL 3.0, TLS 1.0, and TLS 1.1 must all be refused. Servers that do not offer `STARTTLS` negotiate no TLS at all and are reported by the separate check for that upgrade.
+
+        **Why this matters**
+
+        Each retired version has weaknesses that its own design cannot fix. SSL 2.0 support on any server that shares the certificate's key exposes that key's other sessions to the DROWN attack. SSL 3.0 falls to POODLE. TLS 1.0 and TLS 1.1 sign their handshakes with MD5 and SHA-1 and have no authenticated encryption, which is why RFC 8996 retired them.
+
+        An attacker on the path does not need a client that prefers an old version. It is enough that both ends still accept one, because interference with the handshake can push a session down to it.
+
+        Port 25 differs from a website in one respect. Senders usually treat encryption as optional, so a very old server that supports nothing newer than TLS 1.1 may deliver in cleartext once the old versions are gone. Check the mail logs for the versions that senders negotiate before the change. For most domains the affected senders are few, and mail worth protecting comes from servers that have supported TLS 1.2 for years.
+
+        Where the mail exchanger belongs to a hosted mail provider or a filtering gateway, the provider controls this setting. Raise it with the provider, or publish mail exchangers that meet the requirement.
+      audit: |
+        ### Audit via CLI
+
+        1. List the mail exchangers of the domain:
+
+            ```bash
+            dig +short MX example.com
+            ```
+
+        2. Request each retired version from each one:
+
+            ```bash
+            for version in tls1 tls1_1; do
+              openssl s_client -connect mx1.example.com:25 -starttls smtp "-$version" \
+                -cipher 'ALL:@SECLEVEL=0' -brief </dev/null
+            done
+            ```
+
+        If every handshake fails, the check passes. If any server completes one, the check fails. OpenSSL builds that leave out SSL 2.0 and SSL 3.0 cannot test those two versions.
+      remediation:
+        - id: postfix
+          desc: |
+            To refuse the retired versions using Postfix:
+
+            1. Set the parameters in `/etc/postfix/main.cf`: Releases before 3.6 do not support this syntax and need `!SSLv2, !SSLv3, !TLSv1, !TLSv1.1` as the value instead.
+
+                ```bash
+                sudo postconf -e 'smtpd_tls_protocols = >=TLSv1.2'
+                sudo postconf -e 'smtpd_tls_mandatory_protocols = >=TLSv1.2'
+                ```
+
+            2. Check the configuration and reload Postfix:
+
+                ```bash
+                sudo postfix check
+                sudo postfix reload
+                ```
+        - id: exim
+          desc: |
+            To refuse the retired versions using Exim:
+
+            1. Set the option that matches the TLS library Exim was built with, in the main section of the Exim configuration. `exim4 -bV` names the library. For OpenSSL:
+
+                ```text
+                openssl_options = +no_sslv2 +no_sslv3 +no_tlsv1 +no_tlsv1_1 +single_dh_use +no_ticket +no_renegotiation
+                ```
+
+            2. For GnuTLS, which the Debian and Ubuntu packages use:
+
+                ```text
+                tls_require_ciphers = NORMAL:-VERS-ALL:+VERS-TLS1.3:+VERS-TLS1.2
+                ```
+
+            3. Check the configuration and restart Exim. The unit and binary are named `exim4` on Debian and Ubuntu and `exim` on most other systems:
+
+                ```bash
+                sudo exim4 -bV
+                sudo systemctl restart exim4
+                ```
+        - id: exchange-server
+          desc: |
+            To refuse TLS 1.0 and TLS 1.1 using Exchange Server, first confirm that TLS 1.2 is enabled on every Exchange server, then run these commands in an elevated PowerShell session:
+
+            1. Disable both versions for server connections in Schannel:
+
+                ```powershell
+                foreach ($version in "TLS 1.0", "TLS 1.1") {
+                    $path = "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\$version\Server"
+                    New-Item -Path $path -Force
+                    Set-ItemProperty -Path $path -Name "DisabledByDefault" -Value 1 -Type DWord
+                    Set-ItemProperty -Path $path -Name "Enabled" -Value 0 -Type DWord
+                }
+                ```
+
+            2. Restart the server so Schannel reads the change, then repeat the audit steps.
+    refs:
+      - url: https://www.rfc-editor.org/rfc/rfc8996
+        title: 'RFC 8996: Deprecating TLS 1.0 and TLS 1.1'
+      - url: https://www.postfix.org/postconf.5.html
+        title: Postfix Configuration Parameters
+      - url: https://www.exim.org/exim-html-current/doc/html/spec_html/ch-main_configuration.html
+        title: 'Exim Specification: Main configuration'
+      - url: https://learn.microsoft.com/en-us/exchange/plan-and-deploy/post-installation-tasks/security-best-practices/exchange-tls-configuration
+        title: Exchange Server TLS configuration best practices
+  - uid: mondoo-smtp-security-no-weak-ciphers
+    title: Ensure mail servers refuse NULL, export, RC4, and DES cipher suites
+    impact: 65
+    filters: |
+      asset.platform == 'host' && dns.mx.where(domainName != ".").any(smtp.startTlsOffered == true) ||
+      asset.platform == 'domain' && dns.mx.where(domainName != ".").any(smtp.startTlsOffered == true)
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-04
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-2-ii-transmission-security-encryption
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-2
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-8
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-8
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1
+      compliance/soc2-2017: soc2-control-cc6-7-2
+      compliance/vda-isa-5: vda-isa-5-5-1-2
+    mql: |
+      dns.mx.where(domainName != ".").map(smtp.banner).all(_ != empty)
+      dns.mx.where(domainName != ".").where(smtp.startTlsOffered == true).map(smtp.tls.versions).all(_ != empty)
+      dns.mx.where(domainName != ".").where(smtp.startTlsOffered == true).all(smtp.tls.cipherSuites != empty && smtp.tls.cipherSuites.none(nullCipher == true || export == true || encryption == /^(RC2|RC4|DES|3DES)/))
+    docs:
+      desc: |
+        This check verifies that every mail server of the domain that offers `STARTTLS` refuses cipher suites whose encryption is absent or breakable.
+
+        A cipher suite names the algorithms that protect a TLS session, and the server decides which it accepts. NULL suites, export-grade suites, and suites built on RC2, RC4, DES, or 3DES must all be refused. Servers that do not offer `STARTTLS` negotiate no TLS at all and are reported by the separate check for that upgrade.
+
+        **Why this matters**
+
+        A NULL suite completes a handshake and then sends the message unencrypted. Logs and the message's own headers still say that TLS was used, so the exposure is invisible to both sides.
+
+        Export-grade suites limit the key to a strength that a single computer breaks in hours, and a server that accepts them is open to the FREAK and Logjam attacks. RC4 output has statistical biases that reveal repeated plaintext, and RFC 7465 forbids it in TLS. DES keys can be searched exhaustively, and 3DES uses 64-bit blocks that start to repeat after a large volume of traffic in one session, which is the Sweet32 attack.
+
+        Any sender able to negotiate TLS 1.2 also supports AES, so removing these suites costs no current sender its encryption.
+
+        Where the mail exchanger belongs to a hosted mail provider or a filtering gateway, the provider controls this setting. Raise it with the provider, or publish mail exchangers that meet the requirement.
+      audit: |
+        ### Audit via CLI
+
+        1. List the mail exchangers of the domain:
+
+            ```bash
+            dig +short MX example.com
+            ```
+
+        2. Offer only the weak suites to each one:
+
+            ```bash
+            openssl s_client -connect mx1.example.com:25 -starttls smtp -tls1_2 -brief \
+              -cipher 'eNULL:EXPORT:RC4:DES:3DES:RC2:@SECLEVEL=0' </dev/null
+            ```
+
+        If every handshake fails, the check passes. If any server completes one, the check fails. Current OpenSSL builds leave some of these suites out, and `openssl ciphers -v 'ALL:eNULL'` lists what your build can test.
+      remediation:
+        - id: postfix
+          desc: |
+            To refuse weak cipher suites using Postfix:
+
+            1. Set the parameters in `/etc/postfix/main.cf`:
+
+                ```bash
+                sudo postconf -e 'smtpd_tls_ciphers = high'
+                sudo postconf -e 'smtpd_tls_mandatory_ciphers = high'
+                sudo postconf -e 'smtpd_tls_exclude_ciphers = eNULL, EXPORT, RC2, RC4, DES, 3DES'
+                ```
+
+            2. Check the configuration and reload Postfix:
+
+                ```bash
+                sudo postfix check
+                sudo postfix reload
+                ```
+        - id: exim
+          desc: |
+            To refuse weak cipher suites using Exim:
+
+            1. Set the cipher list for the TLS library Exim was built with, in the main section of the Exim configuration. `exim4 -bV` names the library. For OpenSSL:
+
+                ```text
+                tls_require_ciphers = HIGH:!eNULL:!EXPORT:!RC4:!DES:!3DES
+                ```
+
+            2. For GnuTLS, which the Debian and Ubuntu packages use:
+
+                ```text
+                tls_require_ciphers = NORMAL:-VERS-ALL:+VERS-TLS1.3:+VERS-TLS1.2:-ARCFOUR-128:-3DES-CBC
+                ```
+
+            3. Check the configuration and restart Exim. The unit and binary are named `exim4` on Debian and Ubuntu and `exim` on most other systems:
+
+                ```bash
+                sudo exim4 -bV
+                sudo systemctl restart exim4
+                ```
+        - id: exchange-server
+          desc: |
+            To refuse weak cipher suites using Exchange Server on Windows Server 2016 or later, run these commands in an elevated PowerShell session:
+
+            1. List the weak suites that are enabled:
+
+                ```powershell
+                Get-TlsCipherSuite | Where-Object { $_.Name -match 'NULL|EXPORT|RC2|RC4|DES' } | Select-Object -ExpandProperty Name
+                ```
+
+            2. Disable them:
+
+                ```powershell
+                Get-TlsCipherSuite |
+                    Where-Object { $_.Name -match 'NULL|EXPORT|RC2|RC4|DES' } |
+                    ForEach-Object { Disable-TlsCipherSuite -Name $_.Name }
+                ```
+
+            3. Restart the server so Schannel reads the change, then repeat the audit steps.
+    refs:
+      - url: https://www.rfc-editor.org/rfc/rfc7465
+        title: 'RFC 7465: Prohibiting RC4 Cipher Suites'
+      - url: https://sweet32.info/
+        title: 'Sweet32: Birthday attacks on 64-bit block ciphers'
+      - url: https://www.postfix.org/postconf.5.html
+        title: Postfix Configuration Parameters
+      - url: https://www.exim.org/exim-html-current/doc/html/spec_html/ch-encrypted_smtp_connections_using_tlsssl.html
+        title: 'Exim Specification: Encrypted SMTP connections using TLS/SSL'
+      - url: https://learn.microsoft.com/en-us/exchange/plan-and-deploy/post-installation-tasks/security-best-practices/exchange-tls-configuration
+        title: Exchange Server TLS configuration best practices
+  - uid: mondoo-smtp-security-forward-secrecy
+    title: Ensure mail servers support forward secrecy
+    impact: 60
+    filters: |
+      asset.platform == 'host' && dns.mx.where(domainName != ".").any(smtp.startTlsOffered == true) ||
+      asset.platform == 'domain' && dns.mx.where(domainName != ".").any(smtp.startTlsOffered == true)
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-04
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-2-ii-transmission-security-encryption
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-2
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-8
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-8
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1
+      compliance/soc2-2017: soc2-control-cc6-7-2
+      compliance/vda-isa-5: vda-isa-5-5-1-2
+    mql: |
+      dns.mx.where(domainName != ".").map(smtp.banner).all(_ != empty)
+      dns.mx.where(domainName != ".").where(smtp.startTlsOffered == true).map(smtp.tls.versions).all(_ != empty)
+      dns.mx.where(domainName != ".").where(smtp.startTlsOffered == true).all(smtp.tls.cipherSuites.any(forwardSecrecy == true))
+    docs:
+      desc: |
+        This check verifies that every mail server of the domain that offers `STARTTLS` supports a key exchange that keeps past sessions secret even if the server's private key is later stolen.
+
+        Cipher suites with an ephemeral key exchange, named `ECDHE` or `DHE`, have this property, and so does every TLS 1.3 suite. Each mail exchanger must accept at least one of them. Servers that do not offer `STARTTLS` negotiate no TLS at all and are reported by the separate check for that upgrade.
+
+        **Why this matters**
+
+        With a plain RSA key exchange, the sender encrypts the session key to the public key in the server's certificate. An attacker who records the encrypted traffic today can store it, and the private key opens all of it at once whenever it leaks: from an old backup, a decommissioned disk, or a compromise years later.
+
+        Mail suits that attack well. It flows between servers continuously, its content stays sensitive for years, and one key often serves for the whole life of a mail server.
+
+        An ephemeral exchange creates a fresh key for every session and discards it afterward. A stolen private key then lets an attacker impersonate the server from that day on, but not read what was recorded earlier.
+
+        Where the mail exchanger belongs to a hosted mail provider or a filtering gateway, the provider controls this setting. Raise it with the provider, or publish mail exchangers that meet the requirement.
+      audit: |
+        ### Audit via CLI
+
+        1. List the mail exchangers of the domain:
+
+            ```bash
+            dig +short MX example.com
+            ```
+
+        2. Offer only ephemeral key exchanges to each one:
+
+            ```bash
+            openssl s_client -connect mx1.example.com:25 -starttls smtp -tls1_2 -cipher 'ECDHE:DHE' -brief </dev/null
+            ```
+
+        If each server completes the handshake, the check passes. A server that accepts TLS 1.3 also passes, which the same command with `-tls1_3` in place of the version and cipher options confirms. If a server accepts neither, the check fails.
+      remediation:
+        - id: postfix
+          desc: |
+            To support forward secrecy using Postfix:
+
+            1. Check whether the configuration excludes ephemeral key exchanges. Postfix enables them by default, so `kEECDH`, `kEDH`, `ECDHE`, or `DHE` in the output explains the failure:
+
+                ```bash
+                postconf smtpd_tls_exclude_ciphers smtpd_tls_mandatory_exclude_ciphers smtpd_tls_eecdh_grade
+                ```
+
+            2. Remove those names from the exclusions, and reset the elliptic curve setting to its default if it reads `none`:
+
+                ```bash
+                sudo postconf -X smtpd_tls_eecdh_grade
+                ```
+
+            3. Check the configuration and reload Postfix:
+
+                ```bash
+                sudo postfix check
+                sudo postfix reload
+                ```
+        - id: exim
+          desc: |
+            To support forward secrecy using Exim:
+
+            1. Allow ephemeral key exchanges in the main section of the Exim configuration. For Exim built with OpenSSL:
+
+                ```text
+                tls_eccurve = auto
+                tls_require_ciphers = ECDHE:DHE:!aNULL:!eNULL:!EXPORT:!RC4:!DES:!3DES
+                ```
+
+            2. For Exim built with GnuTLS, remove any `-ECDHE-RSA`, `-ECDHE-ECDSA`, and `-DHE-RSA` entries from `tls_require_ciphers`. The `NORMAL` keyword includes all three.
+
+            3. Check the configuration and restart Exim. The unit and binary are named `exim4` on Debian and Ubuntu and `exim` on most other systems:
+
+                ```bash
+                sudo exim4 -bV
+                sudo systemctl restart exim4
+                ```
+        - id: exchange-server
+          desc: |
+            To support forward secrecy using Exchange Server on Windows Server 2016 or later, run these commands in an elevated PowerShell session:
+
+            1. Enable ECDHE suites and place them first:
+
+                ```powershell
+                Enable-TlsCipherSuite -Name "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256" -Position 0
+                Enable-TlsCipherSuite -Name "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384" -Position 0
+                ```
+
+            2. Restart the server so Schannel reads the change, then repeat the audit steps.
+    refs:
+      - url: https://www.postfix.org/FORWARD_SECRECY_README.html
+        title: TLS Forward Secrecy in Postfix
+      - url: https://www.exim.org/exim-html-current/doc/html/spec_html/ch-encrypted_smtp_connections_using_tlsssl.html
+        title: 'Exim Specification: Encrypted SMTP connections using TLS/SSL'
+      - url: https://learn.microsoft.com/en-us/exchange/plan-and-deploy/post-installation-tasks/security-best-practices/exchange-tls-configuration
+        title: Exchange Server TLS configuration best practices
+  - uid: mondoo-smtp-security-cert-not-expired
+    title: Ensure mail server certificates are within their validity period
+    impact: 60
+    filters: |
+      asset.platform == 'host' && dns.mx.where(domainName != ".").any(smtp.startTlsOffered == true) ||
+      asset.platform == 'domain' && dns.mx.where(domainName != ".").any(smtp.startTlsOffered == true)
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-17
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-2
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-17
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-15
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1
+      compliance/soc2-2017: soc2-control-cc6-7-2
+      compliance/vda-isa-5: vda-isa-5-5-1-2
+    mql: |
+      dns.mx.where(domainName != ".").map(smtp.banner).all(_ != empty)
+      dns.mx.where(domainName != ".").where(smtp.startTlsOffered == true).map(smtp.tls.certificates).all(_ != empty)
+      dns.mx.where(domainName != ".").where(smtp.startTlsOffered == true).all(smtp.tls.certificates.first.notBefore < time.now && smtp.tls.certificates.first.notAfter > time.now)
+    docs:
+      desc: |
+        This check verifies that every mail server of the domain that offers `STARTTLS` presents a certificate that is valid today.
+
+        A certificate states a start and an end date, both fixed when it is issued. For each mail exchanger, today must fall between the two dates of the server certificate. Servers that do not offer `STARTTLS` negotiate no TLS at all and are reported by the separate check for that upgrade.
+
+        **Why this matters**
+
+        An expired certificate on a website produces a warning that somebody reports within the hour. On port 25 it produces nothing. Most sending servers encrypt opportunistically and do not validate the certificate, so mail continues to arrive and nobody notices.
+
+        The senders that do validate stop delivering. Any server that honors an MTA-STS policy in enforce mode refuses to hand over mail when the certificate is expired, and so does a partner whose connector requires a verified certificate. That mail queues at the sender and bounces days later, and the receiving domain sees no trace of it.
+
+        An expired certificate is also a sign that renewal is not automated, or that renewal works and nothing reloads the mail server afterward.
+
+        A server that senders authenticate through a DANE record of usage 3 is a special case, because those senders ignore the dates. The certificate still matters to every sender that does not support DANE.
+
+        Where the mail exchanger belongs to a hosted mail provider or a filtering gateway, the provider controls this setting. Raise it with the provider, or publish mail exchangers that meet the requirement.
+      audit: |
+        ### Audit via CLI
+
+        1. List the mail exchangers of the domain:
+
+            ```bash
+            dig +short MX example.com
+            ```
+
+        2. Read the dates of the certificate each one presents:
+
+            ```bash
+            openssl s_client -connect mx1.example.com:25 -starttls smtp </dev/null 2>/dev/null \
+              | openssl x509 -noout -dates
+            ```
+
+        If today lies between `notBefore` and `notAfter` for each server, the check passes. If any certificate is expired or not valid yet, the check fails.
+      remediation:
+        - id: postfix
+          desc: |
+            To install the certificate using Postfix:
+
+            1. Set the parameters in `/etc/postfix/main.cf`: Use a certificate file that holds the server certificate first and every intermediate after it.
+
+                ```bash
+                sudo postconf -e 'smtpd_tls_cert_file = /etc/letsencrypt/live/mx1.example.com/fullchain.pem'
+                sudo postconf -e 'smtpd_tls_key_file = /etc/letsencrypt/live/mx1.example.com/privkey.pem'
+                ```
+
+            2. Check the configuration and reload Postfix:
+
+                ```bash
+                sudo postfix check
+                sudo postfix reload
+                ```
+        - id: exim
+          desc: |
+            To install the certificate using Exim:
+
+            1. Set the certificate and key in the main section of the Exim configuration. The Exim user must be able to read both files, and the certificate file holds the server certificate first and every intermediate after it:
+
+                ```text
+                tls_certificate = /etc/exim4/tls/fullchain.pem
+                tls_privatekey = /etc/exim4/tls/privkey.pem
+                ```
+
+            2. Check the configuration and restart Exim. The unit and binary are named `exim4` on Debian and Ubuntu and `exim` on most other systems:
+
+                ```bash
+                sudo exim4 -bV
+                sudo systemctl restart exim4
+                ```
+        - id: exchange-server
+          desc: |
+            To install the certificate using Exchange Server, run these commands in the Exchange Management Shell:
+
+            1. List the installed certificates with their names, expiry dates, and services:
+
+                ```powershell
+                Get-ExchangeCertificate | Format-List Thumbprint, Subject, CertificateDomains, NotAfter, Services
+                ```
+
+            2. After importing a certificate for the mail exchanger's name, enable it for SMTP. Replace the thumbprint with that of the new certificate, and answer no when asked whether to replace the default certificate that secures traffic between Exchange servers:
+
+                ```powershell
+                Enable-ExchangeCertificate -Thumbprint 5113ae0233a72fccb75b1d0198628675333d010e -Services SMTP
+                ```
+
+            3. Restart the transport services:
+
+                ```powershell
+                Restart-Service -Name MSExchangeFrontEndTransport
+                Restart-Service -Name MSExchangeTransport
+                ```
+    refs:
+      - url: https://www.rfc-editor.org/rfc/rfc8461
+        title: 'RFC 8461: SMTP MTA Strict Transport Security (MTA-STS)'
+      - url: https://www.rfc-editor.org/rfc/rfc7672
+        title: 'RFC 7672: SMTP Security via Opportunistic DANE TLS'
+      - url: https://www.postfix.org/TLS_README.html
+        title: Postfix TLS Support
+      - url: https://www.exim.org/exim-html-current/doc/html/spec_html/ch-encrypted_smtp_connections_using_tlsssl.html
+        title: 'Exim Specification: Encrypted SMTP connections using TLS/SSL'
+      - url: https://learn.microsoft.com/en-us/powershell/module/exchangepowershell/enable-exchangecertificate
+        title: Enable-ExchangeCertificate
+  - uid: mondoo-smtp-security-cert-trusted
+    title: Ensure mail server certificates chain to a trusted authority
+    impact: 45
+    filters: |
+      asset.platform == 'host' && dns.mx.where(domainName != ".").any(smtp.startTlsOffered == true) ||
+      asset.platform == 'domain' && dns.mx.where(domainName != ".").any(smtp.startTlsOffered == true)
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-2
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-17
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-15
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1
+      compliance/soc2-2017: soc2-control-cc6-7-2
+      compliance/vda-isa-5: vda-isa-5-5-1-2
+    mql: |
+      dns.mx.where(domainName != ".").map(smtp.banner).all(_ != empty)
+      dns.mx.where(domainName != ".").where(smtp.startTlsOffered == true).map(smtp.tls.certificates).all(_ != empty)
+      dns.mx.where(domainName != ".").where(smtp.startTlsOffered == true).all(smtp.tls.certificates.first.isVerified == true)
+    docs:
+      desc: |
+        This check verifies that every mail server of the domain that offers `STARTTLS` presents a certificate that a publicly trusted authority issued.
+
+        The certificate must chain to a trusted root through the intermediates that the server sends along. A self-signed certificate fails, and so do one from a private authority, one whose intermediates are missing, and an expired one. Servers that do not offer `STARTTLS` negotiate no TLS at all and are reported by the separate check for that upgrade.
+
+        **Why this matters**
+
+        An untrusted certificate still encrypts the connection, and that is much better than cleartext. What it cannot do is tell a sender which server is at the other end. An attacker who redirects the connection presents a self-signed certificate too, and a sender that accepts yours has no reason to reject theirs.
+
+        Most senders do not validate certificates on port 25, so a self-signed one is common and causes no visible problem. This is why the check carries a moderate impact. It becomes decisive when the domain publishes an MTA-STS policy: senders that honor the policy deliver only to servers whose certificate they can verify, and an untrusted one stops their mail.
+
+        A certificate from a public authority costs nothing and can renew automatically. The exception is a server whose senders authenticate it through DANE. A DANE record of usage 3 vouches for the key directly, and a self-signed certificate is a valid choice there as long as the domain does not also publish MTA-STS.
+
+        Where the mail exchanger belongs to a hosted mail provider or a filtering gateway, the provider controls this setting. Raise it with the provider, or publish mail exchangers that meet the requirement.
+      audit: |
+        ### Audit via CLI
+
+        1. List the mail exchangers of the domain:
+
+            ```bash
+            dig +short MX example.com
+            ```
+
+        2. Verify the chain that each one presents:
+
+            ```bash
+            openssl s_client -connect mx1.example.com:25 -starttls smtp </dev/null 2>/dev/null \
+              | grep 'Verify return code'
+            ```
+
+        If OpenSSL reports `Verify return code: 0 (ok)` for each server, the check passes. If it reports another code for any server, the check fails.
+      remediation:
+        - id: postfix
+          desc: |
+            To install the certificate using Postfix:
+
+            1. Set the parameters in `/etc/postfix/main.cf`: Use a certificate file that holds the server certificate first and every intermediate after it.
+
+                ```bash
+                sudo postconf -e 'smtpd_tls_cert_file = /etc/letsencrypt/live/mx1.example.com/fullchain.pem'
+                sudo postconf -e 'smtpd_tls_key_file = /etc/letsencrypt/live/mx1.example.com/privkey.pem'
+                ```
+
+            2. Check the configuration and reload Postfix:
+
+                ```bash
+                sudo postfix check
+                sudo postfix reload
+                ```
+        - id: exim
+          desc: |
+            To install the certificate using Exim:
+
+            1. Set the certificate and key in the main section of the Exim configuration. The Exim user must be able to read both files, and the certificate file holds the server certificate first and every intermediate after it:
+
+                ```text
+                tls_certificate = /etc/exim4/tls/fullchain.pem
+                tls_privatekey = /etc/exim4/tls/privkey.pem
+                ```
+
+            2. Check the configuration and restart Exim. The unit and binary are named `exim4` on Debian and Ubuntu and `exim` on most other systems:
+
+                ```bash
+                sudo exim4 -bV
+                sudo systemctl restart exim4
+                ```
+        - id: exchange-server
+          desc: |
+            To install the certificate using Exchange Server, run these commands in the Exchange Management Shell:
+
+            1. List the installed certificates with their names, expiry dates, and services:
+
+                ```powershell
+                Get-ExchangeCertificate | Format-List Thumbprint, Subject, CertificateDomains, NotAfter, Services
+                ```
+
+            2. After importing a certificate for the mail exchanger's name, enable it for SMTP. Replace the thumbprint with that of the new certificate, and answer no when asked whether to replace the default certificate that secures traffic between Exchange servers:
+
+                ```powershell
+                Enable-ExchangeCertificate -Thumbprint 5113ae0233a72fccb75b1d0198628675333d010e -Services SMTP
+                ```
+
+            3. Restart the transport services:
+
+                ```powershell
+                Restart-Service -Name MSExchangeFrontEndTransport
+                Restart-Service -Name MSExchangeTransport
+                ```
+    refs:
+      - url: https://www.rfc-editor.org/rfc/rfc8461
+        title: 'RFC 8461: SMTP MTA Strict Transport Security (MTA-STS)'
+      - url: https://www.rfc-editor.org/rfc/rfc7672
+        title: 'RFC 7672: SMTP Security via Opportunistic DANE TLS'
+      - url: https://www.postfix.org/TLS_README.html
+        title: Postfix TLS Support
+      - url: https://www.exim.org/exim-html-current/doc/html/spec_html/ch-encrypted_smtp_connections_using_tlsssl.html
+        title: 'Exim Specification: Encrypted SMTP connections using TLS/SSL'
+      - url: https://learn.microsoft.com/en-us/powershell/module/exchangepowershell/enable-exchangecertificate
+        title: Enable-ExchangeCertificate
+  - uid: mondoo-smtp-security-cert-matches-hostname
+    title: Ensure mail server certificates cover the name in the MX record
+    impact: 45
+    filters: |
+      asset.platform == 'host' && dns.mx.where(domainName != ".").any(smtp.startTlsOffered == true) ||
+      asset.platform == 'domain' && dns.mx.where(domainName != ".").any(smtp.startTlsOffered == true)
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-2
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-17
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-15
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1
+      compliance/soc2-2017: soc2-control-cc6-7-2
+      compliance/vda-isa-5: vda-isa-5-5-1-2
+    mql: |
+      dns.mx.where(domainName != ".").map(smtp.banner).all(_ != empty)
+      dns.mx.where(domainName != ".").where(smtp.startTlsOffered == true).map(smtp.tls.certificates).all(_ != empty)
+      dns.mx.where(domainName != ".").where(smtp.startTlsOffered == true).all(smtp.tls.certificateMatchesDomain == true)
+    docs:
+      desc: |
+        This check verifies that every mail server of the domain that offers `STARTTLS` presents a certificate issued for the name that the MX record points to.
+
+        If the MX record of `example.com` names `mx1.example.com`, the certificate must list `mx1.example.com`, or a wildcard that covers it, among its subject alternative names. The name of the mail domain itself does not count. Servers that do not offer `STARTTLS` negotiate no TLS at all and are reported by the separate check for that upgrade.
+
+        **Why this matters**
+
+        The name is what turns a valid certificate into proof of identity. Anyone can obtain a trusted certificate for a domain they own. A sender that verifies the chain and not the name accepts such a certificate from an attacker who has redirected the connection.
+
+        Senders that honor an MTA-STS policy compare the certificate with the MX name and refuse delivery when the two differ. The mismatch goes unnoticed until then, because senders that encrypt opportunistically do not compare names. This is why the check carries a moderate impact, and why it needs to pass before an MTA-STS policy moves to enforce mode.
+
+        A mismatch usually comes from a server that kept its default certificate, or from an MX record that points to an alias the certificate does not list.
+
+        Where the mail exchanger belongs to a hosted mail provider or a filtering gateway, the provider controls this setting. Raise it with the provider, or publish mail exchangers that meet the requirement.
+      audit: |
+        ### Audit via CLI
+
+        1. List the mail exchangers of the domain:
+
+            ```bash
+            dig +short MX example.com
+            ```
+
+        2. Read the names on the certificate each one presents:
+
+            ```bash
+            openssl s_client -connect mx1.example.com:25 -starttls smtp </dev/null 2>/dev/null \
+              | openssl x509 -noout -ext subjectAltName
+            ```
+
+        If the list covers the name in the MX record for each server, the check passes. If a server's certificate does not cover its own MX name, the check fails.
+      remediation:
+        - id: postfix
+          desc: |
+            To install the certificate using Postfix:
+
+            1. Set the parameters in `/etc/postfix/main.cf`: Use a certificate file that holds the server certificate first and every intermediate after it.
+
+                ```bash
+                sudo postconf -e 'smtpd_tls_cert_file = /etc/letsencrypt/live/mx1.example.com/fullchain.pem'
+                sudo postconf -e 'smtpd_tls_key_file = /etc/letsencrypt/live/mx1.example.com/privkey.pem'
+                ```
+
+            2. Check the configuration and reload Postfix:
+
+                ```bash
+                sudo postfix check
+                sudo postfix reload
+                ```
+        - id: exim
+          desc: |
+            To install the certificate using Exim:
+
+            1. Set the certificate and key in the main section of the Exim configuration. The Exim user must be able to read both files, and the certificate file holds the server certificate first and every intermediate after it:
+
+                ```text
+                tls_certificate = /etc/exim4/tls/fullchain.pem
+                tls_privatekey = /etc/exim4/tls/privkey.pem
+                ```
+
+            2. Check the configuration and restart Exim. The unit and binary are named `exim4` on Debian and Ubuntu and `exim` on most other systems:
+
+                ```bash
+                sudo exim4 -bV
+                sudo systemctl restart exim4
+                ```
+        - id: exchange-server
+          desc: |
+            To install the certificate using Exchange Server, run these commands in the Exchange Management Shell:
+
+            1. List the installed certificates with their names, expiry dates, and services:
+
+                ```powershell
+                Get-ExchangeCertificate | Format-List Thumbprint, Subject, CertificateDomains, NotAfter, Services
+                ```
+
+            2. After importing a certificate for the mail exchanger's name, enable it for SMTP. Replace the thumbprint with that of the new certificate, and answer no when asked whether to replace the default certificate that secures traffic between Exchange servers:
+
+                ```powershell
+                Enable-ExchangeCertificate -Thumbprint 5113ae0233a72fccb75b1d0198628675333d010e -Services SMTP
+                ```
+
+            3. Restart the transport services:
+
+                ```powershell
+                Restart-Service -Name MSExchangeFrontEndTransport
+                Restart-Service -Name MSExchangeTransport
+                ```
+    refs:
+      - url: https://www.rfc-editor.org/rfc/rfc8461
+        title: 'RFC 8461: SMTP MTA Strict Transport Security (MTA-STS)'
+      - url: https://www.rfc-editor.org/rfc/rfc9525
+        title: 'RFC 9525: Service Identity in TLS'
+      - url: https://www.postfix.org/TLS_README.html
+        title: Postfix TLS Support
+      - url: https://www.exim.org/exim-html-current/doc/html/spec_html/ch-encrypted_smtp_connections_using_tlsssl.html
+        title: 'Exim Specification: Encrypted SMTP connections using TLS/SSL'
+      - url: https://learn.microsoft.com/en-us/powershell/module/exchangepowershell/enable-exchangecertificate
+        title: Enable-ExchangeCertificate

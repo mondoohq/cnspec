@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-datadog-security
     name: Mondoo Datadog Security
-    version: 1.0.3
+    version: 1.0.4
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -508,14 +508,19 @@ queries:
     mql: |
       datadog.org.privateWidgetShare == false
   # private_widget_share defaults to false, which is the secure state, so an absent settings block
-  # or an absent argument passes. That is why these assert != true rather than == false: an absent
-  # argument reads null, and null == false is false. The plan and state variants need an explicit
-  # empty guard because an absent settings key reads null there, and all() on null fails.
+  # or an absent argument passes. An absent argument reads null, and null == false is false, so null
+  # is its own clause. Terraform also accepts the quoted forms "true" and "false". Any other value
+  # fails, which includes a reference that HCL leaves unevaluated. The plan and state variants need
+  # an explicit empty guard because an absent settings key reads null there, and all() on null fails.
   - uid: mondoo-datadog-security-no-public-widget-share-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "datadog_organization_settings")
     mql: |
       terraform.resources("datadog_organization_settings").all(
-        blocks.where(type == "settings").all(arguments["private_widget_share"] != true)
+        blocks.where(type == "settings").all(
+          arguments["private_widget_share"] == null ||
+          arguments["private_widget_share"] == false ||
+          arguments["private_widget_share"] == "false"
+        )
       )
   - uid: mondoo-datadog-security-no-public-widget-share-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "datadog_organization_settings")
@@ -524,11 +529,22 @@ queries:
         .where(type == "datadog_organization_settings")
         .all(
           change.after["settings"] == empty ||
-          change.after["settings"].all(_["private_widget_share"] != true)
+          change.after["settings"].all(
+            _["private_widget_share"] == null ||
+            _["private_widget_share"] == false ||
+            _["private_widget_share"] == "false"
+          )
         )
   - uid: mondoo-datadog-security-no-public-widget-share-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "datadog_organization_settings")
     mql: |
       terraform.state.resources
         .where(type == "datadog_organization_settings")
-        .all(values["settings"] == empty || values["settings"].all(_["private_widget_share"] != true))
+        .all(
+          values["settings"] == empty ||
+          values["settings"].all(
+            _["private_widget_share"] == null ||
+            _["private_widget_share"] == false ||
+            _["private_widget_share"] == "false"
+          )
+        )

@@ -53,10 +53,10 @@ from common import (
 
 # None of these upstream repos ship releases — `main`/`master` is the only
 # branch and it moves — so each raw URL pins a known-good commit SHA.
-CLOUDFLARE_OPENAPI_SHA = "6a738a000723ebf34ad1da187c84edbf0d71cfd2"
+CLOUDFLARE_OPENAPI_SHA = "af8642a19274fa0433c04b412c1144eb6d77ba13"
 SLACK_OPENAPI_SHA = "bc08db49625630e3585bf2f1322128ea04f2a7f3"
 GRAFANA_OPENAPI_SHA = "340a2f16a7b3d5b7f28552be0051d5c4416201cc"
-MONGODBATLAS_OPENAPI_SHA = "f144a229e0afc66ce3646a1d89605e5b822734ec"
+MONGODBATLAS_OPENAPI_SHA = "bf4aad079ff1f8c8980ace26b8183baff713f02d"
 MERAKI_OPENAPI_SHA = "fb8015cc0f90d2c687af9ff0a7b2d13a672a4db6"
 
 

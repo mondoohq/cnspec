@@ -3,8 +3,8 @@
 
 -- SQLite schema for cnspec policy upload files
 -- Optimized for fast writes on client side
--- Version: 1.0 - the checksum columns and the asset/asset_filters tables
--- are additive (invisible to readers that don't query them), so the
+-- Version: 1.0 - the checksum columns and the asset, asset_filters,
+-- findings and finding_sources tables are additive (invisible to readers that don't query them), so the
 -- stamped schema_version stays 1.0; see SchemaVersion in
 -- scan_data_store.go. Checksum presence is announced by the
 -- checksum_algo_version metadata key instead.
@@ -78,6 +78,43 @@ CREATE TABLE asset (
 -- supplied). Captured on every scan that uses the SQLite datalake.
 CREATE TABLE asset_filters (
     code_id TEXT NOT NULL PRIMARY KEY
+);
+
+-- Findings and vulnerabilities the scan states, one document per row: data
+-- is a protobuf-encoded fex.FindingDocument, which holds either a
+-- FindingExchange (kind 'finding') or a VulnerabilityExchange (kind
+-- 'vulnerability'). Both kinds share this table; kind is a key column so a
+-- reader can select one kind without decoding a document, and so a finding
+-- and a vulnerability of one source may carry the same id. Optional table,
+-- announced by its presence like asset (the stamped schema_version stays
+-- 1.0; see SchemaVersion). A second document with the same key in one scan
+-- is ignored (first one wins). A reader skips rows of a kind it does not
+-- know.
+CREATE TABLE findings (
+    source TEXT NOT NULL,            -- the document's source.name (lowercase)
+    kind TEXT NOT NULL,              -- 'finding' or 'vulnerability'
+    id TEXT NOT NULL,                -- the document's id
+    data BLOB NOT NULL,              -- protobuf encoded fex.FindingDocument
+    checksum INTEGER NOT NULL DEFAULT 0, -- 8-byte row content checksum
+    PRIMARY KEY (source, kind, id)
+);
+
+-- Finding sources this scan observed, per kind: a source is listed for a
+-- kind when at least one query that states documents of that kind for it
+-- ran without error. complete is true when none of those queries errored
+-- and every document could be read; only then may an importer close the
+-- source's earlier entries of that kind by their absence. Completeness is
+-- per kind, so a scan that is complete for a source's findings says nothing
+-- about that source's vulnerabilities. A source written more than once for
+-- a kind in one scan stays complete only if every write said complete. A
+-- source and kind that are not listed were not observed: their earlier
+-- entries stay as they are. Optional table, announced by its presence.
+CREATE TABLE finding_sources (
+    source TEXT NOT NULL,
+    kind TEXT NOT NULL,              -- 'finding' or 'vulnerability'
+    complete BOOLEAN NOT NULL,
+    checksum INTEGER NOT NULL DEFAULT 0, -- 8-byte row content checksum
+    PRIMARY KEY (source, kind)
 );
 
 -- Primary key indexes are automatically created for scores(qr_id) and data(code_id)

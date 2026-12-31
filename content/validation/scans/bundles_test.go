@@ -16,7 +16,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/cnspec/policy/scan"
+	"go.mondoo.com/mql/llx"
 	"go.mondoo.com/mql/providers-sdk/v1/inventory"
+	"go.mondoo.com/mql/providers-sdk/v1/recording"
 )
 
 // bundleFixtures holds one sample project per expected whole-bundle score: a
@@ -66,7 +68,30 @@ func k8sAsset(dir string) *inventory.Asset {
 	}
 }
 
-func runBundle(policyBundlePath string, policyMrn string, asset *inventory.Asset) (*policy.Report, error) {
+// recordingAsset scans a provider recording, as `cnspec scan <connector>
+// --use-recording <file>` does. The recording holds the asset's data, so the
+// connection only has to name the asset the recording was made for. It takes
+// that name from the recording, so a fixture recorded for another site cannot
+// drift from the asset the test scans.
+func recordingAsset(rec llx.Recording, connector string) (*inventory.Asset, error) {
+	assets := rec.GetAssets()
+	if len(assets) != 1 {
+		return nil, fmt.Errorf("the recording holds %d assets, want 1", len(assets))
+	}
+	for _, conn := range assets[0].Connections {
+		if conn.Type == connector {
+			return &inventory.Asset{
+				Connections: []*inventory.Config{{
+					Type: connector,
+					Host: conn.Host,
+				}},
+			}, nil
+		}
+	}
+	return nil, fmt.Errorf("the recording has no %s connection", connector)
+}
+
+func runBundle(policyBundlePath string, policyMrn string, asset *inventory.Asset, opts ...scan.ScannerOption) (*policy.Report, error) {
 	ctx := context.Background()
 	policyBundle, err := policy.DefaultBundleLoader().BundleFromPaths(policyBundlePath)
 	if err != nil {
@@ -80,7 +105,7 @@ func runBundle(policyBundlePath string, policyMrn string, asset *inventory.Asset
 		policyFilters = append(policyFilters, policyMrn)
 	}
 
-	scanner := scan.NewLocalScanner()
+	scanner := scan.NewLocalScanner(opts...)
 	result, err := scanner.RunIncognito(ctx, &scan.Job{
 		Inventory: &inventory.Inventory{
 			Spec: &inventory.InventorySpec{
@@ -125,6 +150,11 @@ func TestBundles(t *testing.T) {
 		testDir    string
 		policyMrn  string
 		score      uint32
+		// failingChecks, when set, is how many of the policy's checks must
+		// fail. Highest impact scoring makes the bundle score show only the
+		// worst check, so a fail fixture that stopped failing the others
+		// would go unnoticed without it.
+		failingChecks int
 	}
 
 	tests := []TestCase{
@@ -220,6 +250,27 @@ func TestBundles(t *testing.T) {
 			// Highest impact scoring: the impact 95 API check fails and scores 5.
 			score: 5,
 		},
+		// The WordPress fixtures are recordings for the wordpress provider, as a
+		// site writes them. Each is for its own site (www.example.com passes,
+		// legacy.example.com fails); the test scans the site its recording names:
+		// cnspec scan wordpress --use-recording fixtures/bundles/mondoo-wordpress-security-pass/recording.json -f mondoo-wordpress-security.mql.yaml
+		// cnspec scan wordpress --use-recording fixtures/bundles/mondoo-wordpress-security-fail/recording.json -f mondoo-wordpress-security.mql.yaml
+		{
+			provider:   "wordpress",
+			bundleFile: "mondoo-wordpress-security.mql.yaml",
+			testDir:    "mondoo-wordpress-security-pass",
+			policyMrn:  "//policy.api.mondoo.app/policies/mondoo-wordpress-security",
+			score:      100,
+		},
+		{
+			provider:   "wordpress",
+			bundleFile: "mondoo-wordpress-security.mql.yaml",
+			testDir:    "mondoo-wordpress-security-fail",
+			policyMrn:  "//policy.api.mondoo.app/policies/mondoo-wordpress-security",
+			// Highest impact scoring: the impact 85 checks that fail score 15.
+			score:         15,
+			failingChecks: 20,
+		},
 	}
 
 	for i := range tests {
@@ -228,6 +279,7 @@ func TestBundles(t *testing.T) {
 			fixtureDir := filepath.Join(bundleFixtures, test.testDir)
 
 			var asset *inventory.Asset
+			var opts []scan.ScannerOption
 			switch test.provider {
 			case "terraform":
 				asset = tfAsset(fixtureDir)
@@ -235,10 +287,16 @@ func TestBundles(t *testing.T) {
 				asset = k8sAsset(fixtureDir)
 			case "os":
 				asset = fsAsset(fixtureDir)
+			case "wordpress":
+				rec, err := recording.NewWithFile(filepath.Join(fixtureDir, "recording.json"), recording.RecordingOptions{})
+				require.NoError(t, err)
+				asset, err = recordingAsset(rec, "wordpress")
+				require.NoError(t, err)
+				opts = append(opts, scan.WithRecording(rec))
 			default:
 				t.Fatalf("unknown provider type: %s", test.provider)
 			}
-			report, err := runBundle(bundlePath(test.bundleFile), test.policyMrn, asset)
+			report, err := runBundle(bundlePath(test.bundleFile), test.policyMrn, asset, opts...)
 			require.NoError(t, err)
 
 			score := report.Scores[test.policyMrn]
@@ -255,6 +313,17 @@ func TestBundles(t *testing.T) {
 				}
 				sort.Strings(failingChecks)
 				t.Logf("Failing checks (%d):\n%s", len(failingChecks), strings.Join(failingChecks, "\n"))
+			}
+
+			if test.failingChecks > 0 {
+				var failed []string
+				for mrn, s := range report.Scores {
+					if strings.HasPrefix(mrn, "//policy.api.mondoo.app/queries/") && s != nil && s.Value < 100 {
+						failed = append(failed, mrn)
+					}
+				}
+				sort.Strings(failed)
+				assert.Len(t, failed, test.failingChecks, "failing checks:\n%s", strings.Join(failed, "\n"))
 			}
 		})
 	}

@@ -10,7 +10,7 @@
 policies:
   - uid: mondoo-anthropic-security
     name: Mondoo Anthropic Claude Security
-    version: 0.1.0
+    version: 0.1.1
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -37,11 +37,6 @@ policies:
         ```
 
         Have suggestions for new checks in this policy? Visit our [cnspec repository](https://github.com/mondoohq/cnspec).
-    props:
-      - uid: mondooAnthropicMaxAdmins
-        title: Maximum number of organization admins permitted
-        mql: |
-          return 3
     groups:
       - title: Identity and Access Management
         filters: asset.family.contains("claude")
@@ -79,14 +74,21 @@ queries:
     impact: 70
     props:
       - uid: mondooAnthropicMaxAdmins
+        title: Maximum number of organization admins permitted
+        mql: |
+          return 3
     mql: |
-      claude.organization.members.where(role == "admin").length <= props.mondooAnthropicMaxAdmins
+      claude.organization.members.where(role.in(["admin", "owner", "primary_owner", "membership_admin"])).length <= props.mondooAnthropicMaxAdmins
     docs:
       desc: |
         This check ensures the Anthropic organization keeps the number of admins
         small. The admin role grants full control over members, workspaces, and
         API keys, so a large admin set widens the blast radius of a compromised
         or careless privileged account.
+
+        On Claude Enterprise organizations the owner, primary owner, and
+        membership admin roles administer the organization as well, so they count
+        toward the same limit.
 
         **Why this matters**
 
@@ -96,7 +98,7 @@ queries:
         ### Audit via Console
 
         1. Open the Anthropic Console and go to **Settings > Members**.
-        2. Count the members whose role is **Admin**.
+        2. Count the members whose role is **Admin**, and on Claude Enterprise also **Owner**, **Primary Owner**, and **Membership Admin**.
 
         A passing result shows the admin count at or below the approved threshold; a failing result shows more.
       remediation:
@@ -111,12 +113,13 @@ queries:
     title: Ensure no pending invitations grant admin access
     impact: 60
     mql: |
-      claude.organization.invites.where(status == "pending" && role == "admin").length == 0
+      claude.organization.invites.where(status == "pending" && role.in(["admin", "owner", "primary_owner", "membership_admin"])).length == 0
     docs:
       desc: |
         This check ensures no outstanding invitation would grant the admin role
         on acceptance. Unclaimed admin invites are an easily overlooked
-        privilege-escalation path.
+        privilege-escalation path. On Claude Enterprise organizations, invitations
+        for the owner, primary owner, and membership admin roles count as well.
 
         **Why this matters**
 
@@ -129,7 +132,7 @@ queries:
         ### Audit via Console
 
         1. Open **Settings > Members** in the Anthropic Console.
-        2. Review pending invitations for any with the **Admin** role.
+        2. Review pending invitations for any with the **Admin** role, and on Claude Enterprise also the **Owner**, **Primary Owner**, or **Membership Admin** role.
 
         A passing result shows no pending admin invitations; a failing result shows one or more.
       remediation:
@@ -138,7 +141,7 @@ queries:
             To remove pending admin invitations:
 
             1. Open **Settings > Members** in the Anthropic Console.
-            2. Revoke each pending invitation with the **Admin** role, or reissue it at a lower role.
+            2. Revoke each pending invitation with one of these administrative roles, or reissue it at a lower role.
 
   - uid: mondoo-anthropic-security-no-expired-pending-invites
     title: Ensure stale pending invitations are cleaned up

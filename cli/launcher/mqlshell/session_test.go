@@ -146,9 +146,9 @@ func TestNeedsApproval(t *testing.T) {
 		`machine.checks { exitcode }`:      {"command"},
 		`users { name }`:                   nil,
 	} {
-		got, err := s.Needs(src, Approval)
+		got, err := s.Needs(src, ModeAuto)
 		require.NoError(t, err, src)
-		assert.Equal(t, want, got, src)
+		assert.Equal(t, want, got.Commands, src)
 	}
 	assert.Zero(t, *ran, "Needs only compiles")
 }
