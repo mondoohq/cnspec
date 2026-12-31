@@ -4,7 +4,7 @@
 packs:
   - uid: mondoo-asset-inventory-aws
     name: AWS Asset Inventory Pack
-    version: 1.4.2
+    version: 1.5.0
     license: BUSL-1.1
     require:
       - provider: aws
@@ -111,6 +111,18 @@ packs:
         filters: asset.runtime == "aws"
         queries:
           - uid: mondoo-asset-inventory-aws-waf-acls
+      - uid: mondoo-asset-inventory-aws-cryptography-group
+        title: Cryptography
+        filters: asset.runtime == "aws"
+        queries:
+          - uid: mondoo-asset-inventory-aws-crypto-acm-certificates
+          - uid: mondoo-asset-inventory-aws-crypto-kms-keys
+          - uid: mondoo-asset-inventory-aws-crypto-private-cas
+          - uid: mondoo-asset-inventory-aws-crypto-endpoint-tls
+          - uid: mondoo-asset-inventory-aws-crypto-database-cas
+          - uid: mondoo-asset-inventory-aws-crypto-vpn-tunnels
+          - uid: mondoo-asset-inventory-aws-crypto-key-pairs
+          - uid: mondoo-asset-inventory-aws-crypto-dnssec
 
 queries:
   - uid: mondoo-asset-inventory-aws-account-id
@@ -991,3 +1003,94 @@ queries:
         scope
         associatedResources
       }
+
+  - uid: mondoo-asset-inventory-aws-crypto-acm-certificates
+    title: ACM certificate algorithms
+    filters: asset.platform == "aws"
+    docs:
+      desc: Key and signature algorithm of each ACM certificate.
+    mql: |
+      aws.acm.certificates { arn domainName status keyAlgorithm signatureAlgorithm }
+
+  - uid: mondoo-asset-inventory-aws-crypto-kms-keys
+    title: KMS key specifications
+    filters: asset.platform == "aws"
+    docs:
+      desc: Key spec, usage, origin, rotation, and algorithms.
+    mql: |
+      aws.kms.keys { arn keySpec keyUsage keyManager origin keyRotationEnabled signingAlgorithms keyAgreementAlgorithms }
+
+  - uid: mondoo-asset-inventory-aws-crypto-private-cas
+    title: Private certificate authorities
+    filters: asset.platform == "aws"
+    docs:
+      desc: Private CAs with key and signing algorithm.
+    mql: |
+      aws.privateca.certificateAuthorities { arn type status keyAlgorithm signingAlgorithm }
+
+  - uid: mondoo-asset-inventory-aws-crypto-endpoint-tls
+    title: TLS policies of AWS endpoints
+    filters: asset.platform == "aws"
+    docs:
+      desc: TLS policy per load balancer, CDN, API, and domain.
+    mql: |
+      aws.elb.loadBalancers { arn name listeners.where(sslPolicy != empty) { port protocol sslPolicy } }
+      aws.cloudfront.distributions { arn domainName minimumProtocolVersion viewerProtocolPolicy }
+      aws.apigateway.restApis { arn name securityPolicy }
+      aws.opensearch.domains { arn name tlsSecurityPolicy }
+      aws.transfer.servers { arn protocols securityPolicy { name sshKexs sshMacs tlsCiphers } }
+
+  - uid: mondoo-asset-inventory-aws-crypto-database-cas
+    title: Database certificate authorities
+    filters: asset.platform == "aws"
+    docs:
+      desc: CA identifier and expiry of RDS and DocumentDB.
+    mql: |
+      aws.rds.instances { arn engine caCertificate { identifier } certificateExpiresAt }
+      aws.rds.clusters { arn engine caCertificate { identifier } certificateExpiresAt }
+      aws.documentdb.instances { arn certificateAuthority caCertificateValidTill }
+
+  - uid: mondoo-asset-inventory-aws-crypto-vpn-tunnels
+    title: VPN tunnel algorithms
+    filters: asset.platform == "aws"
+    docs:
+      desc: |
+        IKE versions, DH groups, and ciphers per VPN tunnel.
+
+        An empty list means the option is not set and AWS permits its defaults.
+    mql: |
+      aws.ec2.vpnConnections {
+        arn
+        state
+        tunnelOptions {
+          outsideIpAddress
+          ikeVersions
+          phase1DHGroupNumbers
+          phase1EncryptionAlgorithms
+          phase1IntegrityAlgorithms
+          phase1AdditionalKeyExchanges { round requirement keyExchangeMethods }
+          phase2DHGroupNumbers
+          phase2EncryptionAlgorithms
+          phase2IntegrityAlgorithms
+          phase2AdditionalKeyExchanges { round requirement keyExchangeMethods }
+        }
+      }
+
+  - uid: mondoo-asset-inventory-aws-crypto-key-pairs
+    title: EC2 key pairs
+    filters: asset.platform == "aws"
+    docs:
+      desc: |
+        SSH key pairs with type, region, and fingerprint.
+
+        EC2 does not report the size of an RSA key.
+    mql: |
+      aws.ec2.keypairs { arn name region type fingerprint createdAt }
+
+  - uid: mondoo-asset-inventory-aws-crypto-dnssec
+    title: Route 53 DNSSEC keys
+    filters: asset.platform == "aws"
+    docs:
+      desc: Key-signing key algorithm of each signed zone.
+    mql: |
+      aws.route53.hostedZones.where(dnssec.status == "SIGNING") { name keySigningKeys { signingAlgorithmMnemonic status } }
