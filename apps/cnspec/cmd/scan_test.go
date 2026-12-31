@@ -4,12 +4,20 @@
 package cmd
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"strings"
 	"testing"
 
+	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.mondoo.com/cnspec/policy"
+	"go.mondoo.com/cnspec/policy/scan"
 	"go.mondoo.com/mql/cli/execruntime"
 	"go.mondoo.com/mql/providers-sdk/v1/inventory"
 )
@@ -260,4 +268,50 @@ func TestCicdRunCategory(t *testing.T) {
 			assert.Equal(t, tc.want, cicdRunCategory(tc.explicit, tc.env))
 		})
 	}
+}
+
+// A scan with report type error prints no report, so the log is the only place
+// the reason for a failed asset shows up.
+func TestLogAssetErrors(t *testing.T) {
+	var buf bytes.Buffer
+	prev := log.Logger
+	log.Logger = zerolog.New(&buf)
+	t.Cleanup(func() { log.Logger = prev })
+
+	failed := &inventory.Asset{Name: "a-failed", Mrn: "//assets/failed"}
+	unmatched := &inventory.Asset{Name: "b-unmatched", Mrn: "//assets/unmatched"}
+	notApplicable := policy.NewAssetMatchError(unmatched.Mrn, "policies", "no-matching-policy", nil, nil)
+
+	r := scan.NewErrorReporter()
+	r.AddScanError(unmatched, notApplicable)
+	r.AddScanError(failed, errors.New("connection refused"))
+	logAssetErrors(r.Reports())
+
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	require.Len(t, lines, 2)
+	entries := make([]map[string]string, len(lines))
+	for i, line := range lines {
+		require.NoError(t, json.Unmarshal([]byte(line), &entries[i]))
+	}
+
+	assert.Equal(t, map[string]string{
+		"level":   "error",
+		"error":   "connection refused",
+		"asset":   "a-failed",
+		"message": "could not complete scan for asset",
+	}, entries[0])
+	assert.Equal(t, "info", entries[1]["level"], "an asset no policy applies to did not fail")
+	assert.Equal(t, "b-unmatched", entries[1]["asset"])
+	assert.Equal(t, "no policy applies to the asset", entries[1]["message"])
+
+	// The other report types print or log their errors themselves.
+	buf.Reset()
+	for _, r := range []scan.Reporter{scan.NewAggregateReporter(), scan.NewErrorReporter()} {
+		logAssetErrors(r.Reports())
+	}
+	full := scan.NewAggregateReporter()
+	full.AddScanError(failed, errors.New("connection refused"))
+	logAssetErrors(full.Reports())
+	logAssetErrors(nil)
+	assert.Empty(t, buf.String())
 }

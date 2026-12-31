@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/mql/llx"
+	"go.mondoo.com/mql/providers-sdk/v1/upstream/fex"
 )
 
 func TestScanDataStoreWrapper(t *testing.T) {
@@ -201,4 +202,36 @@ func TestScanDataStoreWrapper(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "read-only mode")
 	})
+}
+
+func TestScanDataStoreWrapper_Findings(t *testing.T) {
+	ctx := context.Background()
+	assetMrn := "//assets/a1"
+	store, err := NewSqliteScanDataStore(filepath.Join(t.TempDir(), "w.db"), assetMrn)
+	require.NoError(t, err)
+	defer store.Close() //nolint:errcheck
+	wrapper := NewScanDataStoreWrapper(store, assetMrn)
+
+	assert.True(t, wrapper.KeepsFindings(assetMrn))
+	assert.False(t, wrapper.KeepsFindings("//assets/other"))
+
+	docs := []*fex.FindingDocument{testFinding("yara", "a", "a")}
+	require.Error(t, wrapper.WriteFindings(ctx, "//assets/other", docs))
+	require.Error(t, wrapper.WriteFindingSources(ctx, "//assets/other", []policy.FindingSource{{Source: "yara"}}))
+	require.NoError(t, wrapper.WriteFindings(ctx, assetMrn, docs))
+	require.NoError(t, wrapper.WriteFindingSources(ctx, assetMrn, []policy.FindingSource{{Source: "yara", Complete: true}}))
+
+	var ids []string
+	require.NoError(t, wrapper.StreamFindings(ctx, assetMrn, func(doc *fex.FindingDocument) error {
+		ids = append(ids, doc.GetFex().GetId())
+		return nil
+	}))
+	assert.Equal(t, []string{"a"}, ids)
+	require.Error(t, wrapper.StreamFindings(ctx, "//assets/other", func(*fex.FindingDocument) error { return nil }))
+
+	sources, err := wrapper.GetFindingSources(ctx, assetMrn)
+	require.NoError(t, err)
+	assert.Equal(t, []policy.FindingSource{{Source: "yara", Complete: true}}, sources)
+	_, err = wrapper.GetFindingSources(ctx, "//assets/other")
+	require.Error(t, err)
 }
