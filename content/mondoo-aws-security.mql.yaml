@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-aws-security
     name: Mondoo AWS Security
-    version: 14.21.0
+    version: 14.21.1
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -44185,6 +44185,8 @@ queries:
 
         A replacement is requested with `aws acm request-certificate --domain-name example.com --key-algorithm RSA_2048`, after which the weak certificate is detached and deleted.
 
+        NIST has deprecated elliptic curves below 384 bits, P-256 included, and disallows them for signing and new key establishment after December 31, 2027. The check accepts 256-bit curves until that date and fails them from January 1, 2028.
+
         **Why this matters**
 
         RSA-1024 keys can be factored with state-level computing resources, which means TLS sessions protected by such a certificate are exposed to passive decryption by an adversary with those resources.
@@ -44202,7 +44204,7 @@ queries:
         3. Select a certificate.
         4. Review the **Key algorithm** field in the certificate details.
 
-        A passing certificate shows a key algorithm of **RSA 2048**, **RSA 3072**, **RSA 4096**, **ECDSA P256**, **ECDSA P384**, or **ECDSA P521**. A failing certificate shows **RSA 1024** or any weaker algorithm.
+        A passing certificate shows a key algorithm of **RSA 2048**, **RSA 3072**, **RSA 4096**, **ECDSA P384**, or **ECDSA P521**. **ECDSA P256** passes until December 31, 2027. A failing certificate shows **RSA 1024** or any weaker algorithm.
 
         ### Audit via CLI
 
@@ -44216,20 +44218,20 @@ queries:
             --query 'Certificate.{Domain:DomainName,KeyAlgorithm:KeyAlgorithm}'
         ```
 
-        A passing certificate returns a `KeyAlgorithm` of `RSA_2048`, `RSA_3072`, `RSA_4096`, `EC_prime256v1`, `EC_secp384r1`, or `EC_secp521r1`. A failing certificate returns `RSA_1024`.
+        A passing certificate returns a `KeyAlgorithm` of `RSA_2048`, `RSA_3072`, `RSA_4096`, `EC_secp384r1`, or `EC_secp521r1`. `EC_prime256v1` passes until December 31, 2027. A failing certificate returns `RSA_1024`.
       remediation:
         - id: console
           desc: |
             To ensure ACM certificates use RSA-2048 or higher or ECDSA key algorithms using the AWS Console:
 
             1. Navigate to **AWS Certificate Manager**.
-            2. Request a new certificate with **RSA 2048** or higher, or an **ECDSA P256/P384** key algorithm.
+            2. Request a new certificate with **RSA 2048** or higher, or an **ECDSA P384** key algorithm.
             3. Replace any certificates using weaker key algorithms.
         - id: cli
           desc: |
-            To ensure ACM certificates use RSA-2048 or higher or ECDSA key algorithms using the AWS CLI, request a replacement certificate, move resources onto it, and delete the weak certificate. ACM can issue `RSA_2048`, `EC_prime256v1`, and `EC_secp384r1`, and all three satisfy the check.
+            To ensure ACM certificates use RSA-2048 or higher or ECDSA key algorithms using the AWS CLI, request a replacement certificate, move resources onto it, and delete the weak certificate. ACM can issue `RSA_2048`, `EC_prime256v1`, and `EC_secp384r1`. Choose `RSA_2048` or `EC_secp384r1`, because `EC_prime256v1` satisfies the check only until December 31, 2027.
 
-            **Confirm the consumers of the certificate before choosing ECDSA.** `EC_prime256v1` is faster, but some older clients and a few AWS services accept only RSA:
+            **Confirm the consumers of the certificate before choosing ECDSA.** `EC_secp384r1` is stronger, but some older clients and a few AWS services accept only RSA:
 
             ```bash
             aws acm request-certificate \
@@ -44279,36 +44281,43 @@ queries:
     refs:
       - url: https://docs.aws.amazon.com/acm/latest/userguide/certificate-types.html
         title: Types of certificates in AWS Certificate Manager
+      - url: https://csrc.nist.gov/projects/crypto-transitions
+        title: NIST cryptographic transitions
   # Allowlist of strong key algorithms; the regex accepts both the "RSA-2048" form the aws provider returns (seen in live scan output) and the "RSA_2048" form the AWS SDK uses, so it is robust to either separator. Weak RSA-1024 is rejected.
   - uid: mondoo-aws-security-acm-certificate-key-algorithm-aws
     filters: asset.platform == "aws"
     mql: |
       aws.acm.certificates.all(
-        keyAlgorithm == /^(RSA[-_](2048|3072|4096)|EC[-_](prime256v1|secp384r1|secp521r1))$/
+        keyAlgorithm == /^(RSA[-_](2048|3072|4096)|EC[-_](secp384r1|secp521r1))$/ ||
+        keyAlgorithm == /^EC[-_]prime256v1$/ && time.now < parse.date("2028-01-01")
       )
   - uid: mondoo-aws-security-acm-certificate-key-algorithm-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_acm_certificate")
     mql: |
       terraform.resources("aws_acm_certificate").all(
-        arguments.key_algorithm != "RSA_1024"
+        arguments.key_algorithm != "RSA_1024" &&
+        (arguments.key_algorithm != "EC_prime256v1" || time.now < parse.date("2028-01-01"))
       )
   - uid: mondoo-aws-security-acm-certificate-key-algorithm-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "aws_acm_certificate")
     mql: |
       terraform.plan.resourceChanges.where(type == "aws_acm_certificate" && change.actions.any(_ != /delete|forget/)).all(
-        change.after.key_algorithm != "RSA_1024"
+        change.after.key_algorithm != "RSA_1024" &&
+        (change.after.key_algorithm != "EC_prime256v1" || time.now < parse.date("2028-01-01"))
       )
   - uid: mondoo-aws-security-acm-certificate-key-algorithm-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "aws_acm_certificate")
     mql: |
       terraform.state.resources.where(type == "aws_acm_certificate").all(
-        values.key_algorithm != "RSA_1024"
+        values.key_algorithm != "RSA_1024" &&
+        (values.key_algorithm != "EC_prime256v1" || time.now < parse.date("2028-01-01"))
       )
   - uid: mondoo-aws-security-acm-certificate-key-algorithm-cloudformation
     filters: asset.platform == "cloudformation" && cloudformation.template.resources.contains(type == "AWS::CertificateManager::Certificate")
     mql: |
       cloudformation.template.resources.where(type == "AWS::CertificateManager::Certificate").all(
-        properties['KeyAlgorithm'] != "RSA_1024"
+        properties['KeyAlgorithm'] != "RSA_1024" &&
+        (properties['KeyAlgorithm'] != "EC_prime256v1" || time.now < parse.date("2028-01-01"))
       )
   # No Terraform or CloudFormation variants: the check compares the end date of an issued certificate with the
   # current date. Neither HCL nor a template carries that date.

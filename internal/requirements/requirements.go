@@ -98,6 +98,8 @@ func (it *Item) update() {
 type List struct {
 	mu    sync.Mutex
 	items []*Item
+	// unseen are the saved checks that neither passed nor failed on a target
+	unseen map[Check]bool
 }
 
 // Columns say which columns of a table to take, each by the text of its header
@@ -421,9 +423,13 @@ func (l *List) Draft(title string, ids []string) {
 // Save records that the waiting check with this title is saved. A requirement it
 // covers is testable, whatever was said while the check waited. One that was set
 // to open stays so: the check may cover a part of it.
-func (l *List) Save(title string, c Check) {
+func (l *List) Save(title string, c Check, tried bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.unseen == nil {
+		l.unseen = map[Check]bool{}
+	}
+	l.unseen[c] = !tried
 	for _, it := range l.drop(title) {
 		it.Saved = append(it.Saved, c)
 		if it.said == Untestable {

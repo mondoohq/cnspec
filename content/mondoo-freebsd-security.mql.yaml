@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-freebsd-security
     name: Mondoo FreeBSD Security
-    version: 1.2.7
+    version: 1.2.9
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -3489,6 +3489,8 @@ queries:
           "sntrup761x25519-sha512@openssh.com",
           "curve25519-sha256@libssh.org",
           "curve25519-sha256",
+          "ecdh-sha2-nistp384",
+          "ecdh-sha2-nistp521",
           "diffie-hellman-group18-sha512",
           "diffie-hellman-group16-sha512"
         ]
@@ -3499,6 +3501,8 @@ queries:
           title: OpenSSH sshd_config(5)
         - url: https://www.openssh.org/txt/release-9.9
           title: OpenSSH 9.9 release notes
+        - url: https://csrc.nist.gov/projects/crypto-transitions
+          title: NIST cryptographic transitions
       desc: |
         This check verifies that the SSH server uses only strong key exchange algorithms and that weak algorithms such as diffie-hellman-group1-sha1 and diffie-hellman-group14-sha1 are not permitted.
 
@@ -3508,6 +3512,7 @@ queries:
 
         - The post-quantum hybrids `mlkem768x25519-sha256` and `sntrup761x25519-sha512`, which OpenSSH 9.9 and later provide. FreeBSD 13.5 and 14.3 ship OpenSSH 9.9, and FreeBSD 14.4 and 15.0 ship OpenSSH 10.0, where `mlkem768x25519-sha256` is the default. `sntrup761x25519-sha512@openssh.com` is the pre-9.9 spelling of the Streamlined NTRU Prime hybrid and remains accepted.
         - Curve25519 elliptic curve Diffie-Hellman.
+        - Elliptic curve Diffie-Hellman on the NIST curves P-384 and P-521, for systems that have to use NIST approved curves. P-256 is not accepted, because NIST has deprecated elliptic curves below 384 bits.
         - Diffie-Hellman groups 16 and 18 with SHA-512.
       audit: |
         To verify the SSH key exchange algorithms, inspect the SSH server configuration file:
@@ -3516,7 +3521,7 @@ queries:
         grep -i '^[[:space:]]*KexAlgorithms' /etc/ssh/sshd_config
         ```
 
-        If a `KexAlgorithms` line is returned and every algorithm on it is one of `mlkem768x25519-sha256`, `sntrup761x25519-sha512`, `sntrup761x25519-sha512@openssh.com`, `curve25519-sha256@libssh.org`, `curve25519-sha256`, `diffie-hellman-group18-sha512`, or `diffie-hellman-group16-sha512`, the check passes. If any other algorithm appears, such as `diffie-hellman-group1-sha1` or `diffie-hellman-group14-sha1`, or no line is returned, the check fails.
+        If a `KexAlgorithms` line is returned and every algorithm on it is one of `mlkem768x25519-sha256`, `sntrup761x25519-sha512`, `sntrup761x25519-sha512@openssh.com`, `curve25519-sha256@libssh.org`, `curve25519-sha256`, `ecdh-sha2-nistp384`, `ecdh-sha2-nistp521`, `diffie-hellman-group18-sha512`, or `diffie-hellman-group16-sha512`, the check passes. If any other algorithm appears, such as `diffie-hellman-group1-sha1` or `diffie-hellman-group14-sha1`, or no line is returned, the check fails.
 
         Do not audit this with `sshd -T`. The check reads the configuration file, so a missing `KexAlgorithms` line fails even though `sshd -T` prints the default list.
 
@@ -3547,7 +3552,7 @@ queries:
 
                Keep only the names `ssh -Q kex` prints. OpenSSH releases before 8.5 have no Streamlined NTRU Prime hybrid under this name either, so on those hosts the directive keeps the Curve25519 and Diffie-Hellman entries only.
 
-            The check accepts only the seven algorithms on the first line, so either list passes. You can remove algorithms from the list, but adding any other one fails the check. OpenSSH's default list includes the NIST `ecdh-sha2` curves, so leaving the directive out fails as well.
+            The check accepts the seven algorithms on the first line and also `ecdh-sha2-nistp384` and `ecdh-sha2-nistp521`, so either list passes. You can remove algorithms from the list, but adding any other one fails the check. OpenSSH's default list includes `ecdh-sha2-nistp256`, so leaving the directive out fails as well.
 
             Validate the configuration before restarting. A malformed directive can stop `sshd` from starting and lock out future logins, so test it first:
 
@@ -3958,7 +3963,8 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-4
       compliance/vda-isa-5: vda-isa-5-4-1-3
     mql: |
-      sshd.config.params["PermitEmptyPasswords"] == "no"
+      sshd.config.params["PermitEmptyPasswords"] == "no" ||
+      sshd.config.params["PermitEmptyPasswords"] == null && os.base.elevated != false
     docs:
       refs:
         - url: https://man.openbsd.org/sshd_config
@@ -3966,19 +3972,23 @@ queries:
       desc: |
         This check verifies that SSH does not allow authentication with empty passwords.
 
+        The check reads `PermitEmptyPasswords` in `/etc/ssh/sshd_config` and the files it includes. The value must be `no`. An absent `PermitEmptyPasswords` passes, because `no` is the default of the OpenSSH server in FreeBSD. In a scan without root rights an absent directive fails: such a scan may not be able to read every included file, so it can't tell whether one of them sets `PermitEmptyPasswords yes`.
+
         **Why this matters**
 
         Accounts with empty passwords provide trivial access to any attacker who discovers or guesses the username. SSH should never allow authentication without a password or key.
       audit: |
-        To verify the SSH empty-password setting, inspect the SSH server configuration file:
+        Run this command as root to inspect the SSH server configuration file and its drop-in directory:
 
         ```bash
-        grep -i '^[[:space:]]*PermitEmptyPasswords' /etc/ssh/sshd_config
+        grep -rEi '^[[:space:]]*(Include|PermitEmptyPasswords)[[:space:]=]' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/ 2>/dev/null
         ```
 
-        If the value is `no`, the check passes. If the value is `yes`, or no line is returned, the check fails.
+        FreeBSD does not include any other file by default. If the command prints an `Include` line that names files elsewhere, inspect those files too.
 
-        Do not audit this with `sshd -T`. The check reads the configuration file, so a missing `PermitEmptyPasswords` line fails even though `sshd -T` prints the secure built-in default of `no`.
+        A passing result shows `PermitEmptyPasswords no`, or no `PermitEmptyPasswords` line at all, which means the directive is absent and the default `no` applies. A failing result shows `PermitEmptyPasswords yes` outside a `Match` block, or in `Match all`.
+
+        The command also prints `PermitEmptyPasswords yes` from other `Match` blocks. That does not fail this check, because the check reads the global value and `Match all` only. Remove the directive from such a block all the same.
       remediation:
         - id: cli
           desc: |
@@ -3990,7 +4000,7 @@ queries:
             PermitEmptyPasswords no
             ```
 
-            Write the line even though OpenSSH already uses `no` when `PermitEmptyPasswords` is absent. The check reads the configuration file and fails until the directive is present there.
+            Deleting a global `PermitEmptyPasswords yes` line has the same effect, because OpenSSH uses `no` when the directive is absent.
 
             Validate the configuration before restarting. A malformed directive can stop `sshd` from starting and lock out future logins, so test it first:
 

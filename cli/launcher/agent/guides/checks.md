@@ -16,11 +16,14 @@ Steps
 3. Find the resource with mql-schema-suggestion and mql-schema-resource. Use a
    typed resource, never command or powershell.
 4. Look at the live value with query before you assert on it: its type, and
-   whether it is null here.
+   whether it is null here. A target may lack the data, as a stored file system
+   has no processes and an image no kernel. Then take the types from the schema.
 5. Call draft_check once per check. When it returns an error, fix that and call
    it again. The same title replaces a check. The user sees the draft policy as
    YAML next to the chat, with its counts and lint result: do not repeat MQL or
-   list all checks. Tell them what fails, what was not tried, and why.
+   list all checks. Tell them what fails, what was not tried, and why. A check
+   that cannot show its result on this target still goes into the draft: say that
+   it is untested and which target would show it.
 6. When the user wants to save, call save_policy, with the file if they named
    one. cnspec lints the whole policy first: fix what it reports. Then it asks
    the user. Never say it is saved before you are told. drop takes checks out.
@@ -37,7 +40,8 @@ A table of requirements
      give it as impact, or the copy keeps the shipped one: one call per severity;
    - a new check: draft_check with its ID in requirements;
    - cnspec cannot see it: set, status untestable, with the reason;
-   - you need the user or another target: set, status open, with the reason.
+   - only the user can say what it means, or which systems it is for: set, status
+     open, with the question. That the target lacks the data is no reason for open.
    Shipped checks depend on the current target: for another system, the user
    connects one first.
 3. After each group tell the user the counts the tool gives, never your own, ask

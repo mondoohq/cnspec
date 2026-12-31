@@ -4,10 +4,11 @@
 packs:
   - uid: mondoo-asset-inventory-oci
     name: OCI Asset Inventory Pack
-    version: 1.0.1
+    version: 1.1.0
     license: BUSL-1.1
     require:
       - provider: oci
+      - provider: network
     authors:
       - name: Mondoo, Inc
         email: hello@mondoo.com
@@ -146,6 +147,15 @@ packs:
           - uid: mondoo-asset-inventory-oci-ai-generative-endpoints
           - uid: mondoo-asset-inventory-oci-ai-generative-models
           - uid: mondoo-asset-inventory-oci-ai-data-science-projects
+      - uid: mondoo-asset-inventory-oci-cryptography-group
+        title: Cryptography
+        filters: asset.runtime == "oci"
+        queries:
+          - uid: mondoo-asset-inventory-oci-crypto-kms-keys
+          - uid: mondoo-asset-inventory-oci-crypto-ca-signing-keys
+          - uid: mondoo-asset-inventory-oci-crypto-vpn-tunnels
+          - uid: mondoo-asset-inventory-oci-crypto-load-balancer-tls
+          - uid: mondoo-asset-inventory-oci-crypto-dnssec
 
 queries:
   # --- General ---
@@ -1048,4 +1058,73 @@ queries:
         description
         createdBy
         created
+      }
+
+  - uid: mondoo-asset-inventory-oci-crypto-kms-keys
+    title: OCI Vault key algorithms
+    filters: asset.platform == "oci"
+    docs:
+      desc: Algorithm, length in bytes, and curve of vault keys.
+    mql: |
+      oci.kms.vaults { name keys { name state algorithm length curveId protectionMode } }
+
+  - uid: mondoo-asset-inventory-oci-crypto-ca-signing-keys
+    title: OCI signing keys and CA bundles
+    filters: asset.platform == "oci"
+    docs:
+      desc: Vault key behind each CA, and imported CA bundles.
+    mql: |
+      oci.certificates.certificateAuthorities { name signingAlgorithm kmsKey { algorithm length curveId } }
+      oci.certificates.caBundles { name certificates { subject.commonName publicKeyAlgorithm publicKeyBits publicKeyCurve signingAlgorithm notAfter } }
+
+  - uid: mondoo-asset-inventory-oci-crypto-vpn-tunnels
+    title: OCI VPN tunnel algorithms
+    filters: asset.platform == "oci"
+    docs:
+      desc: |
+        IKE version, DH groups, and ciphers per VPN tunnel.
+
+        The configured values are null unless the tunnel uses a custom proposal.
+    mql: |
+      oci.network.ipsecConnections {
+        name
+        tunnels {
+          name
+          state
+          ikeVersion
+          isCustomPhase1Config
+          phase1ConfiguredDhGroup
+          phase1ConfiguredEncryptionAlgorithm
+          phase1DhGroup
+          phase1EncryptionAlgorithm
+          isCustomPhase2Config
+          phase2ConfiguredDhGroup
+          phase2ConfiguredEncryptionAlgorithm
+          phase2PfsEnabled
+          phase2DhGroup
+          phase2EncryptionAlgorithm
+        }
+      }
+
+  - uid: mondoo-asset-inventory-oci-crypto-load-balancer-tls
+    title: OCI load balancer TLS settings
+    filters: asset.platform == "oci"
+    docs:
+      desc: |
+        TLS versions, cipher suite, and bundle per listener.
+
+        The bundle is null when the listener uses the OCI Certificates service.
+    mql: |
+      oci.loadBalancer.loadBalancers { name listeners { name port protocol sslProtocols sslCipherSuiteName certificateBundle { name certificates { subject.commonName publicKeyAlgorithm publicKeyBits publicKeyCurve signingAlgorithm notAfter } } } }
+
+  - uid: mondoo-asset-inventory-oci-crypto-dnssec
+    title: OCI DNSSEC keys
+    filters: asset.platform == "oci"
+    docs:
+      desc: DNSSEC key algorithm and length per signed zone.
+    mql: |
+      oci.dns.zones.where(dnssecState == "ENABLED") {
+        name
+        kskVersions { algorithm lengthInBytes }
+        zskVersions { algorithm lengthInBytes }
       }
