@@ -9,5 +9,5 @@ resource "vault_pki_secret_backend_role" "web" {
   name            = "web"
   allowed_domains = ["example.com"]
   key_type        = "ec"
-  key_bits        = 256
+  key_bits        = 384
 }

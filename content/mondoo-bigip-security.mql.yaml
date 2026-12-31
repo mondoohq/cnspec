@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-bigip-security
     name: Mondoo F5 BIG-IP Security
-    version: 1.1.0
+    version: 1.1.1
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -189,12 +189,18 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-1
     mql: |
-      bigip.certificates.all(keySize >= 2048 || keyType.downcase.contains("ec") && keySize >= 256)
+      bigip.certificates.all(
+        keySize >= 2048 ||
+        keyType.downcase.contains("ec") && keySize >= 384 ||
+        keyType.downcase.contains("ec") && keySize >= 256 && time.now < parse.date("2028-01-01")
+      )
     docs:
       desc: |
         This check verifies that the certificates the BIG-IP presents are backed by keys strong enough to resist recovery through factoring.
 
         Key type and size are fixed when the key and certificate signing request are generated, and they travel with the issued certificate for its whole life. Inspect them under **System > Certificate Management > Traffic Certificate Management > SSL Certificate List** by opening a certificate and reading its **Key Type** and **Key Size**, or run `tmsh list sys crypto cert`. The check requires an RSA key of at least 2048 bits, or an elliptic curve key of at least 256 bits.
+
+        NIST has deprecated elliptic curves below 384 bits, P-256 included, and disallows them for signing and new key establishment after December 31, 2027. The check accepts 256-bit curves until that date and fails them from January 1, 2028.
 
         **Why this matters**
 
@@ -212,7 +218,7 @@ queries:
         2. Navigate to **System → Certificate Management → Traffic Certificate Management → SSL Certificate List**.
         3. Click each certificate name and review the **Key Type** and **Key Size** values on the certificate properties page.
 
-        If every certificate uses an RSA key of at least 2048 bits or an elliptic curve key of at least 256 bits, the device passes. If any certificate falls below these thresholds, the device fails.
+        If every certificate uses an RSA key of at least 2048 bits or an elliptic curve key of at least 384 bits, the device passes. An elliptic curve key of 256 bits passes until December 31, 2027. If any certificate falls below these thresholds, the device fails.
 
         ### Audit via tmsh
 
@@ -224,7 +230,7 @@ queries:
            ```
         3. Inspect the `certificate-key-size` and `public-key-type` values reported for each certificate.
 
-        If every certificate uses an RSA key of at least 2048 bits or an elliptic curve key of at least 256 bits, the device passes. If any certificate falls below these thresholds, the device fails.
+        If every certificate uses an RSA key of at least 2048 bits or an elliptic curve key of at least 384 bits, the device passes. An elliptic curve key of 256 bits passes until December 31, 2027. If any certificate falls below these thresholds, the device fails.
       remediation:
         - id: console
           desc: |
@@ -234,7 +240,7 @@ queries:
             2. Identify certificates with RSA key sizes below 2048 bits
             3. For each weak certificate, generate a new key and CSR:
                - Click **Create**
-               - Set the **Key Type** to RSA with a **Key Size** of 2048 or higher, or to ECDSA with a curve of P-256 or stronger
+               - Set the **Key Type** to RSA with a **Key Size** of 2048 or higher, or to ECDSA with the P-384 curve
                - Complete the CSR fields and submit the CSR to your certificate authority
             4. Import the issued certificate and update every SSL profile that references the weak certificate
         - id: cli
@@ -268,6 +274,8 @@ queries:
         title: Managing SSL certificates for BIG-IP systems using tmsh
       - url: https://csrc.nist.gov/pubs/sp/800/131/a/r2/final
         title: NIST SP 800-131A Rev. 2 - Transitioning the Use of Cryptographic Algorithms
+      - url: https://csrc.nist.gov/projects/crypto-transitions
+        title: NIST cryptographic transitions
 
   - uid: mondoo-bigip-security-keys-strong-key-size
     title: Ensure SSL keys use strong key sizes
@@ -288,12 +296,18 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-1
     mql: |
-      bigip.keys.all(keySize >= 2048 || keyType.downcase.contains("ec") && keySize >= 256)
+      bigip.keys.all(
+        keySize >= 2048 ||
+        keyType.downcase.contains("ec") && keySize >= 384 ||
+        keyType.downcase.contains("ec") && keySize >= 256 && time.now < parse.date("2028-01-01")
+      )
     docs:
       desc: |
         This check verifies that every SSL private key stored on the BIG-IP is large enough to resist recovery by an attacker who never touches the device.
 
         The key store holds every private key the device has generated or imported, including keys whose certificates have since been replaced and keys that were generated for a request that was never issued. Inspect them under **System > Certificate Management > Traffic Certificate Management > SSL Certificate List** on the **Key** tab of each object, or run `tmsh list sys crypto key`. The check requires an RSA key of at least 2048 bits, or an elliptic curve key of at least 256 bits.
+
+        NIST has deprecated elliptic curves below 384 bits, P-256 included, and disallows them for signing and new key establishment after December 31, 2027. The check accepts 256-bit curves until that date and fails them from January 1, 2028.
 
         **Why this matters**
 
@@ -311,7 +325,7 @@ queries:
         2. Navigate to **System → Certificate Management → Traffic Certificate Management → SSL Certificate List**.
         3. Click each entry whose **Contents** column includes a key, then click the **Key** tab on the object's properties page and review the **Type** and **Size** values.
 
-        If every RSA key is at least 2048 bits and every elliptic curve key is at least 256 bits, the device passes. If any key falls below these thresholds, the device fails.
+        If every RSA key is at least 2048 bits and every elliptic curve key is at least 384 bits, the device passes. An elliptic curve key of 256 bits passes until December 31, 2027. If any key falls below these thresholds, the device fails.
 
         ### Audit via tmsh
 
@@ -323,7 +337,7 @@ queries:
            ```
         3. Inspect the `key-size` and `key-type` values reported for each key.
 
-        If every RSA key is at least 2048 bits and every elliptic curve key is at least 256 bits, the device passes. If any key falls below these thresholds, the device fails.
+        If every RSA key is at least 2048 bits and every elliptic curve key is at least 384 bits, the device passes. An elliptic curve key of 256 bits passes until December 31, 2027. If any key falls below these thresholds, the device fails.
       remediation:
         - id: console
           desc: |
@@ -360,6 +374,8 @@ queries:
         title: Managing SSL certificates for BIG-IP systems using tmsh
       - url: https://csrc.nist.gov/pubs/sp/800/131/a/r2/final
         title: NIST SP 800-131A Rev. 2 - Transitioning the Use of Cryptographic Algorithms
+      - url: https://csrc.nist.gov/projects/crypto-transitions
+        title: NIST cryptographic transitions
 
   - uid: mondoo-bigip-security-client-ssl-secure-ciphers
     title: Ensure client SSL profiles use secure ciphers
