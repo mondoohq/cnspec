@@ -353,7 +353,7 @@ func (s *Session) RunCapped(ctx context.Context, src string, maxBytes int, rules
 		return Result{}, fmt.Errorf("%w (%s)", ErrTimeout, timeout)
 	case o := <-done:
 		if o.err != nil {
-			return Result{}, errors.New(s.scrub(o.err.Error()))
+			return Result{}, WithText(o.err, s.scrub(o.err.Error()))
 		}
 		// encoded a little past the limit: a secret across the cut is
 		// still scrubbed

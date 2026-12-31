@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -341,6 +342,12 @@ func TestDraftRuns(t *testing.T) {
 					return map[string]any{"platform": "ubuntu"}, nil // cnspec's own
 				}
 				ran = append(ran, b.Source)
+				switch b.Source {
+				case `users.length > 2`:
+					return nil, llx.NotApplicable(errors.New("no running system"))
+				case `users.length > 3`:
+					return nil, errors.New("broken")
+				}
 				return !strings.Contains(b.Source, "windows"), nil
 			}), nil
 	}
@@ -388,12 +395,22 @@ func TestDraftRuns(t *testing.T) {
 	assert.NotContains(t, ran, `users.length > 1`, "a scan would not run it here")
 	assert.Len(t, m.agent.drafts.waiting, 2)
 
+	// the target lacks the data: the check stays, without a result
+	run, err = try(`users.length > 2`, linux)
+	require.NoError(t, err)
+	assert.Equal(t, "error", run.Result)
+	assert.Contains(t, run.Out, "no running system")
+	require.Len(t, m.agent.drafts.waiting, 3)
+	assert.False(t, m.agent.drafts.waiting[2].tried())
+	_, err = try(`users.length > 3`, linux)
+	assert.ErrorContains(t, err, "broken", "any other error is for the agent to fix")
+
 	for _, c := range [][2]string{{`command("id").stdout == ""`, linux}, {`users.length > 0`, `command("id").stdout == ""`}} {
 		_, err = try(c[0], c[1])
 		assert.ErrorContains(t, err, "the user denied")
 		assert.NotContains(t, strings.Join(ran, " "), "command")
 	}
-	assert.Len(t, m.agent.drafts.waiting, 2, "no offer for a check that could not be tried")
+	assert.Len(t, m.agent.drafts.waiting, 3, "no offer for a check that could not be tried")
 }
 
 func TestAskRecordsDrafts(t *testing.T) {
