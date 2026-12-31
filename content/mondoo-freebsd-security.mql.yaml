@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-freebsd-security
     name: Mondoo FreeBSD Security
-    version: 1.2.8
+    version: 1.2.9
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -3963,7 +3963,8 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-4
       compliance/vda-isa-5: vda-isa-5-4-1-3
     mql: |
-      sshd.config.params["PermitEmptyPasswords"] == "no"
+      sshd.config.params["PermitEmptyPasswords"] == "no" ||
+      sshd.config.params["PermitEmptyPasswords"] == null && os.base.elevated != false
     docs:
       refs:
         - url: https://man.openbsd.org/sshd_config
@@ -3971,19 +3972,23 @@ queries:
       desc: |
         This check verifies that SSH does not allow authentication with empty passwords.
 
+        The check reads `PermitEmptyPasswords` in `/etc/ssh/sshd_config` and the files it includes. The value must be `no`. An absent `PermitEmptyPasswords` passes, because `no` is the default of the OpenSSH server in FreeBSD. In a scan without root rights an absent directive fails: such a scan may not be able to read every included file, so it can't tell whether one of them sets `PermitEmptyPasswords yes`.
+
         **Why this matters**
 
         Accounts with empty passwords provide trivial access to any attacker who discovers or guesses the username. SSH should never allow authentication without a password or key.
       audit: |
-        To verify the SSH empty-password setting, inspect the SSH server configuration file:
+        Run this command as root to inspect the SSH server configuration file and its drop-in directory:
 
         ```bash
-        grep -i '^[[:space:]]*PermitEmptyPasswords' /etc/ssh/sshd_config
+        grep -rEi '^[[:space:]]*(Include|PermitEmptyPasswords)[[:space:]=]' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/ 2>/dev/null
         ```
 
-        If the value is `no`, the check passes. If the value is `yes`, or no line is returned, the check fails.
+        FreeBSD does not include any other file by default. If the command prints an `Include` line that names files elsewhere, inspect those files too.
 
-        Do not audit this with `sshd -T`. The check reads the configuration file, so a missing `PermitEmptyPasswords` line fails even though `sshd -T` prints the secure built-in default of `no`.
+        A passing result shows `PermitEmptyPasswords no`, or no `PermitEmptyPasswords` line at all, which means the directive is absent and the default `no` applies. A failing result shows `PermitEmptyPasswords yes` outside a `Match` block, or in `Match all`.
+
+        The command also prints `PermitEmptyPasswords yes` from other `Match` blocks. That does not fail this check, because the check reads the global value and `Match all` only. Remove the directive from such a block all the same.
       remediation:
         - id: cli
           desc: |
@@ -3995,7 +4000,7 @@ queries:
             PermitEmptyPasswords no
             ```
 
-            Write the line even though OpenSSH already uses `no` when `PermitEmptyPasswords` is absent. The check reads the configuration file and fails until the directive is present there.
+            Deleting a global `PermitEmptyPasswords yes` line has the same effect, because OpenSSH uses `no` when the directive is absent.
 
             Validate the configuration before restarting. A malformed directive can stop `sshd` from starting and lock out future logins, so test it first:
 
