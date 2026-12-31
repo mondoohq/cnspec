@@ -4,7 +4,7 @@
 packs:
   - uid: mondoo-asset-inventory-gcp
     name: GCP Asset Inventory Pack
-    version: 1.1.0
+    version: 1.2.0
     license: BUSL-1.1
     require:
       - provider: gcp
@@ -58,6 +58,18 @@ packs:
         queries:
           - uid: mondoo-asset-inventory-gcp-compute-networks-count
           - uid: mondoo-asset-inventory-gcp-compute-networks-data
+      - uid: mondoo-asset-inventory-gcp-cryptography-group
+        title: Cryptography
+        filters: asset.runtime == "gcp"
+        queries:
+          - uid: mondoo-asset-inventory-gcp-crypto-kms-keys
+          - uid: mondoo-asset-inventory-gcp-crypto-certificate-authorities
+          - uid: mondoo-asset-inventory-gcp-crypto-ssl-policies
+          - uid: mondoo-asset-inventory-gcp-crypto-vpn-tunnels
+          - uid: mondoo-asset-inventory-gcp-crypto-dnssec
+          - uid: mondoo-asset-inventory-gcp-crypto-service-account-keys
+          - uid: mondoo-asset-inventory-gcp-crypto-ssh-keys
+
 queries:
   - uid: mondoo-asset-inventory-gcp-project-info
     title: GCP Project Information
@@ -227,3 +239,77 @@ queries:
     filters: asset.platform == "gcp-compute-subnetwork"
     mql: |
       gcp.compute.subnetwork
+
+  - uid: mondoo-asset-inventory-gcp-crypto-kms-keys
+    title: Cloud KMS key algorithms
+    filters: asset.platform == "gcp-project"
+    docs:
+      desc: Algorithm and state of every KMS key version.
+    mql: |
+      gcp.project.kmsService.keyrings { name cryptokeys { name purpose versions { name algorithm state } } }
+
+  - uid: mondoo-asset-inventory-gcp-crypto-certificate-authorities
+    title: Certificate authorities
+    filters: asset.platform == "gcp-project"
+    docs:
+      desc: Private CAs with key algorithm and state.
+    mql: |
+      gcp.project.certificateAuthorityService.caPools { name certificateAuthorities { name keyAlgorithm state } }
+
+  - uid: mondoo-asset-inventory-gcp-crypto-ssl-policies
+    title: SSL policies
+    filters: asset.platform == "gcp-project"
+    docs:
+      desc: Profile and minimum TLS version per SSL policy.
+    mql: |
+      gcp.project.computeService.sslPolicies { name profile minTlsVersion }
+
+  - uid: mondoo-asset-inventory-gcp-crypto-vpn-tunnels
+    title: VPN tunnel algorithms
+    filters: asset.platform == "gcp-project"
+    docs:
+      desc: |
+        IKE version, DH groups, and ciphers per VPN tunnel.
+
+        An empty list means Google Cloud offers its default proposals.
+    mql: |
+      gcp.project.computeService.vpnTunnels {
+        name
+        status
+        ikeVersion
+        phase1DhGroups
+        phase1EncryptionAlgorithms
+        phase1IntegrityAlgorithms
+        phase1PrfAlgorithms
+        phase2PfsGroups
+        phase2EncryptionAlgorithms
+        phase2IntegrityAlgorithms
+      }
+
+  - uid: mondoo-asset-inventory-gcp-crypto-dnssec
+    title: Cloud DNS DNSSEC algorithms
+    filters: asset.platform == "gcp-project"
+    docs:
+      desc: DNSSEC state and key algorithms of public zones.
+    mql: |
+      gcp.project.dnsService.managedZones.where(visibility == "public") { name dnsName dnssecEnabled dnssecDefaultKeyAlgorithms }
+
+  - uid: mondoo-asset-inventory-gcp-crypto-service-account-keys
+    title: User-managed service account keys
+    filters: asset.platform == "gcp-project"
+    docs:
+      desc: Key algorithm, origin, and validity per account.
+    mql: |
+      gcp.project.iamService.serviceAccounts.where(hasUserManagedKeys) { email keys.where(userManaged == true) { keyAlgorithm keyOrigin disabled validAfterTime validBeforeTime } }
+
+  - uid: mondoo-asset-inventory-gcp-crypto-ssh-keys
+    title: SSH keys in Compute Engine metadata
+    filters: asset.platform == "gcp-project"
+    docs:
+      desc: User, algorithm, and size of project and VM keys.
+    mql: |
+      gcp.project.computeService.projectSshKeys { _["username"] _["algorithm"] _["bits"] }
+      gcp.project.computeService.instances.where(hasInstanceSshKeys) {
+        name
+        instanceSshKeys { _["username"] _["algorithm"] _["bits"] }
+      }

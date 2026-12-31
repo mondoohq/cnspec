@@ -130,6 +130,8 @@ func draftReply(host Host, d checkdraft.Draft, run DraftRun) string {
 		b.WriteString("It fails on " + run.Target + ". Make sure that it fails for the right reason, not for a value that is null.")
 	case "skip":
 		b.WriteString("A scan would skip it on " + run.Target + ": its result there is null, neither true nor false. Compare against a value, e.g. == true.")
+	case "error":
+		b.WriteString("On " + run.Target + " its result is: error. If the target lacks the data, keep the check: tell the user that it is untested and which target would show its result. Else fix it.")
 	default:
 		b.WriteString("On " + run.Target + " its result is: " + run.Result + ".")
 	}

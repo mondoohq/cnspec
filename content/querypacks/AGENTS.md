@@ -4,7 +4,7 @@ Authoring rules for the `*.mql.yaml` query packs in this directory. Loads
 alongside [`content/AGENTS.md`](../AGENTS.md). MQL itself is covered by the
 [mql skill](../../skills/mql/SKILL.md). Terse on purpose.
 
-37 files hold 39 packs and 869 query definitions.
+38 files hold 40 packs and 996 query definitions.
 `mondoo-github-inventory.mql.yaml` is the only file with more than one pack.
 
 ## A query pack collects; it never scores
@@ -49,7 +49,7 @@ Both, on every definition. This is the rule that gets forgotten.
 Only when the extra text records something that changes how a reader interprets
 the result and that nothing else in the pack states: a field that is always null
 on this platform, a privilege the query needs, a scope it silently excludes, a
-cross-query join. Twenty-eight queries qualify today, for example:
+cross-query join. Sixty-two queries qualify today, for example:
 
 ```yaml
 desc: |

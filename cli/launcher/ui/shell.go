@@ -570,7 +570,7 @@ func (m *model) queryDone(msg queryDoneMsg) tea.Cmd {
 	secrets := m.secrets()
 	msg.res.JSON, msg.res.Printed = mqlshell.Hide(msg.res.JSON, secrets), mqlshell.Hide(msg.res.Printed, secrets)
 	if msg.err != nil { // errors can quote what the target said
-		msg.err = errors.New(hideSecrets(mqlshell.Hide(msg.err.Error(), secrets)))
+		msg.err = mqlshell.WithText(msg.err, hideSecrets(mqlshell.Hide(msg.err.Error(), secrets)))
 	}
 	out := msg.res.JSON
 	if msg.err == nil && msg.res.Truncated > 0 {

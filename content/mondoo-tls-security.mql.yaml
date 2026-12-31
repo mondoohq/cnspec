@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-tls-security
     name: Mondoo TLS/SSL Security
-    version: 1.10.5
+    version: 1.11.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -76,6 +76,7 @@ policies:
           - uid: mondoo-tls-security-no-old-cipher-suites
           - uid: mondoo-tls-security-no-rc4-ciphers
           - uid: mondoo-tls-security-no-rsa-key-exchange
+          - uid: mondoo-tls-security-no-p256-key-exchange
           - uid: mondoo-tls-security-no-weak-block-cipher-modes
           - uid: mondoo-tls-security-no-weak-block-ciphers
           - uid: mondoo-tls-security-no-weak-tls-versions
@@ -93,6 +94,7 @@ policies:
           - uid: mondoo-tls-security-cert-not-self-signed
           - uid: mondoo-tls-security-cert-chain-verified
           - uid: mondoo-tls-security-cert-no-p256-ca-in-chain
+          - uid: mondoo-tls-security-cert-no-p256-server-key
           - uid: mondoo-tls-security-cert-ocsp-configured
     scoring_system: highest impact
 queries:
@@ -2507,6 +2509,101 @@ queries:
         title: SSL/TLS Deployment Best Practices
       - url: https://datatracker.ietf.org/doc/html/rfc8446
         title: TLS 1.3 RFC 8446
+  - uid: mondoo-tls-security-no-p256-key-exchange
+    title: Ensure P-256 is not offered for the TLS key exchange
+    impact: 60
+    filters: |
+      asset.platform == 'host' && tls(startTls: tls.socket.startTls).params != empty ||
+      asset.platform == 'domain' && tls(startTls: tls.socket.startTls).params != empty
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-04
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-2-ii-transmission-security-encryption
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-2
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-11
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-13
+      compliance/owasp-asvs-5: false
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1
+      compliance/soc2-2017: soc2-control-cc6-7-2
+      compliance/vda-isa-5: vda-isa-5-5-1-1
+    mql: |
+      time.now < parse.date("2028-01-01") ||
+      tls(startTls: tls.socket.startTls).supportedGroups.none(_ == "secp256r1") &&
+      tls(startTls: tls.socket.startTls).tls12SupportedGroups.none(_ == "secp256r1")
+    docs:
+      desc: |
+        This check verifies that the endpoint does not accept the elliptic curve P-256, named `secp256r1` in TLS, for the key exchange in TLS 1.3 or TLS 1.2. The hybrid group `SecP256r1MLKEM768` is a separate group and is not evaluated.
+
+        NIST has deprecated elliptic curves below 384 bits, P-256 included, and disallows them for signing and new key establishment after December 31, 2027. The check accepts 256-bit curves until that date and fails them from January 1, 2028.
+
+        **Why this matters**
+
+        The key exchange protects the content of every session. An attacker can record traffic now and decrypt it once a quantum computer can solve the exchange, so the group matters longer than the session lasts. Among the classical curves, the small ones fall first.
+
+        P-256 is widely supported, so most servers still accept it even when they prefer a stronger group. One accepted weak group is enough, because a client that offers only that group gets it.
+      audit: |
+        ### Audit via openssl
+
+        Offer only P-256, once for TLS 1.3 and once for TLS 1.2:
+
+        ```bash
+        openssl s_client -connect example.com:443 -servername example.com -tls1_3 -groups P-256 </dev/null
+        openssl s_client -connect example.com:443 -servername example.com -tls1_2 -groups P-256 -cipher ECDHE </dev/null
+        ```
+
+        The check passes when both handshakes fail. A handshake that completes shows that the endpoint accepts P-256, which fails from January 1, 2028.
+      remediation:
+        - id: apache
+          desc: |
+            **Using Apache**
+
+            1. List the groups without `prime256v1`, which is another name for `secp256r1`:
+
+                ```apache
+                SSLOpenSSLConfCmd Groups X25519MLKEM768:X25519:secp384r1
+                ```
+
+            2. Test the configuration and connect with the oldest client you have to support before you roll it out.
+
+            **A client that offers only P-256 can no longer connect.** `X25519MLKEM768` needs OpenSSL 3.5 or later. Leave it out on older releases, where the server does not start with a group it does not know.
+        - id: nginx
+          desc: |
+            **Using Nginx**
+
+            1. List the groups without `prime256v1`, which is another name for `secp256r1`:
+
+                ```nginx
+                ssl_ecdh_curve X25519MLKEM768:X25519:secp384r1;
+                ```
+
+            2. Test the configuration and connect with the oldest client you have to support before you roll it out.
+
+            **A client that offers only P-256 can no longer connect.** `X25519MLKEM768` needs OpenSSL 3.5 or later. Leave it out on older releases, where the server does not start with a group it does not know.
+        - id: haproxy
+          desc: |
+            **Using HAProxy**
+
+            1. List the groups without `prime256v1`, which is another name for `secp256r1`:
+
+                ```haproxy
+                global
+                    ssl-default-bind-curves X25519MLKEM768:X25519:secp384r1
+                ```
+
+            2. Test the configuration and connect with the oldest client you have to support before you roll it out.
+
+            **A client that offers only P-256 can no longer connect.** `X25519MLKEM768` needs OpenSSL 3.5 or later. Leave it out on older releases, where the server does not start with a group it does not know.
+    refs:
+      - url: https://csrc.nist.gov/projects/crypto-transitions
+        title: NIST cryptographic transitions
+      - url: https://www.nist.gov/news-events/news/2026/12/usg-follow-joint-statement-post-quantum-cryptography
+        title: NIST news on the follow-up joint statement on post-quantum cryptography
+
   - uid: mondoo-tls-security-no-old-cipher-suites
     filters: |
       asset.platform == 'host' && tls(startTls: tls.socket.startTls).params != empty ||
@@ -3427,6 +3524,138 @@ queries:
     refs:
       - url: https://blog.google/security/keeping-https-connections-safe-in-chrome/
         title: Keeping HTTPS Connections Safe in Chrome
+  - uid: mondoo-tls-security-cert-no-p256-server-key
+    title: Ensure the server certificate does not use an ECDSA P-256 key
+    impact: 60
+    filters: |
+      asset.platform == 'host' && tls(startTls: tls.socket.startTls).params != empty ||
+      asset.platform == 'domain' && tls(startTls: tls.socket.startTls).params != empty
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-04
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-2
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-15
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-13
+      compliance/owasp-asvs-5: false
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1
+      compliance/soc2-2017: soc2-control-cc6-7-2
+      compliance/vda-isa-5: vda-isa-5-5-1-1
+    mql: |
+      time.now < parse.date("2028-01-01") ||
+      tls(startTls: tls.socket.startTls).certificates.where(isCA != true).none(publicKeyCurve == "P-256")
+    docs:
+      desc: |
+        This check verifies that the server certificate does not have an ECDSA key on the P-256 curve, which OpenSSL prints as `prime256v1`. Keys of the certificate authorities in the chain are not evaluated.
+
+        NIST has deprecated elliptic curves below 384 bits, P-256 included, and disallows them for signing and new key establishment after December 31, 2027. The check accepts 256-bit curves until that date and fails them from January 1, 2028.
+
+        **Why this matters**
+
+        The key of the server certificate proves the identity of the endpoint. P-256 is not known to be broken today, but its end date is fixed, and organizations that follow NIST have to stop signing with it by then. A quantum computer would need fewer resources to break P-256 than a larger curve, which is why the small curves end first.
+
+        Certificates are renewed often, so the change costs little when the next renewal creates a P-384 key. It costs much more when many endpoints have to be found and changed shortly before the date.
+      audit: |
+        ### Audit via openssl
+
+        Print the curve of the server certificate:
+
+        ```bash
+        openssl s_client -connect example.com:443 -servername example.com </dev/null 2>/dev/null \
+          | openssl x509 -noout -text \
+          | grep -E "Public Key Algorithm|ASN1 OID"
+        ```
+
+        A certificate with `ASN1 OID: prime256v1` fails from January 1, 2028. `secp384r1`, `secp521r1`, and RSA keys, which print no `ASN1 OID:` line, pass.
+      remediation:
+        - id: apache
+          desc: |
+            **Using Apache**
+
+            1. Create a P-384 key and a certificate signing request:
+
+                ```bash
+                openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 -sha384 -nodes \
+                  -keyout /etc/ssl/private/yourdomain.com.key \
+                  -out /etc/ssl/yourdomain.com.csr \
+                  -subj "/CN=yourdomain.com"
+                ```
+
+                With certbot, use `certbot certonly --key-type ecdsa --elliptic-curve secp384r1 -d yourdomain.com` instead.
+
+            2. Have the certificate authority sign the request, install the certificate, and reload:
+
+                ```apache
+                SSLCertificateFile      /etc/ssl/certs/yourdomain.com.fullchain.pem
+                SSLCertificateKeyFile   /etc/ssl/private/yourdomain.com.key
+                ```
+
+                ```bash
+                apachectl configtest
+                systemctl reload apache2   # Debian/Ubuntu
+                systemctl reload httpd     # RHEL/CentOS
+                ```
+        - id: nginx
+          desc: |
+            **Using Nginx**
+
+            1. Create a P-384 key and a certificate signing request:
+
+                ```bash
+                openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 -sha384 -nodes \
+                  -keyout /etc/ssl/private/yourdomain.com.key \
+                  -out /etc/ssl/yourdomain.com.csr \
+                  -subj "/CN=yourdomain.com"
+                ```
+
+                With certbot, use `certbot certonly --key-type ecdsa --elliptic-curve secp384r1 -d yourdomain.com` instead.
+
+            2. Have the certificate authority sign the request, install the certificate, and reload:
+
+                ```nginx
+                ssl_certificate     /etc/ssl/certs/yourdomain.com.fullchain.pem;
+                ssl_certificate_key /etc/ssl/private/yourdomain.com.key;
+                ```
+
+                ```bash
+                nginx -t && systemctl reload nginx
+                ```
+        - id: haproxy
+          desc: |
+            **Using HAProxy**
+
+            1. Create a P-384 key and a certificate signing request:
+
+                ```bash
+                openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 -sha384 -nodes \
+                  -keyout /etc/ssl/private/yourdomain.com.key \
+                  -out /etc/ssl/yourdomain.com.csr \
+                  -subj "/CN=yourdomain.com"
+                ```
+
+                With certbot, use `certbot certonly --key-type ecdsa --elliptic-curve secp384r1 -d yourdomain.com` instead.
+
+            2. Have the certificate authority sign the request, install the certificate, and reload:
+
+                ```bash
+                cat /etc/ssl/certs/yourdomain.com.fullchain.pem \
+                    /etc/ssl/private/yourdomain.com.key \
+                    > /etc/haproxy/certs/yourdomain.com.pem
+                chmod 0600 /etc/haproxy/certs/yourdomain.com.pem
+                haproxy -c -f /etc/haproxy/haproxy.cfg
+                systemctl reload haproxy
+                ```
+    refs:
+      - url: https://csrc.nist.gov/projects/crypto-transitions
+        title: NIST cryptographic transitions
+      - url: https://www.nist.gov/news-events/news/2026/12/usg-follow-joint-statement-post-quantum-cryptography
+        title: NIST news on the follow-up joint statement on post-quantum cryptography
+
   - uid: mondoo-tls-security-tls13-supported
     filters: |
       asset.platform == 'host' && tls(startTls: tls.socket.startTls).params != empty ||

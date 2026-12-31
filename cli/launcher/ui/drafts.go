@@ -98,10 +98,15 @@ func (h *host) Draft(ctx context.Context, d checkdraft.Draft) (agent.DraftRun, e
 	run := agent.DraftRun{Target: fits.target}
 	if fits.verdict == mqlshell.Pass {
 		r, err := h.run(ctx, queryRequestMsg{mql: d.MQL, check: d.Title})
-		if err = cmp.Or(err, r.err); err != nil {
+		var lacks *mqlshell.NotApplicableError
+		switch err = cmp.Or(err, r.err); {
+		case errors.As(err, &lacks): // as a scan scores it; the check may be right
+			run.Result, run.Out = string(mqlshell.Errored), lacks.Error()
+		case err != nil:
 			return agent.DraftRun{}, fmt.Errorf("the mql does not run: %w", err)
+		default:
+			run.Result, run.Out = string(r.verdict), r.out
 		}
-		run.Result, run.Out = string(r.verdict), r.out
 	}
 	err, failed := request(ctx, h, "offer checks", 5*time.Second,
 		func(reply chan error) tea.Msg { return draftMsg{draft: draft{Draft: d, run: run}, reply: reply} })
@@ -332,7 +337,7 @@ func (m *model) saveAnswered(msg policyMsg, yes bool) tea.Cmd {
 			return slices.ContainsFunc(v.drafts, func(o draft) bool { return o.id == d.id })
 		})
 		for i, d := range v.drafts {
-			list.Save(d.Title, requirements.Check{UID: v.plan.Checks[i], Policy: file})
+			list.Save(d.Title, requirements.Check{UID: v.plan.Checks[i], Policy: file}, d.tried())
 		}
 		for _, d := range s.waiting { // corrected while the user was asked
 			list.Draft(d.Title, d.Requirements)
