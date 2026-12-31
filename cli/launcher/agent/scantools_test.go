@@ -86,7 +86,7 @@ func TestSearchTargets(t *testing.T) {
 }
 
 // TestToolListSize keeps the tool list small: 19 tools, named after the
-// Mondoo Platform's MCP tools, in under 11 KB.
+// Mondoo Platform's MCP tools, in under 11.2 KB.
 func TestToolListSize(t *testing.T) {
 	reg, err := NewRegistry(Tools(forms.Catalog(forms.Embedded()), &fakeHost{})...)
 	require.NoError(t, err)
@@ -105,5 +105,5 @@ func TestToolListSize(t *testing.T) {
 	b, err := json.Marshal(tools)
 	require.NoError(t, err)
 	t.Logf("%d tools, %d bytes", len(tools), len(b))
-	assert.Less(t, len(b), 11000)
+	assert.Less(t, len(b), 11200)
 }

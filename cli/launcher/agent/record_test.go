@@ -102,6 +102,7 @@ type fakeHost struct {
 	drafts    []checkdraft.Draft
 	draftRun  DraftRun
 	saves     []string
+	questions []Question
 	reads     []FileRef
 	dropped   []string
 	shipped   []bundle.CopiedCheck
@@ -181,6 +182,10 @@ func (h *fakeHost) AllowRead(_ context.Context, f FileRef) error {
 	return h.queryErr
 }
 func (h *fakeHost) Requirements() *requirements.List { return &h.list }
+func (h *fakeHost) AskUser(_ context.Context, q Question) error {
+	h.questions = append(h.questions, q)
+	return h.queryErr
+}
 func (h *fakeHost) SaveCoverage(_ context.Context, file string) error {
 	h.saves = append(h.saves, "coverage: "+file)
 	return h.queryErr

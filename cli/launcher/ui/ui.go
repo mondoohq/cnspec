@@ -462,6 +462,10 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 	case readFileMsg:
 		m.allowRead(msg)
 		return nil
+	case askUserMsg:
+		m.askUser(msg.q)
+		msg.reply <- nil
+		return nil
 	case saveCoverageMsg:
 		msg.reply <- m.saveCoverage(msg.file)
 		return nil
