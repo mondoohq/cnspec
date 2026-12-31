@@ -4,10 +4,12 @@
 package ui
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -391,4 +393,26 @@ func TestFindingCard(t *testing.T) {
 	c := m.checkOnScreen()
 	require.NotNil(t, c)
 	assert.Equal(t, worst.Title, c.Title())
+}
+
+// Tools that only read run at the same time, on the real host.
+func TestReadsTogether(t *testing.T) {
+	m, _ := cliModel(t)
+	in := map[string]string{
+		"search": `{"searchType":"provider"}`, "findings": `{"action":"history"}`, "policy_details": `{"policy":"x"}`,
+		"query_details": `{"check":"x"}`, "guide": `{"topic":"mql"}`, "mql-compiler": `{"mql":"asset.name"}`,
+		"mql-schema-resource": `{"resource":"asset"}`, "mql-schema-suggestion": `{"query":"open ports"}`,
+	}
+	var wg sync.WaitGroup
+	for _, tl := range m.agent.registry.Tools() {
+		if tl.Effect != agent.Reads {
+			continue
+		}
+		for range 4 {
+			wg.Go(func() { _, _ = tl.Call(t.Context(), json.RawMessage(cmp.Or(in[tl.Name], "{}"))) }) // for -race
+		}
+	}
+	m.agent.host.setScanning(true)
+	m.agent.host.setScans(nil)
+	wg.Wait()
 }

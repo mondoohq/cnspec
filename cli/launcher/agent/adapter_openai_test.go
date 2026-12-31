@@ -526,3 +526,39 @@ func TestLLMKey(t *testing.T) {
 	env2 := serverEnv([]string{"PATH=/bin", "TEST_LLM_KEY=" + key}, &acp.McpServerStdio{Env: []acp.EnvVariable{{Name: "A", Value: "b"}}}, []string{"TEST_LLM_KEY"})
 	assert.Equal(t, []string{"PATH=/bin", "A=b"}, env2)
 }
+
+// chatFunc is a chatAPI from a function.
+type chatFunc func() (llmTurn, error)
+
+func (f chatFunc) chat(context.Context, []llmMsg, []Tool, llmStream) (llmTurn, error) { return f() }
+
+// The session can close while the server's answer, with a tool call in it, is
+// on its way: the turn ends and the tool does not run.
+func TestLLMCloseDuringATurn(t *testing.T) {
+	ts := fakeTools(t)
+	a, _ := llmSession(t, openaiFound("http://unused"))
+	a.api = chatFunc(func() (llmTurn, error) {
+		a.Close()
+		return llmTurn{Calls: []llmCall{{ID: "1", Name: "version"}}}, nil
+	})
+	stop, err := prompt(t, a, "version?")
+	require.NoError(t, err)
+	assert.Equal(t, acp.StopReasonCancelled, stop)
+	assert.Empty(t, ts.called())
+
+	_, err = prompt(t, a, "again?")
+	assert.ErrorContains(t, err, "closed")
+}
+
+// A tool call without a name is left out, as with the OpenAI API.
+func TestOllamaCallWithoutAName(t *testing.T) {
+	srv := httptest.NewServer(&fakeLLM{t: t, answers: [][]string{{
+		`{"message":{"content":"hi","tool_calls":[{"function":{"name":"","arguments":{}}}]}}`,
+		`{"done":true,"done_reason":"stop"}`,
+	}}})
+	defer srv.Close()
+	turn, err := (&ollamaChat{l: openaiFound(srv.URL + "/v1").LLM}).chat(t.Context(), nil, nil, llmStream{text: func(string) {}, thought: func(string) {}})
+	require.NoError(t, err)
+	assert.Equal(t, "hi", turn.Content)
+	assert.Empty(t, turn.Calls)
+}

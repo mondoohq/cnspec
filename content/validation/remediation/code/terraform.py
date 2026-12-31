@@ -36,7 +36,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # content/validati
 from paths import CONTENT_DIR, REPO_ROOT  # noqa: E402
 
 TARGETS = {
-    "aws": [CONTENT_DIR / "mondoo-aws-security.mql.yaml"],
+    "aws": [
+        CONTENT_DIR / "mondoo-aws-security.mql.yaml",
+        CONTENT_DIR / "mondoo-aws-resilience.mql.yaml",
+    ],
     "azure": [CONTENT_DIR / "mondoo-azure-security.mql.yaml"],
     "azuredevops": [CONTENT_DIR / "mondoo-azure-devops-security.mql.yaml"],
     "gcp": [CONTENT_DIR / "mondoo-gcp-security.mql.yaml"],

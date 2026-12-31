@@ -202,9 +202,14 @@ func TestLocalCommands(t *testing.T) {
 		viper.Set("permissions.deny", []string{"http.get", "socket"})
 		t.Cleanup(func() { viper.Set("permissions.deny", nil) })
 		runLine(m, "/permissions")
-		text := dockText(m)
+		unwrapped := func() string { return strings.Join(strings.Fields(dockText(m)), " ") }
+		text := unwrapped()
 		assert.Contains(t, text, "the agent's queries that use command, powershell, vsphere.host.command, esxi.command run commands: each waits for your approval")
 		assert.Contains(t, text, "permissions.deny in your config: http.get, socket")
+		assert.Contains(t, text, "they run without asking (auto mode")
+		runLine(m, "/mode approve")
+		runLine(m, "/permissions")
+		assert.Contains(t, unwrapped(), "each waits for your approval (approve mode)")
 	})
 	t.Run("help", func(t *testing.T) {
 		m, _ := slashModel(t)

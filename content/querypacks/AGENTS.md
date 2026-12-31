@@ -1,8 +1,8 @@
 # content/querypacks/AGENTS.md
 
 Authoring rules for the `*.mql.yaml` query packs in this directory. Loads
-alongside [`content/AGENTS.md`](../AGENTS.md), which covers MQL itself. Terse on
-purpose.
+alongside [`content/AGENTS.md`](../AGENTS.md). MQL itself is covered by the
+[mql skill](../../skills/mql/SKILL.md). Terse on purpose.
 
 37 files hold 39 packs and 869 query definitions.
 `mondoo-github-inventory.mql.yaml` is the only file with more than one pack.

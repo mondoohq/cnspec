@@ -5,6 +5,7 @@ package ui
 
 import (
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.mondoo.com/cnspec/cli/launcher/agent"
+	"go.mondoo.com/cnspec/cli/launcher/mqlshell"
 	"go.mondoo.com/cnspec/internal/reportfixture"
 )
 
@@ -44,7 +46,7 @@ func TestAskShowsHiddenCharacters(t *testing.T) {
 	m, _ := agentModel(t)
 	fakeShell(t, m)
 	c := m.setTarget(command{conn: connector(t, "local")})
-	m.approve(approveMsg{pendingQuery{src: "command('a\u202eb\u2066c\u200bd\u2028e größe')"}, c, []string{"command"}})
+	m.approve(approveMsg{pendingQuery{src: "command('a\u202eb\u2066c\u200bd\u2028e größe')"}, c, mqlshell.Needed{Commands: []string{"command"}}})
 	assert.Equal(t, `command('a\u{202e}b\u{2066}c\u{200b}d\u{2028}e größe')`, m.agent.asking().detail)
 }
 
@@ -305,4 +307,72 @@ func TestStaleAgentEvent(t *testing.T) {
 	_, cmd := m.Update(agentEventMsg{agent.TurnDoneEvent{}, &agent.Session{}})
 	assert.Nil(t, cmd)
 	assert.True(t, m.agent.busy, "the turn still runs")
+}
+
+// Letters of a message typed while an ask shows do not move its focus.
+func TestAskLettersKeepTheFocus(t *testing.T) {
+	m, _ := agentModel(t)
+	ev, reply := permEvent("read /etc/passwd")
+	m.agent.event(ev)
+	later()
+	for _, r := range "hl" {
+		m.Update(key(string(r)))
+		assert.False(t, m.agent.asking().onYes)
+	}
+	m.Update(key("enter"))
+	assert.Empty(t, <-reply, "enter presses the safe button")
+}
+
+// A detail that does not fit starts at its top, says how much is left, and
+// takes a yes only once its last line was on screen.
+func TestAskLongDetail(t *testing.T) {
+	m, _ := agentModel(t)
+	var lines []string
+	for i := range 20 {
+		lines = append(lines, "line "+itoa(i)+".")
+	}
+	answers := []bool{}
+	for range 2 {
+		m.agent.push(ask{title: "Run it?", detail: strings.Join(lines, "\n"), yes: "Run", no: "Deny",
+			done: func(_ *model, yes bool) tea.Cmd { answers = append(answers, yes); return nil }})
+	}
+	draw := func() string {
+		l, _ := m.askView(80, 8)
+		assert.LessOrEqual(t, len(l), 8)
+		return ansi.Strip(strings.Join(l, "\n"))
+	}
+	later()
+	for n := range 2 {
+		view := draw()
+		assert.Contains(t, view, "line 0.", "the next ask starts at the top too")
+		assert.Contains(t, view, "0 above")
+		m.askKey(key("tab"))
+		m.askKey(key("enter"))
+		assert.Len(t, answers, n, "the end was not shown yet")
+		assert.Contains(t, draw(), "read it to the end first")
+		seen := ""
+		for range 20 {
+			m.askKey(key("down"))
+			seen += draw()
+		}
+		for _, l := range lines {
+			assert.Contains(t, view+seen, l)
+		}
+		assert.Contains(t, seen, "0 below")
+		m.askKey(key("enter"))
+		assert.Len(t, answers, n+1)
+		later()
+	}
+	assert.Equal(t, []bool{true, true}, answers)
+}
+
+// The wheel moves an ask's detail like the arrows do: down shows more of it.
+func TestAskWheel(t *testing.T) {
+	m, _ := agentModel(t)
+	m.agent.push(ask{title: "Run it?", detail: strings.Repeat("line\n", 40), yes: "Run", no: "Deny",
+		done: func(*model, bool) tea.Cmd { return nil }})
+	m.dockMouse(tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonWheelDown})
+	assert.Equal(t, 3, m.agent.scroll)
+	m.dockMouse(tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonWheelUp})
+	assert.Equal(t, 0, m.agent.scroll)
 }
