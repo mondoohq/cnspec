@@ -34,7 +34,11 @@ func (l *List) Coverage() ([]byte, error) {
 		for _, t := range it.Drafts {
 			saved = append(saved, "not saved: "+t)
 		}
-		row := []string{it.ID, it.Text, string(it.Status), strings.Join(names(it.Shipped), "\n"), strings.Join(saved, "\n"), it.Reason, it.Source, strconv.Itoa(it.Row)}
+		reason := it.Reason
+		if n := l.unseenOf(it); len(n) > 0 {
+			reason = strings.TrimSpace(reason + "\nUntested, no target gave it a result: " + strings.Join(n, ", "))
+		}
+		row := []string{it.ID, it.Text, string(it.Status), strings.Join(names(it.Shipped), "\n"), strings.Join(saved, "\n"), reason, it.Source, strconv.Itoa(it.Row)}
 		for i := range row {
 			row[i] = plain(row[i])
 		}
@@ -42,6 +46,19 @@ func (l *List) Coverage() ([]byte, error) {
 	}
 	w.Flush()
 	return b.Bytes(), w.Error()
+}
+
+// unseenOf are the uids of the saved checks for it that nobody saw pass or fail.
+func (l *List) unseenOf(it Item) []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []string
+	for _, c := range it.Saved {
+		if l.unseen[c] {
+			out = append(out, c.UID)
+		}
+	}
+	return out
 }
 
 func names(checks []Check) []string {

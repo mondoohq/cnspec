@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -518,7 +517,7 @@ func (m *model) ranLine(q pendingQuery) *chatEntry {
 // stays out of the user's way, behind the line's details.
 func (m *model) queryDone(msg queryDoneMsg) tea.Cmd {
 	if msg.err != nil { // errors can quote what the target said
-		msg.err = errors.New(hideSecrets(msg.err.Error()))
+		msg.err = mqlshell.WithText(msg.err, hideSecrets(msg.err.Error()))
 	}
 	out := msg.res.JSON
 	if msg.err == nil && msg.res.Truncated > 0 {

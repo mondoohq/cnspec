@@ -117,11 +117,11 @@ func TestStatus(t *testing.T) {
 	assert.Equal(t, Open, status("row 7"))
 	l.Drop("SSH")
 	assert.Equal(t, Open, status("1.1"))
-	l.Save("SSH", Check{"ssh", "f"})
+	l.Save("SSH", Check{"ssh", "f"}, true)
 	assert.Equal(t, Open, status("1.1"), "it no longer waits")
 
 	l.Draft("SSH", []string{"1.1"})
-	l.Save("SSH", Check{"ssh", "f.mql.yaml"})
+	l.Save("SSH", Check{"ssh", "f.mql.yaml"}, true)
 	assert.Equal(t, Saved, status("1.1"))
 	l.Draft("SSH too", []string{"1.1"})
 	assert.Equal(t, Drafted, status("1.1"), "not settled")
@@ -141,7 +141,7 @@ func TestStatus(t *testing.T) {
 		w := loaded(t)
 		w.Draft("SSH", []string{"1.1"})
 		require.NoError(t, w.Set([]string{"1.1"}, said, nil, 0, "why"))
-		w.Save("SSH", Check{"ssh", "f.mql.yaml"})
+		w.Save("SSH", Check{"ssh", "f.mql.yaml"}, true)
 		assert.Equal(t, want, w.Items("", "1.1")[0].Status, said)
 		assert.Equal(t, want == Open, w.Items("", "1.1")[0].Reason != "")
 	}
@@ -174,7 +174,7 @@ func TestCoverage(t *testing.T) {
 	require.NoError(t, l.Set([]string{"A"}, Shipped, []Check{{"s1", "linux"}, {"s2", "linux"}}, 0, ""))
 	require.NoError(t, l.Set([]string{"C"}, Untestable, nil, 0, "-training"))
 	l.Draft("New", []string{"B"})
-	l.Save("New", Check{"new", "team.mql.yaml"})
+	l.Save("New", Check{"new", "team.mql.yaml"}, false)
 	l.Draft("Waits", []string{"D"})
 
 	file := filepath.Join(t.TempDir(), "c.csv")
@@ -188,10 +188,26 @@ func TestCoverage(t *testing.T) {
 	assert.Equal(t, [][]string{
 		header,
 		{"A", `'=HYPERLINK("x")`, "shipped", "s1 (linux)\ns2 (linux)", "", "", "r.csv", "1"},
-		{"B", "two", "saved", "", "new (team.mql.yaml)", "", "r.csv", "2"},
+		{"B", "two", "saved", "", "new (team.mql.yaml)", "Untested, no target gave it a result: new", "r.csv", "2"},
 		{"C", "three", "untestable", "", "", "'-training", "r.csv", "3"},
 		{"D", "Über", "drafted", "", "not saved: Waits", "", "r.csv", "4"},
 	}, got)
+
+	// tried later, saved again under its uid
+	l.Draft("New", []string{"B"})
+	l.Save("New", Check{"new", "team.mql.yaml"}, true)
+	data, err := l.Coverage()
+	require.NoError(t, err)
+	assert.NotContains(t, string(data), "Untested")
+
+	// corrected while the user saves the first version: that one is untested
+	l.Draft("New", []string{"B"})
+	l.Draft("New", []string{"B"})
+	l.Save("New", Check{"new", "team.mql.yaml"}, false)
+	l.Draft("New", []string{"B"})
+	data, err = l.Coverage()
+	require.NoError(t, err)
+	assert.Contains(t, string(data), "Untested, no target gave it a result: new")
 
 	require.NoError(t, l.Write(file), "it replaces a coverage file")
 	for name, data := range map[string]string{"own.csv": "ID,Text\n1,x\n", "empty.csv": ""} {
