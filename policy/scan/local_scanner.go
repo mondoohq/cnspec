@@ -1139,18 +1139,15 @@ func syncBatchWithUpstream(
 		}
 		log.Debug().Int("assets", len(resp.Details)).Msg("got assets details")
 		platformAssetMapping := make(map[string]*policy.SynchronizeAssetsRespAssetDetail)
-		assetMrns := make([]string, 0, len(resp.Details))
 		for i := range resp.Details {
 			log.Debug().Str("platform-mrn", resp.Details[i].PlatformMrn).Str("asset", resp.Details[i].AssetMrn).Msg("asset mapping")
 			platformAssetMapping[resp.Details[i].PlatformMrn] = resp.Details[i]
-			if resp.Details[i].AssetMrn != "" {
-				assetMrns = append(assetMrns, resp.Details[i].AssetMrn)
-			}
 			vulnHints.record(resp.Details[i].AssetMrn, resp.Details[i].VulnResult)
 		}
-		// Concurrent with the scan it announces, and never in its way.
-		go reportAssetActivityStarted(ctx, services, spaceMrn, assetMrns, trigger)
 
+		// Only the assets this batch scans: the response also covers their related
+		// assets, which get no results to end a reported start.
+		scannedMrns := make([]string, 0, len(batch))
 		for _, tracked := range batch {
 			asset := tracked.Asset
 			log.Debug().Str("asset", asset.Name).Strs("platform-ids", asset.PlatformIds).Msg("update asset")
@@ -1159,6 +1156,9 @@ func syncBatchWithUpstream(
 				if details, ok := platformAssetMapping[platformMrn]; ok {
 					asset.Mrn = details.AssetMrn
 					asset.Url = details.Url
+					if asset.Mrn != "" && !slices.Contains(scannedMrns, asset.Mrn) {
+						scannedMrns = append(scannedMrns, asset.Mrn)
+					}
 					if asset.Labels == nil {
 						asset.Labels = make(map[string]string)
 					}
@@ -1186,6 +1186,8 @@ func syncBatchWithUpstream(
 				}
 			}
 		}
+		// Concurrent with the scan it announces, and never in its way.
+		go reportAssetActivityStarted(ctx, services, spaceMrn, scannedMrns, trigger)
 	} else {
 		// Incognito mode: ensure we have non-empty asset MRNs
 		for _, tracked := range batch {

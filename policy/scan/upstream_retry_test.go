@@ -13,7 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/mql/discovery"
-	"go.mondoo.com/mql/providers-sdk/v1/inventory"
 	"go.mondoo.com/ranger-rpc/codes"
 	"go.mondoo.com/ranger-rpc/status"
 )
@@ -169,7 +168,7 @@ func (f *flakySync) SynchronizeAssets(ctx context.Context, req *policy.Synchroni
 // scan's retry, and a permanent error fails it at once. With it off, it keeps
 // its own three attempts on any error.
 func TestSyncBatchRetriesThroughTheScanRetry(t *testing.T) {
-	batch := []*discovery.TrackedAsset{{Asset: &inventory.Asset{Name: "a"}}}
+	batch := []*discovery.TrackedAsset{syncedAsset("a")}
 	trigger := policy.AssetActivityTrigger_ASSET_ACTIVITY_TRIGGER_AD_HOC
 
 	r, _ := testUpstreamRetry(defaultUpstreamWait)
