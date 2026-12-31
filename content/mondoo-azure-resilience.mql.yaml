@@ -1328,13 +1328,19 @@ queries:
 
         ### Audit via CLI
 
-        List the daily retention of all policies in the vault:
+        1. List the protected items and the policy that each of them uses:
 
         ```bash
-        az backup policy list --resource-group <ResourceGroupName> --vault-name <VaultName> --query "[].{Policy:name, Items:properties.protectedItemsCount, Days:properties.retentionPolicy.dailySchedule.retentionDuration.count, VaultDays:properties.vaultRetentionPolicy.vaultRetention.dailySchedule.retentionDuration.count, FullDays:properties.subProtectionPolicy[?policyType=='Full'].retentionPolicy.dailySchedule.retentionDuration.count | [0]}" --output table
+        az backup item list --resource-group <ResourceGroupName> --vault-name <VaultName> --query "[].{Item:properties.friendlyName, Policy:properties.policyName}" --output table
         ```
 
-        A passing policy shows `30` or more in each column of days that has a value. A failing policy that protects items shows a smaller number.
+        2. List the daily retention of all policies in the vault:
+
+        ```bash
+        az backup policy list --resource-group <ResourceGroupName> --vault-name <VaultName> --query "[].{Policy:name, Days:properties.retentionPolicy.dailySchedule.retentionDuration.count, VaultDays:properties.vaultRetentionPolicy.vaultRetention.dailySchedule.retentionDuration.count, FullDays:properties.subProtectionPolicy[?policyType=='Full'].retentionPolicy.dailySchedule.retentionDuration.count | [0]}" --output table
+        ```
+
+        A passing policy shows `30` or more in each column of days that has a value. A failing policy is used by an item and shows a smaller number.
       remediation:
         - id: portal
           desc: |
@@ -1416,15 +1422,17 @@ queries:
         title: Update an existing VM backup policy using the Azure CLI
   - uid: mondoo-azure-resilience-backup-policy-daily-retention-azure
     filters: asset.platform == "azure-recovery-services-vault"
+    # The list of backup policies always reports a protectedItemsCount of 0, so the policies in use come from the protected items.
     mql: |
+      policiesInUse = azure.subscription.recoveryServices.vault.protectedItems.where(properties["policyId"] != empty).map(properties["policyId"].downcase)
       azure.subscription.recoveryServices.vault.backupPolicies
-        .where(properties["protectedItemsCount"] != 0 && properties["retentionPolicy"]["dailySchedule"] != empty)
+        .where(id.downcase.in(policiesInUse) && properties["retentionPolicy"]["dailySchedule"] != empty)
         .all(properties["retentionPolicy"]["dailySchedule"]["retentionDuration"]["count"] >= props.mondooAzureResilienceBackupDailyRetentionDays)
       azure.subscription.recoveryServices.vault.backupPolicies
-        .where(properties["protectedItemsCount"] != 0 && properties["vaultRetentionPolicy"]["vaultRetention"]["dailySchedule"] != empty)
+        .where(id.downcase.in(policiesInUse) && properties["vaultRetentionPolicy"]["vaultRetention"]["dailySchedule"] != empty)
         .all(properties["vaultRetentionPolicy"]["vaultRetention"]["dailySchedule"]["retentionDuration"]["count"] >= props.mondooAzureResilienceBackupDailyRetentionDays)
       azure.subscription.recoveryServices.vault.backupPolicies
-        .where(properties["protectedItemsCount"] != 0 && properties["subProtectionPolicy"] != empty)
+        .where(id.downcase.in(policiesInUse) && properties["subProtectionPolicy"] != empty)
         .all(
           properties["subProtectionPolicy"]
             .where(_["policyType"] == "Full" && _["retentionPolicy"]["dailySchedule"] != empty)
