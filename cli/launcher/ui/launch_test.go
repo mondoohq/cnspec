@@ -113,13 +113,21 @@ func TestTerraformKinds(t *testing.T) {
 		kind := slices.IndexFunc(f.fields, func(fd forms.Field) bool { return fd.Label == "kind" })
 		path := slices.IndexFunc(f.fields, func(fd forms.Field) bool { return fd.Label == "path" })
 		f.values[path] = "infra"
-		for _, want := range [][]string{{"infra"}, {"plan", "infra"}, {"state", "infra"}} {
-			if len(want) == 2 {
-				f.values[kind] = want[0]
+		for _, tc := range []struct {
+			pick string
+			want []string
+		}{
+			{"", []string{"infra"}}, // the form as it opens
+			{"code", []string{"infra"}},
+			{"plan", []string{"plan", "infra"}},
+			{"state", []string{"state", "infra"}},
+		} {
+			if tc.pick != "" {
+				f.values[kind] = tc.pick
 			}
 			c, err := buildCommand(f.conn, f.fields, f.values, f.visible)
 			require.NoError(t, err)
-			assert.Equal(t, want, c.args, name)
+			assert.Equal(t, tc.want, c.args, "%s %q", name, tc.pick)
 		}
 	}
 }
