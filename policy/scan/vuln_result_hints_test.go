@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/mql/discovery"
-	"go.mondoo.com/mql/providers-sdk/v1/inventory"
 )
 
 func TestVulnResultHintsTakeForgets(t *testing.T) {
@@ -62,10 +61,7 @@ func (r unsupportedSync) SynchronizeAssets(ctx context.Context, req *policy.Sync
 func TestSyncBatchRecordsTheVulnResultState(t *testing.T) {
 	r := unsupportedSync{newActivityRecorder()}
 	services := &policy.Services{PolicyResolver: r}
-	batch := []*discovery.TrackedAsset{
-		{Asset: &inventory.Asset{Name: "k8s-pod"}},
-		{Asset: &inventory.Asset{Name: "debian"}},
-	}
+	batch := []*discovery.TrackedAsset{syncedAsset("k8s-pod"), syncedAsset("debian")}
 
 	var hints vulnResultHints
 	err := syncBatchWithUpstream(context.Background(), batch, services, "//spaces/s", nil,
