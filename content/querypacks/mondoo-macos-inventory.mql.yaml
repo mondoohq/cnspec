@@ -4,10 +4,11 @@
 packs:
   - uid: mondoo-macos-inventory
     name: macOS Inventory Pack
-    version: 1.11.3
+    version: 1.12.1
     license: BUSL-1.1
     require:
       - provider: os
+      - provider: network
     authors:
       - name: Mondoo, Inc
         email: hello@mondoo.com
@@ -339,3 +340,63 @@ packs:
             docs:
               desc: Gatekeeper assessment state and status from spctl.
             mql: macos.gatekeeper { enabled status }
+      - uid: mondoo-macos-inventory-cryptography-group
+        title: Cryptography
+        filters: asset.platform == "macos"
+        queries:
+          - uid: mondoo-macos-crypto-sshd-algorithms
+            title: SSH algorithms in effect
+            filters: mondoo.capabilities.contains("run-command") && sshd.config.file.exists
+            docs:
+              desc: Algorithms the SSH server offers, with defaults.
+            mql: |
+              sshd.config {
+                effectiveKexs
+                effectiveHostkeyalgorithms
+                effectivePubkeyAcceptedAlgorithms
+                effectiveCiphers
+                effectiveMacs
+              }
+          - uid: mondoo-macos-crypto-sshd-host-keys
+            title: SSH host keys
+            filters: sshd.config.file.exists
+            docs:
+              desc: Type, size, and fingerprint of each host key.
+            mql: |
+              sshd.config.hostPublicKeys { path type bits fingerprint }
+          - uid: mondoo-macos-crypto-user-ssh-keys
+            title: SSH key algorithms of users
+            docs:
+              desc: Type and size of authorized and private keys.
+            mql: |
+              users.where(authorizedkeys.list != empty || sshkeys != empty) {
+                name
+                authorizedkeys.list { type bits fingerprint }
+                sshkeys { publicKeyAlgorithm publicKeyBits encrypted fingerprint }
+              }
+          - uid: mondoo-macos-crypto-tls-ports
+            title: TLS key exchange and certificates
+            filters: mondoo.capabilities.contains("run-command")
+            docs:
+              desc: |
+                Groups, versions, and certificates per TLS port.
+
+                Groups are the key exchange groups the port accepts, not only the preferred
+                one, so each port takes several handshakes.
+            mql: |
+              ports.listening.where(tls.versions != empty) {
+                address
+                port
+                tls.versions
+                tls.negotiatedGroup
+                tls.supportedGroups
+                tls.tls12SupportedGroups
+                tls.dhParameterBits
+                tls.certificates { subject.commonName publicKeyAlgorithm publicKeyBits publicKeyCurve signingAlgorithm notAfter }
+              }
+          - uid: mondoo-macos-crypto-root-certificates
+            title: Trusted root certificate algorithms
+            docs:
+              desc: Key and signature algorithm of each trusted root.
+            mql: |
+              os.rootCertificates { subject.commonName publicKeyAlgorithm publicKeyBits publicKeyCurve signingAlgorithm notAfter }

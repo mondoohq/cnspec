@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-junos-security
     name: Mondoo Juniper Junos Security
-    version: 1.1.8
+    version: 1.1.9
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -378,11 +378,16 @@ queries:
           "diffie-hellman-group-exchange-sha1"
         ]
       )
+      junos.sshConfig.keyExchanges == empty ||
+      junos.sshConfig.keyExchanges.none(_ == "ecdh-sha2-nistp256") ||
+      time.now < parse.date("2028-01-01")
     docs:
       desc: |
         This check verifies that SSH negotiates session keys using only strong key exchange algorithms.
 
         Key exchange establishes the shared secret that protects everything else in the session, before any credential is sent. Junos takes an explicit list at `set system services ssh key-exchange`, and this check fails when `dh-group1-sha1`, `group-exchange-sha1`, `diffie-hellman-group1-sha1`, or `diffie-hellman-group-exchange-sha1` appears in it.
+
+        `ecdh-sha2-nistp256` is accepted only for a limited time. NIST has deprecated elliptic curves below 384 bits, P-256 included, and disallows them for signing and new key establishment after December 31, 2027. The check accepts 256-bit curves until that date and fails them from January 1, 2028.
 
         **Why this matters**
 
@@ -392,7 +397,7 @@ queries:
 
         One weak entry is enough, because the algorithm is negotiated. Listing strong exchanges as well does not help if a downgrading attacker can push the session onto `dh-group1-sha1`, so the fix is deleting the entry rather than reordering the list.
 
-        Move to the curve25519 and ECDH groups, and check that older management tooling still connects before the change is committed permanently. Staging it with `commit confirmed` gives an automatic return to the working configuration if the untested client turns out to be the one that pages you.
+        Move to curve25519 and to ECDH on P-384 or P-521, and check that older management tooling still connects before the change is committed permanently. Staging it with `commit confirmed` gives an automatic return to the working configuration if the untested client turns out to be the one that pages you.
       audit: |
         To verify the configured SSH key exchange algorithms from the Junos CLI:
 
@@ -405,7 +410,7 @@ queries:
 
         3. Inspect the `key-exchange` statements in the output.
 
-        Junos names the two legacy exchanges `dh-group1-sha1` and `group-exchange-sha1`. If no `key-exchange` statement lists either of them, the check passes. If either weak algorithm is configured, the check fails.
+        Junos names the two legacy exchanges `dh-group1-sha1` and `group-exchange-sha1`. If no `key-exchange` statement lists either of them, the check passes. If either weak algorithm is configured, the check fails. From January 1, 2028, `ecdh-sha2-nistp256` fails as well. Without a `key-exchange` statement the check judges the Junos default list, which can contain it.
       remediation:
         - id: cli
           desc: |
@@ -417,7 +422,6 @@ queries:
             configure exclusive
             delete system services ssh key-exchange
             set system services ssh key-exchange curve25519-sha256
-            set system services ssh key-exchange ecdh-sha2-nistp256
             set system services ssh key-exchange ecdh-sha2-nistp384
             set system services ssh key-exchange ecdh-sha2-nistp521
             set system services ssh key-exchange group-exchange-sha2
@@ -432,6 +436,8 @@ queries:
     refs:
       - url: https://www.juniper.net/documentation/us/en/software/junos/cli-reference/topics/ref/statement/ssh-edit-system.html
         title: ssh (System Services)
+      - url: https://csrc.nist.gov/projects/crypto-transitions
+        title: NIST cryptographic transitions
 
   - uid: mondoo-junos-security-ssh-tcp-forwarding-disabled
     title: Ensure SSH TCP forwarding is disabled

@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-email-security
     name: Mondoo Email Security
-    version: 1.4.6
+    version: 1.5.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -14,7 +14,7 @@ policies:
     authors:
       - name: Mondoo, Inc.
         email: hello@mondoo.com
-    summary: Secure email with SPF, DKIM, and DMARC validation
+    summary: Secure email with SPF, DKIM, DMARC, MTA-STS, TLS reporting, and DANE validation
     docs:
       desc: |
         The Mondoo Email Security policy identifies missing or misconfigured email authentication that could enable email spoofing, phishing, and business email compromise targeting your domain. This policy helps organizations detect and remediate authentication gaps before attackers can exploit them to send fraudulent mail, steal credentials, defraud customers, or damage brand reputation.
@@ -24,6 +24,7 @@ policies:
         - Sender Policy Framework (SPF) record presence and strictness
         - DomainKeys Identified Mail (DKIM) signing and key strength
         - Domain-based Message Authentication, Reporting and Conformance (DMARC) policy and alignment
+        - Enforced encryption between mail servers through MTA-STS and DANE, and TLS reporting
         - Supporting DNS records and BIMI configuration
         - Common spoofing-friendly DNS misconfigurations
 
@@ -79,6 +80,17 @@ policies:
           - uid: mondoo-email-security-dmarc-policy
           - uid: mondoo-email-security-dmarc-rua
           - uid: mondoo-email-security-dmarc-ruf
+      # These read DNS and HTTPS only and never connect to a mail server, so
+      # they also run where outbound port 25 is blocked.
+      - title: Enforced encryption between mail servers
+        filters: |
+          asset.platform == "host" && dns.mx.where(domainName != ".") != empty || asset.platform == "domain" && dns.mx.where(domainName != ".") != empty
+        checks:
+          - uid: mondoo-email-security-mta-sts-published
+          - uid: mondoo-email-security-mta-sts-enforced
+          - uid: mondoo-email-security-mta-sts-covers-mx
+          - uid: mondoo-email-security-tls-rpt-published
+          - uid: mondoo-email-security-dane-tlsa-published
     scoring_system: highest impact
 queries:
   - uid: mondoo-email-security-reverse-ip-ptr-record-set
@@ -1373,3 +1385,493 @@ queries:
         title: M3AAWG Email Authentication Recommended Best Practices (2020)
       - url: https://en.wikipedia.org/wiki/DomainKeys_Identified_Mail
         title: DomainKeys Identified Mail
+  - uid: mondoo-email-security-mta-sts-published
+    title: Ensure the domain publishes an MTA-STS policy
+    impact: 50
+    filters: |
+      asset.platform == 'host' && dns.mx.where(domainName != ".") != empty ||
+      asset.platform == 'domain' && dns.mx.where(domainName != ".") != empty
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-2
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-8
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-15
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1
+      compliance/soc2-2017: soc2-control-cc6-7-2
+      compliance/vda-isa-5: vda-isa-5-5-1-2
+    mql: |
+      dns(fqdn: "_mta-sts." + dns.fqdn).records.where(type == "TXT").map(rdata).flat.where(_ == /^v=STSv1\s*;/).length == 1
+      http.get("https://mta-sts." + dns.fqdn + "/.well-known/mta-sts.txt").statusCode == 200
+      http.get("https://mta-sts." + dns.fqdn + "/.well-known/mta-sts.txt").body.lines.first.trim == /^version:\s*STSv1$/
+    docs:
+      desc: |
+        This check verifies that the domain tells sending servers to expect encryption, by publishing an MTA-STS policy.
+
+        MTA-STS has two parts, and both must be in place. A TXT record at `_mta-sts.<domain>` starts with `v=STSv1;` and carries an `id` that changes with every policy change. The policy itself is a text file at `https://mta-sts.<domain>/.well-known/mta-sts.txt`, which must be served over HTTPS with a valid certificate and without a redirect.
+
+        **Why this matters**
+
+        `STARTTLS` is negotiated in cleartext. An attacker on the path between two mail servers deletes one keyword from the receiving server's reply, the sender concludes that the server does not support encryption, and the mail follows in readable form. The same attacker can also answer the MX lookup with a server of their own.
+
+        MTA-STS closes both paths for senders that support it, which include Google and Microsoft. The sender fetches the policy over authenticated HTTPS, remembers it, and from then on expects encryption, a valid certificate, and a listed server name. An attacker who appears later cannot talk the sender out of it.
+
+        A TXT record without a reachable policy file gives no protection, because senders then treat the domain as having no policy.
+
+        Start in testing mode with TLS reporting enabled, and move to enforce mode when the reports are clean. DANE solves the same problem through DNSSEC, and a domain can publish both.
+      audit: |
+        ### Audit via CLI
+
+        1. Look up the TXT record:
+
+            ```bash
+            dig +short TXT _mta-sts.example.com
+            ```
+
+        2. Fetch the policy file:
+
+            ```bash
+            curl --silent --show-error --fail https://mta-sts.example.com/.well-known/mta-sts.txt
+            ```
+
+        If exactly one record starts with `v=STSv1;` and the file starts with `version: STSv1`, the check passes. If either is missing, or the file is served through a redirect or an invalid certificate, the check fails.
+      remediation:
+        - id: policy-file
+          desc: |
+            To publish the policy file:
+
+            1. Create `mta-sts.example.com` on a web server or static hosting service with a publicly trusted certificate for that name.
+            2. Serve this file at `/.well-known/mta-sts.txt` with the content type `text/plain`. List every mail exchanger of the domain, one per line, and start in testing mode:
+
+                ```text
+                version: STSv1
+                mode: testing
+                mx: mx1.example.com
+                mx: mx2.example.com
+                max_age: 604800
+                ```
+
+            3. Publish the TXT record described in the DNS steps. Raise the mode to `enforce` once TLS reports show no failures.
+        - id: console
+          desc: |
+            To publish the MTA-STS record using your DNS provider's control panel:
+
+            1. Sign in to the control panel for the provider that hosts the zone and open its DNS records.
+            2. Add a `TXT` record named `_mta-sts` with the value `v=STSv1; id=20260101000000Z;`.
+            3. Save the zone. Change the `id` whenever the policy file changes.
+        - id: cli
+          desc: |
+            To confirm that the MTA-STS record is published:
+
+            ```bash
+            dig +short TXT _mta-sts.example.com
+            ```
+
+            The output must show the value from the zone. No output means that the record does not exist.
+        - id: terraform
+          desc: |
+            To publish the MTA-STS record with Terraform:
+
+            ```hcl
+            resource "aws_route53_record" "mta_sts" {
+              zone_id = aws_route53_zone.primary.zone_id
+              name    = "_mta-sts.example.com"
+              type    = "TXT"
+              ttl     = 3600
+              records = ["v=STSv1; id=20260101000000Z;"]
+            }
+            ```
+    refs:
+      - url: https://www.rfc-editor.org/rfc/rfc8461
+        title: 'RFC 8461: SMTP MTA Strict Transport Security (MTA-STS)'
+      - url: https://learn.microsoft.com/en-us/purview/enhancing-mail-flow-with-mta-sts
+        title: Enhancing mail flow with MTA-STS
+      - url: https://support.google.com/a/answer/9261504
+        title: 'Google Workspace: About MTA-STS and TLS reporting'
+  - uid: mondoo-email-security-mta-sts-enforced
+    title: Ensure the MTA-STS policy is enforced and cached for at least a week
+    impact: 50
+    filters: |
+      asset.platform == 'host' && dns.mx.where(domainName != ".") != empty && dns(fqdn: "_mta-sts." + dns.fqdn).records.where(type == "TXT").map(rdata).flat.where(_ == /^v=STSv1\s*;/) != empty ||
+      asset.platform == 'domain' && dns.mx.where(domainName != ".") != empty && dns(fqdn: "_mta-sts." + dns.fqdn).records.where(type == "TXT").map(rdata).flat.where(_ == /^v=STSv1\s*;/) != empty
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-2
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-8
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-15
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1
+      compliance/soc2-2017: soc2-control-cc6-7-2
+      compliance/vda-isa-5: vda-isa-5-5-1-2
+    mql: |
+      http.get("https://mta-sts." + dns.fqdn + "/.well-known/mta-sts.txt").statusCode == 200
+      http.get("https://mta-sts." + dns.fqdn + "/.well-known/mta-sts.txt").body.lines.map(_.trim).any(_ == /^mode:\s*enforce$/)
+      http.get("https://mta-sts." + dns.fqdn + "/.well-known/mta-sts.txt").body.lines.map(_.trim).any(_ == /^max_age:\s*(604[89]\d{2}|60[5-9]\d{3}|6[1-9]\d{4}|[7-9]\d{5}|[1-9]\d{6,7})$/)
+    docs:
+      desc: |
+        This check verifies that the domain's MTA-STS policy makes senders refuse an unprotected delivery, and that they remember it for at least a week.
+
+        The policy file at `https://mta-sts.<domain>/.well-known/mta-sts.txt` has a `mode` and a `max_age`. The mode must be `enforce`, and `max_age` must be at least `604800` seconds, which is seven days. The check applies to domains that publish an MTA-STS record.
+
+        **Why this matters**
+
+        In `testing` mode a sender that finds a missing upgrade, a bad certificate, or an unlisted server reports the problem and delivers the message anyway. The attack that MTA-STS exists to stop still succeeds, and the only difference is a line in a report the next day. The mode `none` withdraws the policy entirely.
+
+        The lifetime matters because the first fetch is the weak moment. A sender that already holds the policy cannot be fooled by an attacker who blocks the lookup, but one whose copy has expired can. RFC 8461 expects lifetimes of weeks or longer for that reason.
+
+        Testing mode is the correct first step, not a resting place. Before the change, confirm in the TLS reports that every mail server has a trusted certificate for its own name, because enforce mode stops delivery to a server that does not.
+      audit: |
+        ### Audit via CLI
+
+        1. Fetch the policy file:
+
+            ```bash
+            curl --silent --show-error --fail https://mta-sts.example.com/.well-known/mta-sts.txt
+            ```
+
+        2. List the mail exchangers of the domain:
+
+            ```bash
+            dig +short MX example.com
+            ```
+
+        If the file contains `mode: enforce` and a `max_age` of `604800` or more, the check passes. If the mode is `testing` or `none`, or the lifetime is shorter, the check fails.
+      remediation:
+        - id: policy-file
+          desc: |
+            To enforce the policy, edit the file served at `https://mta-sts.example.com/.well-known/mta-sts.txt`:
+
+            1. Change the file. The `mx` lines must name the domain's own mail servers:
+
+                ```text
+                version: STSv1
+                mode: enforce
+                mx: mx1.example.com
+                mx: mx2.example.com
+                max_age: 604800
+                ```
+
+            2. Senders fetch a changed policy only when the `id` in the TXT record at `_mta-sts` changes, so update that value too.
+        - id: exchange-online
+          desc: |
+            To enforce the policy for a domain whose MX record points directly to Exchange Online:
+
+            1. Serve this policy file:
+
+                ```text
+                version: STSv1
+                mode: enforce
+                mx: *.mail.protection.outlook.com
+                max_age: 604800
+                ```
+
+            2. For a domain with DNSSEC enabled in Exchange Online, whose MX name ends in `mx.microsoft`, use that exact MX name in the `mx` line instead.
+            3. Senders fetch a changed policy only when the `id` in the TXT record at `_mta-sts` changes, so update that value too.
+    refs:
+      - url: https://www.rfc-editor.org/rfc/rfc8461
+        title: 'RFC 8461: SMTP MTA Strict Transport Security (MTA-STS)'
+      - url: https://learn.microsoft.com/en-us/purview/enhancing-mail-flow-with-mta-sts
+        title: Enhancing mail flow with MTA-STS
+  - uid: mondoo-email-security-mta-sts-covers-mx
+    title: Ensure the MTA-STS policy lists every mail server
+    impact: 60
+    filters: |
+      asset.platform == 'host' && dns.mx.where(domainName != ".") != empty && dns(fqdn: "_mta-sts." + dns.fqdn).records.where(type == "TXT").map(rdata).flat.where(_ == /^v=STSv1\s*;/) != empty ||
+      asset.platform == 'domain' && dns.mx.where(domainName != ".") != empty && dns(fqdn: "_mta-sts." + dns.fqdn).records.where(type == "TXT").map(rdata).flat.where(_ == /^v=STSv1\s*;/) != empty
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-2
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-8
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-15
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1
+      compliance/soc2-2017: soc2-control-cc6-7-2
+      compliance/vda-isa-5: vda-isa-5-5-1-2
+    mql: |
+      http.get("https://mta-sts." + dns.fqdn + "/.well-known/mta-sts.txt").statusCode == 200
+      policy = http.get("https://mta-sts." + dns.fqdn + "/.well-known/mta-sts.txt").body.lines.map(_.trim).where(_ == /^mx:/).map(_.split(":").last.trim.downcase + ".")
+      policy != empty
+      dns.mx.where(domainName != ".").map(domainName.downcase).all(_.in(policy) || _.find(/\..*$/).map("*" + _).containsOnly(policy))
+    docs:
+      desc: |
+        This check verifies that the domain's MTA-STS policy names every mail server in its MX records.
+
+        Each `mx` line of the policy file at `https://mta-sts.<domain>/.well-known/mta-sts.txt` holds either a full host name or a wildcard such as `*.example.net`, which stands for exactly one label. Every MX host of the domain must match one of the lines. The check applies to domains that publish an MTA-STS record.
+
+        **Why this matters**
+
+        In enforce mode a sender delivers only to servers that the policy lists. A mail server that is missing from it receives nothing from those senders, and when no MX host matches, their mail for the domain stops completely. The sender queues the messages and returns them after a few days, so the first sign is often a customer asking why nobody answered.
+
+        This usually happens during a mail migration. The MX records move to the new provider, the policy file on a forgotten web host does not, and mail from the largest providers fails while everyone else's arrives.
+
+        It also works in the other direction. A policy that names servers the domain no longer uses, or a wildcard over a shared namespace, lets an attacker who controls such a server receive the domain's mail. List what the MX records name and nothing else.
+      audit: |
+        ### Audit via CLI
+
+        1. Fetch the policy file:
+
+            ```bash
+            curl --silent --show-error --fail https://mta-sts.example.com/.well-known/mta-sts.txt
+            ```
+
+        2. List the mail exchangers of the domain:
+
+            ```bash
+            dig +short MX example.com
+            ```
+
+        If every host in the second list matches an `mx` line of the file, the check passes. If any host has no matching line, the check fails.
+      remediation:
+        - id: policy-file
+          desc: |
+            To list every mail server, edit the file served at `https://mta-sts.example.com/.well-known/mta-sts.txt`:
+
+            1. Change the file. The `mx` lines must name the domain's own mail servers:
+
+                ```text
+                version: STSv1
+                mode: enforce
+                mx: mx1.example.com
+                mx: mx2.example.com
+                max_age: 604800
+                ```
+
+            2. Senders fetch a changed policy only when the `id` in the TXT record at `_mta-sts` changes, so update that value too.
+        - id: exchange-online
+          desc: |
+            To list every mail server for a domain whose MX record points directly to Exchange Online:
+
+            1. Serve this policy file:
+
+                ```text
+                version: STSv1
+                mode: enforce
+                mx: *.mail.protection.outlook.com
+                max_age: 604800
+                ```
+
+            2. For a domain with DNSSEC enabled in Exchange Online, whose MX name ends in `mx.microsoft`, use that exact MX name in the `mx` line instead.
+            3. Senders fetch a changed policy only when the `id` in the TXT record at `_mta-sts` changes, so update that value too.
+    refs:
+      - url: https://www.rfc-editor.org/rfc/rfc8461
+        title: 'RFC 8461: SMTP MTA Strict Transport Security (MTA-STS)'
+      - url: https://learn.microsoft.com/en-us/purview/enhancing-mail-flow-with-mta-sts
+        title: Enhancing mail flow with MTA-STS
+  - uid: mondoo-email-security-tls-rpt-published
+    title: Ensure the domain requests TLS reports
+    impact: 40
+    filters: |
+      asset.platform == 'host' && dns.mx.where(domainName != ".") != empty ||
+      asset.platform == 'domain' && dns.mx.where(domainName != ".") != empty
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-log-03
+      compliance/dora: dora-art-10
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-16
+      compliance/nis-2: false
+      compliance/nist-csf-1: nist-csf-1-de-cm-1
+      compliance/nist-csf-2: nist-csf-2-de-cm-01
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-si-4
+      compliance/nist-sp-800-171: nist-sp-800-171--3-14-6
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a09
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc7-2-1
+      compliance/vda-isa-5: false
+    mql: |
+      tlsrpt = dns(fqdn: "_smtp._tls." + dns.fqdn).records.where(type == "TXT").map(rdata).flat.where(_ == /^v=TLSRPTv1\s*;/)
+      tlsrpt.length == 1
+      tlsrpt.all(_ == /;\s*rua=(mailto:|https:)/)
+    docs:
+      desc: |
+        This check verifies that the domain asks sending servers to report failed encryption.
+
+        SMTP TLS reporting, known as TLS-RPT, is a TXT record at `_smtp._tls.<domain>`. It starts with `v=TLSRPTv1;` and names one or more destinations in `rua`, either a mailbox or an HTTPS address. Senders that support it, which include Google and Microsoft, send a daily summary of successful and failed TLS connections. Exactly one record must exist, because senders ignore the domain when they find several.
+
+        **Why this matters**
+
+        When encryption to a mail server fails, only the sender knows. An expired certificate, a server missing from the MTA-STS policy, or a DANE record that no longer matches produces no entry in the receiving server's log that anyone would recognize, and mail quietly arrives in cleartext or not at all.
+
+        The reports make that visible within a day. They also show interference: a sudden run of `starttls-not-supported` results from one region, for a server that has always offered the upgrade, is what an attacker who strips the keyword looks like from the outside.
+
+        Reports are the precondition for moving MTA-STS from testing to enforce mode, so publish this record first. Send them to a mailbox or service that somebody reads.
+      audit: |
+        ### Audit via CLI
+
+        1. Look up the record:
+
+            ```bash
+            dig +short TXT _smtp._tls.example.com
+            ```
+
+        If the output shows exactly one record that starts with `v=TLSRPTv1;` and contains a `rua` destination, the check passes. If there is no such record, or more than one, the check fails.
+      remediation:
+        - id: console
+          desc: |
+            To publish the TLS reporting record using your DNS provider's control panel:
+
+            1. Sign in to the control panel for the provider that hosts the zone and open its DNS records.
+            2. Add a `TXT` record named `_smtp._tls` with the value `v=TLSRPTv1; rua=mailto:tls-reports@example.com`.
+            3. Save the zone.
+        - id: cli
+          desc: |
+            To confirm that the TLS reporting record is published:
+
+            ```bash
+            dig +short TXT _smtp._tls.example.com
+            ```
+
+            The output must show the value from the zone. No output means that the record does not exist.
+        - id: terraform
+          desc: |
+            To publish the TLS reporting record with Terraform:
+
+            ```hcl
+            resource "aws_route53_record" "tls_rpt" {
+              zone_id = aws_route53_zone.primary.zone_id
+              name    = "_smtp._tls.example.com"
+              type    = "TXT"
+              ttl     = 3600
+              records = ["v=TLSRPTv1; rua=mailto:tls-reports@example.com"]
+            }
+            ```
+    refs:
+      - url: https://www.rfc-editor.org/rfc/rfc8460
+        title: 'RFC 8460: SMTP TLS Reporting'
+      - url: https://support.google.com/a/answer/9261504
+        title: 'Google Workspace: About MTA-STS and TLS reporting'
+  - uid: mondoo-email-security-dane-tlsa-published
+    title: Ensure mail servers are authenticated with DANE
+    impact: 40
+    filters: |
+      asset.platform == 'host' && dns.mx.where(domainName != ".") != empty ||
+      asset.platform == 'domain' && dns.mx.where(domainName != ".") != empty
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-2
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-8
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-15
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1
+      compliance/soc2-2017: soc2-control-cc6-7-2
+      compliance/vda-isa-5: vda-isa-5-5-1-2
+    mql: |
+      dns.mx.where(domainName != ".").all(dns(fqdn: "_25._tcp." + domainName).records.where(type == "TLSA").map(rdata).flat.any(_ == /^[23] [01] [012] [0-9a-fA-F]+/))
+      dns.mx.where(domainName != ".").all(dns(fqdn: domainName).dnssecValidation.chainOfTrustValidated == true)
+    docs:
+      desc: |
+        This check verifies that every mail server of the domain publishes its TLS key in DNS, protected by DNSSEC.
+
+        DANE uses a TLSA record at `_25._tcp.<mail server>` that states which certificate or key the server presents. For mail between servers, the record's usage must be 2, a trust anchor, or 3, the server's own key. The zone of the mail server must be signed with DNSSEC and its chain of trust must validate, because senders ignore TLSA records from an unsigned zone. The result depends on a DNS resolver that returns DNSSEC records. The check does not compare the record with the certificate that the server presents.
+
+        **Why this matters**
+
+        A TLSA record tells a sender two things that an attacker on the path cannot forge: that this server supports encryption, and which key it holds. A sender that supports DANE therefore refuses to deliver in cleartext and refuses an impostor, from the very first message.
+
+        That first message is the difference from MTA-STS, which depends on the sender having fetched a policy before the attacker appears. DANE also needs no public certificate authority.
+
+        The operational cost is real, and it is why this check carries a low impact. The record has to change before the key does. A renewal that replaces the key and leaves the old record in place stops mail from every sender that supports DANE. Publish records for the current and the next key, or keep the key across renewals.
+
+        Some hosted mail providers do not support DANE for inbound mail. In that case MTA-STS is the available protection.
+      audit: |
+        ### Audit via CLI
+
+        1. List the mail exchangers of the domain:
+
+            ```bash
+            dig +short MX example.com
+            ```
+
+        2. Look up the TLSA record of each one, and ask for DNSSEC validation:
+
+            ```bash
+            dig +dnssec TLSA _25._tcp.mx1.example.com
+            ```
+
+        If every server returns a record that starts with `2` or `3`, and a validating resolver sets the `ad` flag in the reply, the check passes. If a server has no such record, or its zone is not signed, the check fails.
+      remediation:
+        - id: exchange-online
+          desc: |
+            To enable DANE for a domain hosted in Exchange Online, connect to Exchange Online PowerShell and run these commands:
+
+            1. Enable DNSSEC for the domain. The result contains a new MX value:
+
+                ```powershell
+                Enable-DnssecForVerifiedDomain -DomainName example.com
+                ```
+
+            2. Add an MX record with that value, confirm that mail arrives through it, and remove the old MX record. Set an MTA-STS policy to testing mode and add the new name to it before the change.
+
+            3. Publish the TLSA record:
+
+                ```powershell
+                Enable-SmtpDaneInbound -DomainName example.com
+                ```
+        - id: console
+          desc: |
+            To publish TLSA records using your DNS provider's control panel:
+
+            1. Enable DNSSEC for the zone that contains the mail server's name, and register the DS record with the parent zone.
+            2. Compute the SHA-256 digest of the server's public key:
+
+                ```bash
+                openssl x509 -in /etc/letsencrypt/live/mx1.example.com/cert.pem -noout -pubkey \
+                  | openssl pkey -pubin -outform DER \
+                  | openssl dgst -sha256
+                ```
+
+            3. Add a `TLSA` record named `_25._tcp.mx1` with the value `3 1 1` followed by the digest. Repeat this for each mail server.
+            4. Configure certificate renewal to keep the key, for example with `certbot renew --reuse-key`, or publish the record for a new key before the server starts to use it.
+        - id: cli
+          desc: |
+            To confirm that the TLSA record is published:
+
+            ```bash
+            dig +short TLSA _25._tcp.mx1.example.com
+            ```
+
+            The output must show the value from the zone. No output means that the record does not exist.
+        - id: terraform
+          desc: |
+            To publish the TLSA record with Terraform:
+
+            ```hcl
+            resource "aws_route53_record" "mx1_tlsa" {
+              zone_id = aws_route53_zone.primary.zone_id
+              name    = "_25._tcp.mx1.example.com"
+              type    = "TLSA"
+              ttl     = 3600
+              records = ["3 1 1 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"]
+            }
+            ```
+    refs:
+      - url: https://www.rfc-editor.org/rfc/rfc7672
+        title: 'RFC 7672: SMTP Security via Opportunistic DANE TLS'
+      - url: https://www.rfc-editor.org/rfc/rfc7671
+        title: 'RFC 7671: The DNS-Based Authentication of Named Entities (DANE) Protocol'
+      - url: https://learn.microsoft.com/en-us/purview/how-smtp-dane-works
+        title: How SMTP DNS-based Authentication of Named Entities (DANE) works

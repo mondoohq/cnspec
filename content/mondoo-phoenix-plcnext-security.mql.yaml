@@ -3,7 +3,7 @@
 policies:
   - uid: phoenix-plcnext
     name: Phoenix PLCnext Security Policy
-    version: 1.2.4
+    version: 1.2.7
     license: BUSL-1.1
     tags:
       benchmark: Mondoo Phoenix PLCnext
@@ -34,7 +34,6 @@ policies:
       - title: System Configuration
         filters: |
           asset.family.contains("linux")
-          asset.arch == "armv7l"
           file("/opt/plcnext").exists
         checks:
           - uid: phoenix-plcnext-01
@@ -43,7 +42,6 @@ policies:
       - title: SSH Access Control & Authentication
         filters: |
           asset.family.contains("linux")
-          asset.arch == "armv7l"
           file("/opt/plcnext").exists
         checks:
           - uid: phoenix-plcnext-04
@@ -60,7 +58,6 @@ policies:
       - title: SSH Cryptographic Settings
         filters: |
           asset.family.contains("linux")
-          asset.arch == "armv7l"
           file("/opt/plcnext").exists
         checks:
           - uid: phoenix-plcnext-15
@@ -69,7 +66,6 @@ policies:
       - title: SSH File Permissions
         filters: |
           asset.family.contains("linux")
-          asset.arch == "armv7l"
           file("/opt/plcnext").exists
         checks:
           - uid: phoenix-plcnext-18
@@ -207,6 +203,8 @@ queries:
           return [
             "sntrup761x25519-sha512@openssh.com",
             "curve25519-sha256@libssh.org",
+            "ecdh-sha2-nistp384",
+            "ecdh-sha2-nistp521",
             "diffie-hellman-group-exchange-sha256"
           ]
     tags:
@@ -231,7 +229,7 @@ queries:
       desc: |
         This check verifies that the SSH server on the controller offers only strong key exchange algorithms.
 
-        Key exchange establishes the session keys that protect everything sent afterward. The check reads the `KexAlgorithms` directive in the SSH configuration and requires that every algorithm it names appears in the approved list carried by this policy's property, currently `sntrup761x25519-sha512@openssh.com`, `curve25519-sha256@libssh.org`, and `diffie-hellman-group-exchange-sha256`. The directive must be present; a configuration relying on the compiled-in default fails this check.
+        Key exchange establishes the session keys that protect everything sent afterward. The check reads the `KexAlgorithms` directive in the SSH configuration and requires that every algorithm it names appears in the approved list carried by this policy's property, currently `sntrup761x25519-sha512@openssh.com`, `curve25519-sha256@libssh.org`, `ecdh-sha2-nistp384`, `ecdh-sha2-nistp521`, and `diffie-hellman-group-exchange-sha256`. The directive must be present; a configuration relying on the compiled-in default fails this check.
 
         **Why this matters**
 
@@ -690,12 +688,13 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-5
       compliance/vda-isa-5: vda-isa-5-5-2-1
     mql: |
-      sshd.config.params["X11Forwarding"] == "no"
+      sshd.config.params["X11Forwarding"] == "no" ||
+      sshd.config.params["X11Forwarding"] == null && os.base.elevated != false
     docs:
       desc: |
         This check verifies that the controller's SSH server does not tunnel X11 graphical sessions.
 
-        The check reads `X11Forwarding` in the SSH configuration, which must be `no`. The directive must be present; an absent `X11Forwarding` fails even though `no` is the OpenSSH default.
+        The check reads `X11Forwarding` in the SSH configuration, which must be `no`. An absent `X11Forwarding` passes, because `no` is the OpenSSH default. In a scan without root rights an absent directive fails: such a scan may not be able to read every SSH configuration file, so it can't tell whether one of them sets `X11Forwarding yes`.
 
         **Why this matters**
 
@@ -707,9 +706,11 @@ queries:
 
         There is also no reason to enable it here. A controller has no graphical applications to forward; management is through the web-based interface or the command line.
       audit: |
-        Run `grep -riE '^\s*X11Forwarding' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/ 2>/dev/null`.
+        Run `grep -riE '^\s*X11Forwarding' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/ 2>/dev/null` as root.
 
-        A passing controller sets `X11Forwarding no`. A failing controller sets it to `yes` or leaves the directive unset. The check reads the configured value rather than the effective one, so a directive that is absent from the configuration fails even though `sshd -T` reports the secure default.
+        A passing controller sets `X11Forwarding no`, or prints nothing, which means the directive is absent and the OpenSSH default `no` applies. A failing controller sets `X11Forwarding yes` outside a `Match` block, or in `Match all`.
+
+        The command also prints `X11Forwarding yes` from other `Match` blocks. That does not fail this check, because the check reads the global value and `Match all` only. Remove the directive from such a block as well, because a controller has no graphical applications.
       remediation: |-
         Edit the `/etc/ssh/sshd_config` file to set the `X11Forwarding` parameter as follows:
 
@@ -984,12 +985,13 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-4
       compliance/vda-isa-5: vda-isa-5-4-1-3
     mql: |
-      sshd.config.params["PermitEmptyPasswords"] == "no"
+      sshd.config.params["PermitEmptyPasswords"] == "no" ||
+      sshd.config.params["PermitEmptyPasswords"] == null && os.base.elevated != false
     docs:
       desc: |
         This check verifies that the controller's SSH server refuses accounts that have no password set.
 
-        The check reads `PermitEmptyPasswords` in the SSH configuration, which must be `no`. The directive must be present; an absent `PermitEmptyPasswords` fails even though `no` is the OpenSSH default.
+        The check reads `PermitEmptyPasswords` in the SSH configuration, which must be `no`. An absent `PermitEmptyPasswords` passes, because `no` is the OpenSSH default. In a scan without root rights an absent directive fails: such a scan may not be able to read every SSH configuration file, so it can't tell whether one of them sets `PermitEmptyPasswords yes`.
 
         **Why this matters**
 
@@ -1001,9 +1003,11 @@ queries:
 
         This setting is the backstop for exactly that class of mistake. It keeps the error a local misconfiguration instead of letting it become remote access to a device that drives physical equipment.
       audit: |
-        Run `grep -riE '^\s*PermitEmptyPasswords' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/ 2>/dev/null`.
+        Run `grep -riE '^\s*PermitEmptyPasswords' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/ 2>/dev/null` as root.
 
-        A passing controller sets `PermitEmptyPasswords no`. A failing controller sets it to `yes` or leaves the directive unset. The check reads the configured value rather than the effective one, so a directive that is absent from the configuration fails even though `sshd -T` reports the secure default.
+        A passing controller sets `PermitEmptyPasswords no`, or prints nothing, which means the directive is absent and the OpenSSH default `no` applies. A failing controller sets `PermitEmptyPasswords yes` outside a `Match` block, or in `Match all`.
+
+        The command also prints `PermitEmptyPasswords yes` from other `Match` blocks. That does not fail this check, because the check reads the global value and `Match all` only. Remove the directive from such a block all the same.
       remediation: |-
         Edit the `/etc/ssh/sshd_config` file to set the `PermitEmptyPasswords` parameter as follows:
 

@@ -41,9 +41,12 @@ var localCommands = []slashCmd{
 	{name: "new", args: "", desc: "start a new conversation", needsAgent: true},
 	{name: "stop", args: "", desc: "stop the agent's answer, or the scan"},
 	{name: "export", args: "json|yaml", desc: "write the results on screen to a file"},
+	{name: "save", args: "[file]", desc: "review the policy the agent drafted and save it to a file", needsAgent: true},
+	{name: "requirements", args: "[file]", desc: "what covers the requirements the agent works on; with a file, save it as CSV", needsAgent: true},
 	{name: "disconnect", args: "[n|name]", desc: "close a connection: the current target, or one by number or name"},
 	{name: "expand", args: "", desc: "expand the chat"},
 	{name: "collapse", args: "", desc: "collapse the chat"},
+	{name: "mode", args: "[auto|approve]", desc: "what the agent asks you for: auto (commands) or approve (network access too)", needsAgent: true},
 	{name: "permissions", args: "", desc: "what MQL may not use, and what waits for approval"},
 	{name: "help", args: "[mql|resource]", desc: "all commands and keys; MQL resources, or a resource's fields and methods"},
 	{name: "clear", args: "", desc: "clear the chat (ctrl+l); the agent keeps the conversation"},
@@ -378,15 +381,31 @@ func (m *model) runLocal(name, args string) tea.Cmd {
 			return nil
 		}
 		return func() tea.Msg { return exportMsg{format} }
+	case "save":
+		a.expanded, m.dockFocus = true, true
+		return m.reviewDrafts(args)
+	case "requirements":
+		m.requirementsCommand(args)
 	case "disconnect":
 		return m.disconnectCommand(args)
 	case "expand":
 		a.expanded, m.dockFocus = true, true
 	case "collapse":
 		a.expanded = false
+	case "mode":
+		if args == "" {
+			m.note(modeText(m.mode()) + "\n/mode auto or /mode approve switches")
+			break
+		}
+		mode, err := mqlshell.ParseMode(args)
+		if err != nil {
+			m.note(err.Error())
+			break
+		}
+		m.setMode(mode)
 	case "permissions":
 		a.expanded = true
-		m.note(permissionsText(mqlshell.UserRule()))
+		m.note(permissionsText(m.mode(), mqlshell.UserRule()))
 	case "help":
 		a.expanded = true
 		if args != "" {
@@ -470,11 +489,20 @@ func (a *agentUI) reset() {
 	a.base += len(a.entries) // an old query's line never matches a new one
 	a.entries, a.queued, a.commands, a.offers, a.sized = nil, nil, nil, nil, 0
 	a.finding, a.noted, a.scroll = nil, false, 0
+	a.readable = nil
+	a.host.list.Clear()
+	a.drafts = draftState{round: a.drafts.round + 1}
 }
 
 // permissionsText is what /permissions shows.
-func permissionsText(user mqlshell.Rule) string {
+func permissionsText(mode mqlshell.Mode, user mqlshell.Rule) string {
 	lines := []string{"the agent's queries that use " + strings.Join(mqlshell.Approval, ", ") + " run commands: each waits for your approval"}
+	network := "the agent's queries that use " + strings.Join(mqlshell.Network, ", ") + " contact the network: "
+	if mode == mqlshell.ModeApprove {
+		lines = append(lines, network+"each waits for your approval (approve mode)")
+	} else {
+		lines = append(lines, network+"they run without asking (auto mode; /mode approve asks)")
+	}
 	p := user.Permissions
 	src := user.Source
 	if src == "" {

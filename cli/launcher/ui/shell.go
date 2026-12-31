@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -31,7 +30,8 @@ import (
 // runs it with the query tool, and the dock shows every query it runs with
 // its result. An agent's query that uses a resource that runs command lines
 // or scripts (mqlshell.Approval) waits for the user to approve it, with the
-// whole query shown (asks.go); the user's own queries run as typed.
+// whole query shown (asks.go). In approve mode, so does one that contacts the
+// network (mqlshell.Network). The user's own queries run as typed.
 // The permissions of the user's mondoo.yml apply to both.
 //
 // A connection keeps the form's values, secrets included, in memory only,
@@ -93,13 +93,15 @@ type shellState struct {
 
 type pendingQuery struct {
 	agent      bool
+	byAgent    bool // the agent wrote src; the user can be the one who runs it again
 	src, asset string
 	conn       string // the agent's connection: an id or a name
 	reply      chan queryReply
-	entry      int  // its line in the dock, -1 without one
-	local      bool // it runs on this computer
-	silent     bool // cnspec's own: not in the dock
-	approved   bool // the user approved the commands it runs
+	entry      int    // its line in the dock, -1 without one
+	local      bool   // it runs on this computer
+	silent     bool   // cnspec's own: not in the dock
+	check      string // the title of the check it tries
+	approved   bool   // the user approved the commands it runs
 	took       time.Duration
 	target     string // where it ran
 }
@@ -121,6 +123,9 @@ type queryInfo struct {
 type queryReply struct {
 	out string
 	err error
+	// verdict is the result read as a check, target where it ran
+	verdict mqlshell.Verdict
+	target  string
 }
 
 type (
@@ -132,6 +137,10 @@ type (
 		reply            chan queryReply
 		// silent is cnspec's own query, for the tools: not in the dock
 		silent bool
+		// quiet is the agent's query, with all its rules, but not in the dock
+		quiet bool
+		// check is the title of the check the query tries
+		check string
 	}
 	shellReadyMsg struct {
 		conn    *connection
@@ -273,9 +282,10 @@ func (m *model) findConn(ref string) *connection {
 // connection opens if it has to.
 func (m *model) query(q pendingQuery) tea.Cmd {
 	q.entry = -1
+	q.byAgent = q.byAgent || q.agent
 	if !q.silent {
 		q.entry = m.agent.base + len(m.agent.entries)
-		m.agent.entries = append(m.agent.entries, chatEntry{kind: chatMQL, text: clean(q.src), byAgent: q.agent, summary: "running…"})
+		m.agent.entries = append(m.agent.entries, chatEntry{kind: chatMQL, text: clean(q.src), byAgent: q.byAgent, check: visible(q.check), summary: "running…"})
 	}
 	c := m.shell.active
 	if q.conn != "" {
@@ -391,10 +401,15 @@ func (m *model) connectDone(c *connection, msg shellReadyMsg) {
 func (m *model) runOnly(q pendingQuery, c *connection) tea.Cmd {
 	sess := c.session
 	rules := []mqlshell.Rule{mqlshell.UserRule()}
+	mode := m.mode()
 	return func() tea.Msg {
-		if q.agent && !q.approved {
-			if uses, err := sess.Needs(q.src, mqlshell.Approval); err == nil && len(uses) > 0 {
-				return approveMsg{q, c, uses}
+		if q.byAgent && !q.approved {
+			needs, err := sess.Needs(q.src, mode)
+			if err != nil { // not known what it runs: it does not run
+				return queryDoneMsg{pendingQuery: q, err: err}
+			}
+			if !needs.None() {
+				return approveMsg{q, c, needs}
 			}
 		}
 		q.target = c.name()
@@ -409,11 +424,11 @@ func (m *model) runOnly(q pendingQuery, c *connection) tea.Cmd {
 	}
 }
 
-// approveMsg is an agent's query that runs commands: it waits for the user.
+// approveMsg is an agent's query that needs approval: it waits for the user.
 type approveMsg struct {
-	q    pendingQuery
-	conn *connection
-	uses []string
+	q     pendingQuery
+	conn  *connection
+	needs mqlshell.Needed
 }
 
 // approve asks the user whether the agent's query may run, showing all of
@@ -424,12 +439,12 @@ func (m *model) approve(msg approveMsg) tea.Cmd {
 		ran.summary = "waits for you"
 	}
 	m.agent.push(ask{
-		title:  fmt.Sprintf("The agent's query runs commands on %s (%s). Run it?", c.name(), strings.Join(msg.uses, ", ")),
-		detail: visible(q.src), yes: "Run", no: "Deny", agent: true,
+		title:  approveTitle(msg.needs, c.name()),
+		detail: visible(q.src), yes: "Run", no: "Deny", agent: q.agent,
 		done: func(m *model, yes bool) tea.Cmd {
 			switch {
 			case !yes:
-				return m.queryDone(queryDoneMsg{pendingQuery: q, err: deniedErr(msg.uses)})
+				return m.queryDone(queryDoneMsg{pendingQuery: q, err: deniedErr(msg.needs)})
 			case !slices.Contains(m.shell.conns, c) || c.session == nil:
 				return m.queryDone(queryDoneMsg{pendingQuery: q, err: fmt.Errorf("the connection to %s was closed", c.name())})
 			}
@@ -442,9 +457,50 @@ func (m *model) approve(msg approveMsg) tea.Cmd {
 	return nil
 }
 
-// deniedErr tells the agent the user denied its query that runs commands.
-func deniedErr(uses []string) error {
-	return fmt.Errorf("the user denied this query: it uses %s, which runs commands on the target", strings.Join(uses, ", "))
+// mode is what the agent's queries wait for the user for.
+func (m *model) mode() mqlshell.Mode {
+	if m.opts.Mode == "" {
+		return mqlshell.ModeAuto
+	}
+	return m.opts.Mode
+}
+
+// setMode switches the mode. Queries that already wait keep waiting.
+func (m *model) setMode(mode mqlshell.Mode) {
+	m.opts.Mode = mode
+	m.note(modeText(mode))
+}
+
+// modeText says what a mode asks for.
+func modeText(mode mqlshell.Mode) string {
+	if mode == mqlshell.ModeApprove {
+		return "approve mode: the agent's queries that contact the network or run commands wait for your approval"
+	}
+	return "auto mode: the agent's queries that run commands wait for your approval; its other queries run"
+}
+
+// approveTitle is the question about a query that needs approval.
+func approveTitle(n mqlshell.Needed, target string) string {
+	what := "contacts the network"
+	if len(n.Commands) > 0 {
+		what = "runs commands on " + target
+		if len(n.Network) > 0 {
+			what += " and contacts the network"
+		}
+	}
+	return fmt.Sprintf("The agent's query %s (%s). Run it?", what, strings.Join(n.Uses(), ", "))
+}
+
+// deniedErr tells the agent the user denied its query, and why it asked.
+func deniedErr(n mqlshell.Needed) error {
+	var why []string
+	if len(n.Commands) > 0 {
+		why = append(why, strings.Join(n.Commands, ", ")+", which runs commands on the target")
+	}
+	if len(n.Network) > 0 {
+		why = append(why, strings.Join(n.Network, ", ")+", which contacts the network")
+	}
+	return fmt.Errorf("the user denied this query: it uses %s", strings.Join(why, ", and "))
 }
 
 // ranLine is a query's line in the dock, or nil.
@@ -461,7 +517,7 @@ func (m *model) ranLine(q pendingQuery) *chatEntry {
 // stays out of the user's way, behind the line's details.
 func (m *model) queryDone(msg queryDoneMsg) tea.Cmd {
 	if msg.err != nil { // errors can quote what the target said
-		msg.err = errors.New(hideSecrets(msg.err.Error()))
+		msg.err = mqlshell.WithText(msg.err, hideSecrets(msg.err.Error()))
 	}
 	out := msg.res.JSON
 	if msg.err == nil && msg.res.Truncated > 0 {
@@ -489,7 +545,7 @@ func (m *model) queryDone(msg queryDoneMsg) tea.Cmd {
 			a.entries = append(a.entries, chatEntry{kind: chatError, text: msg.err.Error()})
 		default:
 			info := &queryInfo{src: msg.src, target: msg.target, json: msg.res.JSON, printed: msg.res.Printed,
-				summary: summary, took: msg.took, at: now(), byAgent: msg.agent}
+				summary: summary, took: msg.took, at: now(), byAgent: msg.byAgent}
 			text := out
 			if len(text) > mqlshell.DefaultMaxBytes {
 				text = msg.res.Printed // the step previews it; the pane has it all
@@ -502,6 +558,10 @@ func (m *model) queryDone(msg queryDoneMsg) tea.Cmd {
 			}
 			if ran != nil {
 				ran.q = info
+				if msg.check != "" {
+					ran.summary = verdictText(msg.res.Verdict)
+					break // the details have the result
+				}
 				if i := msg.entry + 1 - a.base; i < len(a.entries) && a.entries[i].kind == chatAsMQL {
 					a.entries = slices.Insert(a.entries, i, res) // under its line, above "ask instead"
 					break
@@ -515,9 +575,22 @@ func (m *model) queryDone(msg queryDoneMsg) tea.Cmd {
 		a.scroll = 0
 	}
 	if msg.reply != nil {
-		msg.reply <- queryReply{reply, msg.err}
+		msg.reply <- queryReply{out: reply, err: msg.err, verdict: msg.res.Verdict, target: msg.target}
 	}
 	return nil
+}
+
+// verdictText is a check's result in a word.
+func verdictText(v mqlshell.Verdict) string {
+	switch v {
+	case mqlshell.Pass:
+		return "passes"
+	case mqlshell.Fail:
+		return "fails"
+	case mqlshell.Skip:
+		return "skipped"
+	}
+	return string(v)
 }
 
 // needsRoot tells whether a query failed for want of privileges.

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.mondoo.com/mql"
@@ -119,4 +120,54 @@ func Used(bundle *llx.CodeBundle, schema resources.ResourcesSchema) []string {
 	}
 	slices.Sort(ids)
 	return ids
+}
+
+func TestUserRuleFromTheEnvironment(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	viper.Set("permissions", map[string]any{"deny": []string{"socket"}})
+	assert.Equal(t, []string{"socket"}, UserRule().Permissions.Deny)
+
+	t.Setenv("MONDOO_PERMISSIONS_DENY", "http.get, file")
+	rule := UserRule()
+	assert.Equal(t, []string{"http.get", "file"}, rule.Permissions.Deny)
+	assert.Equal(t, "in MONDOO_PERMISSIONS_DENY", rule.Source)
+}
+
+func TestNeeds(t *testing.T) {
+	s := testSchema(t)
+	sess := NewTestSession("host", s, func(src string) (*llx.CodeBundle, error) {
+		return mqlc.Compile(src, nil, mqlc.NewConfig(s, mql.DefaultFeatures))
+	}, nil)
+	get := []string{"http.get"}
+	for src, want := range map[string]struct{ auto, approve Needed }{
+		`users { name }`:                                             {},
+		`http.get("https://a.example").body`:                         {approve: Needed{Network: get}},
+		`os.base.http.get("https://a.example").body`:                 {approve: Needed{Network: get}},
+		`site.pages.length`:                                          {approve: Needed{Network: get}},
+		`users { http.get("https://a.example/" + name).body }`:       {approve: Needed{Network: get}},
+		`dns("a.example").records`:                                   {approve: Needed{Network: []string{"dns"}}},
+		`command("id").stdout`:                                       {Needed{Commands: []string{"command"}}, Needed{Commands: []string{"command"}}},
+		`os.windows.powershell("x").stdout`:                          {Needed{Commands: []string{"powershell"}}, Needed{Commands: []string{"powershell"}}},
+		`command("id").stdout == http.get("https://a.example").body`: {Needed{Commands: []string{"command"}}, Needed{Commands: []string{"command"}, Network: get}},
+	} {
+		for mode, want := range map[Mode]Needed{ModeAuto: want.auto, ModeApprove: want.approve} {
+			got, err := sess.Needs(src, mode)
+			require.NoError(t, err, src)
+			assert.Equal(t, want, got, "%s in %s mode", src, mode)
+			assert.Equal(t, len(want.Uses()) == 0, got.None(), src)
+		}
+	}
+	_, err := sess.Needs("nosuch", ModeAuto)
+	assert.Error(t, err, "a query that does not compile is never known to need nothing")
+}
+
+func TestParseMode(t *testing.T) {
+	for in, want := range map[string]Mode{"": ModeAuto, "auto": ModeAuto, "approve": ModeApprove, " Approve ": ModeApprove} {
+		got, err := ParseMode(in)
+		require.NoError(t, err)
+		assert.Equal(t, want, got, in)
+	}
+	_, err := ParseMode("yolo")
+	assert.EqualError(t, err, `the mode is auto or approve, not "yolo"`)
 }

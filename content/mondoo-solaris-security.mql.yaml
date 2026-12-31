@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-solaris-security
     name: Mondoo Oracle Solaris Security
-    version: 1.1.1
+    version: 1.1.3
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -3946,7 +3946,8 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-4
       compliance/vda-isa-5: vda-isa-5-4-1-2
     mql: |
-      sshd.config.params["PermitEmptyPasswords"] == "no"
+      sshd.config.params["PermitEmptyPasswords"] == "no" ||
+      sshd.config.params["PermitEmptyPasswords"] == null && os.base.elevated != false
     docs:
       refs:
         - url: https://docs.oracle.com/cd/E88353_01/html/E37852/sshd-config-5.html
@@ -3956,15 +3957,17 @@ queries:
       desc: |
         This check verifies that the SSH server refuses password logins to accounts that have an empty password.
 
-        `PermitEmptyPasswords` decides whether `sshd` lets an account whose password field in `/etc/shadow` is empty log in with password authentication. With `no`, `sshd` passes `PAM_DISALLOW_NULL_AUTHTOK` to `pam_authenticate`, so the PAM stack rejects an empty password. The check requires the line `PermitEmptyPasswords no`. The Solaris stencil writes it only as a comment unless the SMF property `config/PermitEmptyPasswords` is set.
+        `PermitEmptyPasswords` decides whether `sshd` lets an account whose password field in `/etc/shadow` is empty log in with password authentication. With `no`, `sshd` passes `PAM_DISALLOW_NULL_AUTHTOK` to `pam_authenticate`, so the PAM stack rejects an empty password. The Solaris stencil writes the directive only as a comment unless the SMF property `config/PermitEmptyPasswords` is set.
+
+        The value must be `no`. An absent `PermitEmptyPasswords` passes, because `no` is the default in Solaris. In a scan without root rights an absent directive fails: such a scan may not be able to read the files in `/etc/ssh/sshd_config.d/`, so it can't tell whether one of them sets `PermitEmptyPasswords yes`.
 
         **Why this matters**
 
         An account ends up with an empty password field when an administrator runs `passwd -d` on it or a provisioning script writes `/etc/shadow` directly. If `sshd` accepted such an account, anyone who knows or guesses its name would get a shell over the network without any secret. Service and test accounts are the usual case, and their names are easy to guess.
 
-        OpenSSH refuses empty passwords by default, but writing the directive keeps the refusal in `sshd` itself, independent of later changes to `PasswordAuthentication` or to the PAM configuration in `/etc/pam.d`.
+        The refusal is in `sshd` itself, so it holds whatever later changes to `PasswordAuthentication` or to the PAM configuration in `/etc/pam.d` allow.
       audit: |
-        1. Print the directive from the main configuration file and from any drop-in file it includes:
+        1. As root, print the directive from the main configuration file and from any drop-in file it includes:
 
            ```bash
            /usr/xpg4/bin/grep -n -i -E '^[[:space:]]*PermitEmptyPasswords[[:space:]=]' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null
@@ -3978,9 +3981,9 @@ queries:
 
         3. OpenSSH uses the first value it reads, and a line after a `Match` line applies only to that `Match` block. On Solaris 11.4 the `Include` line sits at the end of `/etc/ssh/sshd_config`, so a line in the main file above any `Match` line takes precedence over the drop-in files.
 
-        The check passes when the first applicable line reads `PermitEmptyPasswords no`. It fails when that line reads `yes`, or when no line is printed.
+        The check passes when the first applicable line reads `PermitEmptyPasswords no`, or when no line is printed, because the default `no` then applies. It fails when that line reads `yes`.
 
-        Do not audit this with `sshd -T`. It prints the OpenSSH built-in default for a directive that is absent from the file, while the check requires the directive to be written in the file.
+        The command also prints `PermitEmptyPasswords yes` from other `Match` blocks. That does not fail this check, because the check reads the global value and `Match all` only. Remove the directive from such a block all the same.
       remediation:
         - id: cli
           desc: |
@@ -6397,6 +6400,8 @@ queries:
           "sntrup761x25519-sha512@openssh.com",
           "curve25519-sha256@libssh.org",
           "curve25519-sha256",
+          "ecdh-sha2-nistp384",
+          "ecdh-sha2-nistp521",
           "diffie-hellman-group18-sha512",
           "diffie-hellman-group16-sha512"
         ]
@@ -6409,10 +6414,12 @@ queries:
           title: OpenSSH Implementation of Secure Shell - Managing Secure Shell Access in Oracle Solaris 11.4
         - url: https://docs.oracle.com/cd/E88353_01/html/E37852/smf-stencil-5.html
           title: "smf_stencil - man pages section 5: File Formats"
+        - url: https://csrc.nist.gov/projects/crypto-transitions
+          title: NIST cryptographic transitions
       desc: |
-        This check verifies that the SSH server derives session keys only with post-quantum hybrid, Curve25519, or large finite field key exchanges.
+        This check verifies that the SSH server derives session keys only with post-quantum hybrid, Curve25519, P-384, P-521, or large finite field key exchanges.
 
-        `KexAlgorithms` lists the key exchange methods `sshd` will use to agree on the keys that encrypt and authenticate a session. The check requires a `KexAlgorithms` line in the file whose entries all come from `mlkem768x25519-sha256`, `sntrup761x25519-sha512`, `sntrup761x25519-sha512@openssh.com`, `curve25519-sha256`, `curve25519-sha256@libssh.org`, `diffie-hellman-group18-sha512`, `diffie-hellman-group16-sha512`. The OpenSSH 10.0 build in Solaris 11.4 also enables the `ecdh-sha2-nistp256`, `ecdh-sha2-nistp384`, and `ecdh-sha2-nistp521` exchanges by default, and `ssh -Q kex` shows that it still supports `diffie-hellman-group1-sha1` and other SHA-1 exchanges, so the check fails when the line is absent. The Solaris stencil writes the directive only when the SMF property `config/KexAlgorithms` is set.
+        `KexAlgorithms` lists the key exchange methods `sshd` will use to agree on the keys that encrypt and authenticate a session. The check requires a `KexAlgorithms` line in the file whose entries all come from `mlkem768x25519-sha256`, `sntrup761x25519-sha512`, `sntrup761x25519-sha512@openssh.com`, `curve25519-sha256`, `curve25519-sha256@libssh.org`, `ecdh-sha2-nistp384`, `ecdh-sha2-nistp521`, `diffie-hellman-group18-sha512`, `diffie-hellman-group16-sha512`. The OpenSSH 10.0 build in Solaris 11.4 also enables `ecdh-sha2-nistp256` by default, on a curve size that NIST has deprecated, and `ssh -Q kex` shows that it still supports `diffie-hellman-group1-sha1` and other SHA-1 exchanges, so the check fails when the line is absent. The Solaris stencil writes the directive only when the SMF property `config/KexAlgorithms` is set.
 
         **Why this matters**
 
