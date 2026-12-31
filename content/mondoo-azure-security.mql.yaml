@@ -9025,7 +9025,7 @@ queries:
 
         There is no trade to weigh here. Microsoft has deprecated TLS 1.0 and 1.1 for Azure Storage and recommends `TLS1_2` as the baseline, so continuing to accept the older versions buys no operational benefit while accepting documented cryptographic risk. Raising the floor also narrows the negotiable cipher set to suites with acceptable security margins.
 
-        The check accepts `TLS1_2` and the stricter value `TLS1_3`. Confirm clients can negotiate TLS 1.2 before raising the minimum, since anything that cannot will lose connectivity immediately.
+        The check accepts `TLS1_2`. It also accepts `TLS1_3`, which the storage API defines but rejects for accounts without support for it. Confirm clients can negotiate TLS 1.2 before raising the minimum, since anything that cannot will lose connectivity immediately.
       audit: |
         **Manual Audit via Azure Portal:**
 
@@ -15563,7 +15563,7 @@ queries:
       desc: |
         This check verifies that the Java, PHP, or Python version of a web app still receives security fixes.
 
-        App Service provides the language runtime for a web app. You choose the version on the **Stack settings** tab under **Settings** > **Configuration**. App Service updates the patch version, but it never moves the app to a new major or minor version. The check compares the version with the published end-of-life dates of the language projects and of the Java builds that App Service uses. A version that is not in the published lists fails. Apps with another language and apps in a custom container are not covered.
+        App Service provides the language runtime for a web app. You choose the version on the **Stack settings** tab under **Settings** > **Configuration**. App Service updates the patch version, but it never moves the app to a new major or minor version. The check compares the version with the end-of-life dates that App Service publishes for its runtimes. A version that is not in that list fails. Apps with another language and apps in a custom container are not covered.
 
         **Why this matters**
 
@@ -15589,13 +15589,19 @@ queries:
         az webapp config show --resource-group <ResourceGroupName> --name <WebAppName> --query "{linux:linuxFxVersion, java:javaVersion, php:phpVersion, python:pythonVersion}"
         ```
 
-        2. For an app on Windows, read which stack is in use. The PHP value above is set on every Windows app and only counts when this command returns `php`:
+        2. List the runtimes that App Service supports, with their end-of-life dates:
+
+        ```bash
+        az webapp list-runtimes --os-type linux
+        ```
+
+        3. For an app on Windows, read which stack is in use. The PHP value above is set on every Windows app and only counts when this command returns `php`:
 
         ```bash
         az rest --method post --url "https://management.azure.com/<WebAppResourceId>/config/metadata/list?api-version=2024-04-01" --query "properties.CURRENT_STACK"
         ```
 
-        Compare the version with the end-of-life dates in the references. A passing app uses a version whose date is in the future. A failing app uses a version whose date has passed, or one that is not listed.
+        Compare the version with the end-of-life dates from step 2. A passing app uses a version whose date is in the future. A failing app uses a version whose date has passed, or one that is not listed.
       remediation:
         - id: portal
           desc: |
@@ -15680,23 +15686,21 @@ queries:
         title: Python end-of-life dates
       - url: https://endoflife.date/php
         title: PHP end-of-life dates
-      - url: https://endoflife.date/microsoft-build-of-openjdk
-        title: Microsoft Build of OpenJDK end-of-life dates
-      - url: https://endoflife.date/eclipse-temurin
-        title: Eclipse Temurin end-of-life dates
-  # End-of-life dates checked on 2026-12-30 against https://endoflife.date/python, https://endoflife.date/php,
-  # https://endoflife.date/microsoft-build-of-openjdk (Java 11 and later) and https://endoflife.date/eclipse-temurin (Java 8).
+      - url: https://learn.microsoft.com/en-us/azure/app-service/configure-language-java-deploy-run
+        title: Configure a Java app for App Service
+  # End-of-life dates checked on 2026-12-31 against the output of `az webapp list-runtimes` for Linux and Windows.
+  # App Service gives Java dates of its own, which are earlier than those of the OpenJDK builds.
   # The variants carry the same table; edit them together.
   - uid: mondoo-azure-security-app-service-supported-runtime-azure
     filters: asset.platform == "azure-app-service-webapp"
     mql: |
       azure.subscription.webService.appsite.configuration.properties["linuxFxVersion"] == empty ||
         azure.subscription.webService.appsite.configuration.properties["linuxFxVersion"] != /^(java|tomcat|jbosseap|php|python)\|/i ||
-        azure.subscription.webService.appsite.configuration.properties["linuxFxVersion"] == /^java\|8([.-]|$)|-(java|jre)8$/i && time.now < parse.date("2032-12-31") ||
-        azure.subscription.webService.appsite.configuration.properties["linuxFxVersion"] == /^java\|11([.-]|$)|-(java|jre)11$/i && time.now < parse.date("2027-09-30") ||
-        azure.subscription.webService.appsite.configuration.properties["linuxFxVersion"] == /^java\|17([.-]|$)|-(java|jre)17$/i && time.now < parse.date("2027-09-30") ||
-        azure.subscription.webService.appsite.configuration.properties["linuxFxVersion"] == /^java\|21([.-]|$)|-(java|jre)21$/i && time.now < parse.date("2028-09-30") ||
-        azure.subscription.webService.appsite.configuration.properties["linuxFxVersion"] == /^java\|25([.-]|$)|-(java|jre)25$/i && time.now < parse.date("2030-09-30") ||
+        azure.subscription.webService.appsite.configuration.properties["linuxFxVersion"] == /^java\|8([.-]|$)|-(java|jre)8$/i && time.now < parse.date("2027-09-01") ||
+        azure.subscription.webService.appsite.configuration.properties["linuxFxVersion"] == /^java\|11([.-]|$)|-(java|jre)11$/i && time.now < parse.date("2027-09-01") ||
+        azure.subscription.webService.appsite.configuration.properties["linuxFxVersion"] == /^java\|17([.-]|$)|-(java|jre)17$/i && time.now < parse.date("2027-09-01") ||
+        azure.subscription.webService.appsite.configuration.properties["linuxFxVersion"] == /^java\|21([.-]|$)|-(java|jre)21$/i && time.now < parse.date("2028-09-01") ||
+        azure.subscription.webService.appsite.configuration.properties["linuxFxVersion"] == /^java\|25([.-]|$)|-(java|jre)25$/i && time.now < parse.date("2030-09-01") ||
         azure.subscription.webService.appsite.configuration.properties["linuxFxVersion"] == /^php\|8\.2(\.|$)/i && time.now < parse.date("2026-12-31") ||
         azure.subscription.webService.appsite.configuration.properties["linuxFxVersion"] == /^php\|8\.3(\.|$)/i && time.now < parse.date("2027-12-31") ||
         azure.subscription.webService.appsite.configuration.properties["linuxFxVersion"] == /^php\|8\.4(\.|$)/i && time.now < parse.date("2028-12-31") ||
@@ -15704,13 +15708,14 @@ queries:
         azure.subscription.webService.appsite.configuration.properties["linuxFxVersion"] == /^python\|3\.11(\.|$)/i && time.now < parse.date("2027-10-31") ||
         azure.subscription.webService.appsite.configuration.properties["linuxFxVersion"] == /^python\|3\.12(\.|$)/i && time.now < parse.date("2028-10-31") ||
         azure.subscription.webService.appsite.configuration.properties["linuxFxVersion"] == /^python\|3\.13(\.|$)/i && time.now < parse.date("2029-10-31") ||
-        azure.subscription.webService.appsite.configuration.properties["linuxFxVersion"] == /^python\|3\.14(\.|$)/i && time.now < parse.date("2030-10-31")
+        azure.subscription.webService.appsite.configuration.properties["linuxFxVersion"] == /^python\|3\.14(\.|$)/i && time.now < parse.date("2030-10-31") ||
+        azure.subscription.webService.appsite.configuration.properties["linuxFxVersion"] == /^python\|3\.15(\.|$)/i && time.now < parse.date("2031-10-31")
       azure.subscription.webService.appsite.configuration.properties["javaVersion"] == empty ||
-        azure.subscription.webService.appsite.configuration.properties["javaVersion"] == /^(1\.8|8)([._]|$)/ && time.now < parse.date("2032-12-31") ||
-        azure.subscription.webService.appsite.configuration.properties["javaVersion"] == /^11([._]|$)/ && time.now < parse.date("2027-09-30") ||
-        azure.subscription.webService.appsite.configuration.properties["javaVersion"] == /^17([._]|$)/ && time.now < parse.date("2027-09-30") ||
-        azure.subscription.webService.appsite.configuration.properties["javaVersion"] == /^21([._]|$)/ && time.now < parse.date("2028-09-30") ||
-        azure.subscription.webService.appsite.configuration.properties["javaVersion"] == /^25([._]|$)/ && time.now < parse.date("2030-09-30")
+        azure.subscription.webService.appsite.configuration.properties["javaVersion"] == /^(1\.8|8)([._]|$)/ && time.now < parse.date("2027-09-01") ||
+        azure.subscription.webService.appsite.configuration.properties["javaVersion"] == /^11([._]|$)/ && time.now < parse.date("2027-09-01") ||
+        azure.subscription.webService.appsite.configuration.properties["javaVersion"] == /^17([._]|$)/ && time.now < parse.date("2027-09-01") ||
+        azure.subscription.webService.appsite.configuration.properties["javaVersion"] == /^21([._]|$)/ && time.now < parse.date("2028-09-01") ||
+        azure.subscription.webService.appsite.configuration.properties["javaVersion"] == /^25([._]|$)/ && time.now < parse.date("2030-09-01")
       azure.subscription.webService.appsite.configuration.properties["linuxFxVersion"] != empty ||
         azure.subscription.webService.appsite.metadata["CURRENT_STACK"] != /^(php|python)$/i ||
         azure.subscription.webService.appsite.metadata["CURRENT_STACK"] == /^php$/i && azure.subscription.webService.appsite.configuration.properties["phpVersion"] == /^8\.2(\.|$)/ && time.now < parse.date("2026-12-31") ||
@@ -15720,18 +15725,19 @@ queries:
         azure.subscription.webService.appsite.metadata["CURRENT_STACK"] == /^python$/i && azure.subscription.webService.appsite.configuration.properties["pythonVersion"] == /^3\.11(\.|$)/ && time.now < parse.date("2027-10-31") ||
         azure.subscription.webService.appsite.metadata["CURRENT_STACK"] == /^python$/i && azure.subscription.webService.appsite.configuration.properties["pythonVersion"] == /^3\.12(\.|$)/ && time.now < parse.date("2028-10-31") ||
         azure.subscription.webService.appsite.metadata["CURRENT_STACK"] == /^python$/i && azure.subscription.webService.appsite.configuration.properties["pythonVersion"] == /^3\.13(\.|$)/ && time.now < parse.date("2029-10-31") ||
-        azure.subscription.webService.appsite.metadata["CURRENT_STACK"] == /^python$/i && azure.subscription.webService.appsite.configuration.properties["pythonVersion"] == /^3\.14(\.|$)/ && time.now < parse.date("2030-10-31")
+        azure.subscription.webService.appsite.metadata["CURRENT_STACK"] == /^python$/i && azure.subscription.webService.appsite.configuration.properties["pythonVersion"] == /^3\.14(\.|$)/ && time.now < parse.date("2030-10-31") ||
+        azure.subscription.webService.appsite.metadata["CURRENT_STACK"] == /^python$/i && azure.subscription.webService.appsite.configuration.properties["pythonVersion"] == /^3\.15(\.|$)/ && time.now < parse.date("2031-10-31")
   - uid: mondoo-azure-security-app-service-supported-runtime-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "azurerm_linux_web_app") || asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "azurerm_windows_web_app")
     mql: |
       terraform.resources(/^azurerm_(linux|windows)_web_app$/).all(
         blocks.where(type == "site_config").all(
           blocks.where(type == "application_stack" && arguments["java_version"] != empty).all(
-            arguments["java_version"] == /^(1\.8|8)([._]|$)/ && time.now < parse.date("2032-12-31") ||
-              arguments["java_version"] == /^11([._]|$)/ && time.now < parse.date("2027-09-30") ||
-              arguments["java_version"] == /^17([._]|$)/ && time.now < parse.date("2027-09-30") ||
-              arguments["java_version"] == /^21([._]|$)/ && time.now < parse.date("2028-09-30") ||
-              arguments["java_version"] == /^25([._]|$)/ && time.now < parse.date("2030-09-30")
+            arguments["java_version"] == /^(1\.8|8)([._]|$)/ && time.now < parse.date("2027-09-01") ||
+              arguments["java_version"] == /^11([._]|$)/ && time.now < parse.date("2027-09-01") ||
+              arguments["java_version"] == /^17([._]|$)/ && time.now < parse.date("2027-09-01") ||
+              arguments["java_version"] == /^21([._]|$)/ && time.now < parse.date("2028-09-01") ||
+              arguments["java_version"] == /^25([._]|$)/ && time.now < parse.date("2030-09-01")
           )
         )
       )
@@ -15752,7 +15758,8 @@ queries:
             arguments["python_version"] == /^3\.11(\.|$)/ && time.now < parse.date("2027-10-31") ||
               arguments["python_version"] == /^3\.12(\.|$)/ && time.now < parse.date("2028-10-31") ||
               arguments["python_version"] == /^3\.13(\.|$)/ && time.now < parse.date("2029-10-31") ||
-              arguments["python_version"] == /^3\.14(\.|$)/ && time.now < parse.date("2030-10-31")
+              arguments["python_version"] == /^3\.14(\.|$)/ && time.now < parse.date("2030-10-31") ||
+              arguments["python_version"] == /^3\.15(\.|$)/ && time.now < parse.date("2031-10-31")
           )
         )
       )
@@ -15762,11 +15769,11 @@ queries:
       terraform.plan.resourceChanges.where(type == "azurerm_linux_web_app" && change.actions.any(_ != /delete|forget/)).where(change.after["site_config"] != empty).all(
         change.after["site_config"].where(_["application_stack"] != empty).all(
           _["application_stack"].where(_["java_version"] != empty).all(
-            _["java_version"] == /^(1\.8|8)([._]|$)/ && time.now < parse.date("2032-12-31") ||
-              _["java_version"] == /^11([._]|$)/ && time.now < parse.date("2027-09-30") ||
-              _["java_version"] == /^17([._]|$)/ && time.now < parse.date("2027-09-30") ||
-              _["java_version"] == /^21([._]|$)/ && time.now < parse.date("2028-09-30") ||
-              _["java_version"] == /^25([._]|$)/ && time.now < parse.date("2030-09-30")
+            _["java_version"] == /^(1\.8|8)([._]|$)/ && time.now < parse.date("2027-09-01") ||
+              _["java_version"] == /^11([._]|$)/ && time.now < parse.date("2027-09-01") ||
+              _["java_version"] == /^17([._]|$)/ && time.now < parse.date("2027-09-01") ||
+              _["java_version"] == /^21([._]|$)/ && time.now < parse.date("2028-09-01") ||
+              _["java_version"] == /^25([._]|$)/ && time.now < parse.date("2030-09-01")
           )
         )
       )
@@ -15787,18 +15794,19 @@ queries:
             _["python_version"] == /^3\.11(\.|$)/ && time.now < parse.date("2027-10-31") ||
               _["python_version"] == /^3\.12(\.|$)/ && time.now < parse.date("2028-10-31") ||
               _["python_version"] == /^3\.13(\.|$)/ && time.now < parse.date("2029-10-31") ||
-              _["python_version"] == /^3\.14(\.|$)/ && time.now < parse.date("2030-10-31")
+              _["python_version"] == /^3\.14(\.|$)/ && time.now < parse.date("2030-10-31") ||
+              _["python_version"] == /^3\.15(\.|$)/ && time.now < parse.date("2031-10-31")
           )
         )
       )
       terraform.plan.resourceChanges.where(type == "azurerm_windows_web_app" && change.actions.any(_ != /delete|forget/)).where(change.after["site_config"] != empty).all(
         change.after["site_config"].where(_["application_stack"] != empty).all(
           _["application_stack"].where(_["java_version"] != empty).all(
-            _["java_version"] == /^(1\.8|8)([._]|$)/ && time.now < parse.date("2032-12-31") ||
-              _["java_version"] == /^11([._]|$)/ && time.now < parse.date("2027-09-30") ||
-              _["java_version"] == /^17([._]|$)/ && time.now < parse.date("2027-09-30") ||
-              _["java_version"] == /^21([._]|$)/ && time.now < parse.date("2028-09-30") ||
-              _["java_version"] == /^25([._]|$)/ && time.now < parse.date("2030-09-30")
+            _["java_version"] == /^(1\.8|8)([._]|$)/ && time.now < parse.date("2027-09-01") ||
+              _["java_version"] == /^11([._]|$)/ && time.now < parse.date("2027-09-01") ||
+              _["java_version"] == /^17([._]|$)/ && time.now < parse.date("2027-09-01") ||
+              _["java_version"] == /^21([._]|$)/ && time.now < parse.date("2028-09-01") ||
+              _["java_version"] == /^25([._]|$)/ && time.now < parse.date("2030-09-01")
           )
         )
       )
@@ -15819,7 +15827,8 @@ queries:
             _["python_version"] == /^3\.11(\.|$)/ && time.now < parse.date("2027-10-31") ||
               _["python_version"] == /^3\.12(\.|$)/ && time.now < parse.date("2028-10-31") ||
               _["python_version"] == /^3\.13(\.|$)/ && time.now < parse.date("2029-10-31") ||
-              _["python_version"] == /^3\.14(\.|$)/ && time.now < parse.date("2030-10-31")
+              _["python_version"] == /^3\.14(\.|$)/ && time.now < parse.date("2030-10-31") ||
+              _["python_version"] == /^3\.15(\.|$)/ && time.now < parse.date("2031-10-31")
           )
         )
       )
@@ -15829,11 +15838,11 @@ queries:
       terraform.state.resources.where(type == "azurerm_linux_web_app").where(values["site_config"] != empty).all(
         values["site_config"].where(_["application_stack"] != empty).all(
           _["application_stack"].where(_["java_version"] != empty).all(
-            _["java_version"] == /^(1\.8|8)([._]|$)/ && time.now < parse.date("2032-12-31") ||
-              _["java_version"] == /^11([._]|$)/ && time.now < parse.date("2027-09-30") ||
-              _["java_version"] == /^17([._]|$)/ && time.now < parse.date("2027-09-30") ||
-              _["java_version"] == /^21([._]|$)/ && time.now < parse.date("2028-09-30") ||
-              _["java_version"] == /^25([._]|$)/ && time.now < parse.date("2030-09-30")
+            _["java_version"] == /^(1\.8|8)([._]|$)/ && time.now < parse.date("2027-09-01") ||
+              _["java_version"] == /^11([._]|$)/ && time.now < parse.date("2027-09-01") ||
+              _["java_version"] == /^17([._]|$)/ && time.now < parse.date("2027-09-01") ||
+              _["java_version"] == /^21([._]|$)/ && time.now < parse.date("2028-09-01") ||
+              _["java_version"] == /^25([._]|$)/ && time.now < parse.date("2030-09-01")
           )
         )
       )
@@ -15854,18 +15863,19 @@ queries:
             _["python_version"] == /^3\.11(\.|$)/ && time.now < parse.date("2027-10-31") ||
               _["python_version"] == /^3\.12(\.|$)/ && time.now < parse.date("2028-10-31") ||
               _["python_version"] == /^3\.13(\.|$)/ && time.now < parse.date("2029-10-31") ||
-              _["python_version"] == /^3\.14(\.|$)/ && time.now < parse.date("2030-10-31")
+              _["python_version"] == /^3\.14(\.|$)/ && time.now < parse.date("2030-10-31") ||
+              _["python_version"] == /^3\.15(\.|$)/ && time.now < parse.date("2031-10-31")
           )
         )
       )
       terraform.state.resources.where(type == "azurerm_windows_web_app").where(values["site_config"] != empty).all(
         values["site_config"].where(_["application_stack"] != empty).all(
           _["application_stack"].where(_["java_version"] != empty).all(
-            _["java_version"] == /^(1\.8|8)([._]|$)/ && time.now < parse.date("2032-12-31") ||
-              _["java_version"] == /^11([._]|$)/ && time.now < parse.date("2027-09-30") ||
-              _["java_version"] == /^17([._]|$)/ && time.now < parse.date("2027-09-30") ||
-              _["java_version"] == /^21([._]|$)/ && time.now < parse.date("2028-09-30") ||
-              _["java_version"] == /^25([._]|$)/ && time.now < parse.date("2030-09-30")
+            _["java_version"] == /^(1\.8|8)([._]|$)/ && time.now < parse.date("2027-09-01") ||
+              _["java_version"] == /^11([._]|$)/ && time.now < parse.date("2027-09-01") ||
+              _["java_version"] == /^17([._]|$)/ && time.now < parse.date("2027-09-01") ||
+              _["java_version"] == /^21([._]|$)/ && time.now < parse.date("2028-09-01") ||
+              _["java_version"] == /^25([._]|$)/ && time.now < parse.date("2030-09-01")
           )
         )
       )
@@ -15886,7 +15896,8 @@ queries:
             _["python_version"] == /^3\.11(\.|$)/ && time.now < parse.date("2027-10-31") ||
               _["python_version"] == /^3\.12(\.|$)/ && time.now < parse.date("2028-10-31") ||
               _["python_version"] == /^3\.13(\.|$)/ && time.now < parse.date("2029-10-31") ||
-              _["python_version"] == /^3\.14(\.|$)/ && time.now < parse.date("2030-10-31")
+              _["python_version"] == /^3\.14(\.|$)/ && time.now < parse.date("2030-10-31") ||
+              _["python_version"] == /^3\.15(\.|$)/ && time.now < parse.date("2031-10-31")
           )
         )
       )
@@ -15896,11 +15907,11 @@ queries:
       bicep.resources.where(type == "Microsoft.Web/sites" && body["kind"] != /functionapp/i).all(
         properties["siteConfig"]["linuxFxVersion"] == empty ||
           properties["siteConfig"]["linuxFxVersion"] != /^(java|tomcat|jbosseap|php|python)\|/i ||
-          properties["siteConfig"]["linuxFxVersion"] == /^java\|8([.-]|$)|-(java|jre)8$/i && time.now < parse.date("2032-12-31") ||
-          properties["siteConfig"]["linuxFxVersion"] == /^java\|11([.-]|$)|-(java|jre)11$/i && time.now < parse.date("2027-09-30") ||
-          properties["siteConfig"]["linuxFxVersion"] == /^java\|17([.-]|$)|-(java|jre)17$/i && time.now < parse.date("2027-09-30") ||
-          properties["siteConfig"]["linuxFxVersion"] == /^java\|21([.-]|$)|-(java|jre)21$/i && time.now < parse.date("2028-09-30") ||
-          properties["siteConfig"]["linuxFxVersion"] == /^java\|25([.-]|$)|-(java|jre)25$/i && time.now < parse.date("2030-09-30") ||
+          properties["siteConfig"]["linuxFxVersion"] == /^java\|8([.-]|$)|-(java|jre)8$/i && time.now < parse.date("2027-09-01") ||
+          properties["siteConfig"]["linuxFxVersion"] == /^java\|11([.-]|$)|-(java|jre)11$/i && time.now < parse.date("2027-09-01") ||
+          properties["siteConfig"]["linuxFxVersion"] == /^java\|17([.-]|$)|-(java|jre)17$/i && time.now < parse.date("2027-09-01") ||
+          properties["siteConfig"]["linuxFxVersion"] == /^java\|21([.-]|$)|-(java|jre)21$/i && time.now < parse.date("2028-09-01") ||
+          properties["siteConfig"]["linuxFxVersion"] == /^java\|25([.-]|$)|-(java|jre)25$/i && time.now < parse.date("2030-09-01") ||
           properties["siteConfig"]["linuxFxVersion"] == /^php\|8\.2(\.|$)/i && time.now < parse.date("2026-12-31") ||
           properties["siteConfig"]["linuxFxVersion"] == /^php\|8\.3(\.|$)/i && time.now < parse.date("2027-12-31") ||
           properties["siteConfig"]["linuxFxVersion"] == /^php\|8\.4(\.|$)/i && time.now < parse.date("2028-12-31") ||
@@ -15908,15 +15919,16 @@ queries:
           properties["siteConfig"]["linuxFxVersion"] == /^python\|3\.11(\.|$)/i && time.now < parse.date("2027-10-31") ||
           properties["siteConfig"]["linuxFxVersion"] == /^python\|3\.12(\.|$)/i && time.now < parse.date("2028-10-31") ||
           properties["siteConfig"]["linuxFxVersion"] == /^python\|3\.13(\.|$)/i && time.now < parse.date("2029-10-31") ||
-          properties["siteConfig"]["linuxFxVersion"] == /^python\|3\.14(\.|$)/i && time.now < parse.date("2030-10-31")
+          properties["siteConfig"]["linuxFxVersion"] == /^python\|3\.14(\.|$)/i && time.now < parse.date("2030-10-31") ||
+          properties["siteConfig"]["linuxFxVersion"] == /^python\|3\.15(\.|$)/i && time.now < parse.date("2031-10-31")
       )
       bicep.resources.where(type == "Microsoft.Web/sites" && body["kind"] != /functionapp/i).all(
         properties["siteConfig"]["javaVersion"] == empty ||
-          properties["siteConfig"]["javaVersion"] == /^(1\.8|8)([._]|$)/ && time.now < parse.date("2032-12-31") ||
-          properties["siteConfig"]["javaVersion"] == /^11([._]|$)/ && time.now < parse.date("2027-09-30") ||
-          properties["siteConfig"]["javaVersion"] == /^17([._]|$)/ && time.now < parse.date("2027-09-30") ||
-          properties["siteConfig"]["javaVersion"] == /^21([._]|$)/ && time.now < parse.date("2028-09-30") ||
-          properties["siteConfig"]["javaVersion"] == /^25([._]|$)/ && time.now < parse.date("2030-09-30")
+          properties["siteConfig"]["javaVersion"] == /^(1\.8|8)([._]|$)/ && time.now < parse.date("2027-09-01") ||
+          properties["siteConfig"]["javaVersion"] == /^11([._]|$)/ && time.now < parse.date("2027-09-01") ||
+          properties["siteConfig"]["javaVersion"] == /^17([._]|$)/ && time.now < parse.date("2027-09-01") ||
+          properties["siteConfig"]["javaVersion"] == /^21([._]|$)/ && time.now < parse.date("2028-09-01") ||
+          properties["siteConfig"]["javaVersion"] == /^25([._]|$)/ && time.now < parse.date("2030-09-01")
       )
   # No Terraform variants: a diagnostic setting names the web app only through a reference in target_resource_id, so a static read cannot tell which app a setting covers. The same holds for the scope of the Bicep resource.
   - uid: mondoo-azure-security-app-service-http-logs-enabled
@@ -27993,7 +28005,7 @@ queries:
             To allow only AES-256-GCM using the Azure CLI:
 
             ```bash
-            az storage account file-service-properties update --account-name <StorageAccountName> --resource-group <ResourceGroupName> --channel-encryption "AES-256-GCM"
+            az rest --method put --url "https://management.azure.com/subscriptions/<SubscriptionId>/resourceGroups/<ResourceGroupName>/providers/Microsoft.Storage/storageAccounts/<StorageAccountName>/fileServices/default?api-version=2024-01-01" --body '{"properties":{"protocolSettings":{"smb":{"channelEncryption":"AES-256-GCM"}}}}'
             ```
 
             Windows clients may prefer AES-128-GCM by default. Set the cipher on them in PowerShell:
@@ -29559,8 +29571,8 @@ queries:
   - uid: mondoo-azure-security-postgresql-entra-authentication-enabled-azure
     filters: asset.platform == "azure-postgresql-flexible-server"
     mql: |
-      azure.subscription.postgreSql.flexibleServer.activeDirectoryAuth == "Enabled"
-      azure.subscription.postgreSql.flexibleServer.azureAdAdministrators != empty
+      azure.subscription.postgreSql.flexibleServer.activeDirectoryAuth == "Enabled" &&
+        azure.subscription.postgreSql.flexibleServer.azureAdAdministrators != empty
   - uid: mondoo-azure-security-postgresql-entra-authentication-enabled-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "azurerm_postgresql_flexible_server")
     mql: |
@@ -34235,7 +34247,7 @@ queries:
       desc: |
         This check verifies that an Azure Database for PostgreSQL flexible server writes the end of every session to its log.
 
-        The server parameter is `log_disconnections`. It is off by default. With the value `on`, the server logs the user, the database, the client address and the length of each session when the session ends.
+        The server parameter is `log_disconnections`. It is on by default, and a change to the server parameters can turn it off. With the value `on`, the server logs the user, the database, the client address and the length of each session when the session ends.
 
         **Why this matters**
 
@@ -34334,29 +34346,29 @@ queries:
   - uid: mondoo-azure-security-postgresql-log-disconnections-enabled-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "azurerm_postgresql_flexible_server")
     mql: |
-      terraform.resources("azurerm_postgresql_flexible_server_configuration").any(
-        arguments["name"] == "log_disconnections" && arguments["value"] == /^on$/i
+      terraform.resources("azurerm_postgresql_flexible_server_configuration").where(arguments["name"] == "log_disconnections").all(
+        arguments["value"] == /^on$/i
       )
   - uid: mondoo-azure-security-postgresql-log-disconnections-enabled-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "azurerm_postgresql_flexible_server")
     mql: |
-      terraform.plan.resourceChanges.where(type == "azurerm_postgresql_flexible_server_configuration" && change.actions.any(_ != /delete|forget/)).any(
-        change.after["name"] == "log_disconnections" && change.after["value"] == /^on$/i
+      terraform.plan.resourceChanges.where(type == "azurerm_postgresql_flexible_server_configuration" && change.actions.any(_ != /delete|forget/)).where(change.after["name"] == "log_disconnections").all(
+        change.after["value"] == /^on$/i
       )
   - uid: mondoo-azure-security-postgresql-log-disconnections-enabled-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "azurerm_postgresql_flexible_server")
     mql: |
-      terraform.state.resources.where(type == "azurerm_postgresql_flexible_server_configuration").any(
-        values["name"] == "log_disconnections" && values["value"] == /^on$/i
+      terraform.state.resources.where(type == "azurerm_postgresql_flexible_server_configuration").where(values["name"] == "log_disconnections").all(
+        values["value"] == /^on$/i
       )
   - uid: mondoo-azure-security-postgresql-log-disconnections-enabled-bicep
     filters: asset.platform == "bicep" && bicep.resources.any(type == "Microsoft.DBforPostgreSQL/flexibleServers")
     mql: |
-      bicep.resources.any(
-        type == "Microsoft.DBforPostgreSQL/flexibleServers/configurations" && name == /(^|\/)log_disconnections$/ && properties["value"] == /^on$/i
-      ) ||
-      bicep.resources.where(type == "Microsoft.DBforPostgreSQL/flexibleServers").any(
-        resources.any(type == "Microsoft.DBforPostgreSQL/flexibleServers/configurations" && name == "log_disconnections" && properties["value"] == /^on$/i)
+      bicep.resources.where(type == "Microsoft.DBforPostgreSQL/flexibleServers/configurations" && name == /(^|\/)log_disconnections$/).all(
+        properties["value"] == /^on$/i
+      )
+      bicep.resources.where(type == "Microsoft.DBforPostgreSQL/flexibleServers").all(
+        resources.where(type == "Microsoft.DBforPostgreSQL/flexibleServers/configurations" && name == "log_disconnections").all(properties["value"] == /^on$/i)
       )
   - uid: mondoo-azure-security-postgresql-log-checkpoints-enabled
     title: Ensure PostgreSQL 'log_checkpoints' is enabled
@@ -54972,13 +54984,13 @@ queries:
             4. Select **Review + save**, then **Save**.
         - id: cli
           desc: |
-            To enforce the assignment using the Azure CLI:
+            To enforce the assignment using the Azure CLI, write it again with the same name. Azure requires a managed identity on it, and the assignment that Defender for Cloud creates has none:
 
             ```bash
-            az policy assignment update --name SecurityCenterBuiltIn --scope /subscriptions/<SubscriptionId> --enforcement-mode Default
+            az policy assignment create --name SecurityCenterBuiltIn --scope /subscriptions/<SubscriptionId> --policy-set-definition 1f3afdf9-d0c9-4c3d-847f-89da613e70a8 --enforcement-mode Default --mi-system-assigned --location <Region>
             ```
 
-            For an inherited assignment, use the scope of the management group.
+            If you changed parameters of the assignment, add them with `--params`. For an inherited assignment, use the scope of the management group.
         - id: terraform
           desc: |
             To enforce the assignment in Terraform, set `enforce` to `true` or leave it out. If the assignment exists already, import it first:
@@ -54992,6 +55004,11 @@ queries:
               policy_definition_id = "/providers/Microsoft.Authorization/policySetDefinitions/1f3afdf9-d0c9-4c3d-847f-89da613e70a8"
               subscription_id      = data.azurerm_subscription.current.id
               enforce              = true
+              location             = "westeurope"
+
+              identity {
+                type = "SystemAssigned"
+              }
             }
             ```
         - id: bicep
@@ -55003,6 +55020,10 @@ queries:
 
             resource benchmark 'Microsoft.Authorization/policyAssignments@2022-06-01' = {
               name: 'SecurityCenterBuiltIn'
+              location: 'westeurope'
+              identity: {
+                type: 'SystemAssigned'
+              }
               properties: {
                 displayName: 'Microsoft cloud security benchmark'
                 policyDefinitionId: '/providers/Microsoft.Authorization/policySetDefinitions/1f3afdf9-d0c9-4c3d-847f-89da613e70a8'
@@ -55801,10 +55822,10 @@ queries:
             az keyvault set-policy -n <KeyVaultName> --object-id <AccountPrincipalId> --key-permissions get wrapKey unwrapKey
             ```
 
-            2. Point the account's encryption at the key. `<KeyName>` is the name of the Key Vault key and `<KeyVaultUri>` is the vault URI, such as `https://<KeyVaultName>.vault.azure.net/`:
+            2. Point the account's encryption at the key. `<KeyName>` is the name of the Key Vault key, `<KeyVersion>` its version, and `<KeyVaultUri>` is the vault URI, such as `https://<KeyVaultName>.vault.azure.net/`:
 
             ```bash
-            az cognitiveservices account update --resource-group <ResourceGroupName> --name <AccountName> --encryption "{\"keySource\":\"Microsoft.KeyVault\",\"keyVaultProperties\":{\"keyName\":\"<KeyName>\",\"keyVaultUri\":\"<KeyVaultUri>\"}}"
+            az cognitiveservices account update --resource-group <ResourceGroupName> --name <AccountName> --encryption "{\"keySource\":\"Microsoft.KeyVault\",\"keyVaultProperties\":{\"keyName\":\"<KeyName>\",\"keyVersion\":\"<KeyVersion>\",\"keyVaultUri\":\"<KeyVaultUri>\"}}"
             ```
 
             `<AccountPrincipalId>` is the `principalId` the first command returns. A `keySource` of `Microsoft.KeyVault` is what the check requires. Disabling or deleting the key later makes the account's stored data unreadable.
@@ -55847,6 +55868,7 @@ queries:
                   keySource: 'Microsoft.KeyVault'
                   keyVaultProperties: {
                     keyName: keyVaultKeyName
+                    keyVersion: keyVaultKeyVersion
                     keyVaultUri: keyVault.properties.vaultUri
                   }
                 }
