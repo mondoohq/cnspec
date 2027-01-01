@@ -1,4 +1,4 @@
-// Copyright Mondoo, Inc. 2024, 2026
+// Copyright Mondoo, Inc. 2024, 2027
 // SPDX-License-Identifier: BUSL-1.1
 
 package mqlshell
@@ -110,6 +110,8 @@ type compiled struct {
 	// printed is the result as cnspec shell prints it, once run returned;
 	// nil where there is no printer (tests)
 	printed func() string
+	// verdict is the result read as a check, once run returned
+	verdict func() Verdict
 }
 
 // Connect connects to the asset and keeps the connection open. secrets
@@ -192,6 +194,13 @@ func Connect(ctx context.Context, asset *inventory.Asset, secrets []string) (*Se
 			raw, bundle := last.Raw()
 			return Printed(bundle, raw, conn.Runtime().Schema())
 		}
+		c.verdict = func() Verdict {
+			if last == nil {
+				return Errored
+			}
+			raw, bundle := last.Raw()
+			return verdictOf(bundle, raw)
+		}
 		return c, nil
 	}
 	return s, nil
@@ -254,6 +263,8 @@ type Result struct {
 	// notices. At most MaxPrintedLines lines, secrets scrubbed; empty where
 	// there is no printer.
 	Printed string
+	// Verdict is the result read as a policy check.
+	Verdict Verdict
 }
 
 // MaxPrintedLines caps Printed, as the shell caps its output.
@@ -342,7 +353,7 @@ func (s *Session) RunCapped(ctx context.Context, src string, maxBytes int, rules
 		return Result{}, fmt.Errorf("%w (%s)", ErrTimeout, timeout)
 	case o := <-done:
 		if o.err != nil {
-			return Result{}, errors.New(s.scrub(o.err.Error()))
+			return Result{}, WithText(o.err, s.scrub(o.err.Error()))
 		}
 		// encoded a little past the limit: a secret across the cut is
 		// still scrubbed
@@ -355,6 +366,7 @@ func (s *Session) RunCapped(ctx context.Context, src string, maxBytes int, rules
 		if c.printed != nil {
 			res.Printed = s.scrub(c.printed())
 		}
+		res.Verdict = c.verdict()
 		return res, nil
 	}
 }
@@ -395,12 +407,23 @@ func limit(data string, max int) Result {
 func UserRule() Rule {
 	var p ResourcePermissions
 	_ = viper.UnmarshalKey("permissions", &p)
-	if len(p.Deny) == 1 && strings.Contains(p.Deny[0], ",") { // from the environment
+	if len(p.Deny) == 1 && strings.Contains(p.Deny[0], ",") {
 		p.Deny = strings.Split(p.Deny[0], ",")
+	}
+	// Read by name: UnmarshalKey does not look up the variables of nested keys.
+	// Like every variable, it takes the place of the config file's setting.
+	env := os.Getenv("MONDOO_PERMISSIONS_DENY")
+	if env != "" {
+		p.Deny = nil
+		for _, name := range strings.Split(env, ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				p.Deny = append(p.Deny, name)
+			}
+		}
 	}
 	source := ""
 	switch {
-	case os.Getenv("MONDOO_PERMISSIONS_DENY") != "":
+	case env != "":
 		source = "in MONDOO_PERMISSIONS_DENY"
 	case viper.ConfigFileUsed() != "":
 		source = "in " + viper.ConfigFileUsed()
@@ -408,14 +431,18 @@ func UserRule() Rule {
 	return Rule{Permissions: p, Source: source}
 }
 
-// Needs lists which of names the query uses, e.g. the resources in
-// Approval; it compiles the query without running it.
-func (s *Session) Needs(src string, names []string) ([]string, error) {
+// Needs is what src needs the user's approval for in mode, when the agent
+// wrote it; it compiles the query without running it.
+func (s *Session) Needs(src string, mode Mode) (Needed, error) {
 	c, err := s.compile(src)
 	if err != nil {
-		return nil, err
+		return Needed{}, &CompileError{err}
 	}
-	return Uses(c.bundle, s.schema(), names), nil
+	n := Needed{Commands: Uses(c.bundle, s.schema(), Approval)}
+	if mode != ModeAuto {
+		n.Network = Uses(c.bundle, s.schema(), Network)
+	}
+	return n, nil
 }
 
 // WithTestAssets gives a test session discovered assets: picking one
@@ -439,6 +466,16 @@ func NewTestSession(name string, schema resources.ResourcesSchema, compile func(
 			if err != nil {
 				return compiled{}, err
 			}
-			return compiled{bundle: b, run: func(ctx context.Context) (any, error) { return exec(ctx, b) }}, nil
+			v := Skip
+			run := func(ctx context.Context) (any, error) {
+				res, err := exec(ctx, b)
+				if ok, is := res.(bool); is && ok {
+					v = Pass
+				} else if is {
+					v = Fail
+				}
+				return res, err
+			}
+			return compiled{bundle: b, run: run, verdict: func() Verdict { return v }}, nil
 		}}
 }

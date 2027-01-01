@@ -1,4 +1,4 @@
-# Copyright Mondoo, Inc. 2024, 2026
+# Copyright Mondoo, Inc. 2024, 2027
 # SPDX-License-Identifier: BUSL-1.1
 #
 # The Terraform variants read resources of the hashicorp/vault Terraform
@@ -18,7 +18,7 @@ policies:
   - summary: Secure HashiCorp Vault listeners, seal, audit logging, secrets engines, auth roles, and PKI certificate authorities
     uid: mondoo-vault-security
     name: Mondoo HashiCorp Vault Security
-    version: 1.4.2
+    version: 1.4.4
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -56,8 +56,11 @@ policies:
 
         ## Scan a Vault cluster
 
+        Set the token in the `VAULT_TOKEN` environment variable, which keeps it out of the process list and the shell history:
+
         ```bash
-        cnspec scan vault https://vault.example.com:8200 --token <token>
+        read -rs VAULT_TOKEN && export VAULT_TOKEN
+        cnspec scan vault https://vault.example.com:8200
         ```
 
         Have suggestions for new checks in this policy? Visit our [cnspec repository](https://github.com/mondoohq/cnspec).
@@ -468,7 +471,9 @@ queries:
       )
       vault.pkiEngines.all(
         issuers.where(revoked == false).all(
-          certificate.publicKeyAlgorithm != "ECDSA" || certificate.publicKeyBits >= 256
+          certificate.publicKeyAlgorithm != "ECDSA" ||
+          certificate.publicKeyBits >= 384 ||
+          certificate.publicKeyBits >= 256 && time.now < parse.date("2028-01-01")
         )
       )
     docs:
@@ -476,6 +481,8 @@ queries:
         This check verifies that the certificate authorities of every PKI secrets engine sign with a key that will stay strong for as long as they are trusted.
 
         Each certificate authority in a PKI secrets engine is called an issuer. The check reads the public key of every issuer that is not revoked and requires an RSA key of at least 3072 bits or an elliptic curve key of at least 256 bits. The RSA minimum is adjustable.
+
+        NIST has deprecated elliptic curves below 384 bits, P-256 included, and disallows them for signing and new key establishment after December 31, 2027. The check accepts 256-bit curves until that date and fails them from January 1, 2028.
 
         **Why this matters**
 
@@ -505,7 +512,7 @@ queries:
            vault read -field=certificate pki/issuer/<issuer_id> | openssl x509 -noout -text | grep 'Public-Key'
            ```
 
-        If every issuer that is not revoked reports an RSA key of 3072 bits or more, or an elliptic curve key of 256 bits or more, the check passes. A smaller key fails.
+        If every issuer that is not revoked reports an RSA key of 3072 bits or more, or an elliptic curve key of 384 bits or more, the check passes. An elliptic curve key of 256 bits passes until December 31, 2027. A smaller key fails.
       remediation:
         - id: cli
           desc: |-
@@ -555,6 +562,8 @@ queries:
         title: PKI secrets engine API
       - url: https://developer.hashicorp.com/vault/docs/secrets/pki/rotation-primitives
         title: PKI rotation primitives
+      - url: https://csrc.nist.gov/projects/crypto-transitions
+        title: NIST cryptographic transitions
   # No Terraform variants: the signature algorithm is a property of the issued CA certificate and not an argument that a plan reliably shows for existing issuers.
   - uid: mondoo-vault-security-pki-issuer-strong-signature
     title: Ensure PKI CA certificates are not signed with SHA-1 or MD5
@@ -1093,6 +1102,8 @@ queries:
 
         A role names the key type and size of the certificates issued under it. With the key type `any` it makes no such decision and signs a request with whatever public key the request brings. The check fails for the key type `any`, for an RSA size below 2048 bits and for an elliptic curve below 256 bits. The RSA minimum is adjustable. A size of 0 stands for the default of the key type, which is 2048 bits for RSA and P-256 for elliptic curves, so an RSA role with size 0 fails once the minimum is raised above 2048.
 
+        NIST has deprecated elliptic curves below 384 bits, P-256 included, and disallows them for signing and new key establishment after December 31, 2027. The check accepts 256-bit curves until that date and fails them from January 1, 2028.
+
         **Why this matters**
 
         When a client submits its own signing request, the role is the only place where the strength of the key is checked. A role that accepts anything will certify an RSA 1024 key, which has been within reach of well funded attackers for years, and the resulting certificate is trusted exactly like a strong one. Whoever factors that key can impersonate the service and decrypt recorded traffic that was protected without forward secrecy.
@@ -1121,7 +1132,7 @@ queries:
            vault read -format=json pki/roles/<role_name> | jq '.data | {key_type, key_bits}'
            ```
 
-        If any role reports `key_type` as `any`, an RSA `key_bits` between 1 and 2047, or an elliptic curve `key_bits` between 1 and 255, the check fails.
+        If any role reports `key_type` as `any`, an RSA `key_bits` between 1 and 2047, or an elliptic curve `key_bits` between 1 and 255, the check fails. From January 1, 2028, an elliptic curve `key_bits` below 384 fails, 0 included.
       remediation:
         - id: cli
           desc: |-
@@ -1130,7 +1141,7 @@ queries:
             1. Set both on the role. `vault patch` changes only the given fields:
 
                ```bash
-               vault patch pki/roles/<role_name> key_type=ec key_bits=256
+               vault patch pki/roles/<role_name> key_type=ec key_bits=384
                ```
 
             2. Confirm the change:
@@ -1147,12 +1158,14 @@ queries:
               backend  = "pki_int"
               name     = "web"
               key_type = "ec"
-              key_bits = 256
+              key_bits = 384
             }
             ```
     refs:
       - url: https://developer.hashicorp.com/vault/api-docs/secret/pki#create-update-role
         title: Create or update a PKI role
+      - url: https://csrc.nist.gov/projects/crypto-transitions
+        title: NIST cryptographic transitions
   - uid: mondoo-vault-security-pki-role-fixed-key-type-vault
     filters: asset.platform == "vault"
     mql: |
@@ -1166,7 +1179,10 @@ queries:
         roles.where(keyType == "rsa").none(keyBits == 0)
       )
       vault.pkiEngines.all(
-        roles.where(keyType == "ec").all(keyBits == 0 || keyBits >= 256)
+        roles.where(keyType == "ec").all(
+          keyBits >= 384 ||
+          (keyBits == 0 || keyBits >= 256) && time.now < parse.date("2028-01-01")
+        )
       )
   # key_type defaults to rsa and key_bits to 2048, so an absent key_bits counts as 2048.
   - uid: mondoo-vault-security-pki-role-fixed-key-type-terraform-hcl
@@ -1184,7 +1200,11 @@ queries:
         )
       terraform.resources("vault_pki_secret_backend_role")
         .where(arguments["key_type"] == "ec")
-        .all(arguments["key_bits"] == empty || arguments["key_bits"] == 0 || arguments["key_bits"] >= 256)
+        .all(
+          arguments["key_bits"] >= 384 ||
+          (arguments["key_bits"] == empty || arguments["key_bits"] == 0 || arguments["key_bits"] >= 256) &&
+          time.now < parse.date("2028-01-01")
+        )
   - uid: mondoo-vault-security-pki-role-fixed-key-type-terraform-plan
     filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "vault_pki_secret_backend_role")
     mql: |
@@ -1205,9 +1225,9 @@ queries:
         .where(type == "vault_pki_secret_backend_role")
         .where(change.after["key_type"] == "ec")
         .all(
-          change.after["key_bits"] == empty ||
-          change.after["key_bits"] == 0 ||
-          change.after["key_bits"] >= 256
+          change.after["key_bits"] >= 384 ||
+          (change.after["key_bits"] == empty || change.after["key_bits"] == 0 || change.after["key_bits"] >= 256) &&
+          time.now < parse.date("2028-01-01")
         )
   - uid: mondoo-vault-security-pki-role-fixed-key-type-terraform-state
     filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "vault_pki_secret_backend_role")
@@ -1228,7 +1248,11 @@ queries:
       terraform.state.resources
         .where(type == "vault_pki_secret_backend_role")
         .where(values["key_type"] == "ec")
-        .all(values["key_bits"] == empty || values["key_bits"] == 0 || values["key_bits"] >= 256)
+        .all(
+          values["key_bits"] >= 384 ||
+          (values["key_bits"] == empty || values["key_bits"] == 0 || values["key_bits"] >= 256) &&
+          time.now < parse.date("2028-01-01")
+        )
   # No Terraform variants: `max_ttl` of `vault_pki_secret_backend_role` is a duration string such as `72h` or `7776000`, which a query cannot compare as a number of seconds.
   - uid: mondoo-vault-security-pki-role-max-ttl
     title: Ensure PKI roles limit the lifetime of certificates
@@ -1839,7 +1863,9 @@ queries:
       )
       vault.pkiEngines.all(
         certificates.where(revoked == false && certificate.isExpired == false).all(
-          certificate.publicKeyAlgorithm != "ECDSA" || certificate.publicKeyBits >= 256
+          certificate.publicKeyAlgorithm != "ECDSA" ||
+          certificate.publicKeyBits >= 384 ||
+          certificate.publicKeyBits >= 256 && time.now < parse.date("2028-01-01")
         )
       )
     docs:
@@ -1847,6 +1873,8 @@ queries:
         This check verifies that no certificate still in use was issued for a key that is too weak.
 
         The check reads every certificate stored by a PKI secrets engine that is neither revoked nor expired, and requires an RSA key of at least 2048 bits or an elliptic curve key of at least 256 bits. The RSA minimum is adjustable.
+
+        NIST has deprecated elliptic curves below 384 bits, P-256 included, and disallows them for signing and new key establishment after December 31, 2027. The check accepts 256-bit curves until that date and fails them from January 1, 2028.
 
         **Why this matters**
 
@@ -1877,7 +1905,7 @@ queries:
            vault read -field=certificate pki/cert/<serial> | openssl x509 -noout -enddate -text | grep -E 'notAfter|Public-Key'
            ```
 
-        If a certificate with a `revocation_time` of 0 and a `notAfter` date in the future reports an RSA key below 2048 bits or an elliptic curve key below 256 bits, the check fails.
+        If a certificate with a `revocation_time` of 0 and a `notAfter` date in the future reports an RSA key below 2048 bits or an elliptic curve key below 256 bits, the check fails. From January 1, 2028, an elliptic curve key below 384 bits fails.
       remediation:
         - id: cli
           desc: |-
@@ -1898,6 +1926,8 @@ queries:
     refs:
       - url: https://developer.hashicorp.com/vault/api-docs/secret/pki#read-certificate
         title: Read certificate
+      - url: https://csrc.nist.gov/projects/crypto-transitions
+        title: NIST cryptographic transitions
   # No Terraform variants: the check reads the certificates an engine has stored, which is runtime data with no configuration analog.
   - uid: mondoo-vault-security-pki-certificate-strong-signature
     title: Ensure valid PKI certificates are not signed with SHA-1 or MD5
