@@ -1,10 +1,10 @@
-# Copyright Mondoo, Inc. 2024, 2026
+# Copyright Mondoo, Inc. 2024, 2027
 # SPDX-License-Identifier: BUSL-1.1
 
 packs:
   - uid: mondoo-linux-inventory
     name: Linux Inventory Pack
-    version: 1.14.3
+    version: 1.15.0
     license: BUSL-1.1
     require:
       - provider: os
@@ -449,3 +449,70 @@ packs:
               desc: SELinux install state, enforcement mode, and policy type.
             filters: asset.family.contains("redhat") || asset.platform == "amazonlinux"
             mql: selinux { installed mode configMode policyType }
+      - uid: mondoo-linux-inventory-cryptography-group
+        title: Cryptography
+        filters: asset.family.contains("linux")
+        queries:
+          - uid: mondoo-linux-crypto-sshd-algorithms
+            title: SSH algorithms in effect
+            filters: mondoo.capabilities.contains("run-command") && sshd.config.file.exists
+            docs:
+              desc: Algorithms the SSH server offers, with defaults.
+            mql: |
+              sshd.config {
+                effectiveKexs
+                effectiveHostkeyalgorithms
+                effectivePubkeyAcceptedAlgorithms
+                effectiveCiphers
+                effectiveMacs
+              }
+          - uid: mondoo-linux-crypto-sshd-host-keys
+            title: SSH host keys
+            filters: sshd.config.file.exists
+            docs:
+              desc: Type, size, and fingerprint of each host key.
+            mql: |
+              sshd.config.hostPublicKeys { path type bits fingerprint }
+          - uid: mondoo-linux-crypto-user-ssh-keys
+            title: SSH key algorithms of users
+            docs:
+              desc: Type and size of authorized and private keys.
+            mql: |
+              users.where(authorizedkeys.list != empty || sshkeys != empty) {
+                name
+                authorizedkeys.list { type bits fingerprint }
+                sshkeys { publicKeyAlgorithm publicKeyBits encrypted fingerprint }
+              }
+          - uid: mondoo-linux-crypto-tls-ports
+            title: TLS key exchange and certificates
+            filters: mondoo.capabilities.contains("run-command")
+            docs:
+              desc: |
+                Groups, versions, and certificates per TLS port.
+
+                Groups are the key exchange groups the port accepts, not only the preferred
+                one, so each port takes several handshakes.
+            mql: |
+              ports.listening.where(tls.versions != empty) {
+                address
+                port
+                tls.versions
+                tls.negotiatedGroup
+                tls.supportedGroups
+                tls.tls12SupportedGroups
+                tls.dhParameterBits
+                tls.certificates { subject.commonName publicKeyAlgorithm publicKeyBits publicKeyCurve signingAlgorithm notAfter }
+              }
+          - uid: mondoo-linux-crypto-root-certificates
+            title: Trusted root certificate algorithms
+            docs:
+              desc: Key and signature algorithm of each trusted root.
+            mql: |
+              os.rootCertificates { subject.commonName publicKeyAlgorithm publicKeyBits publicKeyCurve signingAlgorithm notAfter }
+          - uid: mondoo-linux-crypto-openssl-defaults
+            title: OpenSSL system defaults
+            filters: openssl.conf.file.exists
+            docs:
+              desc: System-wide TLS versions, ciphers, and groups.
+            mql: |
+              openssl.conf { file.path minProtocol maxProtocol cipherString ciphersuites groups signatureAlgorithms }
