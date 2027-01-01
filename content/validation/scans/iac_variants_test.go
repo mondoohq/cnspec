@@ -1,4 +1,4 @@
-// Copyright Mondoo, Inc. 2024, 2026
+// Copyright Mondoo, Inc. 2024, 2027
 // SPDX-License-Identifier: BUSL-1.1
 
 //go:build iac_variants
@@ -80,6 +80,7 @@ type tfVariantPolicy struct {
 
 var tfVariantPolicies = []tfVariantPolicy{
 	{"mondoo-aws-security-", "mondoo-aws-security.mql.yaml", "//policy.api.mondoo.app/policies/mondoo-aws-security"},
+	{"mondoo-aws-resilience-", "mondoo-aws-resilience.mql.yaml", "//policy.api.mondoo.app/policies/mondoo-aws-resilience"},
 	{"mondoo-gcp-security-", "mondoo-gcp-security.mql.yaml", "//policy.api.mondoo.app/policies/mondoo-gcp-security"},
 	{"mondoo-azure-security-", "mondoo-azure-security.mql.yaml", "//policy.api.mondoo.app/policies/mondoo-azure-security"},
 	// Other policies with terraform variants. Empty policyMrn scans the single

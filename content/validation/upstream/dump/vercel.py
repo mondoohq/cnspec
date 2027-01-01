@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright Mondoo, Inc. 2024, 2026
+# Copyright Mondoo, Inc. 2024, 2027
 # SPDX-License-Identifier: BUSL-1.1
 #
 # Dumps the `vercel` CLI command grammar (command groups, subcommands,
@@ -53,7 +53,7 @@ POLICY_FILE = CONTENT_DIR / "mondoo-vercel-security.mql.yaml"
 
 # Pin the CLI version the grammar was generated from. `vercel` is installed
 # from npm; regenerate after `npm i -g vercel@<new>` and bump this.
-VERCEL_VERSION = "69.6.1"
+VERCEL_VERSION = "69.10.0"
 
 # A command entry in a `Commands:` section: leading indent, a lowercase
 # command name, an optional `short | long` alias pair, then whitespace
