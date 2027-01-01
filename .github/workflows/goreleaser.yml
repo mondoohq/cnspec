@@ -277,7 +277,7 @@ jobs:
           cache: false
 
       - name: "Authenticate to Google Cloud"
-        uses: "google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093" # v3.0.0
+        uses: "google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77" # v3.1.0
         with:
           workload_identity_provider: ${{ secrets.GCP_WIP }}
           service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
@@ -312,11 +312,20 @@ jobs:
           fi
           echo "TSIGN_ACCESS_TOKEN=$TSIGN_ACCESS_TOKEN" >> $GITHUB_OUTPUT
 
+      # Pinned by version and checksum (quill_<version>_checksums.txt of the
+      # release), like k3d in integration-tests.yaml. quill's install.sh installs
+      # the latest release unless it gets a tag.
       - name: Install Quill for Mac Signing and Notarization
+        env:
+          QUILL_VERSION: v0.7.1
+          QUILL_SHA256: e58c6f86378a22507c1123e24412afd4ee2d3bb32ebd94d6059827dc0c1b3fbf
         run: |
-          # anchore/quill v0.5.1
-          curl -sSfL https://raw.githubusercontent.com/anchore/quill/026e6f927f9b7ddfc764f205fd681cdc2be9380e/install.sh | sh -s -- -b /tmp
-          /tmp/quill help
+          curl --fail --silent --show-error --location --retry 3 \
+            --output "${RUNNER_TEMP}/quill.tar.gz" \
+            "https://github.com/anchore/quill/releases/download/${QUILL_VERSION}/quill_${QUILL_VERSION#v}_linux_amd64.tar.gz"
+          echo "${QUILL_SHA256}  ${RUNNER_TEMP}/quill.tar.gz" | sha256sum --check --strict
+          tar -xzf "${RUNNER_TEMP}/quill.tar.gz" -C /tmp quill
+          /tmp/quill --version
 
       - name: Log in to the Container registry
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -344,6 +353,9 @@ jobs:
       # lands on.
       - name: Set up QEMU for the non-native container images
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          # The default is the `latest` tag, which moves with each binfmt release.
+          image: docker.io/tonistiigi/binfmt:qemu-v10.2.3-68
 
       - name: Set up Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -453,7 +465,7 @@ jobs:
       # fetch a token for the mondoo-mergebot app
       - name: Generate token
         id: generate-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.MONDOO_MERGEBOT_APP_ID }}
           private-key: ${{ secrets.MONDOO_MERGEBOT_APP_PRIVATE_KEY }}
@@ -496,7 +508,7 @@ jobs:
       # REPO_DISPATCH_TOKEN PAT.
       - name: Generate mergebot token
         id: generate-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.MONDOO_MERGEBOT_APP_ID }}
           private-key: ${{ secrets.MONDOO_MERGEBOT_APP_PRIVATE_KEY }}
@@ -527,7 +539,7 @@ jobs:
       # GitHub App, scoped to packer-plugin-cnspec only.
       - name: Generate mergebot token
         id: generate-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.MONDOO_MERGEBOT_APP_ID }}
           private-key: ${{ secrets.MONDOO_MERGEBOT_APP_PRIVATE_KEY }}

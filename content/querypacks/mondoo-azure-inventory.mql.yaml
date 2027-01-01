@@ -1,13 +1,14 @@
-# Copyright Mondoo, Inc. 2024, 2026
+# Copyright Mondoo, Inc. 2024, 2027
 # SPDX-License-Identifier: BUSL-1.1
 
 packs:
   - uid: mondoo-asset-inventory-azure
     name: Azure Asset Inventory Pack
-    version: 1.2.0
+    version: 1.3.0
     license: BUSL-1.1
     require:
       - provider: azure
+      - provider: network
     authors:
       - name: Mondoo, Inc
         email: hello@mondoo.com
@@ -94,6 +95,16 @@ packs:
         filters: asset.runtime == "azure"
         queries:
           - uid: mondoo-asset-inventory-azure-cosmosDb
+      - uid: mondoo-asset-inventory-azure-cryptography-group
+        title: Cryptography
+        filters: asset.runtime == "azure"
+        queries:
+          - uid: mondoo-asset-inventory-azure-crypto-key-vault-keys
+          - uid: mondoo-asset-inventory-azure-crypto-key-vault-certificates
+          - uid: mondoo-asset-inventory-azure-crypto-sql-tde-keys
+          - uid: mondoo-asset-inventory-azure-crypto-endpoint-tls
+          - uid: mondoo-asset-inventory-azure-crypto-vpn-tunnels
+
 queries:
   - uid: mondoo-asset-inventory-azure-roleDefinitions
     title: Azure role definitions
@@ -547,3 +558,59 @@ queries:
     docs:
       desc: Every resource in the subscription, across resource groups.
     mql: azure.subscription.resources
+
+  - uid: mondoo-asset-inventory-azure-crypto-key-vault-keys
+    title: Key Vault key algorithms
+    filters: asset.platform == "azure"
+    docs:
+      desc: Type, size, and curve of vault and managed HSM keys.
+    mql: |
+      azure.subscription.keyVaultService.vaults { vaultName keys { keyName keyType keySize curveName enabled } }
+      azure.subscription.keyVaultService.managedHsms { name keys { keyName keyType keySize curveName enabled } }
+
+  - uid: mondoo-asset-inventory-azure-crypto-key-vault-certificates
+    title: Key Vault certificate algorithms
+    filters: asset.platform == "azure"
+    docs:
+      desc: Key and signature algorithm of each certificate.
+    mql: |
+      azure.subscription.keyVaultService.vaults { vaultName certificates { certName enabled certificate { subject.commonName publicKeyAlgorithm publicKeyBits publicKeyCurve signingAlgorithm notAfter } } }
+
+  - uid: mondoo-asset-inventory-azure-crypto-sql-tde-keys
+    title: SQL Server TDE protector keys
+    filters: asset.platform == "azure"
+    docs:
+      desc: |
+        Key that protects data encryption on each SQL server.
+
+        The key details are null when Microsoft manages the key.
+    mql: |
+      azure.subscription.sqlService.servers { name encryptionProtectorConfig { serverKeyType autoRotationEnabled key { keyName keyType keySize curveName } } }
+
+  - uid: mondoo-asset-inventory-azure-crypto-endpoint-tls
+    title: TLS settings of Azure gateways
+    filters: asset.platform == "azure"
+    docs:
+      desc: TLS policy of Application Gateway and Front Door.
+    mql: |
+      azure.subscription.networkService.applicationGateways { name sslPolicyType sslPolicyName sslMinProtocolVersion }
+      azure.subscription.frontDoorService.profiles {
+        name
+        customDomains { hostName tlsMinimumVersion tlsCipherSuiteSetType tlsServerGroupPolicy tlsServerGroups }
+      }
+
+  - uid: mondoo-asset-inventory-azure-crypto-vpn-tunnels
+    title: VPN gateway algorithms
+    filters: asset.platform == "azure"
+    docs:
+      desc: |
+        DH groups and ciphers of VPN gateways and clients.
+
+        An empty policy list means Azure offers its default proposals.
+    mql: |
+      azure.subscription.networkService.virtualNetworkGateways {
+        name
+        connections { name connectionType connectionProtocol ipsecPolicies { dhGroup pfsGroup ikeEncryption ikeIntegrity ipsecEncryption ipsecIntegrity } }
+        vpnClientProtocols
+        vpnClientIpsecPolicies { dhGroup pfsGroup ikeEncryption ikeIntegrity ipsecEncryption ipsecIntegrity }
+      }

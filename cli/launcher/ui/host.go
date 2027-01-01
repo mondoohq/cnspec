@@ -1,4 +1,4 @@
-// Copyright Mondoo, Inc. 2024, 2026
+// Copyright Mondoo, Inc. 2024, 2027
 // SPDX-License-Identifier: BUSL-1.1
 
 package ui
@@ -16,6 +16,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"go.mondoo.com/cnspec/cli/launcher/agent"
 	"go.mondoo.com/cnspec/cli/launcher/mqlshell"
+	"go.mondoo.com/cnspec/internal/requirements"
 	"go.mondoo.com/cnspec/policy"
 )
 
@@ -28,6 +29,7 @@ type host struct {
 	report   *policy.ReportCollection
 	scans    []agent.Scan
 	scanning bool
+	list     requirements.List // has its own lock
 }
 
 // Scans are the session's scans, oldest first.
@@ -171,10 +173,14 @@ func (h *host) Query(ctx context.Context, mql, asset, conn string) (string, erro
 // query asks the UI to run MQL; connecting, or the user's approval, can
 // take a while.
 func (h *host) query(ctx context.Context, req queryRequestMsg) (string, error) {
-	r, err := request(ctx, h, "run queries", mqlshell.DefaultTimeout+10*time.Minute,
-		func(reply chan queryReply) tea.Msg { req.reply = reply; return req })
+	r, err := h.run(ctx, req)
 	if err != nil {
 		return "", err
 	}
 	return r.out, r.err
+}
+
+func (h *host) run(ctx context.Context, req queryRequestMsg) (queryReply, error) {
+	return request(ctx, h, "run queries", mqlshell.DefaultTimeout+10*time.Minute,
+		func(reply chan queryReply) tea.Msg { req.reply = reply; return req })
 }
