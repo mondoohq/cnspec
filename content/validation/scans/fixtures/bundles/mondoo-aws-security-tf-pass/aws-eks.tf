@@ -9,7 +9,7 @@ resource "aws_eks_cluster" "good_example" {
   name                      = "good_example_cluster"
   role_arn                  = var.cluster_arn
   deletion_protection       = true
-  enabled_cluster_log_types = ["api", "audit", "authenticator"]
+  enabled_cluster_log_types = ["api", "audit", "authenticator", "controllerManager", "scheduler"]
 
   access_config {
     authentication_mode = "API"

@@ -1,0 +1,40 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Resources:
+  ExampleDomain:
+    Type: AWS::OpenSearchService::Domain
+    Properties:
+      DomainName: example-domain
+      EngineVersion: OpenSearch_2.19
+      EBSOptions:
+        EBSEnabled: true
+        VolumeType: gp3
+        VolumeSize: 100
+      LogPublishingOptions:
+        SEARCH_SLOW_LOGS:
+          CloudWatchLogsLogGroupArn: !GetAtt SlowLogGroup.Arn
+          Enabled: true
+        INDEX_SLOW_LOGS:
+          CloudWatchLogsLogGroupArn: !GetAtt SlowLogGroup.Arn
+          Enabled: false
+  SlowLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/opensearch/domains/example-domain/slow-logs
+      RetentionInDays: 365
+  SlowLogPolicy:
+    Type: AWS::Logs::ResourcePolicy
+    Properties:
+      PolicyName: opensearch-slow-logs
+      PolicyDocument: !Sub |
+        {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {"Service": "es.amazonaws.com"},
+              "Action": ["logs:PutLogEvents", "logs:CreateLogStream"],
+              "Resource": "${SlowLogGroup.Arn}:*",
+              "Condition": {"StringEquals": {"aws:SourceAccount": "${AWS::AccountId}"}}
+            }
+          ]
+        }

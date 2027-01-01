@@ -1,4 +1,4 @@
-// Copyright Mondoo, Inc. 2024, 2026
+// Copyright Mondoo, Inc. 2024, 2027
 // SPDX-License-Identifier: BUSL-1.1
 
 // Package scans holds the provider-backed suites that answer one question about
@@ -54,7 +54,7 @@ func TestMain(m *testing.M) {
 	viper.Set(config.KeyUpdateChannel, config.ChannelPreview)
 
 	// ensure providers are loaded
-	providerList := append([]string{"terraform", "k8s", "aws", "azure", "gcp", "cloudformation", "os"}, extraProviders...)
+	providerList := append([]string{"terraform", "k8s", "aws", "azure", "gcp", "cloudformation", "os", "wordpress"}, extraProviders...)
 	for _, p := range providerList {
 		_, err := providers.EnsureProvider(providers.ProviderLookup{ProviderName: p}, true, nil)
 		if err != nil {

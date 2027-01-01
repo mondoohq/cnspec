@@ -27,7 +27,7 @@ The parts you can't infer from reading a policy file:
 
 - **`checks:` score, `queries:` don't.** A `queries:` entry collects data. It never passes or fails.
 - **`filters:` is asset selection, not logic.** A filter picks *which assets a check applies to* (`asset.platform == "aws"`). Predicates (`field != empty`, `flag == true`, a threshold) belong in `mql:`. Lifting a predicate into `filters:` doesn't make the check stricter, it drops the failing assets from scoring, so the policy reports compliant on assets it never evaluated.
-- **Multi-line `filters:` join with an explicit `&&`.** Multi-line `mql:` uses newline-as-AND. One exception, and it's a trap: a filter compiles as a single MQL snippet, so its lines also join with newline-as-AND. When a later line is itself an `||` chain (`platform == "terraform-hcl"` on one line, `resources.contains(a) || resources.contains(b)` on the next), adding the `&&` regroups it, because `&&` binds tighter: `platform && a || b` means `(platform && a) || b`, which matches any platform. MQL has no parens to restore the grouping, so leave those filters on separate lines.
+- **Multi-line `filters:` join with an explicit `&&`.** Multi-line `mql:` uses newline-as-AND. One exception, and it's a trap: a filter compiles as a single MQL snippet, so its lines also join with newline-as-AND. When a later line is itself an `||` chain (`platform == "terraform-hcl"` on one line, `resources.contains(a) || resources.contains(b)` on the next), adding the `&&` regroups it, because `&&` binds tighter: `platform && a || b` means `(platform && a) || b`, which matches any platform. Put the chain in parentheses: `platform && (a || b)`.
 - **A list of filters is an OR, not an AND.** `filters:` written as `- mql: a` / `- mql: b` applies the check when *either* item matches: the resolver takes the first hit (`policy.Filters.Supports`). It reads like "this asset type, and this condition", which is exactly how it gets misused, and then the broad item matches alone and the narrowing one never takes effect. Write an AND as one expression with a trailing `&&`, and a real OR with an explicit `||`. `content/validation/filters` rejects the list form outright.
 - **A group filter reads only the asset. Each check under it carries the resource condition, together with the asset condition.** A group `filters:` uses only `asset.*` (`asset.platform`, `asset.family`, `asset.kind`). A group filter has no filter in front of it, so a client that runs the asset filters level by level runs it on every asset, and it installs every provider that the filter reads: a group filter with `gcp.project.gkeService...` makes a scan of a macOS host install the gcp provider. The filter of a check runs only after a filter of its group matched. So a condition on a resource goes on each check, query or variant of the group, in one `&&` expression with the asset condition first:
 
@@ -42,7 +42,7 @@ The parts you can't infer from reading a policy file:
       filters: asset.platform == "gcp-gke-cluster" && gcp.project.gkeService.cluster.autopilotEnabled == true
   ```
 
-  Keep the asset condition in the check filter: the filter then says by itself which assets it is for. Write it with `&&`, not on separate lines: `&&` stops after a false left side, and separate lines all run. Expand a resource condition that has `||` at its top level: `asset.platform == "x" && a || asset.platform == "x" && b`.
+  Keep the asset condition in the check filter: the filter then says by itself which assets it is for. Write it with `&&`, not on separate lines: `&&` stops after a false left side, and separate lines all run. Put a resource condition that has `||` at its top level in parentheses: `asset.platform == "x" && (a || b)`.
 - **A check that can only read its data as root runs only in a root scan.** Some sources are closed to other users: `/etc/sudoers`, a 0600 config file, `systemsetup`, `profiles`. In a non-root scan the check can't reach a verdict and scores `error`. Filter it with `os.base.elevated == true`, after the asset condition, so a non-root scan skips it instead. Don't filter on the file existing: it exists, it just isn't readable.
 - **A check's `mql:` can hold several top-level statements.** Each is scored as its own datapoint and the check passes only if all of them pass. It is *not* "last expression wins". Use it when you want each assertion to surface separately in scan output; collapse to one `&&`-joined expression if you want a single datapoint.
 - **`summary:` is required, 130 chars max.** See below.
@@ -190,7 +190,7 @@ Use exactly one `**Why this matters**` heading. Older policies carry a second `*
 
 **`audit:`** is vendor-native verification steps. Use H3 headers (`### Audit via Console`, `### Audit via CLI`) when both a console and a CLI path exist. Each path is a short numbered list ending with what pass and fail look like. Never reference `cnspec`, `mql`, or the Mondoo console.
 
-The audit command must observe what the query observes. A vendor command that reports the *effective* config contradicts a check that reads a *file*, and the auditor concludes the scanner is wrong. Worked example, `sshd -T`: `sshd.config.params`, `.ciphers`, `.macs`, and `.kexs` parse `/etc/ssh/sshd_config` and its `Include` files and never shell out. So for a directive whose OpenSSH default is already secure (`X11Forwarding`, `IgnoreRhosts`, `HostbasedAuthentication`, `PermitRootLogin`, `PermitEmptyPasswords`, `PermitUserEnvironment`, `LogLevel`), `sshd -T` prints the passing value on a host where the directive is absent and the check fails. Grep the config file instead, and say in the audit text that an absent directive fails.
+The audit command must observe what the query observes. A vendor command that reports the *effective* config contradicts a check that reads a *file*, and the auditor concludes the scanner is wrong. Worked example, `sshd -T`: `sshd.config.params`, `.ciphers`, `.macs`, and `.kexs` parse `/etc/ssh/sshd_config` and its `Include` files and never shell out. So for a directive whose OpenSSH default is already secure (`IgnoreRhosts`, `HostbasedAuthentication`, `PermitRootLogin`, `PermitUserEnvironment`, `LogLevel`), `sshd -T` prints the passing value on a host where the directive is absent and the check fails. Grep the config file instead, and say in the audit text that an absent directive fails.
 
 **`remediation:`** is a list of `- id: <method>` entries, one per supported management surface. Each entry's `desc:` follows this shape:
 
@@ -360,159 +360,9 @@ HCL, plan, and state variants of one check are not interchangeable. The usual bu
 - **The HCL variant is often legitimately stricter than plan/state**, because HCL sees author intent and plan/state see a resolved value. Don't "unify" variants by copying one body into another; that silently weakens the strict one.
 - **Verify every attribute name against the provider's real schema** (`terraform providers schema -json`), not from memory.
 
-## MQL traps that produce a confidently wrong verdict
+## MQL
 
-Most of these don't fail lint and don't error at scan time. They return a verdict and the verdict is wrong, which is worse than a broken check because nothing signals it. Read this before writing a query.
-
-Check the field exists first. The installed provider schema is what lint resolves against: `~/.config/mondoo/providers/<name>/<name>.resources.json`. Source of truth: `providers/<name>/resources/<name>.lr` in the [mql repo](https://github.com/mondoohq/mql). Prove the query end to end with `cnquery run <provider> -c '<mql>'` and read the verdict as `[ok]` / `[failed]`. A check asserting `x == false` prints `[ok] value: false` when it passes, so "value: false" in the output is not a failure.
-
-### There is no parenthesized grouping
-
-`(` is not a valid operand anywhere in MQL. This one *is* a compile error, listed here because the usual response to it is wrong:
-
-```
-(a == 1) || (a == 2)          -> expected operand, got token "("
-[1,2].all((_ == 1) || _ == 2) -> expected closing ')', got '('
-[1,2].all(_ == 1 || (_ == 2)) -> expected operand, got token "("
-```
-
-Rely on `&&` binding tighter than `||`, so `a || b && c` already parses as `a || (b && c)`, or split the assertion into separate `.any()` / `.all()` calls. Never add parens "for clarity", and decline review suggestions asking for them.
-
-### A guard chain is not a skipped check
-
-The dominant shape in this directory: `||`-joined guards that exempt an asset, then the assertion as the final `&&` conjunct.
-
-```coffee
-aws.batch.jobDefinition.status != "ACTIVE" ||            # guard: not in scope
-aws.batch.jobDefinition.container == null ||             # guard: nothing to check
-aws.batch.jobDefinition.container.jobRole == null ||     # guard: no role attached
-aws.batch.jobDefinition.container.jobRole.inlinePolicyDetails.length == 0 &&
-aws.batch.jobDefinition.container.jobRole.attachedPolicies.all(...)
-```
-
-`&&` binds tighter, so that parses as `guard || guard || guard || (D && E)`, which is the intended semantics. Reviewers, human and automated, keep misreading the `D && E` tail as "E only runs when D is true, so the check is skipped and silently passes". That's wrong, and it's the most-filed false positive on this repo: short-circuiting decides what gets evaluated, never what the verdict is. In a disjunction a false conjunct makes the whole expression false, so the check fails:
-
-| `jobRole` present | inline policies exist (`D`) | attached clean (`E`) | verdict |
-|---|---|---|---|
-| yes | **yes** (`D` false) | yes | **`[failed]`**, the inline policy *is* the violation |
-| yes | no | no (`E` false) | `[failed]` |
-| yes | no | yes | `[ok]` |
-| no | - | - | `[ok]` via the guard |
-
-No input makes the guard-chain form pass where a "fully parenthesized" form would fail. Before claiming a precedence bug, build that table and name the differing row. No differing row, no bug.
-
-Two corollaries:
-
-- The suggested fix usually isn't expressible, since MQL rejects `(` and the grouping has to come from precedence.
-- A guard chain and a pure `&&` chain differ in what an **absent** field means, not in precedence. `role == null ||` *passes* an asset with no role; a pure `&&` chain *fails* it. That's a deliberate decision about absent data, so don't unify the two shapes.
-
-### Don't verify a literal by eye in a rendered diff
-
-Character-level claims about string literals (a colon count in an ARN, a missing path segment, a truncated prefix) aren't reliable from diff output, where proportional rendering and syntax highlighting distort spacing. One PR filed five findings against `arn:aws:iam::aws:policy/ReadOnlyAccess`, each proposing a different "correct" form, three retracting themselves mid-comment. The ARN was canonical throughout.
-
-Resolve the literal against the system that owns it and quote the result:
-
-```bash
-aws iam get-policy --policy-arn arn:aws:iam::aws:policy/ReadOnlyAccess --query 'Policy.Arn' --output text
-# arn:aws:iam::aws:policy/ReadOnlyAccess
-```
-
-AWS-managed policy ARNs have an empty account field, so `iam` is followed by exactly two colons. Same rule for any literal with an authoritative oracle: `cfn-lint` for CloudFormation resource types and property names, `az`/`gcloud`/`aws` for CLI grammar, the provider schema for field paths.
-
-### Comparison against an unresolved field is asymmetric
-
-A field the provider never populated is `null`, and null doesn't compare like a value. Against a missing map key (`m = {"a": 1}`):
-
-| Written as | Verdict when the field is absent |
-|---|---|
-| `m["b"] == "x"` | **fails** |
-| `m["b"] != "x"` | **passes** |
-| `m["b"] != ""` | **passes**, so `!= ""` is not a non-empty test |
-| `m["b"] != empty` | **fails**, this is the null-safe guard |
-
-The trap is the second row. A check phrased in the negative (`setting != "insecure"`, `mode != "off"`) passes on every asset where the field never resolved. It should be inconclusive; it reports compliant. Assert presence first:
-
-```coffee
-setting != empty && setting != "insecure"
-```
-
-Prefer `!= empty` over `!= ""` for the same reason: `"" == empty` is true, but so is `null != ""`.
-
-### `.all()` and `.none()` treat null and empty differently
-
-An absent HCL or map key is `null`, not an empty list, and the two go opposite ways:
-
-```coffee
-[1,2].where(_ > 5).all(_ == 99)   # empty list  -> [ok] value: true   (vacuous pass)
-m["missing"].all(_ == 1)          # null        -> [failed] actual: _
-m["missing"] == empty || m["missing"].all(_ == 1)   # [ok] true      (null-safe form)
-```
-
-So `blocks.where(type == 'x').all(y)` and `values['x'].all(y)` are not equivalent rewrites: the first is vacuously true when nothing matches, the second fails outright. Don't swap them. The vacuous pass and the hard fail are both wrong answers for "the block is absent", and which one you want depends on the vendor default (see Terraform variants above).
-
-### A dotted path that is also a resource name is not always a field read
-
-The compiler extends the resource path greedily, so a longer resource name can win over a field of the same name on a shorter one. When it does, the query builds a bare sub-resource with no id and no fields: the owner's accessor never runs and every field reads `null`. With the asymmetry above, the check then returns a confident wrong answer instead of an error.
-
-[mql#10349](https://github.com/mondoohq/mql/pull/10349) narrowed this on 2026-08-24, and the fix is in the mql revision this repo pins. The walk now stops at the owner, giving the field read the author meant, but only when **all four** of these hold:
-
-- the longer resource is `private`, **and**
-- the owner declares a field of that name, **and**
-- that field is not an implicit resource, which is the singular accessor `lr` generates for every `x.y` resource, **and**
-- the field's type is exactly that resource
-
-Miss any one and the greedy walk still wins.
-
-**Being a resource name settles nothing on its own.** Two schema reads decide it, and neither needs a cloud account:
-
-```bash
-# 1. is the longer resource private?
-cnspec providers resources aws aws.emr.cluster.encryptionConfiguration --json   # "private": true
-# 2. does the owner declare a field of that name, with exactly that type?
-cnspec providers resources aws aws.emr.cluster --json                           # encryptionConfiguration, type aws.emr.cluster.encryptionConfiguration
-```
-
-Implicit accessors are not listed in a resource's field list, so "the owner declares a field of that name" in the second command already excludes them.
-
-The four examples this section used to carry satisfy every condition and compile as field reads today: `azure.subscription.aksService.cluster.autoUpgradeProfile.*`, `gcp.project.gkeService.cluster.networkPolicy.*`, `aws.emr.cluster.encryptionConfiguration.*`, and `cloudflare.zone.settings.*`. Don't file against them. #3450 was filed against four GKE checks on a schema read alone and none of the four was broken.
-
-**What still bites is the type mismatch**: the owner carries a field of that name with a *different* type, the redirect is declined, and the resource wins. Around a dozen paths in the released provider schemas are in this shape today. A sample:
-
-| Path | Owner's field of that name | What you see |
-|---|---|---|
-| `gitlab.user.email` | `string` | compiles to the resource, silently |
-| `azure.subscription.sqlService.server.failoverGroup.readWriteEndpoint` | `dict`, deprecated for the typed `readWriteListener` | compiles to the resource, silently |
-| `azure.subscription.cacheService.redisInstance.redisConfiguration` | `dict` | compiles to the resource, silently |
-| `ms365.exchangeonline.mailbox` | `[]dict` | compiles to the resource, silently |
-| `arista.eos.portSecurity` | `[]arista.eos.portSecurity` | the resource wins; a list operation on it then fails to compile |
-| `hetzner.server.privateNet` | `[]hetzner.server.privateNet` | the same |
-
-A list-typed field at least fails loudly once a list operation is applied to it, with `failed to compile $whereNot: resource '<path>' is not a list type`. A `dict` or scalar field never does: the path compiles, it runs, and it answers with nulls.
-
-Fix it by reaching the name from inside a block or list operation bound to the owner, where it resolves as a field and never as a resource path. Where the provider also exposes the value under a name that is not a resource, prefer that name: the typed replacements for deprecated dicts are usually shaped exactly this way, and `readWriteListener` sidesteps the collision that `readWriteEndpoint` walks into.
-
-```coffee
-azure.subscription.sqlService.servers.all(
-  failoverGroups.all( readWriteListener.failoverPolicy == "Automatic" )
-)
-```
-
-Starting the query at the private sub-resource is not a fix, however the value is named: `azure.subscription.sqlService.server.failoverGroup.readWriteListener.failoverPolicy` compiles, but its first chunk is still a bare `...server.failoverGroup` that no accessor ever filled.
-
-Two things that will mislead you while checking this. A released `cnspec` 13.x binary still carries the old greedy compiler, because mql#10349 shipped on the v14 line and is not in mql v13.38.1, so a local `cnquery run <provider> --ast -c '<query>'` can disagree with what CI compiles. And `cnspec providers resources <provider> --json` lists only public resources, so a private sub-resource is absent from it; name the resource explicitly, as above, to see it.
-
-Cloudflare adds a second, unrelated failure mode: a 401/403 degrades to an empty list rather than an error, so an unauthorized scan passes vacuously.
-
-### Smaller ones that still flip a verdict
-
-- **`files.find` regex matches the whole path**, not the basename. A pattern without a leading `.*` matches nothing, and the `.all()` around it then passes vacuously. There are 17 `files.find` regex usages in `content/` today; check yours against a real path.
-- **Flatten with `.flat`, not `.flatten`**, and guard the nested key first.
-- **`map[string][]string` is filtered, never indexed.** Use `keys` / `values` / `where(key ...)` / `flat`. Indexing a missing key returns `null`, which collides with a legitimately empty list.
-- **`terraform.resources()` takes a positional type argument**: `terraform.resources("aws_s3_bucket")`. The named form doesn't compile.
-- **`parse.int` fails inside variant queries.** Use date arithmetic or a string match. Port ranges have no string-to-int conversion at all, so match with an anchored regex.
-- **GCP dict fields omit defaults.** `protoToDict` drops `false`, `0`, and `""` and camelCases keys, so assert presence rather than `== false`.
-- **`.one()` means exactly one** and is almost never what a presence check wants. `files.one(name.in(["dependabot.yaml", "dependabot.yml"]))` fails a repo holding both. Use `.any()` for "at least one exists"; reserve `.one()` for genuine uniqueness.
-- **`.any()` fails on an empty list**, which is usually the verdict you want. It's the right operation for "something must exist", precisely because `.all()` and `.none()` pass vacuously there. Verified: `[1,2,3].where(_ > 99).any(_ > 0)` fails, while the same filter with `.all()` returns `[ok] value: true`.
+The MQL rules are in the mql skill, in [`skills/mql`](../skills/mql/SKILL.md), and only there. Read [verdict-traps.md](../skills/mql/verdict-traps.md) before you write or review a query: most mistakes pass lint and return a wrong verdict. A new MQL rule goes into the skill, not into this file.
 
 ## Usage checks: unknown is never a pass
 
