@@ -1,9 +1,9 @@
-# Copyright Mondoo, Inc. 2024, 2026
+# Copyright Mondoo, Inc. 2024, 2027
 # SPDX-License-Identifier: BUSL-1.1
 policies:
   - uid: mondoo-tls-security
     name: Mondoo TLS/SSL Security
-    version: 1.10.2
+    version: 1.11.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -27,24 +27,36 @@ policies:
         - Key exchange mechanisms
         - Protection against known vulnerabilities such as BEAST, POODLE, and downgrade attacks
 
+        The policy assesses the port that is scanned. Services that open in cleartext and upgrade with STARTTLS are assessed after the upgrade, so the same checks apply to SMTP on ports 25 and 587, IMAP on port 143, POP3 on port 110, LDAP on port 389, FTP on port 21, XMPP on ports 5222 and 5269, and PostgreSQL on port 5432. Scan each port that serves TLS as its own target, for example `cnspec scan host mail.example.com:25` and `cnspec scan host mail.example.com:993`. The upgrade is chosen by port number, so a service that speaks TLS from the first byte on one of these ports is reported as not negotiating TLS.
+
         Have suggestions for new checks in this policy? Visit our [cnspec repository](https://github.com/mondoohq/cnspec).
+    # STARTTLS ports. The `tls` resource upgrades a cleartext connection only
+    # when the query names the protocol. `tls.socket.startTls` is the protocol
+    # that conventionally upgrades on the scanned port, and it is empty for every
+    # other port, which is TLS from the first byte. The mapping is in the network
+    # provider, in `starttls.ForPort`. Every check and the connection filter of
+    # each check pass it on, so a new query here has to do the same.
+    #
+    # A group filter reads only the asset, so a scan of any other asset does
+    # not load the network provider to evaluate it. The connection condition
+    # sits on each check of the two detail groups.
     groups:
-      # This group's filter is deterministic on purpose. Every other group here
-      # selects on `tls.params != empty`, which opens a TLS connection to decide
-      # whether the group applies — and when that connection cannot be made, the
+      # This group's check carries no connection filter, on purpose. Every check
+      # of the other groups selects on `tls.params != empty`, which opens a TLS
+      # connection to decide whether the check applies — and when that connection cannot be made, the
       # expression errors rather than returning empty. A filter that errors is
       # not a filter that is false: the resolver drops the checks behind it from
       # the resolved policy, so a host with nothing listening on the scanned port
       # came back with zero checks and a clean score, which is the worst possible
       # answer from a TLS policy. A comparison on `asset.platform` cannot fail, so this
       # one check always runs and reports the unreachable endpoint as the finding
-      # it is. The detail groups keep their connection filter, so a host that
+      # it is. The detail checks keep their connection filter, so a host that
       # legitimately serves no TLS still gets one row here rather than a wall of
       # failures for ciphers and certificates that were never negotiated.
       #
       # That leaves the partial case open: when the host answers but the
-      # handshake behind a detail group's filter fails transiently, that group
-      # still disappears without a trace, and this check passes. Closing that
+      # handshake behind the filter of a detail check fails transiently, that
+      # check still disappears without a trace, and this check passes. Closing that
       # means teaching the resolver to tell a filter that errored from one that
       # was false, rather than dropping both.
       - title: TLS/SSL endpoint
@@ -53,8 +65,7 @@ policies:
         checks:
           - uid: mondoo-tls-security-endpoint-negotiates-tls
       - title: Secure TLS/SSL connection
-        filters: |
-          asset.platform == 'host' && tls.params != empty || asset.platform == 'domain' && tls.params != empty
+        filters: asset.platform == 'host' || asset.platform == 'domain'
         checks:
           - uid: mondoo-tls-security-ciphers-include-aead-ciphers
           - uid: mondoo-tls-security-ciphers-include-pfs
@@ -65,14 +76,14 @@ policies:
           - uid: mondoo-tls-security-no-old-cipher-suites
           - uid: mondoo-tls-security-no-rc4-ciphers
           - uid: mondoo-tls-security-no-rsa-key-exchange
+          - uid: mondoo-tls-security-no-p256-key-exchange
           - uid: mondoo-tls-security-no-weak-block-cipher-modes
           - uid: mondoo-tls-security-no-weak-block-ciphers
           - uid: mondoo-tls-security-no-weak-tls-versions
           - uid: mondoo-tls-security-tls13-supported
           - uid: mondoo-tls-security-no-sni-certificate-leak
       - title: Valid TLS/SSL certificate
-        filters: |
-          asset.platform == 'host' && tls.params != empty || asset.platform == 'domain' && tls.params != empty
+        filters: asset.platform == 'host' || asset.platform == 'domain'
         checks:
           - uid: mondoo-tls-security-cert-domain-name-match
           - uid: mondoo-tls-security-cert-is-valid
@@ -83,18 +94,24 @@ policies:
           - uid: mondoo-tls-security-cert-not-self-signed
           - uid: mondoo-tls-security-cert-chain-verified
           - uid: mondoo-tls-security-cert-no-p256-ca-in-chain
+          - uid: mondoo-tls-security-cert-no-p256-server-key
           - uid: mondoo-tls-security-cert-ocsp-configured
     scoring_system: highest impact
 queries:
   - uid: mondoo-tls-security-endpoint-negotiates-tls
     title: Ensure the host negotiates a TLS connection
     impact: 70
-    mql: tls.params != empty
+    mql: |
+      tls(startTls: tls.socket.startTls).params != empty
     docs:
       desc: |
         This check verifies that the scanned host completes a TLS handshake on the scanned port, which is the precondition for every other check in this policy.
 
         A failure means no TLS session could be established at all: nothing is listening on the port, the port is filtered, the service speaks a non-TLS protocol on it, or the handshake was rejected outright. Confirm which by connecting directly — `openssl s_client -connect <host>:443` reports whether the port answers and, if it does, what it answered with. If the host is not intended to serve TLS on the scanned port, scan the port that does (`cnspec scan host <host>:<port>`) rather than suppressing the check, and if it is not intended to serve TLS at all, this policy is not the one to point at it.
+
+        On SMTP, IMAP, POP3, LDAP, FTP, XMPP, and PostgreSQL ports the connection starts in cleartext and the check upgrades it with STARTTLS before the handshake. There the check also does not pass when the server does not offer STARTTLS, or when it lists the command and then refuses it. A server in that state accepts credentials and content in cleartext from every client that does not insist on encryption.
+
+        Scan an XMPP server by its domain name and not by its IP address. The client names the domain before the upgrade, and the server ends the session when it does not serve that domain.
 
         **Why this matters**
 
@@ -103,13 +120,40 @@ queries:
         Unencrypted transport is also the condition every one of those checks is meant to prevent. A service reached over plaintext exposes credentials, session tokens, and payloads to anyone on the path, and offers no way for a client to detect tampering — which is a stronger finding than any individual cipher or certificate weakness this policy reports, not a reason to stay silent.
       audit: |
         Run `openssl s_client -connect <HOST>:443 -servername <HOST> </dev/null` and confirm that a certificate chain and a negotiated protocol version are returned.
+
+        For a port that upgrades with STARTTLS, name the protocol so that OpenSSL performs the upgrade first:
+
+        ```bash
+        openssl s_client -connect <HOST>:25 -starttls smtp -servername <HOST> </dev/null
+        openssl s_client -connect <HOST>:143 -starttls imap -servername <HOST> </dev/null
+        openssl s_client -connect <HOST>:110 -starttls pop3 -servername <HOST> </dev/null
+        openssl s_client -connect <HOST>:389 -starttls ldap </dev/null
+        openssl s_client -connect <HOST>:21 -starttls ftp -servername <HOST> </dev/null
+        openssl s_client -connect <HOST>:5222 -starttls xmpp -xmpphost <HOST> </dev/null
+        openssl s_client -connect <HOST>:5269 -starttls xmpp-server -xmpphost <HOST> </dev/null
+        openssl s_client -connect <HOST>:5432 -starttls postgres -servername <HOST> </dev/null
+        ```
+
+        For a server that does not offer the upgrade, OpenSSL prints `Didn't find STARTTLS in server response` and ends with an error instead of a certificate chain.
       remediation: |
         Serve TLS on the scanned port, or scan the port where TLS is served.
 
         - Confirm the service is listening: `ss -lntp | grep ':443'` on the host.
         - Confirm no firewall drops the port: `sudo iptables -L -n | grep 443`, or the equivalent cloud security-group rule.
         - If TLS terminates elsewhere (a load balancer, a reverse proxy, a CDN), scan that endpoint instead — it is where the TLS configuration this policy assesses actually lives.
+
+        On a port that upgrades with STARTTLS, enable it in the service and give it a certificate and key:
+
+        - Postfix: set `smtpd_tls_cert_file`, `smtpd_tls_key_file`, and `smtpd_tls_security_level = may` in `/etc/postfix/main.cf`, then run `postfix reload`. Use `encrypt` instead of `may` on the submission port 587, where every client is expected to authenticate.
+        - Dovecot: set `ssl = yes` or `ssl = required` together with the certificate and key settings of your Dovecot version, then run `doveadm reload`.
+        - OpenLDAP: set `olcTLSCertificateFile` and `olcTLSCertificateKeyFile` on `cn=config` with `ldapmodify`. The key file must be readable by the user that runs `slapd`.
+        - PostgreSQL: set `ssl = on`, `ssl_cert_file`, and `ssl_key_file` in `postgresql.conf`, then reload the server. Use `hostssl` lines in `pg_hba.conf` to refuse clients that do not upgrade.
+        - vsftpd: set `ssl_enable=YES`, `rsa_cert_file`, and `rsa_private_key_file` in `vsftpd.conf`, then restart the service.
+        - Prosody: install the certificate with `prosodyctl --root cert import <HOST> <certificate-directory>`, and set `c2s_require_encryption = true` and `s2s_require_encryption = true`.
   - uid: mondoo-tls-security-cert-domain-name-match
+    filters: |
+      asset.platform == 'host' && tls(startTls: tls.socket.startTls).params != empty ||
+      asset.platform == 'domain' && tls(startTls: tls.socket.startTls).params != empty
     title: Certificate's domain name must match
     impact: 90
     tags:
@@ -130,7 +174,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: |
-      tls.certificateMatchesDomain
+      tls(startTls: tls.socket.startTls).certificateMatchesDomain
     docs:
       desc: |
         This check verifies that the certificate the server presents actually covers the hostname the client asked for, through the common name or a subject alternative name entry.
@@ -269,6 +313,9 @@ queries:
       - url: https://datatracker.ietf.org/doc/html/rfc8446
         title: TLS 1.3 RFC 8446
   - uid: mondoo-tls-security-cert-is-valid
+    filters: |
+      asset.platform == 'host' && tls(startTls: tls.socket.startTls).params != empty ||
+      asset.platform == 'domain' && tls(startTls: tls.socket.startTls).params != empty
     title: Certificate is valid
     impact: 95
     tags:
@@ -288,7 +335,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: |
-      tls.certificates.first {
+      tls(startTls: tls.socket.startTls).certificates.first {
         subject.commonName
         notBefore < time.now
         notAfter > time.now
@@ -431,6 +478,9 @@ queries:
       - url: https://www.ssllabs.com/projects/best-practices/
         title: SSL/TLS Deployment Best Practices
   - uid: mondoo-tls-security-cert-no-cert-expired
+    filters: |
+      asset.platform == 'host' && tls(startTls: tls.socket.startTls).params != empty ||
+      asset.platform == 'domain' && tls(startTls: tls.socket.startTls).params != empty
     title: Certificate is not near expiration or expired
     impact: 95
     tags:
@@ -450,12 +500,12 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: |
-      tls.certificates.first.subject.commonName
+      tls(startTls: tls.socket.startTls).certificates.first.subject.commonName
       switch {
-        case tls.certificates.first.expiresIn.days > 30: score(100);
-        case tls.certificates.first.expiresIn.days > 21: score(50);
-        case tls.certificates.first.expiresIn.days > 14: score(20);
-        case tls.certificates.first.expiresIn.days > 7: score(9);
+        case tls(startTls: tls.socket.startTls).certificates.first.expiresIn.days > 30: score(100);
+        case tls(startTls: tls.socket.startTls).certificates.first.expiresIn.days > 21: score(50);
+        case tls(startTls: tls.socket.startTls).certificates.first.expiresIn.days > 14: score(20);
+        case tls(startTls: tls.socket.startTls).certificates.first.expiresIn.days > 7: score(9);
         default: score(0);
       }
     docs:
@@ -586,6 +636,9 @@ queries:
       - url: https://www.ssllabs.com/projects/best-practices/
         title: SSL/TLS Deployment Best Practices
   - uid: mondoo-tls-security-cert-no-certs-expired
+    filters: |
+      asset.platform == 'host' && tls(startTls: tls.socket.startTls).params != empty ||
+      asset.platform == 'domain' && tls(startTls: tls.socket.startTls).params != empty
     title: None of the certificates (intermediate or root) have expired
     impact: 90
     tags:
@@ -605,7 +658,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: |
-      tls.certificates {
+      tls(startTls: tls.socket.startTls).certificates {
         subject.commonName
         expiresIn.days > 0
       }
@@ -731,6 +784,9 @@ queries:
       - url: https://www.ssllabs.com/projects/best-practices/
         title: SSL/TLS Deployment Best Practices
   - uid: mondoo-tls-security-cert-not-self-signed
+    filters: |
+      asset.platform == 'host' && tls(startTls: tls.socket.startTls).params != empty ||
+      asset.platform == 'domain' && tls(startTls: tls.socket.startTls).params != empty
     title: Do not use a self-signed certificate
     impact: 85
     tags:
@@ -751,7 +807,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: |
-      tls.certificates.first {
+      tls(startTls: tls.socket.startTls).certificates.first {
         subject.dn != issuer.dn
       }
     docs:
@@ -911,6 +967,9 @@ queries:
       - url: https://www.ssllabs.com/projects/best-practices/
         title: SSL/TLS Deployment Best Practices
   - uid: mondoo-tls-security-cert-not-revoked
+    filters: |
+      asset.platform == 'host' && tls(startTls: tls.socket.startTls).params != empty ||
+      asset.platform == 'domain' && tls(startTls: tls.socket.startTls).params != empty
     title: Do not use revoked certificates
     impact: 100
     tags:
@@ -931,7 +990,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: |
-      tls.certificates {
+      tls(startTls: tls.socket.startTls).certificates {
         subject.commonName
         isRevoked != true
       }
@@ -1127,6 +1186,9 @@ queries:
       - url: https://www.ssllabs.com/projects/best-practices/
         title: SSL/TLS Deployment Best Practices
   - uid: mondoo-tls-security-cert-no-weak-signature
+    filters: |
+      asset.platform == 'host' && tls(startTls: tls.socket.startTls).params != empty ||
+      asset.platform == 'domain' && tls(startTls: tls.socket.startTls).params != empty
     title: Do not use weak certificate signatures
     impact: 90
     tags:
@@ -1146,7 +1208,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-1
     mql: |
-      tls.certificates {
+      tls(startTls: tls.socket.startTls).certificates {
         subject.commonName
         signingAlgorithm != /md2|md5|sha1/i
       }
@@ -1304,6 +1366,9 @@ queries:
       - url: https://www.ssllabs.com/projects/best-practices/
         title: SSL/TLS Deployment Best Practices
   - uid: mondoo-tls-security-no-weak-tls-versions
+    filters: |
+      asset.platform == 'host' && tls(startTls: tls.socket.startTls).params != empty ||
+      asset.platform == 'domain' && tls(startTls: tls.socket.startTls).params != empty
     title: Avoid weak SSL and TLS versions
     impact: 95
     tags:
@@ -1324,7 +1389,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: |
-      tls.versions.containsOnly(["tls1.2", "tls1.3"])
+      tls(startTls: tls.socket.startTls).versions.containsOnly(["tls1.2", "tls1.3"])
     docs:
       desc: |
         This check verifies that the server negotiates only TLS 1.2 and TLS 1.3, and refuses SSL 2.0, SSL 3.0, TLS 1.0, and TLS 1.1.
@@ -1502,6 +1567,9 @@ queries:
       - url: https://www.ssllabs.com/projects/best-practices/
         title: SSL/TLS Deployment Best Practices
   - uid: mondoo-tls-security-no-rc4-ciphers
+    filters: |
+      asset.platform == 'host' && tls(startTls: tls.socket.startTls).params != empty ||
+      asset.platform == 'domain' && tls(startTls: tls.socket.startTls).params != empty
     title: Avoid RC4 ciphers
     impact: 90
     tags:
@@ -1522,7 +1590,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-1
     mql: |
-      tls.cipherSuites.none(encryption == /rc4/i)
+      tls(startTls: tls.socket.startTls).cipherSuites.none(encryption == /rc4/i)
     docs:
       desc: |
         This check verifies that the server offers no RC4 cipher suite.
@@ -1625,6 +1693,9 @@ queries:
       - url: https://www.ssllabs.com/projects/best-practices/
         title: SSL/TLS Deployment Best Practices
   - uid: mondoo-tls-security-no-null-cipher-suites
+    filters: |
+      asset.platform == 'host' && tls(startTls: tls.socket.startTls).params != empty ||
+      asset.platform == 'domain' && tls(startTls: tls.socket.startTls).params != empty
     title: Avoid NULL cipher suites
     impact: 100
     tags:
@@ -1645,7 +1716,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: |
-      tls.cipherSuites.none(nullCipher)
+      tls(startTls: tls.socket.startTls).cipherSuites.none(nullCipher)
     docs:
       desc: |
         This check verifies that the server refuses NULL cipher suites, which complete a TLS handshake and then send every byte in the clear.
@@ -1753,6 +1824,9 @@ queries:
       - url: https://www.ssllabs.com/projects/best-practices/
         title: SSL/TLS Deployment Best Practices
   - uid: mondoo-tls-security-no-export-cipher-suites
+    filters: |
+      asset.platform == 'host' && tls(startTls: tls.socket.startTls).params != empty ||
+      asset.platform == 'domain' && tls(startTls: tls.socket.startTls).params != empty
     title: Avoid export cipher suites
     impact: 95
     tags:
@@ -1773,7 +1847,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-1
     mql: |
-      tls.cipherSuites.none(export)
+      tls(startTls: tls.socket.startTls).cipherSuites.none(export)
     docs:
       desc: |
         This check verifies that the server refuses export-grade cipher suites, the deliberately weakened ciphers that 1990s United States export rules once required.
@@ -1878,6 +1952,9 @@ queries:
       - url: https://www.ssllabs.com/projects/best-practices/
         title: SSL/TLS Deployment Best Practices
   - uid: mondoo-tls-security-no-diffie-hellman-cipher-suites
+    filters: |
+      asset.platform == 'host' && tls(startTls: tls.socket.startTls).params != empty ||
+      asset.platform == 'domain' && tls(startTls: tls.socket.startTls).params != empty
     title: Avoid anonymous Diffie-Hellman suites
     impact: 95
     tags:
@@ -1898,7 +1975,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-1
     mql: |
-      tls.cipherSuites.none(anonymous)
+      tls(startTls: tls.socket.startTls).cipherSuites.none(anonymous)
     docs:
       desc: |
         This check verifies that the server refuses anonymous Diffie-Hellman cipher suites, so every handshake authenticates the server before a key is agreed.
@@ -2001,6 +2078,9 @@ queries:
       - url: https://www.ssllabs.com/projects/best-practices/
         title: SSL/TLS Deployment Best Practices
   - uid: mondoo-tls-security-no-weak-block-ciphers
+    filters: |
+      asset.platform == 'host' && tls(startTls: tls.socket.startTls).params != empty ||
+      asset.platform == 'domain' && tls(startTls: tls.socket.startTls).params != empty
     title: Avoid weak block ciphers
     impact: 85
     tags:
@@ -2020,7 +2100,8 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-4-2-1
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-1
-    mql: tls.cipherSuites.none(encryption == /des|rc2|idea/i)
+    mql: |
+      tls(startTls: tls.socket.startTls).cipherSuites.none(encryption == /des|rc2|idea/i)
     docs:
       desc: |
         This check verifies that the server offers no cipher suite built on DES, 3DES, RC2, or IDEA.
@@ -2139,6 +2220,9 @@ queries:
       - url: https://www.ssllabs.com/projects/best-practices/
         title: SSL/TLS Deployment Best Practices
   - uid: mondoo-tls-security-no-weak-block-cipher-modes
+    filters: |
+      asset.platform == 'host' && tls(startTls: tls.socket.startTls).params != empty ||
+      asset.platform == 'domain' && tls(startTls: tls.socket.startTls).params != empty
     title: Avoid weak block cipher modes
     impact: 90
     tags:
@@ -2158,7 +2242,8 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-4-2-1
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-1
-    mql: tls.cipherSuites.none(cbc)
+    mql: |
+      tls(startTls: tls.socket.startTls).cipherSuites.none(cbc)
     docs:
       desc: |
         This check verifies that the server offers no cipher suite using CBC mode, in any protocol version.
@@ -2285,6 +2370,9 @@ queries:
       - url: https://datatracker.ietf.org/doc/html/rfc8446
         title: TLS 1.3 RFC 8446
   - uid: mondoo-tls-security-no-rsa-key-exchange
+    filters: |
+      asset.platform == 'host' && tls(startTls: tls.socket.startTls).params != empty ||
+      asset.platform == 'domain' && tls(startTls: tls.socket.startTls).params != empty
     title: Avoid cipher suites with RSA key exchange
     impact: 85
     tags:
@@ -2304,7 +2392,8 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-4-2-1
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-1
-    mql: tls.cipherSuites.none(keyExchange == "RSA")
+    mql: |
+      tls(startTls: tls.socket.startTls).cipherSuites.none(keyExchange == "RSA")
     docs:
       desc: |
         This check verifies that the server offers no cipher suite that uses static RSA key exchange.
@@ -2420,7 +2509,105 @@ queries:
         title: SSL/TLS Deployment Best Practices
       - url: https://datatracker.ietf.org/doc/html/rfc8446
         title: TLS 1.3 RFC 8446
+  - uid: mondoo-tls-security-no-p256-key-exchange
+    title: Ensure P-256 is not offered for the TLS key exchange
+    impact: 60
+    filters: |
+      asset.platform == 'host' && tls(startTls: tls.socket.startTls).params != empty ||
+      asset.platform == 'domain' && tls(startTls: tls.socket.startTls).params != empty
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-04
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-2-ii-transmission-security-encryption
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-2
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-11
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-13
+      compliance/owasp-asvs-5: false
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1
+      compliance/soc2-2017: soc2-control-cc6-7-2
+      compliance/vda-isa-5: vda-isa-5-5-1-1
+    mql: |
+      time.now < parse.date("2028-01-01") ||
+      tls(startTls: tls.socket.startTls).supportedGroups.none(_ == "secp256r1") &&
+      tls(startTls: tls.socket.startTls).tls12SupportedGroups.none(_ == "secp256r1")
+    docs:
+      desc: |
+        This check verifies that the endpoint does not accept the elliptic curve P-256, named `secp256r1` in TLS, for the key exchange in TLS 1.3 or TLS 1.2. The hybrid group `SecP256r1MLKEM768` is a separate group and is not evaluated.
+
+        NIST has deprecated elliptic curves below 384 bits, P-256 included, and disallows them for signing and new key establishment after December 31, 2027. The check accepts 256-bit curves until that date and fails them from January 1, 2028.
+
+        **Why this matters**
+
+        The key exchange protects the content of every session. An attacker can record traffic now and decrypt it once a quantum computer can solve the exchange, so the group matters longer than the session lasts. Among the classical curves, the small ones fall first.
+
+        P-256 is widely supported, so most servers still accept it even when they prefer a stronger group. One accepted weak group is enough, because a client that offers only that group gets it.
+      audit: |
+        ### Audit via openssl
+
+        Offer only P-256, once for TLS 1.3 and once for TLS 1.2:
+
+        ```bash
+        openssl s_client -connect example.com:443 -servername example.com -tls1_3 -groups P-256 </dev/null
+        openssl s_client -connect example.com:443 -servername example.com -tls1_2 -groups P-256 -cipher ECDHE </dev/null
+        ```
+
+        The check passes when both handshakes fail. A handshake that completes shows that the endpoint accepts P-256, which fails from January 1, 2028.
+      remediation:
+        - id: apache
+          desc: |
+            **Using Apache**
+
+            1. List the groups without `prime256v1`, which is another name for `secp256r1`:
+
+                ```apache
+                SSLOpenSSLConfCmd Groups X25519MLKEM768:X25519:secp384r1
+                ```
+
+            2. Test the configuration and connect with the oldest client you have to support before you roll it out.
+
+            **A client that offers only P-256 can no longer connect.** `X25519MLKEM768` needs OpenSSL 3.5 or later. Leave it out on older releases, where the server does not start with a group it does not know.
+        - id: nginx
+          desc: |
+            **Using Nginx**
+
+            1. List the groups without `prime256v1`, which is another name for `secp256r1`:
+
+                ```nginx
+                ssl_ecdh_curve X25519MLKEM768:X25519:secp384r1;
+                ```
+
+            2. Test the configuration and connect with the oldest client you have to support before you roll it out.
+
+            **A client that offers only P-256 can no longer connect.** `X25519MLKEM768` needs OpenSSL 3.5 or later. Leave it out on older releases, where the server does not start with a group it does not know.
+        - id: haproxy
+          desc: |
+            **Using HAProxy**
+
+            1. List the groups without `prime256v1`, which is another name for `secp256r1`:
+
+                ```haproxy
+                global
+                    ssl-default-bind-curves X25519MLKEM768:X25519:secp384r1
+                ```
+
+            2. Test the configuration and connect with the oldest client you have to support before you roll it out.
+
+            **A client that offers only P-256 can no longer connect.** `X25519MLKEM768` needs OpenSSL 3.5 or later. Leave it out on older releases, where the server does not start with a group it does not know.
+    refs:
+      - url: https://csrc.nist.gov/projects/crypto-transitions
+        title: NIST cryptographic transitions
+      - url: https://www.nist.gov/news-events/news/2026/12/usg-follow-joint-statement-post-quantum-cryptography
+        title: NIST news on the follow-up joint statement on post-quantum cryptography
+
   - uid: mondoo-tls-security-no-old-cipher-suites
+    filters: |
+      asset.platform == 'host' && tls(startTls: tls.socket.startTls).params != empty ||
+      asset.platform == 'domain' && tls(startTls: tls.socket.startTls).params != empty
     title: Avoid draft ChaCha20-Poly1305 cipher suites
     impact: 90
     tags:
@@ -2439,7 +2626,8 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-4-2-1
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-1
-    mql: tls.ciphers.none(/^old/i)
+    mql: |
+      tls(startTls: tls.socket.startTls).ciphers.none(/^old/i)
     docs:
       desc: |
         This check verifies that the server does not offer the draft ChaCha20-Poly1305 cipher suites that predate the standardized ones.
@@ -2576,6 +2764,9 @@ queries:
       - url: https://datatracker.ietf.org/doc/html/rfc8446
         title: TLS 1.3 RFC 8446
   - uid: mondoo-tls-security-ciphers-include-aead-ciphers
+    filters: |
+      asset.platform == 'host' && tls(startTls: tls.socket.startTls).params != empty ||
+      asset.platform == 'domain' && tls(startTls: tls.socket.startTls).params != empty
     title: Preferred ciphers must include AEAD ciphers
     impact: 85
     tags:
@@ -2594,7 +2785,8 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-4-2-1
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-1
-    mql: tls.cipherSuites.any(aead)
+    mql: |
+      tls(startTls: tls.socket.startTls).cipherSuites.any(aead)
     docs:
       desc: |
         This check verifies that the server offers at least one authenticated encryption cipher suite, so a client can negotiate a cipher that protects integrity as well as confidentiality.
@@ -2717,6 +2909,9 @@ queries:
       - url: https://datatracker.ietf.org/doc/html/rfc8446
         title: TLS 1.3 RFC 8446
   - uid: mondoo-tls-security-ciphers-include-pfs
+    filters: |
+      asset.platform == 'host' && tls(startTls: tls.socket.startTls).params != empty ||
+      asset.platform == 'domain' && tls(startTls: tls.socket.startTls).params != empty
     title: Preferred ciphers must include perfect forward secrecy (PFS)
     impact: 95
     tags:
@@ -2736,7 +2931,8 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-4-2-1
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-1
-    mql: tls.cipherSuites.any(forwardSecrecy)
+    mql: |
+      tls(startTls: tls.socket.startTls).cipherSuites.any(forwardSecrecy)
     docs:
       desc: |
         This check verifies that the server offers at least one cipher suite whose key exchange is ephemeral, so the session key cannot be recovered later from the server's long-term private key.
@@ -2861,6 +3057,9 @@ queries:
       - url: https://datatracker.ietf.org/doc/html/rfc8446
         title: TLS 1.3 RFC 8446
   - uid: mondoo-tls-security-mitigate-beast
+    filters: |
+      asset.platform == 'host' && tls(startTls: tls.socket.startTls).params != empty ||
+      asset.platform == 'domain' && tls(startTls: tls.socket.startTls).params != empty
     title: Mitigate BEAST attacks on the server-side
     impact: 70
     tags:
@@ -2880,11 +3079,11 @@ queries:
       compliance/pci-dss-4: pcidss-requirement-4-2-1
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-2
-    mql: |-
+    mql: |
       switch {
-        case tls.versions.containsOnly(["tls1.2", "tls1.3"]):
+        case tls(startTls: tls.socket.startTls).versions.containsOnly(["tls1.2", "tls1.3"]):
           score(100);
-        case tls.cipherSuites.none(
+        case tls(startTls: tls.socket.startTls).cipherSuites.none(
           nullCipher || anonymous || export || cbc || encryption == /des|rc2|idea/i
         ):
           score(80);
@@ -3021,6 +3220,9 @@ queries:
       - url: https://nvd.nist.gov/vuln/detail/CVE-2011-3389
         title: CVE-2011-3389 (BEAST) in the National Vulnerability Database
   - uid: mondoo-tls-security-cert-chain-verified
+    filters: |
+      asset.platform == 'host' && tls(startTls: tls.socket.startTls).params != empty ||
+      asset.platform == 'domain' && tls(startTls: tls.socket.startTls).params != empty
     title: Ensure the certificate chain is verified and trusted
     impact: 95
     tags:
@@ -3041,7 +3243,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: |
-      tls.certificates.first.isVerified == true
+      tls(startTls: tls.socket.startTls).certificates.first.isVerified == true
     docs:
       desc: |
         This check verifies that the certificate chain the server presents validates to a trusted root, which `openssl s_client` reports as `Verify return code: 0`.
@@ -3210,6 +3412,9 @@ queries:
       - url: https://docs.openssl.org/1.1.1/man1/verify/
         title: OpenSSL certificate chain verification
   - uid: mondoo-tls-security-cert-no-p256-ca-in-chain
+    filters: |
+      asset.platform == 'host' && tls(startTls: tls.socket.startTls).params != empty ||
+      asset.platform == 'domain' && tls(startTls: tls.socket.startTls).params != empty
     title: Ensure no certificate authority in the chain uses an ECDSA P-256 key
     impact: 80
     tags:
@@ -3229,7 +3434,7 @@ queries:
       compliance/soc2-2017: false
       compliance/vda-isa-5: vda-isa-5-5-1-1
     mql: |
-      tls.certificates.where(isCA).none(publicKeyCurve == "P-256")
+      tls(startTls: tls.socket.startTls).certificates.where(isCA).none(publicKeyCurve == "P-256")
     docs:
       desc: |
         This check fails when an intermediate or root certificate in the chain the server presents has an ECDSA key on the P-256 curve, which OpenSSL prints as `prime256v1`. The key of the server certificate is not evaluated, and chains whose certificate authorities use RSA or P-384 keys pass.
@@ -3319,7 +3524,142 @@ queries:
     refs:
       - url: https://blog.google/security/keeping-https-connections-safe-in-chrome/
         title: Keeping HTTPS Connections Safe in Chrome
+  - uid: mondoo-tls-security-cert-no-p256-server-key
+    title: Ensure the server certificate does not use an ECDSA P-256 key
+    impact: 60
+    filters: |
+      asset.platform == 'host' && tls(startTls: tls.socket.startTls).params != empty ||
+      asset.platform == 'domain' && tls(startTls: tls.socket.startTls).params != empty
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-cek-04
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-2
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-15
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-13
+      compliance/owasp-asvs-5: false
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1
+      compliance/soc2-2017: soc2-control-cc6-7-2
+      compliance/vda-isa-5: vda-isa-5-5-1-1
+    mql: |
+      time.now < parse.date("2028-01-01") ||
+      tls(startTls: tls.socket.startTls).certificates.where(isCA != true).none(publicKeyCurve == "P-256")
+    docs:
+      desc: |
+        This check verifies that the server certificate does not have an ECDSA key on the P-256 curve, which OpenSSL prints as `prime256v1`. Keys of the certificate authorities in the chain are not evaluated.
+
+        NIST has deprecated elliptic curves below 384 bits, P-256 included, and disallows them for signing and new key establishment after December 31, 2027. The check accepts 256-bit curves until that date and fails them from January 1, 2028.
+
+        **Why this matters**
+
+        The key of the server certificate proves the identity of the endpoint. P-256 is not known to be broken today, but its end date is fixed, and organizations that follow NIST have to stop signing with it by then. A quantum computer would need fewer resources to break P-256 than a larger curve, which is why the small curves end first.
+
+        Certificates are renewed often, so the change costs little when the next renewal creates a P-384 key. It costs much more when many endpoints have to be found and changed shortly before the date.
+      audit: |
+        ### Audit via openssl
+
+        Print the curve of the server certificate:
+
+        ```bash
+        openssl s_client -connect example.com:443 -servername example.com </dev/null 2>/dev/null \
+          | openssl x509 -noout -text \
+          | grep -E "Public Key Algorithm|ASN1 OID"
+        ```
+
+        A certificate with `ASN1 OID: prime256v1` fails from January 1, 2028. `secp384r1`, `secp521r1`, and RSA keys, which print no `ASN1 OID:` line, pass.
+      remediation:
+        - id: apache
+          desc: |
+            **Using Apache**
+
+            1. Create a P-384 key and a certificate signing request:
+
+                ```bash
+                openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 -sha384 -nodes \
+                  -keyout /etc/ssl/private/yourdomain.com.key \
+                  -out /etc/ssl/yourdomain.com.csr \
+                  -subj "/CN=yourdomain.com"
+                ```
+
+                With certbot, use `certbot certonly --key-type ecdsa --elliptic-curve secp384r1 -d yourdomain.com` instead.
+
+            2. Have the certificate authority sign the request, install the certificate, and reload:
+
+                ```apache
+                SSLCertificateFile      /etc/ssl/certs/yourdomain.com.fullchain.pem
+                SSLCertificateKeyFile   /etc/ssl/private/yourdomain.com.key
+                ```
+
+                ```bash
+                apachectl configtest
+                systemctl reload apache2   # Debian/Ubuntu
+                systemctl reload httpd     # RHEL/CentOS
+                ```
+        - id: nginx
+          desc: |
+            **Using Nginx**
+
+            1. Create a P-384 key and a certificate signing request:
+
+                ```bash
+                openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 -sha384 -nodes \
+                  -keyout /etc/ssl/private/yourdomain.com.key \
+                  -out /etc/ssl/yourdomain.com.csr \
+                  -subj "/CN=yourdomain.com"
+                ```
+
+                With certbot, use `certbot certonly --key-type ecdsa --elliptic-curve secp384r1 -d yourdomain.com` instead.
+
+            2. Have the certificate authority sign the request, install the certificate, and reload:
+
+                ```nginx
+                ssl_certificate     /etc/ssl/certs/yourdomain.com.fullchain.pem;
+                ssl_certificate_key /etc/ssl/private/yourdomain.com.key;
+                ```
+
+                ```bash
+                nginx -t && systemctl reload nginx
+                ```
+        - id: haproxy
+          desc: |
+            **Using HAProxy**
+
+            1. Create a P-384 key and a certificate signing request:
+
+                ```bash
+                openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 -sha384 -nodes \
+                  -keyout /etc/ssl/private/yourdomain.com.key \
+                  -out /etc/ssl/yourdomain.com.csr \
+                  -subj "/CN=yourdomain.com"
+                ```
+
+                With certbot, use `certbot certonly --key-type ecdsa --elliptic-curve secp384r1 -d yourdomain.com` instead.
+
+            2. Have the certificate authority sign the request, install the certificate, and reload:
+
+                ```bash
+                cat /etc/ssl/certs/yourdomain.com.fullchain.pem \
+                    /etc/ssl/private/yourdomain.com.key \
+                    > /etc/haproxy/certs/yourdomain.com.pem
+                chmod 0600 /etc/haproxy/certs/yourdomain.com.pem
+                haproxy -c -f /etc/haproxy/haproxy.cfg
+                systemctl reload haproxy
+                ```
+    refs:
+      - url: https://csrc.nist.gov/projects/crypto-transitions
+        title: NIST cryptographic transitions
+      - url: https://www.nist.gov/news-events/news/2026/12/usg-follow-joint-statement-post-quantum-cryptography
+        title: NIST news on the follow-up joint statement on post-quantum cryptography
+
   - uid: mondoo-tls-security-tls13-supported
+    filters: |
+      asset.platform == 'host' && tls(startTls: tls.socket.startTls).params != empty ||
+      asset.platform == 'domain' && tls(startTls: tls.socket.startTls).params != empty
     title: Ensure TLS 1.3 is supported
     impact: 60
     tags:
@@ -3339,7 +3679,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: |
-      tls.versions.contains("tls1.3")
+      tls(startTls: tls.socket.startTls).versions.contains("tls1.3")
     docs:
       desc: |
         This check verifies that the server offers TLS 1.3 alongside TLS 1.2, so clients that support it negotiate the newer protocol.
@@ -3458,6 +3798,9 @@ queries:
   # existing exceptions and the framework maps that reference it. The assertion is
   # revocation availability by either mechanism, as the title and docs describe.
   - uid: mondoo-tls-security-cert-ocsp-configured
+    filters: |
+      asset.platform == 'host' && tls(startTls: tls.socket.startTls).params != empty ||
+      asset.platform == 'domain' && tls(startTls: tls.socket.startTls).params != empty
     title: Ensure the certificate publishes OCSP or CRL revocation information
     impact: 60
     tags:
@@ -3477,7 +3820,7 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: |
-      tls.certificates.first.ocspServer != empty || tls.certificates.first.crlDistributionPoints != empty
+      tls(startTls: tls.socket.startTls).certificates.first.ocspServer != empty || tls(startTls: tls.socket.startTls).certificates.first.crlDistributionPoints != empty
     docs:
       desc: |
         This check verifies that the leaf certificate tells clients where to check whether it has been revoked, by carrying an OCSP responder URL in its Authority Information Access extension, a CRL distribution point, or both. Either one satisfies the check.
@@ -3639,6 +3982,9 @@ queries:
       - url: https://datatracker.ietf.org/doc/html/rfc6960
         title: OCSP RFC 6960
   - uid: mondoo-tls-security-no-sni-certificate-leak
+    filters: |
+      asset.platform == 'host' && tls(startTls: tls.socket.startTls).params != empty ||
+      asset.platform == 'domain' && tls(startTls: tls.socket.startTls).params != empty
     title: Ensure non-SNI connections do not expose a different certificate
     impact: 50
     tags:
@@ -3658,8 +4004,8 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-7-2
       compliance/vda-isa-5: vda-isa-5-5-1-2
     mql: |
-      if (tls.nonSniCertificates.length > 0) {
-        tls.nonSniCertificates.first.subject.commonName == tls.certificates.first.subject.commonName
+      if (tls(startTls: tls.socket.startTls).nonSniCertificates.length > 0) {
+        tls(startTls: tls.socket.startTls).nonSniCertificates.first.subject.commonName == tls(startTls: tls.socket.startTls).certificates.first.subject.commonName
       }
     docs:
       desc: |

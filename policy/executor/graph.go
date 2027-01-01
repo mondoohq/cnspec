@@ -1,4 +1,4 @@
-// Copyright Mondoo, Inc. 2024, 2026
+// Copyright Mondoo, Inc. 2024, 2027
 // SPDX-License-Identifier: BUSL-1.1
 
 package executor
@@ -50,9 +50,37 @@ func RescoreResolvedPolicy(
 	return ge.Execute()
 }
 
+// ExecuteOption configures ExecuteResolvedPolicy.
+type ExecuteOption func(*executeOptions)
+
+type executeOptions struct {
+	datapointCollectors []DatapointCollector
+}
+
+// DatapointCollector receives every raw datapoint result as the graph
+// produces it, before it is converted for storage: nested field errors are
+// still present on the llx.RawData. A result can arrive more than once (an
+// error replaced by a value as data comes in); the last one is current.
+type DatapointCollector interface {
+	SinkData([]*llx.RawResult)
+}
+
+// WithDatapointCollector adds a collector that sees the raw datapoint
+// results of the run.
+func WithDatapointCollector(c DatapointCollector) ExecuteOption {
+	return func(o *executeOptions) {
+		o.datapointCollectors = append(o.datapointCollectors, c)
+	}
+}
+
 func ExecuteResolvedPolicy(ctx context.Context, runtime llx.Runtime, collectorSvc policy.PolicyResolver, assetMrn string,
-	resolvedPolicy *policy.ResolvedPolicy, features mql.Features, progressReporter progress.Progress,
+	resolvedPolicy *policy.ResolvedPolicy, features mql.Features, progressReporter progress.Progress, execOpts ...ExecuteOption,
 ) error {
+	var eo executeOptions
+	for _, o := range execOpts {
+		o(&eo)
+	}
+
 	var opts []internal.BufferedCollectorOpt
 
 	riskOpt, err := internal.WithResolvedPolicy(resolvedPolicy)
@@ -75,6 +103,9 @@ func ExecuteResolvedPolicy(ctx context.Context, runtime llx.Runtime, collectorSv
 	}
 	builder.AddDatapointCollector(collector)
 	builder.AddScoreCollector(collector)
+	for _, c := range eo.datapointCollectors {
+		builder.AddDatapointCollector(c)
+	}
 
 	stats := scanstats.CollectorFromContext(ctx)
 	var counter *countingCollector

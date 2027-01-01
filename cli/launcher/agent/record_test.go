@@ -1,4 +1,4 @@
-// Copyright Mondoo, Inc. 2024, 2026
+// Copyright Mondoo, Inc. 2024, 2027
 // SPDX-License-Identifier: BUSL-1.1
 
 package agent
@@ -19,7 +19,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.mondoo.com/cnspec/cli/launcher/forms"
+	"go.mondoo.com/cnspec/internal/bundle"
+	"go.mondoo.com/cnspec/internal/checkdraft"
 	"go.mondoo.com/cnspec/internal/reportfixture"
+	"go.mondoo.com/cnspec/internal/requirements"
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/mql/providers-sdk/v1/resources"
 )
@@ -96,6 +99,14 @@ type fakeHost struct {
 	showErr   error
 	queries   []string
 	queryErr  error
+	drafts    []checkdraft.Draft
+	draftRun  DraftRun
+	saves     []string
+	questions []Question
+	reads     []FileRef
+	dropped   []string
+	shipped   []bundle.CopiedCheck
+	list      requirements.List
 	scans     []Scan
 	policies  []PolicyRef
 	bundles   map[string]*policy.Bundle
@@ -139,6 +150,45 @@ func (h *fakeHost) Query(_ context.Context, mql, asset, _ string) (string, error
 		return "", h.queryErr
 	}
 	return `["ok"]`, nil
+}
+func (h *fakeHost) Draft(_ context.Context, d checkdraft.Draft) (DraftRun, error) {
+	if h.queryErr != nil {
+		return DraftRun{}, h.queryErr
+	}
+	h.drafts = append(h.drafts, d)
+	return h.draftRun, nil
+}
+func (h *fakeHost) SavePolicy(_ context.Context, r SaveRequest) error {
+	if h.queryErr != nil {
+		return h.queryErr
+	}
+	s := r.File + ": " + strings.Join(r.Titles, ", ")
+	for _, c := range r.Copies {
+		s += " + " + c.Policy + "/" + c.UID
+	}
+	h.saves = append(h.saves, s)
+	return nil
+}
+func (h *fakeHost) DropDrafts(_ context.Context, titles []string) error {
+	h.dropped = append(h.dropped, titles...)
+	return h.queryErr
+}
+func (h *fakeHost) ShippedChecks(_ context.Context, checks []bundle.CopiedCheck) error {
+	h.shipped = append(h.shipped, checks...)
+	return h.queryErr
+}
+func (h *fakeHost) AllowRead(_ context.Context, f FileRef) error {
+	h.reads = append(h.reads, f)
+	return h.queryErr
+}
+func (h *fakeHost) Requirements() *requirements.List { return &h.list }
+func (h *fakeHost) AskUser(_ context.Context, q Question) error {
+	h.questions = append(h.questions, q)
+	return h.queryErr
+}
+func (h *fakeHost) SaveCoverage(_ context.Context, file string) error {
+	h.saves = append(h.saves, "coverage: "+file)
+	return h.queryErr
 }
 func (h *fakeHost) Show(v View) error {
 	if h.showErr != nil {
