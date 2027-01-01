@@ -1,4 +1,4 @@
-// Copyright Mondoo, Inc. 2024, 2026
+// Copyright Mondoo, Inc. 2024, 2027
 // SPDX-License-Identifier: BUSL-1.1
 
 package agent
@@ -65,6 +65,16 @@ type Proposal struct {
 // Connect tells whether the user is asked to connect only, for MQL.
 func (p Proposal) Connect() bool { return p.Mode == "connect" }
 
+// Question is what the agent asks the user about requirements.
+type Question struct {
+	IDs []string
+	// About are the requirements with these IDs, empty when there is no list.
+	About []requirements.Item
+	Text  string
+	// Recommend is the answer the agent advises.
+	Recommend string
+}
+
 // Host is the launcher, as the tools see it.
 type Host interface {
 	Catalog
@@ -102,6 +112,9 @@ type Host interface {
 	AllowRead(ctx context.Context, f FileRef) error
 	// Requirements is the conversation's list of requirements.
 	Requirements() *requirements.List
+	// AskUser asks the user about requirements. It returns once the question
+	// waits for them, or says why it cannot ask.
+	AskUser(ctx context.Context, q Question) error
 	// SaveCoverage asks the user to save what covers each requirement to a CSV
 	// file, the default one when empty. It returns as SavePolicy does.
 	SaveCoverage(ctx context.Context, file string) error

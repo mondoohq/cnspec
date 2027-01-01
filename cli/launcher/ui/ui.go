@@ -1,4 +1,4 @@
-// Copyright Mondoo, Inc. 2024, 2026
+// Copyright Mondoo, Inc. 2024, 2027
 // SPDX-License-Identifier: BUSL-1.1
 
 // Package ui is `cnspec agent`: pick a connector, fill in its form, and scan.
@@ -461,6 +461,10 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 		return nil
 	case readFileMsg:
 		m.allowRead(msg)
+		return nil
+	case askUserMsg:
+		m.askUser(msg.q)
+		msg.reply <- nil
 		return nil
 	case saveCoverageMsg:
 		msg.reply <- m.saveCoverage(msg.file)

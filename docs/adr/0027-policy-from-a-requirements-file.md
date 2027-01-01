@@ -1,7 +1,7 @@
 # 0027. A policy from a file of requirements, in the chat
 
 - **Status:** Proposed
-- **Date:** 2026-12-30
+- **Date:** 2026-12-30 (point 9: 2026-12-31)
 - **Deciders:** @chris-rock
 - **Consulted / Informed:** cnspec launcher owners, policy owners
 
@@ -110,6 +110,22 @@ program is cnspec.
    zip file, and only cell text is needed. A formula gives the value Excel
    stored with it.
 
+9. **cnspec asks the user what the agent cannot decide** (`requirements`, action
+   `ask`): what a requirement means, which systems it is for, or which of two
+   holds when they contradict each other. The question shows the requirements in
+   the words of the file, the agent's question, and the answer it recommends. The
+   agent must give one. The user agrees, or leaves the rows open and may type
+   another answer.
+   - Until the answer, cnspec refuses a check for these rows. Without that rule a
+     model can write the check for one side of a contradiction and leave only the
+     other side open.
+   - The agent can no longer set a row to open with a reason: a question that is
+     only in the coverage file or in a long reply is easily missed.
+   - A row left open keeps the question and the recommendation as its reason in
+     the coverage file.
+   - Rows are only refused when the agent asks. cnspec does not find
+     contradictions itself.
+
 Whether a check tests what its row says is still the model's judgement, and the
 user's when they save. cnspec knows that a row has a check, not that it is the
 right one.
@@ -140,6 +156,11 @@ that looks right and tests too little, as in 0026, and a question about 40
 checks makes it easier to miss. That is why the question shows results, and
 why untested checks are asked about one by one.
 
+**A question can persuade.** Its text and the recommendation come from the model,
+which read an untrusted file. The rows are shown from the file itself, "Leave it
+open" has the focus, and agreeing saves nothing: the check still goes through the
+draft and the question to save.
+
 **Writing.** An agent that names the path could aim at a policy that is already
 in use. The tool only adds checks, does not follow links, refuses a file that
 does not parse, and shows that the file exists.
@@ -165,8 +186,9 @@ a schema lookup, a query and a draft.
   runs longer before it is stopped; the user can stop it at any time.
 - The tool list is kept small for small models. `requirements` is about 1.2 KB.
   The other tools' texts were cut where they repeated the instructions, so the
-  list stays within 11 KB. That worked once: the next tool needs a higher
-  limit, or a list that depends on the session. How the shorter texts do with
+  list stays within 11 KB. That worked once: the question of point 9 added 109
+  bytes and moved the limit to 11.2 KB. The next tool needs a higher one, or a
+  list that depends on the session. How the shorter texts do with
   small models was not measured.
 
 ## Consequences
