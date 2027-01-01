@@ -1,9 +1,9 @@
-# Copyright Mondoo, Inc. 2024, 2026
+# Copyright Mondoo, Inc. 2024, 2027
 # SPDX-License-Identifier: BUSL-1.1
 policies:
   - uid: mondoo-netscaler-security
     name: Mondoo NetScaler ADC Security
-    version: 1.0.1
+    version: 1.0.2
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -1814,7 +1814,8 @@ queries:
       netscaler.sslVirtualServers.all(
         certificates.all(
           publicKeyAlgorithm == "rsaEncryption" && publicKeySize >= 2048 ||
-          publicKeyAlgorithm == "id-ecPublicKey" && publicKeySize >= 256
+          publicKeyAlgorithm == "id-ecPublicKey" && publicKeySize >= 384 ||
+          publicKeyAlgorithm == "id-ecPublicKey" && publicKeySize >= 256 && time.now < parse.date("2028-01-01")
         )
       )
     docs:
@@ -1822,6 +1823,8 @@ queries:
         This check verifies that every server certificate bound to an SSL virtual server uses a key of adequate strength.
 
         The public key of a server certificate authenticates the virtual server to its clients. The check examines every server certificate bound to a load-balancing, content-switching, Gateway, or AAA virtual server and requires an RSA key of at least 2048 bits or an elliptic curve key of at least 256 bits. A certificate with any other key type fails.
+
+        NIST has deprecated elliptic curves below 384 bits, P-256 included, and disallows them for signing and new key establishment after December 31, 2027. The check accepts 256-bit curves until that date and fails them from January 1, 2028.
 
         **Why this matters**
 
@@ -1837,13 +1840,13 @@ queries:
 
         2. Read `Public Key Algorithm` and `Public Key size`.
 
-        A passing result shows `rsaEncryption` with 2048 or more, or an EC key of 256 or more. A failing result shows a smaller key.
+        A passing result shows `rsaEncryption` with 2048 or more, or an EC key of 384 or more. An EC key of 256 passes until December 31, 2027. A failing result shows a smaller key.
       remediation:
         - id: console
           desc: |
             To replace a weak certificate key using the NetScaler GUI:
 
-            1. Navigate to **Traffic Management > SSL > SSL Files**, open the **Keys** tab, and create an RSA key of 2048 bits or more, or an ECDSA key on the P-256 or P-384 curve.
+            1. Navigate to **Traffic Management > SSL > SSL Files**, open the **Keys** tab, and create an RSA key of 2048 bits or more, or an ECDSA key on the P-384 curve.
             2. Create a certificate signing request for it on the **CSRs** tab and have the CA sign it.
             3. Navigate to **Traffic Management > SSL > Certificates > Server Certificates**, select the certificate-key pair, choose **Update**, and select the new certificate and key.
             4. **Save** the configuration.
@@ -1865,6 +1868,8 @@ queries:
     refs:
       - url: https://docs.netscaler.com/us/en/netscaler-adc-secure-deployment/netscaler-adc-secure-deployment/netscaler-cryptographic-recommendations.html
         title: NetScaler cryptographic recommendations
+      - url: https://csrc.nist.gov/projects/crypto-transitions
+        title: NIST cryptographic transitions
 
   - uid: mondoo-netscaler-security-ssl-certificates-sha2-signature
     title: Ensure certificates bound to SSL virtual servers have SHA-2 signatures

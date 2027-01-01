@@ -1,4 +1,4 @@
-// Copyright Mondoo, Inc. 2024, 2026
+// Copyright Mondoo, Inc. 2024, 2027
 // SPDX-License-Identifier: BUSL-1.1
 
 package agent
@@ -26,7 +26,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -34,8 +33,9 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 )
 
-// maxToolRounds bounds the model's tool calls in one turn.
-var maxToolRounds = 10
+// maxToolRounds bounds the model's tool calls in one turn. A group of ten
+// requirements takes a few calls each (guides/checks.md).
+var maxToolRounds = 40
 
 // maxToolCalls bounds the tool calls of one answer, and maxAnswer the bytes a
 // server streams for it.
@@ -143,6 +143,7 @@ func (a *llmAdapter) Prompt(ctx context.Context, req acp.PromptRequest) (acp.Pro
 	a.turn = cancel
 	a.history = append(a.history, llmMsg{Role: "user", Content: promptText(req.Prompt)})
 	kept := len(a.history)
+	tools := a.mcp // Close clears it, also while the turn runs
 	a.mu.Unlock()
 	defer func() {
 		a.mu.Lock()
@@ -150,7 +151,10 @@ func (a *llmAdapter) Prompt(ctx context.Context, req acp.PromptRequest) (acp.Pro
 		a.mu.Unlock()
 	}()
 
-	stop, err := a.loop(ctx)
+	if tools == nil {
+		return acp.PromptResponse{}, errors.New("the session is closed")
+	}
+	stop, err := a.loop(ctx, tools)
 	if ctx.Err() != nil {
 		stop, err = acp.StopReasonCancelled, nil
 	}
@@ -163,7 +167,7 @@ func (a *llmAdapter) Prompt(ctx context.Context, req acp.PromptRequest) (acp.Pro
 }
 
 // loop asks the model and runs its tool calls until it answers.
-func (a *llmAdapter) loop(ctx context.Context) (acp.StopReason, error) {
+func (a *llmAdapter) loop(ctx context.Context, tools *mcpClient) (acp.StopReason, error) {
 	update := func(u acp.SessionUpdate) {
 		_ = a.sink.SessionUpdate(ctx, acp.SessionNotification{SessionId: a.session, Update: u})
 	}
@@ -179,7 +183,7 @@ func (a *llmAdapter) loop(ctx context.Context) (acp.StopReason, error) {
 		a.mu.Lock()
 		msgs := append([]llmMsg{}, a.history...)
 		a.mu.Unlock()
-		turn, err := a.api.chat(ctx, msgs, a.mcp.tools, out)
+		turn, err := a.api.chat(ctx, msgs, tools.tools, out)
 		if err != nil {
 			return "", a.serverError(err)
 		}
@@ -196,7 +200,10 @@ func (a *llmAdapter) loop(ctx context.Context) (acp.StopReason, error) {
 			return "", a.serverError(fmt.Errorf("the model called %d tools at once; at most %d run", len(turn.Calls), maxToolCalls))
 		}
 		for _, c := range turn.Calls {
-			result := a.run(ctx, c, update)
+			if ctx.Err() != nil {
+				return acp.StopReasonCancelled, nil
+			}
+			result := a.run(ctx, tools, c, update)
 			if ctx.Err() != nil {
 				return acp.StopReasonCancelled, nil
 			}
@@ -209,11 +216,11 @@ func (a *llmAdapter) loop(ctx context.Context) (acp.StopReason, error) {
 
 // run runs one tool call, showing it in the chat, and returns what the
 // model reads.
-func (a *llmAdapter) run(ctx context.Context, c llmCall, update func(acp.SessionUpdate)) string {
+func (a *llmAdapter) run(ctx context.Context, tools *mcpClient, c llmCall, update func(acp.SessionUpdate)) string {
 	id := acp.ToolCallId(c.ID)
 	var input any
 	valid := json.Unmarshal([]byte(cmpOr(c.Args, "{}")), &input) == nil
-	update(acp.StartToolCall(id, "cnspec: "+c.Name, acp.WithStartKind(toolKind(c.Name)),
+	update(acp.StartToolCall(id, "cnspec: "+c.Name, acp.WithStartKind(toolKind(tools.tools, c.Name)),
 		acp.WithStartStatus(acp.ToolCallStatusInProgress), acp.WithStartRawInput(input)))
 	text, isErr := "", true
 	switch {
@@ -221,7 +228,7 @@ func (a *llmAdapter) run(ctx context.Context, c llmCall, update func(acp.Session
 		text = "the arguments are not valid JSON; call the tool again with a JSON object"
 	default:
 		var err error
-		text, isErr, err = a.mcp.callTool(ctx, c.Name, json.RawMessage(cmpOr(c.Args, "{}")))
+		text, isErr, err = tools.callTool(ctx, c.Name, json.RawMessage(cmpOr(c.Args, "{}")))
 		if err != nil {
 			text = err.Error()
 		}
@@ -511,6 +518,9 @@ func (c *ollamaChat) chat(ctx context.Context, msgs []llmMsg, tools []Tool, out 
 			if json.Unmarshal(tc.Function.Arguments, &s) == nil {
 				args = s // some models send the arguments as a string
 			}
+			if tc.Function.Name == "" {
+				continue
+			}
 			id := tc.ID
 			if id == "" {
 				id = fmt.Sprintf("call_%d_%d", len(msgs), len(turn.Calls))
@@ -603,16 +613,12 @@ func promptText(blocks []acp.ContentBlock) string {
 	return s
 }
 
-// toolKind guesses the ACP kind of one of cnspec's tools from its name.
-func toolKind(tool string) acp.ToolKind {
-	switch {
-	case tool == "search" || tool == "mql-schema-suggestion":
-		return acp.ToolKindSearch
-	case slices.Contains([]string{"findings", "query_details", "policy_details", "version"}, tool),
-		strings.HasPrefix(tool, "mql-"):
-		return acp.ToolKindRead
-	case tool == "query":
-		return acp.ToolKindExecute
+// toolKind is the ACP kind of one of the session's tools.
+func toolKind(tools []Tool, name string) acp.ToolKind {
+	for _, t := range tools {
+		if t.Name == name && t.Annotations.ReadOnly {
+			return acp.ToolKindRead
+		}
 	}
 	return acp.ToolKindOther
 }

@@ -1,9 +1,9 @@
-# Copyright Mondoo, Inc. 2024, 2026
+# Copyright Mondoo, Inc. 2024, 2027
 # SPDX-License-Identifier: BUSL-1.1
 policies:
   - uid: mondoo-aoscx-security
     name: Mondoo HPE Aruba Networking AOS-CX Security
-    version: 1.0.0
+    version: 1.0.1
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -565,22 +565,26 @@ queries:
     mql: |
       aoscx.sshServer.kexAlgorithms != empty
       aoscx.sshServer.kexAlgorithms.none(_ == /sha1|group1-/)
+      aoscx.sshServer.kexAlgorithms.none(_ == "ecdh-sha2-nistp256") ||
+      time.now < parse.date("2028-01-01")
     docs:
       desc: |
         This check verifies that SSH session keys are agreed with key exchange algorithms that resist known attacks.
 
         AOS-CX sets the allowed key exchange algorithms with `ssh key-exchange-algorithms`. Without that command the firmware default list applies. This check requires an explicit list that contains no SHA-1 based algorithm and no 1024-bit Diffie-Hellman group 1.
 
+        `ecdh-sha2-nistp256` is accepted only for a limited time. NIST has deprecated elliptic curves below 384 bits, P-256 included, and disallows them for signing and new key establishment after December 31, 2027. The check accepts 256-bit curves until that date and fails them from January 1, 2028.
+
         **Why this matters**
 
         The key exchange decides the keys that protect the rest of the session. Diffie-Hellman group 1 uses a 1024-bit prime, which the Logjam research showed to be within reach of well-funded attackers through precomputation, and SHA-1 based key exchanges rest on a hash with practical collision attacks. A recorded session protected by a weak exchange can be decrypted later.
 
-        Use `curve25519-sha256`, the ECDH NIST curves with SHA-2, or Diffie-Hellman group 14 or larger with SHA-2.
+        Use `curve25519-sha256`, ECDH on the NIST curves P-384 and P-521, or Diffie-Hellman group 14 or larger with SHA-2.
       audit: |
         1. Connect to the switch over SSH or the console.
         2. Run `show running-config | include ssh key-exchange-algorithms`.
 
-        If the output lists only algorithms without `sha1` or `group1-` in their names, the check passes. If the line is absent, the firmware default list applies and the check fails.
+        If the output lists only algorithms without `sha1` or `group1-` in their names, the check passes. From January 1, 2028, `ecdh-sha2-nistp256` fails as well. If the line is absent, the firmware default list applies and the check fails.
       remediation:
         - id: cli
           desc: |
@@ -592,7 +596,7 @@ queries:
 
             ```text
             configure terminal
-            ssh key-exchange-algorithms curve25519-sha256 ecdh-sha2-nistp384 ecdh-sha2-nistp256 diffie-hellman-group16-sha512 diffie-hellman-group14-sha256
+            ssh key-exchange-algorithms curve25519-sha256 ecdh-sha2-nistp384 diffie-hellman-group16-sha512 diffie-hellman-group14-sha256
             end
             write memory
             ```
@@ -601,6 +605,8 @@ queries:
         title: CIS HPE Aruba Networking Benchmarks
       - url: https://weakdh.org/
         title: "Weak Diffie-Hellman and the Logjam Attack"
+      - url: https://csrc.nist.gov/projects/crypto-transitions
+        title: NIST cryptographic transitions
   - uid: mondoo-aoscx-security-ssh-strong-host-key-algorithms
     title: Ensure the SSH server does not offer SHA-1 or DSA host key signatures
     impact: 60
