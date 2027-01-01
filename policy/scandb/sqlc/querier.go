@@ -28,7 +28,7 @@ type Querier interface {
 	// Finding operations (optional tables, announced by their presence;
 	// schema_version stays 1.0 - see SchemaVersion)
 	InsertFinding(ctx context.Context, arg InsertFindingParams) error
-	// Copyright Mondoo, Inc. 2024, 2026
+	// Copyright Mondoo, Inc. 2024, 2027
 	// SPDX-License-Identifier: BUSL-1.1
 	// Metadata operations
 	InsertMetadata(ctx context.Context, arg InsertMetadataParams) error

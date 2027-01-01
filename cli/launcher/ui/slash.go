@@ -1,4 +1,4 @@
-// Copyright Mondoo, Inc. 2024, 2026
+// Copyright Mondoo, Inc. 2024, 2027
 // SPDX-License-Identifier: BUSL-1.1
 
 package ui
@@ -41,6 +41,8 @@ var localCommands = []slashCmd{
 	{name: "new", args: "", desc: "start a new conversation", needsAgent: true},
 	{name: "stop", args: "", desc: "stop the agent's answer, or the scan"},
 	{name: "export", args: "json|yaml", desc: "write the results on screen to a file"},
+	{name: "save", args: "[file]", desc: "review the policy the agent drafted and save it to a file", needsAgent: true},
+	{name: "requirements", args: "[file]", desc: "what covers the requirements the agent works on; with a file, save it as CSV", needsAgent: true},
 	{name: "disconnect", args: "[n|name]", desc: "close a connection: the current target, or one by number or name"},
 	{name: "expand", args: "", desc: "expand the chat"},
 	{name: "collapse", args: "", desc: "collapse the chat"},
@@ -379,6 +381,11 @@ func (m *model) runLocal(name, args string) tea.Cmd {
 			return nil
 		}
 		return func() tea.Msg { return exportMsg{format} }
+	case "save":
+		a.expanded, m.dockFocus = true, true
+		return m.reviewDrafts(args)
+	case "requirements":
+		m.requirementsCommand(args)
 	case "disconnect":
 		return m.disconnectCommand(args)
 	case "expand":
@@ -482,6 +489,9 @@ func (a *agentUI) reset() {
 	a.base += len(a.entries) // an old query's line never matches a new one
 	a.entries, a.queued, a.commands, a.offers, a.sized = nil, nil, nil, nil, 0
 	a.finding, a.noted, a.scroll = nil, false, 0
+	a.readable = nil
+	a.host.list.Clear()
+	a.drafts = draftState{round: a.drafts.round + 1}
 }
 
 // permissionsText is what /permissions shows.
