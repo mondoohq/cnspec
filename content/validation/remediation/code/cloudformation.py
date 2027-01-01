@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright Mondoo, Inc. 2024, 2026
+# Copyright Mondoo, Inc. 2024, 2027
 # SPDX-License-Identifier: BUSL-1.1
 #
 # Validates the CloudFormation snippets in `- id: cloudformation` remediation
@@ -25,7 +25,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # content/validati
 from paths import CONTENT_DIR, REPO_ROOT  # noqa: E402
 
 TARGETS = {
-    "aws": [CONTENT_DIR / "mondoo-aws-security.mql.yaml"],
+    "aws": [
+        CONTENT_DIR / "mondoo-aws-security.mql.yaml",
+        CONTENT_DIR / "mondoo-aws-resilience.mql.yaml",
+    ],
 }
 
 # A remediation snippet opens at `Resources:` and demonstrates the one setting

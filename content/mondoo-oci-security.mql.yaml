@@ -1,9 +1,9 @@
-# Copyright Mondoo, Inc. 2024, 2026
+# Copyright Mondoo, Inc. 2024, 2027
 # SPDX-License-Identifier: BUSL-1.1
 policies:
   - uid: mondoo-oci-security
     name: Mondoo Oracle Cloud Infrastructure (OCI) Security
-    version: 5.1.2
+    version: 5.1.3
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -15617,7 +15617,7 @@ queries:
   # IPSec tunnel cryptography
   # ---------------------------------------------------------------------------
   - uid: mondoo-oci-security-ipsec-tunnel-strong-dh-group
-    title: Ensure IPSec tunnels do not use Diffie-Hellman group 2 or 5
+    title: Ensure IPSec tunnels do not use weak Diffie-Hellman groups
     impact: 75
     tags:
       compliance/bsi-sys-1-5: false
@@ -15653,9 +15653,13 @@ queries:
           mondoo.com/filter-icon: terraform
     docs:
       desc: |
-        This check verifies that no site-to-site VPN tunnel uses Diffie-Hellman group 2 or group 5, for either the phase 1 IKE key exchange or the phase 2 IPSec rekey.
+        This check verifies that no site-to-site VPN tunnel uses Diffie-Hellman group 2, 5, 22, 23, or 24, for either the phase 1 IKE key exchange or the phase 2 IPSec rekey.
 
-        Group 2 is a 1024-bit MODP prime and group 5 is 1536-bit. Both are fixed, standardized primes shared by everyone who selects them, which makes them the cheapest possible target for precomputation: the expensive work is done once against the prime and then reused against every exchange that chose it. Group 14 at 2048 bits and above keep the discrete-logarithm problem out of practical reach. The check reads the configured group on tunnels carrying a custom proposal set, and the negotiated group on tunnels whose IKE or ESP association is up. A tunnel left on Oracle's default proposals reports no configured group, and those defaults do not include the weak ones. Edit proposals under Networking > Customer connectivity > Site-to-Site VPN, or through the phase one and phase two detail blocks of the Terraform tunnel management resource.
+        Group 2 is a 1024-bit MODP prime and group 5 is 1536-bit. Both are fixed, standardized primes shared by everyone who selects them, which makes them the cheapest possible target for precomputation: the expensive work is done once against the prime and then reused against every exchange that chose it. Group 14 at 2048 bits keeps the discrete-logarithm problem out of practical reach, and so do the elliptic curve groups 19 and 20.
+
+        A higher number is not always a stronger group. Groups 22, 23, and 24 work in small prime order subgroups, their primes are not safe primes, and the seeds behind them were never published. NIST disallows finite field Diffie-Hellman with parameters of this type, and RFC 8247 advises against all three for IKEv2. OCI offers group 24 for phase 2.
+
+        The check reads the configured group on tunnels carrying a custom proposal set, and the negotiated group on tunnels whose IKE or ESP association is up. A tunnel left on Oracle's default proposals reports no configured group, so only the group it negotiated is judged. Oracle documents group 5 as the phase 2 default, so such a tunnel can fail once it is up. Edit proposals under Networking > Customer connectivity > Site-to-Site VPN, or through the phase one and phase two detail blocks of the Terraform tunnel management resource.
 
         **Why this matters**
 
@@ -15665,7 +15669,7 @@ queries:
 
         Recorded traffic stays attackable. Ciphertext captured today can be decrypted whenever the exchange finally falls, so a weak group is a retroactive exposure across everything the tunnel has already carried.
 
-        Configure group 14 or higher on both phases together, and apply the matching change on the customer-premises equipment before or alongside it. A custom proposal set is worth keeping only when it is stronger than Oracle's default, never when it is weaker.
+        Configure group 20, which Oracle recommends for phase 1, on both phases together, and apply the matching change on the customer-premises equipment before or alongside it. A custom proposal set is worth keeping only when it is stronger than Oracle's default, never when it is weaker.
       audit: |
         ### Audit via Console
 
@@ -15673,7 +15677,7 @@ queries:
         2. Open each IPSec connection and select a tunnel.
         3. Review **Phase 1** and **Phase 2** under the tunnel's IPSec configuration.
 
-        A passing tunnel either uses Oracle's default proposals or names group 14 or higher in both phases. A failing tunnel names group 2 or group 5 in either.
+        A passing tunnel shows group 14, 19, or 20 in both phases. A failing tunnel shows group 2, 5, 22, 23, or 24 in either, as a custom setting or as the group negotiated from Oracle's default proposals.
 
         ### Audit via CLI
 
@@ -15683,7 +15687,7 @@ queries:
         oci network ip-sec-tunnel list --ipsc-id <ipsec-connection-ocid>
         ```
 
-        A passing tunnel returns `customDhGroup` of `GROUP14` or higher, or reports no custom configuration. A failing tunnel returns `GROUP2` or `GROUP5`.
+        A passing tunnel returns a group of `GROUP14`, `GROUP19`, or `GROUP20` in both phases, for the custom configuration where one is set and for the negotiated group while the tunnel is up. A failing tunnel returns `GROUP2`, `GROUP5`, `GROUP22`, `GROUP23`, or `GROUP24` in either phase.
       remediation:
         - id: console
           desc: |
@@ -15691,16 +15695,16 @@ queries:
 
             1. Navigate to **Networking > Customer connectivity > Site-to-Site VPN** and open the IPSec connection.
             2. Select the tunnel, then select **Edit**.
-            3. Under **Phase 1** and **Phase 2**, set the Diffie-Hellman group to **GROUP14** or higher.
+            3. Under **Phase 1** and **Phase 2**, set the Diffie-Hellman group to **GROUP20**. **GROUP14** and **GROUP19** also pass. Do not select **GROUP24**.
             4. Select **Save changes** and apply the matching proposal on the customer-premises equipment.
         - id: cli
           desc: |
-            To raise a tunnel's Diffie-Hellman group using the OCI CLI, set a custom proposal on both phases. Phase 1 takes the group as `diffieHelmanGroup`, spelled as the API spells it, and phase 2 applies its group through perfect forward secrecy as `pfsDhGroup`. A custom proposal must name every parameter of its phase, the authentication and encryption algorithms and the lifetime as well as the group, or OCI rejects it. Use `GROUP14` or a stronger group such as `GROUP19` or `GROUP20`, and apply the same proposal on the customer-premises equipment, or the tunnel will not re-establish:
+            To raise a tunnel's Diffie-Hellman group using the OCI CLI, set a custom proposal on both phases. Phase 1 takes the group as `diffieHelmanGroup`, spelled as the API spells it, and phase 2 applies its group through perfect forward secrecy as `pfsDhGroup`. A custom proposal must name every parameter of its phase, the authentication and encryption algorithms and the lifetime as well as the group, or OCI rejects it. Use `GROUP20`, or `GROUP14` where the customer-premises equipment has no elliptic curve support, and apply the same proposal on the customer-premises equipment, or the tunnel will not re-establish:
 
             ```bash
             oci network ip-sec-tunnel update --ipsc-id <ipsec-connection-ocid> --tunnel-id <tunnel-ocid> \
-              --phase-one-config '{"isCustomPhaseOneConfig":true,"authenticationAlgorithm":"SHA2_384","encryptionAlgorithm":"AES_256_CBC","diffieHelmanGroup":"GROUP14","lifetimeInSeconds":28800}' \
-              --phase-two-config '{"isCustomPhaseTwoConfig":true,"authenticationAlgorithm":"HMAC_SHA2_256_128","encryptionAlgorithm":"AES_256_CBC","lifetimeInSeconds":3600,"isPfsEnabled":true,"pfsDhGroup":"GROUP14"}'
+              --phase-one-config '{"isCustomPhaseOneConfig":true,"authenticationAlgorithm":"SHA2_384","encryptionAlgorithm":"AES_256_CBC","diffieHelmanGroup":"GROUP20","lifetimeInSeconds":28800}' \
+              --phase-two-config '{"isCustomPhaseTwoConfig":true,"authenticationAlgorithm":"HMAC_SHA2_256_128","encryptionAlgorithm":"AES_256_CBC","lifetimeInSeconds":3600,"isPfsEnabled":true,"pfsDhGroup":"GROUP20"}'
             ```
         - id: terraform
           desc: |
@@ -15714,13 +15718,13 @@ queries:
 
               phase_one_details {
                 is_custom_phase_one_config = true
-                custom_dh_group            = "GROUP14"
+                custom_dh_group            = "GROUP20"
                 custom_encryption_algorithm = "AES_256_CBC"
               }
 
               phase_two_details {
                 is_custom_phase_two_config = true
-                dh_group                   = "GROUP14"
+                dh_group                   = "GROUP20"
                 is_pfs_enabled             = true
               }
             }
@@ -15728,6 +15732,10 @@ queries:
     refs:
       - url: https://docs.oracle.com/en-us/iaas/Content/Network/Reference/supportedIPsecparams.htm
         title: OCI supported IPSec parameters
+      - url: https://csrc.nist.gov/projects/crypto-transitions/timelines
+        title: NIST cryptographic transition timelines
+      - url: https://www.rfc-editor.org/rfc/rfc8247
+        title: RFC 8247 Algorithm Implementation Requirements and Usage Guidance for IKEv2
   - uid: mondoo-oci-security-ipsec-tunnel-strong-dh-group-oci
     filters: asset.platform == 'oci'
     mql: |
@@ -15740,19 +15748,19 @@ queries:
       oci.network.ipsecConnections.all(
         tunnels.all(
           isCustomPhase1Config == false ||
-          phase1ConfiguredDhGroup != "GROUP2" && phase1ConfiguredDhGroup != "GROUP5"
+          phase1ConfiguredDhGroup != /^GROUP(2|5|22|23|24)$/
         ) &&
         tunnels.all(
           isCustomPhase2Config == false ||
-          phase2ConfiguredDhGroup != "GROUP2" && phase2ConfiguredDhGroup != "GROUP5"
+          phase2ConfiguredDhGroup != /^GROUP(2|5|22|23|24)$/
         )
       )
       oci.network.ipsecConnections.all(
         tunnels.where(isIkeEstablished == true).all(
-          phase1DhGroup != "GROUP2" && phase1DhGroup != "GROUP5"
+          phase1DhGroup != /^GROUP(2|5|22|23|24)$/
         ) &&
         tunnels.where(isEspEstablished == true).all(
-          phase2DhGroup != "GROUP2" && phase2DhGroup != "GROUP5"
+          phase2DhGroup != /^GROUP(2|5|22|23|24)$/
         )
       )
   - uid: mondoo-oci-security-ipsec-tunnel-strong-dh-group-terraform-hcl
@@ -15766,11 +15774,11 @@ queries:
       terraform.resources('oci_core_ipsec_connection_tunnel_management').all(
         blocks.where(type == "phase_one_details").all(
           arguments['is_custom_phase_one_config'] != true ||
-          arguments['custom_dh_group'] != 'GROUP2' && arguments['custom_dh_group'] != 'GROUP5'
+          arguments['custom_dh_group'] != /^GROUP(2|5|22|23|24)$/
         ) &&
         blocks.where(type == "phase_two_details").all(
           arguments['is_custom_phase_two_config'] != true ||
-          arguments['dh_group'] != 'GROUP2' && arguments['dh_group'] != 'GROUP5'
+          arguments['dh_group'] != /^GROUP(2|5|22|23|24)$/
         )
       )
   - uid: mondoo-oci-security-ipsec-tunnel-strong-dh-group-terraform-plan
@@ -15784,7 +15792,7 @@ queries:
           _['phase_one_details'] == empty ||
           _['phase_one_details'].all(
             _['is_custom_phase_one_config'] != true ||
-            _['custom_dh_group'] != 'GROUP2' && _['custom_dh_group'] != 'GROUP5'
+            _['custom_dh_group'] != /^GROUP(2|5|22|23|24)$/
           )
         )
       terraform.plan.resourceChanges
@@ -15794,7 +15802,7 @@ queries:
           _['phase_two_details'] == empty ||
           _['phase_two_details'].all(
             _['is_custom_phase_two_config'] != true ||
-            _['dh_group'] != 'GROUP2' && _['dh_group'] != 'GROUP5'
+            _['dh_group'] != /^GROUP(2|5|22|23|24)$/
           )
         )
   - uid: mondoo-oci-security-ipsec-tunnel-strong-dh-group-terraform-state
@@ -15808,7 +15816,7 @@ queries:
           _['phase_one_details'] == empty ||
           _['phase_one_details'].all(
             _['is_custom_phase_one_config'] != true ||
-            _['custom_dh_group'] != 'GROUP2' && _['custom_dh_group'] != 'GROUP5'
+            _['custom_dh_group'] != /^GROUP(2|5|22|23|24)$/
           )
         )
       terraform.state.resources
@@ -15818,7 +15826,7 @@ queries:
           _['phase_two_details'] == empty ||
           _['phase_two_details'].all(
             _['is_custom_phase_two_config'] != true ||
-            _['dh_group'] != 'GROUP2' && _['dh_group'] != 'GROUP5'
+            _['dh_group'] != /^GROUP(2|5|22|23|24)$/
           )
         )
 

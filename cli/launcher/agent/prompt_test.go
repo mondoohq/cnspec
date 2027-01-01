@@ -1,4 +1,4 @@
-// Copyright Mondoo, Inc. 2024, 2026
+// Copyright Mondoo, Inc. 2024, 2027
 // SPDX-License-Identifier: BUSL-1.1
 
 package agent
@@ -53,10 +53,10 @@ func TestExamplesCompile(t *testing.T) {
 }
 
 func TestGuide(t *testing.T) {
-	assert.Equal(t, []string{"hosts", "mql", "targets"}, guideTopics())
+	assert.Equal(t, []string{"checks", "hosts", "mql", "targets"}, guideTopics())
 	g, err := Guide(" Targets ")
 	require.NoError(t, err)
 	assert.Contains(t, g, "https://github.com/mondoohq/secure-stack", "credits the skills it distills")
 	_, err = Guide("../prompt")
-	assert.ErrorContains(t, err, "there are: hosts, mql, targets")
+	assert.ErrorContains(t, err, "there are: checks, hosts, mql, targets")
 }
