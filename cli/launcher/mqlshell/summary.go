@@ -1,4 +1,4 @@
-// Copyright Mondoo, Inc. 2024, 2026
+// Copyright Mondoo, Inc. 2024, 2027
 // SPDX-License-Identifier: BUSL-1.1
 
 package mqlshell
@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"go.mondoo.com/mql/llx"
 )
 
 // CompileError is a query that did not compile.
@@ -19,6 +21,22 @@ type CompileError struct{ Err error }
 
 func (e *CompileError) Error() string { return e.Err.Error() }
 func (e *CompileError) Unwrap() error { return e.Err }
+
+// NotApplicableError is a query for what the target does not have, such as the
+// processes of a stored file system. The query itself may be right.
+type NotApplicableError struct{ text string }
+
+func (e *NotApplicableError) Error() string { return e.text }
+
+// WithText is err with another text, such as one without secrets. Of its
+// kinds it keeps only NotApplicableError: the rest of err may hold the old text.
+func WithText(err error, text string) error {
+	var lacks *NotApplicableError
+	if errors.As(err, &lacks) || llx.KindOf(err) == llx.ErrorKind_ERROR_KIND_NOT_APPLICABLE {
+		return &NotApplicableError{text}
+	}
+	return errors.New(text)
+}
 
 // Summarize says in one line what a query returned, the same way for the
 // user's queries, the agent's and the results: "1,019 packages · name,

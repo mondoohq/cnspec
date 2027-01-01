@@ -6,7 +6,8 @@ resource "aws_kms_key" "pass_example" {
 }
 
 resource "aws_s3_bucket" "pass_example" {
-  bucket = "test_bucket"
+  bucket              = "test_bucket"
+  object_lock_enabled = true
 }
 
 resource "aws_s3_bucket_ownership_controls" "pass_example" {
@@ -70,7 +71,8 @@ resource "aws_s3_bucket_public_access_block" "pass_example" {
 
 # Setup the logging bucket
 resource "aws_s3_bucket" "pass_example_log1" {
-  bucket = "${var.website-bucket-name}-logbucket"
+  bucket              = "${var.website-bucket-name}-logbucket"
+  object_lock_enabled = true
 }
 
 resource "aws_s3_bucket_acl" "pass_example_log1" {
@@ -112,7 +114,8 @@ resource "aws_s3_bucket_public_access_block" "pass_example_log1" {
 }
 
 resource "aws_s3_bucket" "pass_example_log2" {
-  bucket = "${var.website-bucket-name}-logbucket2"
+  bucket              = "${var.website-bucket-name}-logbucket2"
+  object_lock_enabled = true
 }
 
 resource "aws_s3_bucket_acl" "pass_example_log2" {
