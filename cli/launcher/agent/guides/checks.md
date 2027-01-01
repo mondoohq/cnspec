@@ -18,8 +18,9 @@ Steps
 1. If the requirements are in a table, see "A table of requirements" below.
    Else split the text into single requirements. One check tests one thing. Name
    what MQL cannot see (training, processes, intent) and leave it out.
-2. search with searchType check for each: a shipped check that fits is better
-   than a new one. Say so, and draft only what is missing. Read its mql: one that
+2. search with searchType check for each, in English words: a shipped check that
+   fits is better than a new one. Signed in, it also searches Mondoo Platform; when
+   the result's platform says that it could not, tell the user once. Say so, and draft only what is missing. Read its mql: one that
    also fails systems that meet the requirement does not fit. Where the text is
    about what a system does, a safe default meets it, while many shipped checks
    want the setting written out. Draft your own then, and say why.

@@ -111,7 +111,17 @@ type fakeHost struct {
 	policies  []PolicyRef
 	bundles   map[string]*policy.Bundle
 	schema    resources.ResourcesSchema
+	platform  PlatformChecks
+	searchErr error
+	searched  []string
 }
+
+func (h *fakeHost) SearchChecks(_ context.Context, words string) (PlatformChecks, error) {
+	h.searched = append(h.searched, words)
+	return h.platform, h.searchErr
+}
+
+func (h *fakeHost) FoundChecks() []FoundCheck { return h.platform.Checks }
 
 func (h *fakeHost) Policies(context.Context) ([]PolicyRef, error) {
 	if h.policies == nil {

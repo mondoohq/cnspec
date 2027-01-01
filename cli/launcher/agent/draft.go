@@ -94,7 +94,7 @@ func savePolicyTool(host Host) Tool {
 			req := SaveRequest{File: a.File}
 			var known []CheckRef
 			if len(a.Checks) > 0 {
-				known = knownChecks(ctx, host, "").checks
+				known = namedChecks(ctx, host).checks
 			}
 			for _, name := range a.Checks {
 				i := slices.IndexFunc(known, func(c CheckRef) bool { return c.UID == name })

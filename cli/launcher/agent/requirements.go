@@ -201,7 +201,7 @@ func shippedChecks(ctx context.Context, host Host, uids []string) ([]bundle.Copi
 	if len(uids) == 0 {
 		return nil, nil // Set says what is missing
 	}
-	all := knownChecks(ctx, host, "")
+	all := namedChecks(ctx, host)
 	var out []bundle.CopiedCheck
 	var unknown []string
 	for _, uid := range uids {

@@ -4,6 +4,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"regexp"
@@ -58,12 +59,43 @@ type About struct {
 	Providers []ProviderRef `json:"providers"`
 }
 
+// FoundCheck is a check from Mondoo Platform: a bundle with only the check, its
+// variants and its policy.
+type FoundCheck struct {
+	Bundle *policy.Bundle
+	Source string
+}
+
+// Same tells whether both are the same check of the same policy.
+func (c FoundCheck) Same(o FoundCheck) bool {
+	id := func(f FoundCheck) [2]string {
+		p := f.Bundle.Policies[0]
+		return [2]string{cmp.Or(p.Mrn, p.Uid), checkUID(f.Bundle.Queries[0])}
+	}
+	return id(c) == id(o)
+}
+
+// PlatformChecks are what a search of Mondoo Platform found.
+type PlatformChecks struct {
+	Asked  bool // cnspec is signed in, and there were words to search for
+	Checks []FoundCheck
+	// Others is how many more it found that do not apply to the active target.
+	Others int
+	// Unread are policies of which cnspec could not tell whether they apply.
+	Unread []string
+}
+
 // Catalog is what the host knows besides connectors and results.
 type Catalog interface {
 	// Policies are the policies a scan of the active target would run.
 	Policies(ctx context.Context) ([]PolicyRef, error)
 	// PolicyBundle fetches the bundle a policy is in.
 	PolicyBundle(ctx context.Context, p PolicyRef) (*policy.Bundle, error)
+	// SearchChecks asks Mondoo Platform for checks about the words that fit the
+	// active target. It asks nothing when cnspec is not signed in.
+	SearchChecks(ctx context.Context, words string) (PlatformChecks, error)
+	// FoundChecks are the checks the session's SearchChecks found.
+	FoundChecks() []FoundCheck
 	// Frameworks are the frameworks of the signed-in space.
 	Frameworks(ctx context.Context) ([]FrameworkRef, error)
 	Providers() []ProviderRef
@@ -280,8 +312,9 @@ func bundleChecks(b *policy.Bundle, source, only string, seen map[string]bool) [
 }
 
 // checksCall finds checks by words in the policies of the session's scans
-// and in those a scan of the active target runs, so the agent answers "is
-// this a problem" from a policy, not from memory.
+// and in those a scan of the active target runs, and signed in also in Mondoo
+// Platform, so the agent answers "is this a problem" from a policy, not from
+// memory.
 func checksCall(ctx context.Context, host Host, q, only string) (string, error) {
 	q, only = strings.TrimSpace(q), strings.TrimSpace(only)
 	if q == "" && only == "" {
@@ -289,22 +322,36 @@ func checksCall(ctx context.Context, host Host, q, only string) (string, error) 
 	}
 	all := knownChecks(ctx, host, only)
 	found, searched, failed := all.checks, all.policies, all.failed
+	res := map[string]any{}
+	because := "" // why not all checks were searched, for an error
+	if only == "" {
+		more, err := host.SearchChecks(ctx, q)
+		if err != nil {
+			because = "; " + err.Error() + ", so cnspec searched only the policies it has here"
+			res["platform"] = strings.TrimPrefix(because, "; ")
+		} else if more.Asked {
+			searched = append(searched, "Mondoo Platform")
+			failed = append(failed, more.Unread...)
+			found = append(found, platformChecks(more.Checks, found)...)
+			if more.Others > 0 {
+				res["for_other_systems"] = more.Others
+			}
+		}
+	}
 	if len(searched) == 0 {
 		if all.err != nil {
-			return "", all.err
+			return "", fmt.Errorf("%w%s", all.err, because)
 		}
 		if only != "" {
 			return "", fmt.Errorf("no policy %q; search with searchType policy lists them", only)
 		}
-		return "", fmt.Errorf("no policies to search: cnspec could not read %s", strings.Join(failed, ", "))
+		return "", fmt.Errorf("no policies to search: cnspec could not read %s%s", strings.Join(failed, ", "), because)
 	}
 	found, exact := rankChecks(found, q)
 	if len(found) == 0 {
-		return "", fmt.Errorf("no check matches %q in %s. Try fewer or other words; if none fits, tell the user that no policy check covers this before you give your own view", q, strings.Join(searched, ", "))
+		return "", fmt.Errorf("no check matches %q in %s%s. Try fewer or other words; if none fits, tell the user that no policy check covers this before you give your own view", q, strings.Join(searched, ", "), because)
 	}
-	res := map[string]any{
-		"note": "these checks apply to the active target. Run a check's mql with query for its verdict, then answer with its title and impact",
-	}
+	res["note"] = "these checks apply to the active target. Run a check's mql with query for its verdict, then answer with its title and impact"
 	if !exact {
 		res["note"] = "no check has all these words; these come closest, best first. Use one only if it checks what was asked: run its mql with query. If none does, tell the user that no policy check covers this"
 		found = found[:min(len(found), maxChecks)]
@@ -318,6 +365,28 @@ func checksCall(ctx context.Context, host Host, q, only string) (string, error) 
 		res["unread"] = failed
 	}
 	return jsonText(res), nil
+}
+
+// platformChecks are the checks found in Mondoo Platform, without those with
+// the uid of a known one.
+func platformChecks(found []FoundCheck, known []CheckRef) []CheckRef {
+	seen := map[string]bool{}
+	for _, c := range known {
+		seen[c.UID] = true
+	}
+	var out []CheckRef
+	for _, f := range found {
+		out = append(out, bundleChecks(f.Bundle, f.Source, "", seen)...)
+	}
+	return out
+}
+
+// namedChecks are all the checks the agent can name by uid: the known ones and
+// those its searches found in Mondoo Platform.
+func namedChecks(ctx context.Context, host Host) checkSet {
+	res := knownChecks(ctx, host, "")
+	res.checks = append(res.checks, platformChecks(host.FoundChecks(), res.checks)...)
+	return res
 }
 
 // checkSet is every check cnspec knows in this session.

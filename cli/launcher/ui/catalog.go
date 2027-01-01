@@ -56,6 +56,7 @@ type catalogState struct {
 	fetch func(context.Context, string) (*policy.Bundle, error)
 	// frameworks lists the signed-in space's frameworks; tests replace it.
 	frameworks func(context.Context) ([]agent.FrameworkRef, error)
+	platform   platformState
 }
 
 func (h *host) modeConnectors(mode string) []string {

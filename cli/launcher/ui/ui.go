@@ -412,7 +412,7 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 		m.policiesDone(msg)
 		return nil
 	case queryRequestMsg:
-		return m.query(pendingQuery{agent: !msg.silent, silent: msg.silent || msg.quiet, src: msg.mql, asset: msg.asset, conn: msg.conn, check: msg.check, reply: msg.reply})
+		return m.query(pendingQuery{agent: !msg.silent, silent: msg.silent || msg.quiet, unasked: msg.unasked, src: msg.mql, asset: msg.asset, conn: msg.conn, check: msg.check, reply: msg.reply})
 	case exportMsg:
 		m.export(msg.format)
 		return nil
