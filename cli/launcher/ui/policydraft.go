@@ -451,7 +451,7 @@ func (m *model) shippedCopies() []copied {
 	var out []copied
 	for _, c := range m.agent.host.list.ShippedChecks() {
 		if text, ok := s.shipped[c.Check]; ok {
-			text.Requirements, text.Impact = c.IDs, c.Impact
+			text.Impact = c.Impact
 			out = append(out, copied{text, c.Check})
 		}
 	}

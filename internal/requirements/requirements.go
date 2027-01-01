@@ -517,8 +517,7 @@ func (l *List) Save(title string, c Check, tried bool) {
 }
 
 // ShippedChecks are the shipped checks that cover a requirement and were not
-// copied to a saved policy, each with the IDs of those it covers, in the order
-// of the list.
+// copied to a saved policy, in the order of the list.
 func (l *List) ShippedChecks() []Covers {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -533,19 +532,15 @@ func (l *List) ShippedChecks() []Covers {
 				i = len(out)
 				out = append(out, Covers{Check: c})
 			}
-			if !slices.Contains(out[i].IDs, it.ID) {
-				out[i].IDs = append(out[i].IDs, it.ID)
-			}
 			out[i].Impact = max(out[i].Impact, it.impact)
 		}
 	}
 	return out
 }
 
-// Covers is a check and the requirements it covers.
+// Covers is a check that covers requirements.
 type Covers struct {
 	Check
-	IDs []string
 	// Impact is the highest of the requirements that have one, else 0.
 	Impact int
 }

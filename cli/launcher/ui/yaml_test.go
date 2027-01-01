@@ -20,7 +20,7 @@ policies:
   - uid: a-b
     version: "1.0"
     tags:
-      mondoo.com/requirements: A-1, é
+      example.com/owners: A-1, é
     groups:
       - filters: asset.platform == "debian" # x
         checks:
@@ -47,7 +47,7 @@ policies:
 	}
 	for word, want := range map[string]*lipgloss.Style{
 		"# ours": &hlComment, "policies": &hlResource, "- uid": &hlBracket, "uid: a-b": &hlResource, "a-b": nil,
-		`"1.0"`: &hlString, "mondoo.com/req": &hlResource, "A-1": nil, `"debian"`: &hlString, "90": &hlNumber,
+		`"1.0"`: &hlString, "example.com/own": &hlResource, "A-1": nil, `"debian"`: &hlString, "90": &hlNumber,
 		"users.where": &hlResource, "where": &hlKeyword, "== 0": &hlOperator, `"root"`: &hlString,
 		"docs": &hlResource, `"quoted"`: nil, "https": nil, "#a": nil,
 	} {
