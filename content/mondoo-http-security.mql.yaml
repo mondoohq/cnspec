@@ -1,9 +1,9 @@
-# Copyright Mondoo, Inc. 2024, 2026
+# Copyright Mondoo, Inc. 2024, 2027
 # SPDX-License-Identifier: BUSL-1.1
 policies:
   - uid: mondoo-http-security
     name: Mondoo HTTP Security
-    version: 1.4.3
+    version: 1.4.4
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -1088,7 +1088,7 @@ queries:
       compliance/vda-isa-5: vda-isa-5-5-3-1
     mql: |
       if (http.get.header.csp != empty && http.get.header.csp.keys.contains("frame-ancestors")) {
-        http.get.header.csp["frame-ancestors"].downcase != /(^|\s)(\*|https?:(\/\/\*)?)(\s|$)/
+        http.get.header.csp["frame-ancestors"].downcase.split(",").any(_ != /(^|\s)(\*|https?:(\/\/\*)?)(\s|$)/)
       } else {
         http.get.header.xFrameOptions.downcase == /(^|[\s,])(deny|sameorigin)([\s,]|$)/
       }
@@ -1096,7 +1096,7 @@ queries:
       desc: |
         This check verifies that the server tells browsers not to display the page inside another site's frame.
 
-        Browsers read two instruments, and the check follows the order they apply them in. When the `Content-Security-Policy` header carries a `frame-ancestors` directive, browsers enforce that directive and ignore `X-Frame-Options` entirely, so the check judges `frame-ancestors` alone: it passes unless the source list allows every origin with `*`, `https:`, or `http:`. Without `frame-ancestors`, the check requires `X-Frame-Options` to be `DENY`, which forbids framing outright, or `SAMEORIGIN`, which permits it from your own origin only. `ALLOW-FROM` is ignored by current browsers and leaves the page framable, so it fails, as does a response that sends neither instrument.
+        Browsers read two instruments, and the check follows the order they apply them in. When the `Content-Security-Policy` header carries a `frame-ancestors` directive, browsers enforce that directive and ignore `X-Frame-Options` entirely, so the check judges `frame-ancestors` alone: it passes unless the source list allows every origin with `*`, `https:`, or `http:`. A response can carry several policies, in separate headers or separated by commas in one header, and browsers enforce all of them. One restrictive `frame-ancestors` directive is then enough to pass, whatever the other policies allow. Without `frame-ancestors`, the check requires `X-Frame-Options` to be `DENY`, which forbids framing outright, or `SAMEORIGIN`, which permits it from your own origin only. `ALLOW-FROM` is ignored by current browsers and leaves the page framable, so it fails, as does a response that sends neither instrument.
 
         Set the headers in the `server` block in Nginx, with `Header set` in Apache, or under HTTP Response Headers in IIS.
 
@@ -1119,10 +1119,10 @@ queries:
         2. Request the `frame-ancestors` directive of the Content Security Policy:
 
             ```bash
-            curl -sI https://example.com | grep -i '^Content-Security-Policy:' | grep -io 'frame-ancestors[^;]*'
+            curl -sI https://example.com | grep -i '^Content-Security-Policy:' | grep -io 'frame-ancestors[^;,]*'
             ```
 
-        A passing result returns a `frame-ancestors` directive limited to `'none'`, `'self'`, or named origins. Without `frame-ancestors`, a passing result returns `X-Frame-Options` with `DENY` or `SAMEORIGIN`. A failing result returns `frame-ancestors *`, an `X-Frame-Options` value of `ALLOW-FROM`, or neither header.
+        A passing result returns a `frame-ancestors` directive limited to `'none'`, `'self'`, or named origins. When the command prints several directives, one that is limited this way is enough. Without `frame-ancestors`, a passing result returns `X-Frame-Options` with `DENY` or `SAMEORIGIN`. A failing result returns only `frame-ancestors` directives that allow every origin, such as `frame-ancestors *`, an `X-Frame-Options` value of `ALLOW-FROM`, or neither header.
       remediation:
         - id: nginx
           desc: |

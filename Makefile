@@ -178,7 +178,7 @@ VALIDATION := content/validation
 #   test/content/commands    each cloud needs that cloud's CLI on PATH
 #
 # CI runs all of them; locally, run the one that covers what you touched.
-test/content: test/content/lint test/content/scans test/content/compliance test/content/filters test/content/icons test/content/usage
+test/content: test/content/lint test/content/scans test/content/compliance test/content/filters test/content/icons test/content/usage test/content/plans
 
 # Structure, MQL compilation, and schema. Catches a check that cannot compile
 # before any suite tries to run it.
@@ -215,6 +215,12 @@ test/content/icons:
 .PHONY: test/content/usage
 test/content/usage:
 	go test ./$(VALIDATION)/usage
+
+# Terraform plan variants skip the resources that a plan destroys. Reads the
+# bundles only, runs no scans.
+.PHONY: test/content/plans
+test/content/plans:
+	go test ./$(VALIDATION)/plans
 
 # Content IaC-variant suites (Terraform / CloudFormation / Bicep / Dockerfile /
 # Kubernetes) validate every policy check against its per-check pass/fail fixtures
