@@ -14,6 +14,7 @@ The policies are the product. A check that compiles but never matches an asset, 
 | **[`filters/`](filters)** | Is every multi-condition filter written so it means what it says? | Go, static | `filters/*_test.go` |
 | **[`icons/`](icons)** | Does every policy and query pack name the icon the console shows for it? | Go, static | `icons/*_test.go` |
 | **[`usage/`](usage)** | Can a usage check pass when its usage source is off? | Go, static | `usage/*_test.go` |
+| **[`plans/`](plans)** | Does a Terraform plan variant judge a resource that the plan destroys? | Go, static | `plans/*_test.go` |
 | **[`remediation/code/`](remediation/code)** | Is the fix we ship well-formed in its own language? | Python + each language's linter | `remediation/code/*.py` |
 | **[`remediation/commands/`](remediation/commands)** | Do the CLI and API calls we ship actually exist? | Python + CLI grammars / OpenAPI specs | `remediation/commands/*.py` |
 | **[`upstream/`](upstream)** | Is what we validate *against* still current? | Python, network | `upstream/*.py` |
@@ -49,6 +50,9 @@ content/validation/
 │
 ├── usage/                     static Go suite over usage checks, no providers
 │   └── usage_test.go
+│
+├── plans/                     static Go suite over Terraform plan variants, no providers
+│   └── plans_test.go
 │
 ├── remediation/
 │   ├── code/                  one validator per remediation language
@@ -138,7 +142,7 @@ python3 content/validation/remediation/commands/validate.py ?     # any unknown 
 | Workflow | Trigger | Runs | Blocking |
 |---|---|---|---|
 | `policies_lint.yaml` | PR + push to main, `content/**` | `cnspec policy lint`, uploaded as SARIF | yes, on `error` findings |
-| `pr-test-lint.yml` (Code Test) | PR + push | `go test ./...`, which includes `scans` (untagged), `compliance`, `filters`, `icons` and `usage` | yes |
+| `pr-test-lint.yml` (Code Test) | PR + push | `go test ./...`, which includes `scans` (untagged), `compliance`, `filters`, `icons`, `usage` and `plans` | yes |
 | `content-iac-tests.yaml` | PR + push to main, `content/**` | the five IaC suites, the coverage gate, and the closed loop, as a matrix | yes |
 | `validate-remediation.yaml` | PR + push to main, `content/**` | all seven code-block validators and the command validator, one job each | yes |
 | `spell-check.yaml` | PR | `crate-ci/typos` | yes |
@@ -148,7 +152,7 @@ python3 content/validation/remediation/commands/validate.py ?     # any unknown 
 
 `content-iac-tests.yaml` fans out because the Terraform suite is by far the largest. Each provider-backed scan spawns a provider subprocess, and in-process concurrency is capped at a safe `-parallel` to avoid subprocess-contention deadlocks, so the only way to cut wall-clock is more runners. `IAC_SHARD_TOTAL` is the runner count and `IAC_SHARD_INDEX` this runner's 0-based slot; the harness hashes each scenario name with FNV-1a and runs only the ones that land in its shard. The hash is stable across runs and machines, so a scenario is always in the same shard and a rerun of one shard is reproducible.
 
-Every suite goes through the same `runFixtureSuite`, so every one of them shards; the counts differ only because the suites differ in size. Currently terraform runs across 12 runners, the closed loop across 6, cloudformation across 4, bicep across 3, and dockerfile and kubernetes on one each. Size a count from measured scan time rather than from the number of variants: a job spends about 55 seconds on checkout, Go and the cache restores before it reaches the first scan, so a shard carrying under roughly two minutes of scans spends more of its life starting up than testing. (That floor used to be nearer two minutes: TestMain's seven provider installs were about 57 seconds of it until the workflow started caching them.) The number to divide is the per-shard `Run <suite> variant tests` step time in a recent run, minus that shared prep.
+Every suite goes through the same `runFixtureSuite`, so every one of them shards; the counts differ only because the suites differ in size. Currently terraform and cloudformation run across 12 runners each, the closed loop across 6, bicep across 3, and dockerfile and kubernetes on one each. Size a count from measured scan time rather than from the number of variants: a job spends about 55 seconds on checkout, Go and the cache restores before it reaches the first scan, so a shard carrying under roughly two minutes of scans spends more of its life starting up than testing. (That floor used to be nearer two minutes: TestMain's seven provider installs were about 57 seconds of it until the workflow started caching them.) The number to divide is the per-shard `Run <suite> variant tests` step time in a recent run, minus that shared prep.
 
 The fixture-coverage job runs no scans at all. It compares the IaC variants each policy declares against the fixtures on disk, which is why it is cheap enough to gate on.
 
@@ -312,6 +316,24 @@ A usage check's verdict depends on a last-used timestamp from a usage source the
 - **Source gate.** A check reading a reader listed in `silentSources` (Access Analyzer `findings`, GCP `recommendations`, GitHub `personalAccessTokens` and `oauthApps`) starts with that source's gate statement, on a line of its own, so it fails when the source is off.
 
 `TestRulesRejectEachViolation` runs the same rules over synthetic bundles, one per rule, so a rule that stops matching fails the suite even while no shipped check would trip it. When a reader in `silentSources` gains a classified error in mql, remove the entry and the gates in the same change.
+
+Static, like `filters/`: it reads the bundle files and needs no providers.
+
+### Terraform plan variants (`plans/`)
+
+A plan lists every change, also the resources it destroys. For those, `change.after` is null, so every field below it is null too. A variant that selects by type alone then judges a resource that will be gone: `change.after.encrypted == true` fails a plan that only removes an unencrypted volume, and `resourceChanges.where(type == "aws_securityhub_account").length > 0` passes a plan that removes Security Hub.
+
+`TestPlanVariantsSkipDestroyedResources` requires `change.actions.any(_ != /delete|forget/)` in the first selection of every read of `terraform.plan.resourceChanges`, in each branch of an `||`:
+
+```
+terraform.plan.resourceChanges.where(type == "aws_ebs_volume" && change.actions.any(_ != /delete|forget/)).all(
+  change.after.encrypted == true
+)
+```
+
+A replacement has the actions `delete` and `create` and stays selected. `change.after != empty` is not a substitute: a new resource whose arguments are all known only after apply has an empty `change.after`, for example an `aws_route53_query_log` created together with its zone and its log group, and would be skipped as if it were destroyed.
+
+The rule covers the policies in `guardedPolicies`, today the two AWS policies. Add a policy there once its plan variants have the guard. `TestUnguardedRejectsEachViolation` runs the rule over synthetic queries, so a rule that stops matching fails the suite.
 
 Static, like `filters/`: it reads the bundle files and needs no providers.
 

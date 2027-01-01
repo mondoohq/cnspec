@@ -1,9 +1,9 @@
-# Copyright Mondoo, Inc. 2024, 2026
+# Copyright Mondoo, Inc. 2024, 2027
 # SPDX-License-Identifier: BUSL-1.1
 policies:
   - uid: mondoo-linux-security
     name: Mondoo Linux Security
-    version: 2.10.2
+    version: 2.10.4
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -15499,12 +15499,13 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-5
       compliance/vda-isa-5: vda-isa-5-5-2-1
     mql: |
-      sshd.config.params["X11Forwarding"] == "no"
+      sshd.config.params["X11Forwarding"] == "no" ||
+      sshd.config.params["X11Forwarding"] == null && os.base.elevated != false
     docs:
       desc: |
         This check verifies that the SSH server does not tunnel X11 graphical sessions.
 
-        The check reads `X11Forwarding` in `/etc/ssh/sshd_config`, which must be `no`. The directive must be present in the file; an absent `X11Forwarding` fails this check even though `no` is the OpenSSH default.
+        The check reads `X11Forwarding` in `/etc/ssh/sshd_config`, which must be `no`. An absent `X11Forwarding` passes, because `no` is the OpenSSH default. In a scan without root rights an absent directive fails: such a scan may not be able to read the files in `/etc/ssh/sshd_config.d/`, so it can't tell whether one of them sets `X11Forwarding yes`.
 
         **Why this matters**
 
@@ -15516,15 +15517,15 @@ queries:
 
         Where a graphical application genuinely must run on a server, enable forwarding in a `Match` block scoped to that account rather than globally.
       audit: |
-        Run this command to inspect the SSH server configuration file and any files it includes:
+        Run this command as root to inspect the SSH server configuration file and any files it includes:
 
         ```bash
         grep -rEi '^\s*X11Forwarding\b' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/ 2>/dev/null
         ```
 
-        A passing result shows `X11Forwarding no`. A failing result shows `X11Forwarding yes`, or no output at all, which means the directive is absent.
+        A passing result shows `X11Forwarding no`, or no output at all, which means the directive is absent and the OpenSSH default `no` applies. A failing result shows `X11Forwarding yes` outside a `Match` block, or in `Match all`.
 
-        Do not verify this check with `sshd -T`. That command prints the effective configuration including OpenSSH's built-in defaults, so on a host where the directive is absent it reports `x11forwarding no` while this check reads the configuration file and fails.
+        The command also prints `X11Forwarding yes` from other `Match` blocks. That does not fail this check, because the check reads the global value and `Match all` only. Review such a block: it should name just the accounts that need X11 forwarding.
       remediation:
         - id: cli
           desc: |
@@ -17081,12 +17082,13 @@ queries:
       compliance/soc2-2017: soc2-control-cc6-1-4
       compliance/vda-isa-5: vda-isa-5-4-1-3
     mql: |
-      sshd.config.params["PermitEmptyPasswords"] == "no"
+      sshd.config.params["PermitEmptyPasswords"] == "no" ||
+      sshd.config.params["PermitEmptyPasswords"] == null && os.base.elevated != false
     docs:
       desc: |
         This check verifies that the SSH server refuses accounts that have no password set.
 
-        The check reads `PermitEmptyPasswords` in `/etc/ssh/sshd_config`, which must be `no`. The directive must be present in the file; an absent `PermitEmptyPasswords` fails this check even though `no` is the OpenSSH default.
+        The check reads `PermitEmptyPasswords` in `/etc/ssh/sshd_config`, which must be `no`. An absent `PermitEmptyPasswords` passes, because `no` is the OpenSSH default. In a scan without root rights an absent directive fails: such a scan may not be able to read the files in `/etc/ssh/sshd_config.d/`, so it can't tell whether one of them sets `PermitEmptyPasswords yes`.
 
         **Why this matters**
 
@@ -17096,17 +17098,17 @@ queries:
 
         The setting is a backstop for exactly that class of mistake. It ensures that an account which temporarily has no password cannot be used remotely, so the error stays a local misconfiguration rather than becoming remote access.
 
-        Set it explicitly. Relying on the default means the protection depends on nothing else in the file having changed it, which a `Match` block elsewhere in the configuration can do.
+        A `Match` block can set `PermitEmptyPasswords yes` for the connections it matches, whatever the global value is. This check reads the global value and `Match all` only, so review the other `Match` blocks as well.
       audit: |
-        Run this command to inspect the SSH server configuration file and any files it includes:
+        Run this command as root to inspect the SSH server configuration file and any files it includes:
 
         ```bash
         grep -rEi '^\s*PermitEmptyPasswords\b' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/ 2>/dev/null
         ```
 
-        A passing result shows `PermitEmptyPasswords no`. A failing result shows `PermitEmptyPasswords yes`, or no output at all, which means the directive is absent.
+        A passing result shows `PermitEmptyPasswords no`, or no output at all, which means the directive is absent and the OpenSSH default `no` applies. A failing result shows `PermitEmptyPasswords yes` outside a `Match` block, or in `Match all`.
 
-        Do not verify this check with `sshd -T`. That command prints the effective configuration including OpenSSH's built-in defaults, so on a host where the directive is absent it reports `permitemptypasswords no` while this check reads the configuration file and fails.
+        The command also prints `PermitEmptyPasswords yes` from other `Match` blocks. That does not fail this check, because the check reads the global value and `Match all` only. Remove the directive from such a block all the same.
       remediation:
         - id: cli
           desc: |
@@ -18408,15 +18410,22 @@ queries:
             return ["diffie-hellman-group-exchange-sha256"]
           }
           if (v >= semver("6.5") && v < semver("7.3")) {
-            return ["curve25519-sha256@libssh.org"]
+            return ["curve25519-sha256@libssh.org", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521"]
           }
           if (v >= semver("7.3") && v < semver("8")) {
-            return ["curve25519-sha256@libssh.org", "diffie-hellman-group18-sha512"]
+            return [
+              "curve25519-sha256@libssh.org",
+              "ecdh-sha2-nistp384",
+              "ecdh-sha2-nistp521",
+              "diffie-hellman-group18-sha512"
+            ]
           }
           if (v >= semver("8") && v < semver("8.5")) {
             return [
               "sntrup4591761x25519-sha512@tinyssh.org",
               "curve25519-sha256@libssh.org",
+              "ecdh-sha2-nistp384",
+              "ecdh-sha2-nistp521",
               "diffie-hellman-group18-sha512"
             ]
           }
@@ -18424,6 +18433,8 @@ queries:
             return [
               "sntrup761x25519-sha512@openssh.com",
               "curve25519-sha256@libssh.org",
+              "ecdh-sha2-nistp384",
+              "ecdh-sha2-nistp521",
               "diffie-hellman-group18-sha512"
             ]
           }
@@ -18432,6 +18443,8 @@ queries:
             "sntrup761x25519-sha512",
             "sntrup761x25519-sha512@openssh.com",
             "curve25519-sha256@libssh.org",
+            "ecdh-sha2-nistp384",
+            "ecdh-sha2-nistp521",
             "diffie-hellman-group18-sha512"
           ]
     mql: |
@@ -18453,7 +18466,9 @@ queries:
 
         Key exchange also has a property the other algorithm choices do not: it determines whether a session recorded today can be decrypted later. An attacker who captures traffic now and obtains the host key afterward can recover the contents of any session whose key exchange did not provide forward secrecy.
 
-        Prefer `curve25519-sha256` and the group-exchange and ECDH variants over SHA-256 or better. Where post-quantum resistance is a requirement, current OpenSSH releases offer hybrid exchanges that combine a classical algorithm with a post-quantum one, which protects recorded traffic against later decryption.
+        From OpenSSH 6.5 on, the list also accepts `ecdh-sha2-nistp384` and `ecdh-sha2-nistp521`, for systems that have to use NIST approved curves. It does not accept `ecdh-sha2-nistp256`, because NIST has deprecated elliptic curves below 384 bits.
+
+        Prefer `curve25519-sha256` and the ECDH variants on P-384 or P-521. Where post-quantum resistance is a requirement, current OpenSSH releases offer hybrid exchanges that combine a classical algorithm with a post-quantum one, which protects recorded traffic against later decryption.
       audit: |
         Run this command to inspect the SSH server configuration file, the drop-in files it includes, and the system-wide cryptographic policy file that Red Hat Enterprise Linux 9 and later include from a vendor drop-in:
 

@@ -1,4 +1,4 @@
-// Copyright Mondoo, Inc. 2024, 2026
+// Copyright Mondoo, Inc. 2024, 2027
 // SPDX-License-Identifier: BUSL-1.1
 
 package cmd
@@ -68,7 +68,8 @@ extensions turned off, in an empty working directory, so it acts through
 the tools cnspec gives it, named after Mondoo Platform's MCP tools: it can
 look up connectors, policies, their checks and providers, read the MQL
 schema, run MQL,
-offer a scan, a
+read a file you allow, work through the requirements in it, draft policy
+checks for you to save, offer a scan, a
 vulnerability check, an SBOM, an AIBOM or a discovery, whose form you
 review and start, and read the results.
 

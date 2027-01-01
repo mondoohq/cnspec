@@ -1,4 +1,4 @@
-// Copyright Mondoo, Inc. 2024, 2026
+// Copyright Mondoo, Inc. 2024, 2027
 // SPDX-License-Identifier: BUSL-1.1
 
 package ui
@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -53,6 +54,9 @@ type detailPane struct {
 	overlay bool // drawn over the whole screen
 	// scan is the pane's state on a scan step (scanpane.go)
 	scan *scanPane
+	// pol is the policy the body shows; moved is set once the user moved in it
+	pol   *policyView
+	moved bool
 }
 
 // detailsMinWidth is the screen width from which the pane sits beside the
@@ -91,10 +95,10 @@ func (a *agentUI) steps() []int {
 	var out []int
 	for i, e := range a.entries {
 		switch e.kind {
-		case chatMQL, chatScan, chatConnect, chatFinding:
+		case chatMQL, chatScan, chatConnect, chatFinding, chatPolicy:
 			out = append(out, a.base+i)
 		case chatTool:
-			if (i == 0 || a.entries[i-1].kind != chatTool) && len(toolGroup(a.entries, i)) > 0 {
+			if (i == 0 || a.entries[i-1].kind != chatTool) && len(toolGroup(a.registry, a.entries, i)) > 0 {
 				out = append(out, a.base+i)
 			}
 		}
@@ -169,7 +173,7 @@ func (m *model) paneKeys() bool {
 // with the chat under them, never over a form, a menu or a panel, and not
 // over the chat while it asks something (a confirm the pane started).
 func (m *model) paneShown() bool {
-	return m.details != nil && m.dockShown() && (m.agent.asking() == nil || m.paneSplit())
+	return m.details != nil && m.dockShown() && (m.agent.asking() == nil || m.paneSplit() || m.agent.asking().show)
 }
 
 // inputFocus tells whether the input has the keys: the dock has the focus
@@ -185,6 +189,9 @@ func (m *model) focusPane(on bool) {
 
 // closeDetails closes the pane; the step stays selected.
 func (m *model) closeDetails() {
+	if k := m.agent.asking(); k != nil {
+		k.show = false
+	}
 	m.details = nil
 	m.paneFocus = false
 	m.dockFocus = true
@@ -255,7 +262,7 @@ func (p *detailPane) build(m *model, w int) {
 			}
 		}
 	}
-	key := fmt.Sprintf("%d|%p|%d|%v|%d|%v|%q|%d|%s|%s", w, e.q, len(p.folded), p.raw, p.sortCol, p.desc, p.filter, a.base, e.summary, e.status)
+	key := fmt.Sprintf("%d|%p|%d|%v|%d|%v|%q|%d|%s|%s|%p", w, e.q, len(p.folded), p.raw, p.sortCol, p.desc, p.filter, a.base, e.summary, e.status, e.pol)
 	if sp := p.scan; sp != nil {
 		key += fmt.Sprintf("|%v|%v|%d", sp.on, sp.group, sp.check)
 	}
@@ -325,6 +332,12 @@ func (p *detailPane) build(m *model, w int) {
 		if e.summary != "" {
 			text(e.summary, plain)
 		}
+	case chatPolicy:
+		if e.pol.err != nil {
+			text("cnspec cannot add to this file: "+e.pol.err.Error(), styleError.Render)
+			break
+		}
+		p.buildPolicy(e.pol, w, add)
 	case chatConnect:
 		text(e.text, plain)
 		text(e.summary, styleDim.Render)
@@ -580,13 +593,16 @@ func (m *model) detailsBody(w, h int, overlay bool) []string {
 	}
 	// the step: its query, highlighted, or its line
 	head := e.text
+	if e.pol != nil {
+		head = styleStrong.Render(e.pol.title()) + "  " + visible(filepath.Base(e.pol.file))
+	}
 	var q *queryInfo
 	switch e.kind {
 	case chatMQL:
 		q = e.q
 		head = highlightMQL(e.text)
 	case chatTool:
-		head = strings.Join(toolGroup(a.entries, p.entry-a.base), ", ")
+		head = strings.Join(toolGroup(a.registry, a.entries, p.entry-a.base), ", ")
 	}
 	hl := strings.Split(ansi.Wrap(head, w-2, " "), "\n")
 	if len(hl) > 3 {
@@ -633,6 +649,22 @@ func (m *model) detailsBody(w, h int, overlay bool) []string {
 			p.hits = append(p.hits, hit{len(out), x, x + len(v[0]), v[1]})
 			line += styleAccent.Render(v[0])
 		}
+		switch {
+		case p.editing:
+			line += styleDim.Render("   / ") + p.filter + styleAccent.Render("▏")
+		case p.filter != "":
+			line += styleDim.Render("   filter: ") + p.filter
+		}
+		out = append(out, ansi.Truncate(line, w, "…"))
+	} else if v := e.pol; v != nil {
+		for _, l := range v.policyMeta() {
+			out = append(out, pad(ansi.Truncate(l, w-2, "…")))
+		}
+		acts := [][2]string{{"Copy", "details-copy"}}
+		if !v.saved && v.plan != nil && a.asking() == nil {
+			acts = append([][2]string{{"Save…", "details-save"}}, acts...)
+		}
+		line := act(" ", append(acts, [2]string{"Ask about this ›", "details-ask"})...)
 		switch {
 		case p.editing:
 			line += styleDim.Render("   / ") + p.filter + styleAccent.Render("▏")
@@ -702,6 +734,9 @@ func isList(q *queryInfo) bool {
 // detailsHelp is the pane's key help.
 func (m *model) detailsHelp(w int) string {
 	p := m.details
+	if m.agent.asking() != nil { // over the question it is about
+		return helpLine([]keyHelp{{"esc", "back to the question", 10}, {"↑↓", "scroll", 9}, {"pgup/pgdn", "page", 8}}, w, small(w, m.height))
+	}
 	if p.editing {
 		return helpLine([]keyHelp{{"enter", "keep filter", 10}, {"esc", "clear", 9}}, w, small(w, m.height))
 	}
@@ -727,6 +762,16 @@ func (m *model) detailsHelp(w int) string {
 				keys = append(keys, keyHelp{"r", "scan again", 4})
 			}
 			keys = append(keys, keyHelp{"a", "ask", 8})
+		}
+		if m.paneSplit() {
+			keys = append(keys, keyHelp{"tab", "chat", 6})
+		}
+		return helpLine(keys, w, small(w, m.height))
+	}
+	if e := m.agent.entry(p.entry); e != nil && e.pol != nil {
+		keys := []keyHelp{{"esc", "close", 10}, {"↑↓", "scroll", 9}, {"/", "filter", 8}, {"c", "copy", 6}, {"a", "ask", 5}}
+		if !e.pol.saved {
+			keys = append(keys, keyHelp{"s", "save", 7})
 		}
 		if m.paneSplit() {
 			keys = append(keys, keyHelp{"tab", "chat", 6})
@@ -793,6 +838,15 @@ func (m *model) detailsKey(k tea.KeyMsg) (tea.Cmd, bool) {
 		}
 	}
 	page := max(p.bodyH-1, 1)
+	p.moved = true
+	if p.pol != nil {
+		switch s {
+		case "s":
+			return m.detailsAct("details-save"), true
+		case "v", "r":
+			return nil, true
+		}
+	}
 	switch s {
 	case "esc":
 		if p.filter != "" {
@@ -886,6 +940,7 @@ func (p *detailPane) nextSort() {
 func (m *model) detailsMouse(msg tea.MouseMsg) tea.Cmd {
 	p := m.details
 	if step := wheel(msg); step != 0 {
+		p.moved = true
 		p.cur = min(max(p.cur-3*step, 0), max(len(p.body)-1, 0))
 		return nil
 	}
@@ -941,15 +996,24 @@ func (m *model) detailsAct(act string) tea.Cmd {
 	case "details-raw":
 		p.raw = true
 	case "details-copy":
-		if e == nil || e.kind != chatMQL {
+		if e == nil || e.kind != chatMQL && e.pol == nil {
 			return nil
 		}
 		copyText := m.copyText
 		if copyText == nil {
 			copyText = func(s string) { termenv.DefaultOutput().Copy(s) }
 		}
+		if e.pol != nil {
+			copyText(e.pol.text)
+			return m.flashNote("copied the policy")
+		}
 		copyText(e.text)
 		return m.flashNote("copied the MQL")
+	case "details-save":
+		if e == nil || e.pol == nil || e.pol.saved {
+			return nil
+		}
+		return m.reviewDrafts("")
 	case "details-json", "details-csv":
 		if q == nil {
 			return nil
@@ -982,6 +1046,9 @@ func (m *model) detailsAct(act string) tea.Cmd {
 		about := e.text
 		if q != nil {
 			about = fmt.Sprintf("`%s` (%s)", e.text, q.summary)
+		}
+		if e.pol != nil {
+			about = "the policy " + filepath.Base(e.pol.file)
 		}
 		a.mql = false
 		a.setInput([]rune("About "+about+": "), len([]rune("About "+about+": ")))
