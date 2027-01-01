@@ -1,4 +1,4 @@
-// Copyright Mondoo, Inc. 2024, 2026
+// Copyright Mondoo, Inc. 2024, 2027
 // SPDX-License-Identifier: BUSL-1.1
 
 package cmd
@@ -6,6 +6,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -245,6 +246,7 @@ var scanCmdRun = func(cmd *cobra.Command, runtime *providers.Runtime, cliRes *pl
 	if err != nil {
 		conf.fatal(err, "failed to run scan")
 	}
+	logAssetErrors(res)
 	// Only --report-type full carries a report collection to print; error and
 	// none print nothing but still decide the exit status below.
 	report := res.GetFull()
@@ -271,6 +273,21 @@ var scanCmdRun = func(cmd *cobra.Command, runtime *providers.Runtime, cliRes *pl
 			support.FinalizeAndAnnounce(os.Stderr)
 		}
 		os.Exit(1)
+	}
+}
+
+// logAssetErrors logs why assets failed to scan. Only --report-type error
+// returns a bare error collection, and nothing else prints it: a full report
+// shows its errors itself, and the reporter for none logs them as they happen.
+func logAssetErrors(res *scan.ScanResult) {
+	assetErrors := res.GetErrors().GetErrors()
+	for _, asset := range slices.Sorted(maps.Keys(assetErrors)) {
+		reason := strings.TrimSpace(assetErrors[asset])
+		ev, msg := log.Error(), "could not complete scan for asset"
+		if policy.IsNotApplicableMessage(reason) {
+			ev, msg = log.Info(), "no policy applies to the asset"
+		}
+		ev.Err(errors.New(reason)).Str("asset", asset).Msg(msg)
 	}
 }
 
