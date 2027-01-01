@@ -4,6 +4,16 @@ A check is MQL that is true or false for one asset, with a title, a filter for
 the assets it applies to, and an impact. You write it; cnspec lints and tries
 it; the user reviews and saves it.
 
+Ask when only the user can decide: what a requirement means, which systems it is
+for, or which of two holds when they contradict each other. Call requirements with
+action ask, the question as reason and your answer to it as recommend: cnspec
+shows both, and the user agrees or leaves it open. Ask once for all the
+requirements it is about, such as both sides of a contradiction. Before the answer
+write a check for none of them, also not for the one that seems to win.
+When an answer would make a requirement testable, such as a limit, a list or a
+document it refers to, that is a question and not untestable: recommend one that
+is usual. That the target lacks the data is no reason to ask.
+
 Steps
 1. If the requirements are in a table, see "A table of requirements" below.
    Else split the text into single requirements. One check tests one thing. Name
@@ -39,9 +49,11 @@ A table of requirements
      its uid. The draft policy gets a copy of it. When the table has a severity,
      give it as impact, or the copy keeps the shipped one: one call per severity;
    - a new check: draft_check with its ID in requirements;
-   - cnspec cannot see it: set, status untestable, with the reason;
-   - only the user can say what it means, or which systems it is for: set, status
-     open, with the question. That the target lacks the data is no reason for open.
+   - cnspec cannot see it, whatever the user answers: set, status untestable, with
+     the reason;
+   - it is unclear, sets no limit, or contradicts another: ask, see above.
+     Compare the rows on the same subject first: a limit in one can rule out the
+     limit in another.
    Shipped checks depend on the current target: for another system, the user
    connects one first.
 3. After each group tell the user the counts the tool gives, never your own, ask

@@ -164,6 +164,12 @@ func TestStatus(t *testing.T) {
 	// open ones that wait for something come last
 	l = loaded(t)
 	require.NoError(t, l.Set([]string{"1.1"}, Open, nil, 0, "which hosts?"))
+	_, err := l.Ask([]string{"1.1"}, "which hosts?", "all")
+	require.NoError(t, err)
+	_, again := l.Ask([]string{"1.1"}, "which hosts?", "all")
+	assert.ErrorContains(t, again, "waits for the user already")
+	assert.ErrorContains(t, l.Set([]string{"1.1"}, Untestable, nil, 0, "no"), "has not answered")
+	l.Answered([]string{"1.1"})
 	assert.Equal(t, []string{"1.1 (row 6)", "row 7", "1.2", "1.1"}, ids(l.Items(Open, "")))
 }
 

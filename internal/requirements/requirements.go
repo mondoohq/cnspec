@@ -76,6 +76,9 @@ type Item struct {
 
 	// said is what the agent set: Untestable or Open, else empty.
 	said Status
+
+	// asked: a question about it waits for the user
+	asked bool
 }
 
 func (it *Item) update() {
@@ -357,15 +360,69 @@ func (l *List) find(ids []string) ([]*Item, error) {
 }
 
 // Known tells whether these IDs are in the list, or which are not. An empty list
-// knows all: the user gave their requirements in the chat.
+// knows all: the user gave their requirements in the chat. One with a question
+// that waits for the user is refused.
 func (l *List) Known(ids []string) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if len(l.items) == 0 {
 		return nil
 	}
-	_, err := l.find(ids)
-	return err
+	items, err := l.find(ids)
+	if err != nil {
+		return err
+	}
+	var asked []string
+	for _, it := range items {
+		if it.asked {
+			asked = append(asked, it.ID)
+		}
+	}
+	if len(asked) > 0 {
+		return fmt.Errorf("the user has not answered the question about %s yet: write the check after that", strings.Join(asked, ", "))
+	}
+	return nil
+}
+
+// Ask leaves requirements open with a question to the user and the answer the
+// agent recommends. It returns them as they were. Until Answered, Known refuses
+// them: a check would settle what the user is being asked.
+func (l *List) Ask(ids []string, question, recommend string) ([]Item, error) {
+	if len(ids) == 0 {
+		return nil, errors.New("ids is required")
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	items, err := l.find(ids)
+	if err != nil {
+		return nil, err
+	}
+	for _, it := range items {
+		if it.asked {
+			return nil, fmt.Errorf("a question about %s waits for the user already", it.ID)
+		}
+	}
+	var out []Item
+	for _, it := range items {
+		c := *it
+		c.Drafts = slices.Clone(it.Drafts)
+		out = append(out, c)
+		it.said, it.Reason, it.Shipped, it.copied, it.impact = Open, question+"\nRecommended: "+recommend, nil, nil, 0
+		it.asked = true
+		it.update()
+	}
+	return out, nil
+}
+
+// Answered records that the user answered the question about these. They stay
+// open until a check covers them.
+func (l *List) Answered(ids []string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	items, _ := l.find(ids)
+	for _, it := range items {
+		it.asked = false
+	}
 }
 
 // Set records what became of requirements: Shipped with its checks, or
@@ -392,6 +449,11 @@ func (l *List) Set(ids []string, status Status, checks []Check, impact int, reas
 	items, err := l.find(ids)
 	if err != nil {
 		return err
+	}
+	for _, it := range items {
+		if it.asked {
+			return fmt.Errorf("the user has not answered the question about %s yet", it.ID)
+		}
 	}
 	for _, it := range items {
 		it.said, it.Reason, it.Shipped, it.impact = status, reason, nil, 0

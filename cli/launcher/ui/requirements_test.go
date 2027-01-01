@@ -5,10 +5,13 @@ package ui
 
 import (
 	"os"
+	"strings"
 	"testing"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.mondoo.com/cnspec/cli/launcher/agent"
 	"go.mondoo.com/cnspec/internal/bundle"
 	"go.mondoo.com/cnspec/internal/document"
 	"go.mondoo.com/cnspec/internal/requirements"
@@ -90,6 +93,52 @@ func TestRequirementsCoverage(t *testing.T) {
 
 	m.agent.reset()
 	assert.Zero(t, list.Counts().Total, "a new conversation starts over")
+}
+
+// The user sees their own requirements, the question and an answer to agree to.
+// The agent hears the answer, and the coverage keeps what stays open.
+func TestAskAboutRequirements(t *testing.T) {
+	m, _, _ := agentSession(t)
+	m.agent.busy = true // what the agent is told waits in queued
+	list := m.agent.host.Requirements()
+	_, err := list.Load("r.csv", &document.Document{Table: true, Rows: []document.Row{
+		{Number: 1, Cells: []string{"A-1", "Keep it for 30 days."}}, {Number: 2, Cells: []string{"A-2", "Delete it after 14 days."}}}},
+		requirements.Columns{ID: "1", Text: "2"})
+	require.NoError(t, err)
+	ids := []string{"A-1", "A-2"}
+	ask := func() {
+		about, err := list.Ask(ids, "Which one holds?", "30 days for production.")
+		require.NoError(t, err)
+		reply := make(chan error, 1)
+		m.Update(askUserMsg{q: agent.Question{IDs: ids, About: about, Text: "Which one holds?", Recommend: "30 days for production."}, reply: reply})
+		require.NoError(t, <-reply)
+	}
+	last := func() string { return m.agent.queued[len(m.agent.queued)-1] }
+
+	ask()
+	lines, _ := m.askView(100, 60)
+	shown := ansi.Strip(strings.Join(lines, "\n"))
+	for _, want := range []string{"A question about A-1, A-2", "A-1: Keep it for 30 days.", "A-2: Delete it after 14 days.", "Which one holds?", "Recommended: 30 days for production."} {
+		assert.Contains(t, shown, want)
+	}
+	assert.Error(t, list.Known(ids), "no check before the answer")
+	answerPolicy(t, m, false)
+	assert.Contains(t, last(), "left A-1, A-2 open")
+	assert.NoError(t, list.Known(ids))
+	assert.Equal(t, 2, list.Counts().By[requirements.Open])
+	b, err := list.Coverage()
+	require.NoError(t, err)
+	assert.Contains(t, string(b), "Which one holds?\nRecommended: 30 days for production.")
+
+	ask()
+	answerPolicy(t, m, true)
+	assert.Contains(t, last(), "agreed to your recommendation for A-1, A-2: 30 days for production.")
+
+	ask()
+	m.agent.reset()
+	m.agent.queued = nil
+	answerPolicy(t, m, true)
+	assert.Empty(t, m.agent.queued, "the conversation ended")
 }
 
 func TestAskSavesNoCoverage(t *testing.T) {

@@ -70,6 +70,26 @@ func TestRequirements(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, out, `"id":"K"`, "the next ones move up")
 
+	// only cnspec asks the user, with an answer to agree to
+	_, err = call(`{"action":"set","ids":["C"],"status":"open","reason":"which one?"}`)
+	assert.ErrorContains(t, err, "use action ask")
+	_, err = call(`{"action":"ask","ids":["C","D"],"reason":"which one?"}`)
+	assert.ErrorContains(t, err, "recommend is required")
+	assert.Empty(t, host.questions)
+	host.Requirements().Draft("For D", []string{"D"})
+	host.Requirements().Draft("Also D", []string{"D"})
+	out, err = call(`{"action":"ask","ids":["C","D"],"reason":"which one?","recommend":"C, it is stricter"}`)
+	require.NoError(t, err)
+	assert.Contains(t, out, `D has a check in the draft: take "For D", "Also D" out`)
+	require.Len(t, host.questions, 1)
+	assert.Equal(t, "Rule C", host.questions[0].About[0].Text, "the user reads the file's own words")
+	_, err = callTool(t, host, "draft_check", `{"title":"T","desc":"D","mql":"users.length > 0","filter":"asset.kind == \"baremetal\"","requirements":["C"]}`)
+	assert.ErrorContains(t, err, "the user has not answered the question about C yet")
+	assert.Empty(t, host.drafts)
+	host.Requirements().Answered([]string{"C", "D"})
+	_, err = callTool(t, &fakeHost{}, "requirements", `{"action":"ask","reason":"which one?","recommend":"the first"}`)
+	assert.NoError(t, err, "requirements from a text have no list")
+
 	// a draft names what it covers, and only known IDs
 	draft := func(id string) (string, error) {
 		return callTool(t, host, "draft_check", `{"title":"T","desc":"D","mql":"users.length > 0","filter":"asset.kind == \"baremetal\"","requirements":["`+id+`"]}`)
