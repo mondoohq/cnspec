@@ -11,7 +11,7 @@ This PR adds the first cnspec content slice:
 - Inventory queries in `content/querypacks/mondoo-kubernetes-inventory.mql.yaml` for runtime delegates, runtime cached images, and pod-to-runtime-image coverage.
 - A dedicated preview policy in `content/mondoo-kubernetes-runtime-image-cache.mql.yaml` for runtime delegate readiness, read-only/no-pull delegate posture, pod image match status, and immutable image identity.
 
-The content depends on the runtime-cache MQL schema from the mql provider PR. Until cnspec bumps to a module version containing `container.runtimeDelegate`, `container.runtimeImage`, `container.runtimeImageLayer`, `k8s.node.runtimeDelegates`, `k8s.node.runtimeImages`, `k8s.pod.containerStatuses[].runtimeImage`, and `k8s.pod.containerStatuses[].runtimeImageStatus`, linting this content requires a temporary local module replacement to that MQL branch. The schema fixture in this PR mirrors that provider contract so bundle tests can validate the draft content before the dependency is released; remove the fixture-only coupling once cnspec consumes the released MQL module.
+The content depends on the runtime-cache MQL schema from the mql provider PR. cnspec pins the official `go.mondoo.com/mql` module at `v0.0.0-20261229113753-4bb37dea758a` (checksum `h1:BvBcBp4jz50DZzrWIWsTXMkTRPiTITG5aABELclbH88=`), which predates these provider resources. The checked-in schema fixtures under `content/testdata/schema/providers/` mirror the provider contract so bundle tests can compile and validate the draft content without a local module replacement; linting against the pinned module will require a released MQL version that includes `os.container.runtimeDelegate`, `os.container.runtimeImage`, `os.container.runtimeImageLayer`, `k8s.node.runtimeDelegates`, `k8s.node.runtimeImages`, and the runtime image fields on `k8s.pod.containerStatuses`, `k8s.pod.initContainerStatuses`, and `k8s.pod.ephemeralContainerStatuses`. Remove the fixture-only coupling once cnspec consumes a released MQL module with that schema.
 
 ## Goals
 
@@ -31,13 +31,17 @@ The content depends on the runtime-cache MQL schema from the mql provider PR. Un
 
 This plan assumes the MQL PR adds resources equivalent to:
 
-- `container.runtimeDelegate`
-- `container.runtimeImage`
-- `container.runtimeImageLayer`
+- `os.container.runtimeDelegate`
+- `os.container.runtimeImage`
+- `os.container.runtimeImageLayer`
 - `k8s.node.runtimeDelegates`
 - `k8s.node.runtimeImages`
-- `k8s.pod.containers[].runtimeImage`
-- `k8s.pod.containers[].runtimeImageStatus`
+- `k8s.pod.containerStatuses[].runtimeImage`
+- `k8s.pod.containerStatuses[].runtimeImageStatus`
+- `k8s.pod.initContainerStatuses[].runtimeImage`
+- `k8s.pod.initContainerStatuses[].runtimeImageStatus`
+- `k8s.pod.ephemeralContainerStatuses[].runtimeImage`
+- `k8s.pod.ephemeralContainerStatuses[].runtimeImageStatus`
 
 Runtime-cache content also assumes the paired provider resolves configured runtime delegates from the scan connection and matches shared runtime-image resources by immutable identity. That keeps scan results deduplicated by digest instead of workload tag or pod instance.
 
@@ -81,10 +85,30 @@ k8s.nodes {
 k8s.pods {
   namespace
   name
-  containers {
+  containerStatuses {
     name
     image
-    imageID
+    imageId
+    runtimeImageStatus
+    runtimeImage {
+      resolvedDigest
+      scanStatus
+    }
+  }
+  initContainerStatuses {
+    name
+    image
+    imageId
+    runtimeImageStatus
+    runtimeImage {
+      resolvedDigest
+      scanStatus
+    }
+  }
+  ephemeralContainerStatuses {
+    name
+    image
+    imageId
     runtimeImageStatus
     runtimeImage {
       resolvedDigest
@@ -103,7 +127,7 @@ Add a dedicated policy file only after MQL resource names are final, for example
 Candidate controls:
 
 1. Runtime-cache scanning is enabled on every schedulable node.
-   - Fail when a schedulable node has no ready `container.runtimeDelegate`.
+   - Fail when a schedulable node has no ready `os.container.runtimeDelegate`.
    - Skip control when runtime-cache resources are unavailable.
 
 2. In-use pod images are matched to a node-local runtime image.
