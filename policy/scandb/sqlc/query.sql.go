@@ -231,7 +231,7 @@ type InsertMetadataParams struct {
 	Value string `json:"value"`
 }
 
-// Copyright Mondoo, Inc. 2024, 2026
+// Copyright Mondoo, Inc. 2024, 2027
 // SPDX-License-Identifier: BUSL-1.1
 // Metadata operations
 func (q *Queries) InsertMetadata(ctx context.Context, arg InsertMetadataParams) error {
