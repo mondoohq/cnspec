@@ -13,8 +13,9 @@ resource "aws_ebs_encryption_by_default" "pass_example" {
 }
 
 resource "aws_instance" "pass_example_1" {
-  ami           = "ami-0279c3b3186e54acd"
-  instance_type = "t2.micro"
+  iam_instance_profile = "app-instance"
+  ami                  = "ami-0279c3b3186e54acd"
+  instance_type        = "t2.micro"
 
   root_block_device {
     encrypted  = true
@@ -26,8 +27,9 @@ resource "aws_instance" "pass_example_1" {
 }
 
 resource "aws_instance" "pass_example_2" {
-  ami           = "ami-0279c3b3186e54acd"
-  instance_type = "t2.micro"
+  iam_instance_profile = "app-instance"
+  ami                  = "ami-0279c3b3186e54acd"
+  instance_type        = "t2.micro"
 
   root_block_device {
     encrypted  = true
@@ -39,8 +41,9 @@ resource "aws_instance" "pass_example_2" {
 }
 
 resource "aws_instance" "pass_example_3" {
-  ami           = "ami-0279c3b3186e54acd"
-  instance_type = "t2.micro"
+  iam_instance_profile = "app-instance"
+  ami                  = "ami-0279c3b3186e54acd"
+  instance_type        = "t2.micro"
 
   root_block_device {
     encrypted  = true
@@ -57,8 +60,9 @@ EOF
 }
 
 resource "aws_instance" "pass_example_4" {
-  ami           = "ami-0279c3b3186e54acd"
-  instance_type = "t2.micro"
+  iam_instance_profile = "app-instance"
+  ami                  = "ami-0279c3b3186e54acd"
+  instance_type        = "t2.micro"
 
   root_block_device {
     encrypted  = true

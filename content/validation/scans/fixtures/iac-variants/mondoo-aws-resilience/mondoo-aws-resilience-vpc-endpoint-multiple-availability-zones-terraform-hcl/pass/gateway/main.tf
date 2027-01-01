@@ -1,0 +1,5 @@
+resource "aws_vpc_endpoint" "example" {
+  vpc_id            = "vpc-0123456789abcdef0"
+  service_name      = "com.amazonaws.us-east-1.s3"
+  vpc_endpoint_type = "Gateway"
+}

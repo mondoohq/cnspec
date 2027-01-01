@@ -1,4 +1,4 @@
-// Copyright Mondoo, Inc. 2024, 2026
+// Copyright Mondoo, Inc. 2024, 2027
 // SPDX-License-Identifier: BUSL-1.1
 
 package reporter
@@ -6,6 +6,7 @@ package reporter
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/xml"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -14,6 +15,7 @@ import (
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/cnspec/reports/reportdoc"
 	"go.mondoo.com/mql/providers-sdk/v1/inventory"
+	"go.mondoo.com/mql/providers-sdk/v1/upstream/mvd"
 	"go.mondoo.com/mql/utils/iox"
 )
 
@@ -27,7 +29,7 @@ func TestJunitConverter(t *testing.T) {
 	junitReport := buf.String()
 	assert.Contains(t, junitReport, "name=\"Policy Report for X1\"")
 	assert.Contains(t, junitReport, "<testcase name=\"Ensure SNMP server is stopped and not enabled\" classname=\"score\"></testcase>")
-	assert.Contains(t, junitReport, "<testcase name=\"Configure kubelet to capture all event creation\" classname=\"score\">\n\t\t\t<failure message=\"\" type=\"error\"></failure>\n\t\t</testcase>")
+	assert.Contains(t, junitReport, "<testcase name=\"Configure kubelet to capture all event creation\" classname=\"score\">\n\t\t\t<error message=\"\" type=\"error\"></error>\n\t\t</testcase>")
 	assert.Contains(t, junitReport, "<testcase name=\"Set secure file permissions on the scheduler.conf file\" classname=\"score\">\n\t\t\t<skipped message=\"skipped\"></skipped>\n\t\t</testcase>")
 	assert.Contains(t, junitReport, "<testsuite name=\"Vulnerability Report for")
 	assert.Contains(t, junitReport, "<property name=\"report.packages.total\" value=\"1\"></property>")
@@ -163,4 +165,214 @@ func TestJunitOrderingIsDeterministic(t *testing.T) {
 	for i := 1; i < 50; i++ {
 		require.Equal(t, first, render(multi()), "render %d differs: the document is not deterministic", i)
 	}
+}
+
+// junitDoc is the part of a JUnit document the error tests read.
+type junitDoc struct {
+	Suites []struct {
+		Name     string `xml:"name,attr"`
+		Tests    int    `xml:"tests,attr"`
+		Failures int    `xml:"failures,attr"`
+		Errors   int    `xml:"errors,attr"`
+		Cases    []struct {
+			Name    string       `xml:"name,attr"`
+			Error   *junitResult `xml:"error"`
+			Failure *junitResult `xml:"failure"`
+			Skipped *junitResult `xml:"skipped"`
+		} `xml:"testcase"`
+	} `xml:"testsuite"`
+}
+
+type junitResult struct {
+	Message string `xml:"message,attr"`
+	Type    string `xml:"type,attr"`
+	Data    string `xml:",chardata"`
+}
+
+func renderJunit(t *testing.T, r *policy.ReportCollection, detailed bool) junitDoc {
+	t.Helper()
+	var buf bytes.Buffer
+	require.NoError(t, ConvertToJunit(r, &iox.IOWriter{Writer: &buf}, detailed))
+	var doc junitDoc
+	require.NoError(t, xml.Unmarshal(buf.Bytes(), &doc), buf.String())
+	return doc
+}
+
+// A check that could not run is a JUnit <error>, counted in the suite's errors,
+// and it says why, with or without detailed output. A CI system then tells
+// "could not be checked" apart from "checked and failed".
+func TestJunitErroredCheckIsAnError(t *testing.T) {
+	// The message is the reason cnspec printed in --output full for a MikroTik
+	// check scanned with a user that lacks the permission (2026-12-26).
+	const reason = "not enough permissions (9)"
+	errored := func() *policy.ReportCollection {
+		r := reportfixture.Sample()
+		r.Reports[reportfixture.AssetMrn].Scores["057itYF8s30="].Message = reason
+		return r
+	}
+
+	for _, detailed := range []bool{false, true} {
+		doc := renderJunit(t, errored(), detailed)
+		require.NotEmpty(t, doc.Suites)
+		suite := doc.Suites[0]
+		assert.Equal(t, 3, suite.Tests, "detailed=%v", detailed)
+		assert.Equal(t, 1, suite.Errors, "detailed=%v", detailed)
+		assert.Equal(t, 0, suite.Failures, "detailed=%v: the errored check is not a failure", detailed)
+
+		var found bool
+		for _, c := range suite.Cases {
+			if c.Name != "Configure kubelet to capture all event creation" {
+				continue
+			}
+			found = true
+			assert.Nil(t, c.Failure, "detailed=%v", detailed)
+			require.NotNil(t, c.Error, "detailed=%v", detailed)
+			assert.Equal(t, reason, c.Error.Message, "detailed=%v", detailed)
+			assert.Equal(t, "error", c.Error.Type, "detailed=%v", detailed)
+			if detailed {
+				assert.Contains(t, c.Error.Data, reason)
+			} else {
+				assert.Empty(t, c.Error.Data)
+			}
+		}
+		assert.True(t, found, "detailed=%v: the errored check is in the suite", detailed)
+	}
+}
+
+// An asset that could not be scanned is an error too, not a failed test.
+func TestJunitAssetScanErrorIsAnError(t *testing.T) {
+	r := reportfixture.Sample()
+	mrn := reportfixture.AssetMrn + "-unreachable"
+	r.Assets[mrn] = &inventory.Asset{Name: "unreachable", State: inventory.State_STATE_ERROR}
+	r.Errors = map[string]string{mrn: "could not reach the host"}
+
+	doc := renderJunit(t, r, false)
+	found := false
+	for _, s := range doc.Suites {
+		if s.Name != "Report for unreachable" {
+			continue
+		}
+		found = true
+		assert.Equal(t, 1, s.Errors)
+		assert.Equal(t, 0, s.Failures)
+		require.Len(t, s.Cases, 1)
+		assert.Nil(t, s.Cases[0].Failure)
+		require.NotNil(t, s.Cases[0].Error)
+		assert.Equal(t, "could not reach the host", s.Cases[0].Error.Message)
+	}
+	assert.True(t, found, "the asset's error suite is in the document")
+}
+
+// An excepted check that errored is reported as skipped, like an excepted check
+// that failed, and counts as neither an error nor a failure.
+func TestJunitExceptedErroredCheckIsSkipped(t *testing.T) {
+	r, err := reportfixture.ExceptedChecksScan()
+	require.NoError(t, err)
+	var codeID string
+	for _, q := range r.Bundle.Queries {
+		if q.Mrn == reportfixture.ExceptedCheckPreview {
+			codeID = q.CodeId
+		}
+	}
+	require.NotEmpty(t, codeID)
+	for _, report := range r.Reports {
+		if s, ok := report.Scores[codeID]; ok {
+			s.Type = policy.ScoreType_Error
+			s.Value = 0
+			s.Message = "could not run"
+		}
+	}
+
+	doc := renderJunit(t, r, false)
+	require.NotEmpty(t, doc.Suites)
+	suite := doc.Suites[0]
+	assert.Equal(t, 0, suite.Errors)
+	assert.Equal(t, 1, suite.Failures, "only the scored check counts as a failure")
+	for _, c := range suite.Cases {
+		if c.Name == "Check Preview" {
+			assert.Nil(t, c.Error)
+			require.NotNil(t, c.Skipped)
+			assert.Equal(t, "excepted: preview", c.Skipped.Message)
+		}
+	}
+}
+
+// Every count in the document agrees with the test cases it describes: each
+// suite's tests, failures, errors and skipped are the number of its test cases
+// with that outcome, and <testsuites> carries their sums. A CI system then reads
+// the totals without counting elements.
+func TestJunitCountsMatchTestCases(t *testing.T) {
+	r := reportfixture.Sample()
+	asset := reportfixture.AssetMrn
+	// Synthetic: add a failed and an unknown check to the passed, errored and
+	// skipped ones, an asset that could not be scanned, and a package that is
+	// not affected next to the affected one.
+	for _, q := range []struct {
+		code, title string
+		score       *policy.Score
+	}{
+		{"failCheck0000=", "A check that fails", &policy.Score{Type: policy.ScoreType_Result, Value: 0}},
+		{"unknownCheck0=", "A check with an unknown result", &policy.Score{Type: policy.ScoreType_Unknown}},
+	} {
+		r.Bundle.Queries = append(r.Bundle.Queries, &policy.Mquery{
+			Mrn: "//policy.api.mondoo.app/queries/" + q.code, CodeId: q.code, Title: q.title,
+		})
+		r.ResolvedPolicies[asset].CollectorJob.ReportingQueries[q.code] = nil
+		r.Reports[asset].Scores[q.code] = q.score
+	}
+	unreachable := asset + "-unreachable"
+	r.Assets[unreachable] = &inventory.Asset{Name: "unreachable", State: inventory.State_STATE_ERROR}
+	r.Errors = map[string]string{unreachable: "could not reach the host"}
+	vr := r.VulnReports[asset]
+	vr.Packages = append(vr.Packages, &mvd.Package{Name: "zlib1g", Version: "1:1.2.11", Affected: false})
+	vr.Stats.Packages.Total = 2
+
+	var buf bytes.Buffer
+	require.NoError(t, ConvertToJunit(r, &iox.IOWriter{Writer: &buf}, false))
+	type counts struct {
+		Tests    int `xml:"tests,attr"`
+		Failures int `xml:"failures,attr"`
+		Errors   int `xml:"errors,attr"`
+		Skipped  int `xml:"skipped,attr"`
+	}
+	var root struct {
+		counts
+		Suites []struct {
+			Name string `xml:"name,attr"`
+			counts
+			Cases []struct {
+				Error   *struct{} `xml:"error"`
+				Failure *struct{} `xml:"failure"`
+				Skipped *struct{} `xml:"skipped"`
+			} `xml:"testcase"`
+		} `xml:"testsuite"`
+	}
+	require.NoError(t, xml.Unmarshal(buf.Bytes(), &root), buf.String())
+
+	var sum counts
+	for _, s := range root.Suites {
+		var got counts
+		got.Tests = len(s.Cases)
+		for _, c := range s.Cases {
+			switch {
+			case c.Error != nil:
+				got.Errors++
+			case c.Failure != nil:
+				got.Failures++
+			case c.Skipped != nil:
+				got.Skipped++
+			}
+		}
+		assert.Equal(t, got, s.counts, "suite %q: counts do not match its test cases", s.Name)
+		sum.Tests += s.Tests
+		sum.Failures += s.Failures
+		sum.Errors += s.Errors
+		sum.Skipped += s.Skipped
+	}
+	assert.Equal(t, sum, root.counts, "<testsuites> does not carry the sums of its suites")
+
+	// The report has each outcome, so every count is exercised: the unreachable
+	// asset (1 error), the checks of X1 (passed, failed, errored, skipped,
+	// unknown) and one affected package (1 failure).
+	assert.Equal(t, counts{Tests: 7, Failures: 2, Errors: 2, Skipped: 2}, root.counts)
 }
