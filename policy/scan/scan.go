@@ -40,4 +40,8 @@ type AssetJob struct {
 	// keeps no findings. The asset's scan binds it to its scan file and
 	// records its verdicts there.
 	findings *streamedFindings
+
+	// bundleCompileCache reuses the compiled bundle across the assets of one
+	// scan. It is optional. When it is nil the bundle is compiled per asset.
+	bundleCompileCache *bundleCompileCache
 }
