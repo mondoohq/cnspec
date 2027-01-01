@@ -120,7 +120,8 @@ func askRequirements(ctx context.Context, host Host, a requirementsArgs) (string
 		}
 	}
 	if err := host.AskUser(ctx, q); err != nil {
-		list.Answered(q.IDs)
+		// nobody was asked: the rows keep the checks and the reason they had
+		list.Unask(q.About)
 		return "", err
 	}
 	out := "cnspec asks the user now, with your recommendation: do not repeat it. A later message has the answer. Until then write no check for these, and go on with others."

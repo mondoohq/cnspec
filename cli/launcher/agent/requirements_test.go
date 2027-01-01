@@ -87,6 +87,14 @@ func TestRequirements(t *testing.T) {
 	assert.ErrorContains(t, err, "the user has not answered the question about C yet")
 	assert.Empty(t, host.drafts)
 	host.Requirements().Answered([]string{"C", "D"})
+	// when cnspec cannot ask, the row keeps what covered it
+	require.NoError(t, host.Requirements().Set([]string{"E"}, requirements.Untestable, nil, 0, "needs a person"))
+	host.queryErr = errors.New("this run has no user to ask")
+	_, err = call(`{"action":"ask","ids":["E"],"reason":"which one?","recommend":"the first"}`)
+	assert.ErrorContains(t, err, "no user to ask")
+	host.queryErr = nil
+	assert.Equal(t, "needs a person", host.Requirements().Items(requirements.Untestable, "")[0].Reason)
+	assert.NoError(t, host.Requirements().Known([]string{"E"}))
 	_, err = callTool(t, &fakeHost{}, "requirements", `{"action":"ask","reason":"which one?","recommend":"the first"}`)
 	assert.NoError(t, err, "requirements from a text have no list")
 
