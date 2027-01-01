@@ -1,4 +1,4 @@
-// Copyright Mondoo, Inc. 2024, 2026
+// Copyright Mondoo, Inc. 2024, 2027
 // SPDX-License-Identifier: BUSL-1.1
 
 package mqlshell
@@ -110,6 +110,8 @@ type compiled struct {
 	// printed is the result as cnspec shell prints it, once run returned;
 	// nil where there is no printer (tests)
 	printed func() string
+	// verdict is the result read as a check, once run returned
+	verdict func() Verdict
 }
 
 // Connect connects to the asset and keeps the connection open. secrets
@@ -192,6 +194,13 @@ func Connect(ctx context.Context, asset *inventory.Asset, secrets []string) (*Se
 			raw, bundle := last.Raw()
 			return Printed(bundle, raw, conn.Runtime().Schema())
 		}
+		c.verdict = func() Verdict {
+			if last == nil {
+				return Errored
+			}
+			raw, bundle := last.Raw()
+			return verdictOf(bundle, raw)
+		}
 		return c, nil
 	}
 	return s, nil
@@ -254,6 +263,8 @@ type Result struct {
 	// notices. At most MaxPrintedLines lines, secrets scrubbed; empty where
 	// there is no printer.
 	Printed string
+	// Verdict is the result read as a policy check.
+	Verdict Verdict
 }
 
 // MaxPrintedLines caps Printed, as the shell caps its output.
@@ -342,7 +353,7 @@ func (s *Session) RunCapped(ctx context.Context, src string, maxBytes int, rules
 		return Result{}, fmt.Errorf("%w (%s)", ErrTimeout, timeout)
 	case o := <-done:
 		if o.err != nil {
-			return Result{}, errors.New(s.scrub(o.err.Error()))
+			return Result{}, WithText(o.err, s.scrub(o.err.Error()))
 		}
 		// encoded a little past the limit: a secret across the cut is
 		// still scrubbed
@@ -355,6 +366,7 @@ func (s *Session) RunCapped(ctx context.Context, src string, maxBytes int, rules
 		if c.printed != nil {
 			res.Printed = s.scrub(c.printed())
 		}
+		res.Verdict = c.verdict()
 		return res, nil
 	}
 }
@@ -454,6 +466,16 @@ func NewTestSession(name string, schema resources.ResourcesSchema, compile func(
 			if err != nil {
 				return compiled{}, err
 			}
-			return compiled{bundle: b, run: func(ctx context.Context) (any, error) { return exec(ctx, b) }}, nil
+			v := Skip
+			run := func(ctx context.Context) (any, error) {
+				res, err := exec(ctx, b)
+				if ok, is := res.(bool); is && ok {
+					v = Pass
+				} else if is {
+					v = Fail
+				}
+				return res, err
+			}
+			return compiled{bundle: b, run: run, verdict: func() Verdict { return v }}, nil
 		}}
 }

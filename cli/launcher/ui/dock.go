@@ -1,4 +1,4 @@
-// Copyright Mondoo, Inc. 2024, 2026
+// Copyright Mondoo, Inc. 2024, 2027
 // SPDX-License-Identifier: BUSL-1.1
 
 package ui
@@ -662,6 +662,11 @@ func (m *model) dockHelp(w int) string {
 			label = k.yes
 		}
 		keys = []keyHelp{{"enter", strings.ToLower(label), 10}, {"tab", "next", 9}}
+		if k.policy && m.showsPolicy() {
+			keys = append(keys, keyHelp{"pgup/pgdn", "policy", 7})
+		} else if k.policy {
+			keys = append(keys, keyHelp{"v", "policy", 7})
+		}
 		return helpLine(append(keys, m.escHelp()...), w, small(w, m.height))
 	case m.paneKeys():
 		return m.detailsHelp(w)
@@ -971,6 +976,10 @@ func (m *model) dockMouse(msg tea.MouseMsg) tea.Cmd {
 		}
 	case "step":
 		m.openDetails(n)
+	case "ask-show":
+		if k := a.asking(); k != nil && k.id == n {
+			m.viewPolicy(k)
+		}
 	case "ask-yes", "ask-no":
 		return m.askTap(n, act == "ask-yes")
 	case "offer":

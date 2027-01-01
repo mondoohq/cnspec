@@ -1,4 +1,4 @@
-// Copyright Mondoo, Inc. 2024, 2026
+// Copyright Mondoo, Inc. 2024, 2027
 // SPDX-License-Identifier: BUSL-1.1
 
 package ui
@@ -182,7 +182,7 @@ func TestAskRecordsScanOffers(t *testing.T) {
 			return acp.StopReasonEndTurn
 		})
 	assert.Equal(t, 0, code)
-	assert.Equal(t, scanCancelled, heard, "the agent hears nobody started it")
+	assert.Equal(t, "The user cancelled the offer: nothing ran. Answer from what you know.", heard, "the agent hears nobody started it")
 	tr := decode(t, out)
 	assert.Equal(t, []AskOffer{
 		{Connector: "github", Mode: "scan", Values: map[string]any{"kind": "org", "name": "acme"}, Policies: []string{}},
