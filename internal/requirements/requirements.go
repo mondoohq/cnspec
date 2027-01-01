@@ -414,6 +414,21 @@ func (l *List) Ask(ids []string, question, recommend string) ([]Item, error) {
 	return out, nil
 }
 
+// Unask undoes Ask when the user could not be asked: each requirement is again
+// what it was in before, as Ask returned it, with the checks and reason it had.
+func (l *List) Unask(before []Item) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, b := range before {
+		items, _ := l.find([]string{b.ID})
+		for _, it := range items {
+			it.said, it.Reason, it.Shipped, it.copied, it.impact = b.said, b.Reason, b.Shipped, b.copied, b.impact
+			it.asked = false
+			it.update()
+		}
+	}
+}
+
 // Answered records that the user answered the question about these. They stay
 // open until a check covers them.
 func (l *List) Answered(ids []string) {
