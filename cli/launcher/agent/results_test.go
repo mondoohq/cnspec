@@ -1,4 +1,4 @@
-// Copyright Mondoo, Inc. 2024, 2026
+// Copyright Mondoo, Inc. 2024, 2027
 // SPDX-License-Identifier: BUSL-1.1
 
 package agent
@@ -199,4 +199,14 @@ func TestResultsShow(t *testing.T) {
 	host.showErr = errors.New("no results yet")
 	_, err = callResults(t, host, `{"action":"show","check":"`+worst.ID+`","reason":"r"}`)
 	assert.ErrorContains(t, err, "no results yet")
+}
+
+func TestOutputOffsetOutOfRange(t *testing.T) {
+	scans := []Scan{{ID: 1, Mode: "sbom", Output: "NAME VERSION"}}
+	out, err := output(scans, 0, -1)
+	require.NoError(t, err)
+	assert.Contains(t, out, "NAME VERSION")
+	out, err = output(scans, 0, 1000)
+	require.NoError(t, err)
+	assert.NotContains(t, out, "NAME VERSION")
 }
