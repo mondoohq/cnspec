@@ -1,4 +1,4 @@
-// Copyright Mondoo, Inc. 2024, 2026
+// Copyright Mondoo, Inc. 2024, 2027
 // SPDX-License-Identifier: BUSL-1.1
 
 package agent
@@ -195,7 +195,7 @@ func scanCall(catalog []forms.Connector, host Host, name string, values map[stri
 	fields, _ := forms.Build(c)
 	keyed := scanFields(fields)
 	if mode == "connect" && c.Name == "local" && len(values) == 0 {
-		return "This computer is connected already: run MQL on it with the query tool, no form needed.", nil
+		return alreadyConnected + ": run MQL on it with the query tool, no form needed.", nil
 	}
 	p := Proposal{Connector: c, Values: map[string]string{}, Reason: reason, Mode: mode, Policies: policies}
 	for _, k := range slices.Sorted(maps.Keys(values)) {
@@ -268,4 +268,29 @@ func fieldValue(f forms.Field, k string, v any) (string, error) {
 		return "", fmt.Errorf("%q must be one of: %s", k, strings.Join(f.Options, ", "))
 	}
 	return s, nil
+}
+
+// alreadyConnected starts the answer to a connect that needs no form.
+const alreadyConnected = "This computer is connected already"
+
+// scanUnattended is what the agent hears after it offers a scan and nobody is
+// there to start it.
+func scanUnattended(result string) string {
+	if strings.HasPrefix(result, alreadyConnected) {
+		return result
+	}
+	return "The user cancelled the offer: nothing ran. Answer from what you know."
+}
+
+// redactScan hides a scan's values, except those of fields the connector has
+// that are not secret: an agent may pass a secret anyway, and the call is then
+// refused.
+func redactScan(catalog []forms.Connector, args map[string]any) {
+	vals, _ := args["values"].(map[string]any)
+	c, err := forms.Lookup(catalog, fmt.Sprint(args["connector"]))
+	for k := range vals {
+		if err != nil || !PlainValue(c, k) {
+			vals[k] = "••••"
+		}
+	}
 }

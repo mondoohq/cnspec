@@ -1,4 +1,4 @@
-// Copyright Mondoo, Inc. 2024, 2026
+// Copyright Mondoo, Inc. 2024, 2027
 // SPDX-License-Identifier: BUSL-1.1
 
 package ui
@@ -47,6 +47,9 @@ type catalogState struct {
 	defaults map[string][]agent.PolicyRef // by platform
 	last     []agent.PolicyRef
 	bundleOf map[string]*policy.Bundle
+	// saved are the policy files the user saved checks to in this session,
+	// each with its path as the URL
+	saved []agent.PolicyRef
 	// lookup finds a platform's default policy URLs; tests replace it.
 	lookup func(context.Context, *policy.DefaultPoliciesReq) ([]string, error)
 	// fetch gets a bundle; tests replace it.
@@ -65,7 +68,30 @@ func (h *host) modeConnectors(mode string) []string {
 // asks for its default policies.
 const assetQuery = "asset { kind platform runtime version family }"
 
+// Policies are what a scan of the active target runs, and the policies the
+// user saved in this session.
 func (h *host) Policies(ctx context.Context) ([]agent.PolicyRef, error) {
+	refs, err := h.defaultPolicies(ctx)
+	h.cmu.Lock()
+	defer h.cmu.Unlock()
+	return append(slices.Clone(h.saved), refs...), err // the saved ones do not need the registry
+}
+
+// addSaved makes a policy file the user saved to known to the tools.
+func (h *host) addSaved(file, uid string) {
+	h.cmu.Lock()
+	defer h.cmu.Unlock()
+	h.saved = slices.DeleteFunc(h.saved, func(p agent.PolicyRef) bool { return p.URL == file }) // its uid may have changed
+	h.saved = append(h.saved, agent.PolicyRef{UID: uid, URL: file, Source: "saved by the user in this session; a default scan does not run it"})
+}
+
+func (h *host) isSaved(url string) bool {
+	h.cmu.Lock()
+	defer h.cmu.Unlock()
+	return slices.ContainsFunc(h.saved, func(p agent.PolicyRef) bool { return p.URL == url })
+}
+
+func (h *host) defaultPolicies(ctx context.Context) ([]agent.PolicyRef, error) {
 	out, err := h.query(ctx, queryRequestMsg{mql: assetQuery, silent: true})
 	if err != nil {
 		return nil, fmt.Errorf("cannot tell the active target's platform: %w", err)
@@ -188,6 +214,13 @@ func registryDefaults(ctx context.Context, req *policy.DefaultPoliciesReq) ([]st
 }
 
 func (h *host) PolicyBundle(ctx context.Context, p agent.PolicyRef) (*policy.Bundle, error) {
+	if h.isSaved(p.URL) { // read each time: the user edits it
+		data, err := os.ReadFile(p.URL)
+		if err != nil {
+			return nil, err
+		}
+		return policy.BundleFromYAML(data)
+	}
 	h.cmu.Lock()
 	b := h.bundleOf[p.URL]
 	fetch := h.fetch
@@ -249,9 +282,12 @@ func (h *host) bundles(uids []string) ([]string, error) {
 		return nil, nil
 	}
 	h.cmu.Lock()
-	known := slices.Clone(h.last)
+	known, looked := append(slices.Clone(h.saved), h.last...), len(h.last) > 0
 	h.cmu.Unlock()
-	if len(known) == 0 {
+	find := func(uid string) int {
+		return slices.IndexFunc(known, func(p agent.PolicyRef) bool { return strings.EqualFold(p.UID, uid) })
+	}
+	if !looked && slices.ContainsFunc(uids, func(uid string) bool { return find(uid) < 0 }) {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		var err error
@@ -261,7 +297,7 @@ func (h *host) bundles(uids []string) ([]string, error) {
 	}
 	var out []string
 	for _, uid := range uids {
-		i := slices.IndexFunc(known, func(p agent.PolicyRef) bool { return strings.EqualFold(p.UID, uid) })
+		i := find(uid)
 		if i < 0 {
 			return nil, fmt.Errorf("no policy %q for the active target; search with searchType policy lists them", uid)
 		}
