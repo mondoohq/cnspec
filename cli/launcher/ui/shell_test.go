@@ -1,4 +1,4 @@
-// Copyright Mondoo, Inc. 2024, 2026
+// Copyright Mondoo, Inc. 2024, 2027
 // SPDX-License-Identifier: BUSL-1.1
 
 package ui
@@ -382,4 +382,129 @@ func TestReconnectWithSudo(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "local", msg.conn.Name)
 	assert.Equal(t, "true", msg.values["sudo"])
+}
+
+// The user running an agent's query again is asked like the first time, and so
+// is a run of that run.
+func TestRerunOfAgentQueryAsks(t *testing.T) {
+	m, _ := agentModel(t)
+	ran := fakeShell(t, m)
+	m.agent.entries = append(m.agent.entries, chatEntry{kind: chatMQL, text: `command("id").stdout`, byAgent: true})
+	for range 2 {
+		m.openDetails(m.agent.base + len(m.agent.entries) - 1)
+		require.NotNil(t, m.details)
+		drive(m, m.detailsAct("details-rerun"))
+		require.NotNil(t, m.agent.asking(), "asks before it runs")
+		assert.Contains(t, m.agent.asking().detail, `command("id").stdout`)
+		drive(m, m.answerAsk(false))
+		assert.Empty(t, *ran)
+		for len(m.agent.entries) > 0 && m.agent.entries[len(m.agent.entries)-1].kind != chatMQL {
+			m.agent.entries = m.agent.entries[:len(m.agent.entries)-1]
+		}
+	}
+
+	drive(m, m.query(pendingQuery{src: `command("id").stdout`}))
+	assert.Nil(t, m.agent.asking(), "the user's own query runs at once")
+	assert.Len(t, *ran, 1)
+}
+
+// When cnspec cannot tell what an agent's query runs, the query does not run,
+// even if it would compile the next time.
+func TestAgentQueryStopsWhenTheCheckFails(t *testing.T) {
+	compiles, ran := 0, 0
+	sess := mqlshell.NewTestSession("box", nil,
+		func(string) (*llx.CodeBundle, error) {
+			compiles++
+			if compiles == 1 {
+				return nil, errors.New("schema not loaded yet")
+			}
+			return &llx.CodeBundle{}, nil
+		},
+		func(context.Context, *llx.CodeBundle) (any, error) { ran++; return nil, nil })
+	m, _ := agentModel(t)
+	msg := m.runOnly(pendingQuery{src: "x", agent: true, byAgent: true}, &connection{session: sess})()
+	done, ok := msg.(queryDoneMsg)
+	require.True(t, ok)
+	assert.ErrorContains(t, done.err, "schema not loaded yet")
+	assert.Zero(t, ran)
+}
+
+func TestQueryModes(t *testing.T) {
+	const get, run = `http.get("https://a.example").body`, `powershell("Get-Process").stdout`
+	ask := func(m *model, src string) chan queryReply {
+		reply := make(chan queryReply, 1)
+		drive(m, m.query(pendingQuery{agent: true, src: src, reply: reply}))
+		return reply
+	}
+	setup := func(t *testing.T) (*model, *[]string) {
+		m, _ := agentModel(t)
+		m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+		return m, fakeShell(t, m)
+	}
+
+	t.Run("auto is the default", func(t *testing.T) {
+		m, ran := setup(t)
+		assert.Contains(t, ansi.Strip(m.View()), "auto mode")
+		ask(m, get)
+		assert.Nil(t, m.agent.asking(), "the network needs no approval")
+		assert.Equal(t, []string{get}, *ran)
+		ask(m, run)
+		require.NotNil(t, m.agent.asking(), "a script does")
+		assert.Len(t, *ran, 1)
+	})
+
+	t.Run("approve asks for the network too", func(t *testing.T) {
+		m, ran := setup(t)
+		runLine(m, "/mode approve")
+		assert.Contains(t, ansi.Strip(m.View()), "approve mode")
+		ask(m, `users { name }`)
+		assert.Nil(t, m.agent.asking(), "reading the target needs no approval")
+		require.Len(t, *ran, 1)
+
+		reply := ask(m, get)
+		require.NotNil(t, m.agent.asking())
+		assert.Len(t, *ran, 1)
+		view := ansi.Strip(m.View())
+		assert.Contains(t, view, "The agent's query contacts the network (http.get). Run it?")
+		assert.Contains(t, view, get)
+		m.Update(key("esc"))
+		assert.EqualError(t, (<-reply).err, "the user denied this query: it uses http.get, which contacts the network")
+		assert.Len(t, *ran, 1)
+
+		reply = ask(m, get)
+		m.View() // the whole query was on screen
+		later()
+		m.Update(key("left"))
+		_, cmd := m.Update(key("enter"))
+		drive(m, cmd)
+		require.NoError(t, (<-reply).err)
+		assert.Equal(t, get, (*ran)[1])
+
+		ask(m, `command("id").stdout == http.get("https://a.example").body`)
+		assert.Contains(t, m.agent.asking().title, "runs commands on This computer and contacts the network (command, http.get)")
+		m.Update(key("esc"))
+
+		drive(m, m.query(pendingQuery{src: get})) // typed by the user
+		assert.Nil(t, m.agent.asking())
+		assert.Len(t, *ran, 3)
+	})
+
+	t.Run("switching", func(t *testing.T) {
+		m, ran := setup(t)
+		tap(t, m, "switch-mode")
+		assert.Equal(t, mqlshell.ModeApprove, m.mode())
+		ask(m, get)
+		require.NotNil(t, m.agent.asking())
+		m.setMode(mqlshell.ModeAuto)
+		assert.NotNil(t, m.agent.asking(), "what waits keeps waiting")
+		assert.Empty(t, *ran)
+		m.Update(key("esc"))
+
+		runLine(m, "/mode approve")
+		runLine(m, "/mode nope")
+		assert.Equal(t, mqlshell.ModeApprove, m.mode(), "an unknown mode changes nothing")
+		assert.Contains(t, dockText(m), `the mode is auto or approve, not "nope"`)
+		tap(t, m, "switch-mode")
+		assert.Equal(t, mqlshell.ModeAuto, m.mode())
+	})
 }

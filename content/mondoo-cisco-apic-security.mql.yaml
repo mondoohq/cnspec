@@ -1,9 +1,9 @@
-# Copyright Mondoo, Inc. 2024, 2026
+# Copyright Mondoo, Inc. 2024, 2027
 # SPDX-License-Identifier: BUSL-1.1
 policies:
   - uid: mondoo-cisco-apic-security
     name: Mondoo Cisco APIC Security
-    version: 1.0.0
+    version: 1.0.1
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -697,13 +697,18 @@ queries:
         httpsServer.certificate.certificate.keyType == "RSA" &&
         httpsServer.certificate.certificate.keySize >= 2048 ||
         httpsServer.certificate.certificate.keyType == "ECDSA" &&
-        httpsServer.certificate.certificate.keySize >= 256
+        httpsServer.certificate.certificate.keySize >= 384 ||
+        httpsServer.certificate.certificate.keyType == "ECDSA" &&
+        httpsServer.certificate.certificate.keySize >= 256 &&
+        time.now < parse.date("2028-01-01")
       )
     docs:
       desc: |
         This check verifies that the key behind the APIC HTTPS certificate is strong enough to resist factoring and forgery.
 
         The key size is chosen when the key ring is created, in the **Modulus** field for RSA keys or the **ECC Curve** field for ECDSA keys on APIC 6.0(2) and later. The check requires an RSA key of at least 2048 bits or an ECDSA key of at least 256 bits for the key ring each management access policy uses.
+
+        NIST has deprecated elliptic curves below 384 bits, P-256 included, and disallows them for signing and new key establishment after December 31, 2027. The check accepts 256-bit curves until that date and fails them from January 1, 2028.
 
         **Why this matters**
 
@@ -717,7 +722,7 @@ queries:
         2. Navigate to **Fabric > Fabric Policies > Policies > Pod > Management Access** and note the **Admin KeyRing** of each policy.
         3. Navigate to **Admin > AAA > Security > Public Key Management > Key Rings** and review **Modulus** or **ECC Curve** of each of those key rings.
 
-        The check passes when every key ring in use has a modulus of 2048 bits or more, or an ECC curve.
+        The check passes when every key ring in use has a modulus of 2048 bits or more, or an ECC curve of 384 bits or more. The 256-bit curve passes until December 31, 2027.
 
         ### Audit via the APIC REST API
 
@@ -734,13 +739,13 @@ queries:
            curl -sf -b apic-cookie.txt "https://apic.example.com/api/class/pkiKeyRing.json"
            ```
 
-        The check passes when every key ring that a management access policy uses has `modulus` set to `mod2048` or larger, or `keyType` set to `ECC`.
+        The check passes when every key ring that a management access policy uses has `modulus` set to `mod2048` or larger, or `keyType` set to `ECC` with a curve of 384 bits or more. The 256-bit curve passes until December 31, 2027.
       remediation:
         - id: console
           desc: |
             **Using the APIC GUI**
 
-            1. Navigate to **Admin > AAA > Security > Public Key Management > Key Rings** and create a key ring with a **Modulus** of 2048 bits or more, or an ECC key, that references the trust point of your CA.
+            1. Navigate to **Admin > AAA > Security > Public Key Management > Key Rings** and create a key ring with a **Modulus** of 2048 bits or more, or an ECC key on the P-384 curve, that references the trust point of your CA.
             2. Generate a certificate signing request from the key ring, have the CA sign it, and paste the signed certificate into the key ring.
             3. Navigate to **Fabric > Fabric Policies > Policies > Pod > Management Access**, select the policy, and set **Admin KeyRing** in the **HTTPS** section to the new key ring.
             4. Click **Submit** and repeat for every other management access policy.
@@ -765,6 +770,8 @@ queries:
         title: Cisco ACI Hardening
       - url: https://csrc.nist.gov/pubs/sp/800/131/a/r2/final
         title: "NIST SP 800-131A Rev. 2: Transitioning the Use of Cryptographic Algorithms and Key Lengths"
+      - url: https://csrc.nist.gov/projects/crypto-transitions
+        title: NIST cryptographic transitions
   - uid: mondoo-cisco-apic-security-ssh-strong-macs
     title: Ensure the SSH server offers no SHA-1 or MD5 MAC algorithms
     impact: 70
