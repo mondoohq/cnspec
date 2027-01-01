@@ -1,4 +1,4 @@
-// Copyright Mondoo, Inc. 2024, 2026
+// Copyright Mondoo, Inc. 2024, 2027
 // SPDX-License-Identifier: BUSL-1.1
 
 package agent
@@ -407,7 +407,7 @@ func noResults(host Host) error {
 }
 
 var (
-	scanProp = map[string]any{"type": "integer", "minimum": 0, "description": "a run id from history; the latest scan by default"}
+	scanProp = map[string]any{"type": "integer", "minimum": 0, "description": "a run id from history; default the latest"}
 	numProp  = func(desc string) map[string]any {
 		return map[string]any{"type": "integer", "minimum": 0, "description": desc}
 	}
@@ -450,17 +450,18 @@ const outputLimit = 24 << 10
 
 func findingsTool(host Host) Tool {
 	return tool("findings",
+		Info{Effect: Reads, Did: "read the results"},
 		"Read this cnspec session's results. Actions: "+
 			"summary (each asset's score and check counts by status and severity); "+
-			"list (checks, worst first, filtered by asset, status, severity, query and policy; a page at a time); "+
-			"history (the session's runs: id, mode, time, target, grade and failed checks; compare two scans by listing each); "+
-			"output (what a vuln, sbom, aibom or discover run printed, from offset). query_details reads one check in full.",
+			"list (checks, worst first, a page at a time); "+
+			"history (the session's runs with their ids, targets and grades); "+
+			"output (what a vuln, sbom, aibom or discover run printed). query_details reads one check in full.",
 		obj(map[string]any{
 			"action":   enum("what to read", "summary", "list", "history", "output"),
 			"scan":     scanProp,
 			"asset":    str("an asset name, or part of one"),
-			"status":   enum("list: only checks with this result", "failed", "passed", "error", "skipped", "all"),
-			"severity": enum("list: only checks of this severity or higher", Severities...),
+			"status":   enum("list: only this result", "failed", "passed", "error", "skipped", "all"),
+			"severity": enum("list: this severity or higher", Severities...),
 			"query":    str("list: words in the check title"),
 			"policy":   str("list: part of a policy title"),
 			"offset":   numProp("list: the first row, from next_offset; output: the first byte"),
@@ -512,9 +513,7 @@ func output(scans []Scan, id, offset int) (string, error) {
 		return "", fmt.Errorf("run %d is a scan: read it with summary and list", s.ID)
 	}
 	out := s.Output
-	if offset > len(out) {
-		offset = len(out)
-	}
+	offset = min(max(offset, 0), len(out))
 	page := out[offset:]
 	res := map[string]any{"id": s.ID, "mode": s.Mode, "target": s.Target, "total_bytes": len(out)}
 	if len(page) > outputLimit {
@@ -527,11 +526,12 @@ func output(scans []Scan, id, offset int) (string, error) {
 
 func queryDetailsTool(host Host) Tool {
 	return tool("query_details",
+		Info{Effect: Reads, Did: "read the results"},
 		"One check in full: description, remediation, its MQL and what failed on the asset.",
 		obj(map[string]any{
-			"check": str("a check id from findings list, its MRN or words of its title"),
+			"check": str("a check id from findings, its MRN or title words"),
 			"scan":  scanProp,
-			"asset": str("optional: the asset, when the check ran on several"),
+			"asset": str("when the check ran on several"),
 		}, "check"),
 		func(_ context.Context, a resultsArgs) (string, error) {
 			assets, err := reportAssets(host, a)
@@ -548,13 +548,14 @@ func queryDetailsTool(host Host) Tool {
 
 func showTool(host Host) Tool {
 	return tool("show",
+		Info{Effect: Changes, Quiet: true}, // its finding shows in the chat
 		"Put a check (or filtered results) in chat as a finding, with your reason. Never tell the user to tap or click.",
 		obj(map[string]any{
 			"scan":     scanProp,
 			"asset":    str("an asset name, or part of one"),
 			"check":    str("a check id from findings, its MRN or title words"),
-			"status":   enum("only checks with this result", "failed", "passed", "error", "skipped", "all"),
-			"severity": enum("only checks of this severity or higher", Severities...),
+			"status":   enum("only this result", "failed", "passed", "error", "skipped", "all"),
+			"severity": enum("this severity or higher", Severities...),
 			"query":    str("check title words"),
 			"reason":   str("1-2 sentences: why it matters"),
 		}, "reason"),

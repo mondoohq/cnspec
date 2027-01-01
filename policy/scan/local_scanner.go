@@ -1,4 +1,4 @@
-// Copyright Mondoo, Inc. 2024, 2026
+// Copyright Mondoo, Inc. 2024, 2027
 // SPDX-License-Identifier: BUSL-1.1
 
 package scan
@@ -1385,8 +1385,28 @@ func (s *LocalScanner) runMotorizedAsset(job *AssetJob) (*AssetReport, error) {
 			ProgressReporter: job.ProgressReporter,
 			exceptions:       s.exceptions,
 		}
+		// Findings providers stream go into this scan file from now on. Their
+		// verdicts are recorded once the scan is over, whatever its outcome,
+		// and before the file is finalized and uploaded.
+		if job.findings != nil {
+			if store, ok := services.DataLake.(policy.FindingsStore); ok {
+				job.findings.bind(store, job.Asset.Mrn)
+			}
+		}
+
 		log.Debug().Str("asset", job.Asset.Name).Msg("run scan")
 		res, policyErr = scanner.run()
+
+		if job.findings != nil {
+			scanErr := policyErr
+			if scanErr == nil {
+				scanErr = ctx.Err()
+			}
+			if err := job.findings.finish(context.WithoutCancel(ctx), job.runtime, scanErr); err != nil {
+				log.Warn().Err(err).Str("asset", job.Asset.Mrn).Msg("could not record the sources of streamed findings")
+			}
+		}
+
 		if policyErr != nil {
 			reportAssetScanFailed(ctx, services, job.Asset.Mrn, policyErr)
 		}
@@ -1997,10 +2017,30 @@ func (s *localAssetScanner) runPolicy() (*policy.ResolvedPolicy, error) {
 		return nil, err
 	}
 
+	// Findings stated by queries (finding.exchange) are converted only when
+	// the datalake keeps them, i.e. when the scan writes a scan database.
+	var findings *findingsCollector
+	var execOpts []executor.ExecuteOption
+	findingsStore, keepsFindings := s.services.DataLake.(policy.FindingsStore)
+	if keepsFindings && findingsStore.KeepsFindings(s.job.Asset.Mrn) {
+		if findings = newFindingsCollector(resolvedPolicy); findings != nil {
+			execOpts = append(execOpts, executor.WithDatapointCollector(findings))
+		}
+	}
+
 	features := mql.GetFeatures(s.job.Ctx)
-	err = executor.ExecuteResolvedPolicy(s.job.Ctx, s.Runtime, resolver, s.job.Asset.Mrn, resolvedPolicy, features, s.ProgressReporter)
+	err = executor.ExecuteResolvedPolicy(s.job.Ctx, s.Runtime, resolver, s.job.Asset.Mrn, resolvedPolicy, features, s.ProgressReporter, execOpts...)
 	if err != nil {
 		return nil, err
+	}
+
+	// After the run, while the runtime still holds the finding resources.
+	// A failure here never fails the scan: the file then lists no observed
+	// source, so nothing is closed by absence.
+	if findings != nil {
+		if err := findings.write(s.job.Ctx, findingsStore, s.job.Asset.Mrn, runtimeFindingReader(s.Runtime)); err != nil {
+			log.Warn().Err(err).Str("asset", s.job.Asset.Mrn).Msg("could not store findings stated by queries")
+		}
 	}
 
 	return resolvedPolicy, nil
