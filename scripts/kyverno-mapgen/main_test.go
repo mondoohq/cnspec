@@ -1,4 +1,4 @@
-// Copyright Mondoo, Inc. 2026
+// Copyright Mondoo, Inc. 2024, 2027
 // SPDX-License-Identifier: BUSL-1.1
 
 package main
@@ -286,7 +286,7 @@ func TestMarshalCatalogIncludesHeader(t *testing.T) {
 		Source:  catalogSource{Ref: "test-ref"},
 	})
 	require.NoError(t, err)
-	require.Contains(t, string(data), "# Copyright Mondoo, Inc. 2026\n# SPDX-License-Identifier: BUSL-1.1\n")
+	require.Contains(t, string(data), "# Copyright Mondoo, Inc. 2024, 2027\n# SPDX-License-Identifier: BUSL-1.1\n")
 	require.Contains(t, string(data), "version: 2\n")
 }
 

@@ -1,4 +1,4 @@
-// Copyright Mondoo, Inc. 2026
+// Copyright Mondoo, Inc. 2024, 2027
 // SPDX-License-Identifier: BUSL-1.1
 
 package main
@@ -515,7 +515,7 @@ func marshalCatalog(c *catalog) ([]byte, error) {
 	if err := encoder.Close(); err != nil {
 		return nil, err
 	}
-	return append([]byte("# Copyright Mondoo, Inc. 2026\n# SPDX-License-Identifier: BUSL-1.1\n"), buf.Bytes()...), nil
+	return append([]byte("# Copyright Mondoo, Inc. 2024, 2027\n# SPDX-License-Identifier: BUSL-1.1\n"), buf.Bytes()...), nil
 }
 
 func catalogSemanticallyEqual(a *catalog, b *catalog) bool {
