@@ -648,7 +648,11 @@ func (sp *scanPane) checksCSV(filter string) ([]byte, error) {
 		if c.Outcome == reportdoc.OutcomeFail {
 			sev = c.SeverityName()
 		}
-		_ = w.Write(csvcell.EscapeRow([]string{c.Status(), sev, c.Title(), strings.Join(c.Policies, "; "), c.Asset, c.MRN()}))
+		row := []string{c.Status(), sev, c.Title(), strings.Join(c.Policies, "; "), c.Asset, c.MRN()}
+		for i := range row {
+			row[i] = clean(row[i])
+		}
+		_ = w.Write(csvcell.EscapeRow(row))
 	}
 	w.Flush()
 	return b.Bytes(), w.Error()

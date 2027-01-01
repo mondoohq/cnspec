@@ -207,4 +207,9 @@ func TestCSVExportsEscapeFormulas(t *testing.T) {
 	data, err = sp.checksCSV("")
 	require.NoError(t, err)
 	assert.Contains(t, string(data), ",'@web,")
+
+	sp.checks[0].Asset = "\x1b=\x1b[2Jweb"
+	data, err = sp.checksCSV("")
+	require.NoError(t, err)
+	assert.Contains(t, string(data), ",'=[2Jweb,", "control characters are dropped before a formula is escaped")
 }
