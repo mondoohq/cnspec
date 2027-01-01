@@ -1,4 +1,4 @@
-// Copyright Mondoo, Inc. 2024, 2026
+// Copyright Mondoo, Inc. 2024, 2027
 // SPDX-License-Identifier: BUSL-1.1
 
 package ui
@@ -382,6 +382,9 @@ func (r *asker) handle(msg tea.Msg) {
 		return // recorded with the scan call; nobody opens it
 	case readFileMsg:
 		msg.reply <- errors.New("this run has no user to allow it: answer without the file")
+		return
+	case askUserMsg:
+		msg.reply <- errors.New("this run has no user to ask: put the question and your recommendation in the answer")
 		return
 	case saveCoverageMsg:
 		msg.reply <- errors.New("this run has no user and saves nothing")

@@ -1,4 +1,4 @@
-// Copyright Mondoo, Inc. 2024, 2026
+// Copyright Mondoo, Inc. 2024, 2027
 // SPDX-License-Identifier: BUSL-1.1
 
 package ui
@@ -13,6 +13,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"go.mondoo.com/cnspec/cli/launcher/agent"
 	"go.mondoo.com/cnspec/internal/requirements"
 )
 
@@ -35,6 +36,56 @@ func (h *host) SaveCoverage(ctx context.Context, file string) error {
 	err, failed := request(ctx, h, "save the coverage", 5*time.Second,
 		func(reply chan error) tea.Msg { return saveCoverageMsg{file: file, reply: reply} })
 	return cmp.Or(failed, err)
+}
+
+// askUserMsg is a question of the agent about requirements; the UI answers on
+// reply once the user is asked.
+type askUserMsg struct {
+	q     agent.Question
+	reply chan error
+}
+
+// AskUser asks the user about requirements.
+func (h *host) AskUser(ctx context.Context, q agent.Question) error {
+	err, failed := request(ctx, h, "ask the user", 5*time.Second,
+		func(reply chan error) tea.Msg { return askUserMsg{q: q, reply: reply} })
+	return cmp.Or(failed, err)
+}
+
+// askUser asks the agent's question. The requirements in it are the text of the
+// user's file, so that the user decides on that and not on what the agent makes
+// of it.
+func (m *model) askUser(q agent.Question) {
+	round := m.agent.drafts.round
+	list := m.agent.host.Requirements()
+	var detail []string
+	for _, it := range q.About {
+		detail = append(detail, visible(it.ID+": "+it.Text))
+	}
+	if len(detail) > 0 {
+		detail = append(detail, "")
+	}
+	detail = append(detail, visible(q.Text), "", "Recommended: "+visible(q.Recommend), "",
+		"For another answer, leave it open and type yours.")
+	title, about := "A question about the requirements", "the question \""+q.Text+"\""
+	if len(q.IDs) > 0 {
+		title = "A question about " + visible(strings.Join(q.IDs, ", "))
+		about = strings.Join(q.IDs, ", ")
+	}
+	m.agent.push(ask{title: title, detail: strings.Join(detail, "\n"), yes: "Use the recommendation", no: "Leave it open",
+		done: func(m *model, yes bool) tea.Cmd {
+			if round != m.agent.drafts.round {
+				return nil // the conversation ended with the question open
+			}
+			list.Answered(q.IDs)
+			if !yes {
+				m.note("left open: " + visible(about))
+				return m.agent.notify("The user left " + about + " open. Write no check for it, and do not ask again unless they bring it up.")
+			}
+			m.note("agreed: " + visible(q.Recommend))
+			return m.agent.notify("The user agreed to your recommendation for " + about + ": " + q.Recommend +
+				" Write the checks for it now, and name this decision in their desc.")
+		}})
 }
 
 // requirementsCommand shows the counts, which come from cnspec and not from the
