@@ -1,4 +1,4 @@
-// Copyright Mondoo, Inc. 2024, 2026
+// Copyright Mondoo, Inc. 2024, 2027
 // SPDX-License-Identifier: BUSL-1.1
 
 package ui
@@ -19,6 +19,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.mondoo.com/cnspec/cli/launcher/forms"
 	"go.mondoo.com/cnspec/internal/reportfixture"
 )
 
@@ -147,6 +148,32 @@ func TestNoUserinfoLongChain(t *testing.T) {
 	start := time.Now()
 	assert.Equal(t, chain+"a://h", noUserinfo(chain+"a://u:pw@h"))
 	assert.Less(t, time.Since(start), 5*time.Second)
+}
+
+// A Terraform form reads source code unless the user picks a plan or a state.
+func TestTerraformKinds(t *testing.T) {
+	for _, name := range []string{"terraform", "opentofu"} {
+		f := newForm(connector(t, name), func(string) []string { return nil })
+		kind := slices.IndexFunc(f.fields, func(fd forms.Field) bool { return fd.Label == "kind" })
+		path := slices.IndexFunc(f.fields, func(fd forms.Field) bool { return fd.Label == "path" })
+		f.values[path] = "infra"
+		for _, tc := range []struct {
+			pick string
+			want []string
+		}{
+			{"", []string{"infra"}}, // the form as it opens
+			{"code", []string{"infra"}},
+			{"plan", []string{"plan", "infra"}},
+			{"state", []string{"state", "infra"}},
+		} {
+			if tc.pick != "" {
+				f.values[kind] = tc.pick
+			}
+			c, err := buildCommand(f.conn, f.fields, f.values, f.visible)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, c.args, "%s %q", name, tc.pick)
+		}
+	}
 }
 
 // User info in URIs (a password, a token) never reaches the agent or a

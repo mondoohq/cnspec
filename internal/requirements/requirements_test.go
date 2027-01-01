@@ -1,4 +1,4 @@
-// Copyright Mondoo, Inc. 2024, 2026
+// Copyright Mondoo, Inc. 2024, 2027
 // SPDX-License-Identifier: BUSL-1.1
 
 package requirements
@@ -164,7 +164,24 @@ func TestStatus(t *testing.T) {
 	// open ones that wait for something come last
 	l = loaded(t)
 	require.NoError(t, l.Set([]string{"1.1"}, Open, nil, 0, "which hosts?"))
+	_, err := l.Ask([]string{"1.1"}, "which hosts?", "all")
+	require.NoError(t, err)
+	_, again := l.Ask([]string{"1.1"}, "which hosts?", "all")
+	assert.ErrorContains(t, again, "waits for the user already")
+	assert.ErrorContains(t, l.Set([]string{"1.1"}, Untestable, nil, 0, "no"), "has not answered")
+	l.Answered([]string{"1.1"})
 	assert.Equal(t, []string{"1.1 (row 6)", "row 7", "1.2", "1.1"}, ids(l.Items(Open, "")))
+
+	// a question nobody could be asked leaves the row as it was
+	l = loaded(t)
+	require.NoError(t, l.Set([]string{"row 7"}, Shipped, []Check{{"c", "p"}}, 40, ""))
+	before, err := l.Ask([]string{"row 7"}, "which hosts?", "all")
+	require.NoError(t, err)
+	assert.Equal(t, Open, status("row 7"))
+	l.Unask(before)
+	assert.Equal(t, Shipped, status("row 7"))
+	assert.NoError(t, l.Known([]string{"row 7"}), "no question waits")
+	assert.Equal(t, []Check{{"c", "p"}}, l.Items(Shipped, "")[0].Shipped)
 }
 
 func TestCoverage(t *testing.T) {
