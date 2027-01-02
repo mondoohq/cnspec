@@ -20,6 +20,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	cnspecComponents "go.mondoo.com/cnspec/cli/components"
+	"go.mondoo.com/cnspec/internal/termtext"
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/cnspec/reports/reportdoc"
 	"go.mondoo.com/mql/llx"
@@ -50,7 +51,7 @@ type defaultReporter struct {
 }
 
 func (r *defaultReporter) out(s string) {
-	_, _ = r.output.Write([]byte(s))
+	_, _ = r.output.Write([]byte(termtext.Frame(s)))
 }
 
 // beginAssetSection separates a new asset body section from the previous one.
@@ -124,7 +125,7 @@ func (r *defaultReporter) printSummary(orderedAssets []assetMrnName) {
 		if val, ok := asset.Labels["mondoo.com/project-id"]; ok {
 			projectId = val
 		}
-		platformName := reportdoc.PlatformName(asset)
+		platformName := termtext.Line(reportdoc.PlatformName(asset))
 		if platformName != "" {
 			assetsByPlatform[platformName] = append(assetsByPlatform[platformName], asset)
 		}
@@ -240,7 +241,7 @@ func (r *defaultReporter) printAssetsByPlatform(assetsByPlatform map[string][]*i
 
 			paddedAssetScore := fmt.Sprintf("%-12s", assetScore)
 			scoreColor := cnspecComponents.DefaultRatingColors.Color(assetScoreRating)
-			output := fmt.Sprintf("  %s  %s", termenv.String(paddedAssetScore).Foreground(scoreColor), assetsByPlatform[platform][i].Name)
+			output := fmt.Sprintf("  %s  %s", termenv.String(paddedAssetScore).Foreground(scoreColor), termtext.Line(assetsByPlatform[platform][i].Name))
 			r.out(output + NewLineCharacter)
 		}
 	}
@@ -276,7 +277,7 @@ func (r *defaultReporter) printAssetSections(orderedAssets []assetMrnName) {
 			target = assetMrn
 		}
 
-		r.out(r.Printer.H2("Asset: (" + reportdoc.PlatformName(asset) + ") " + target))
+		r.out(r.Printer.H2("Asset: (" + termtext.Line(reportdoc.PlatformName(asset)) + ") " + termtext.Line(target)))
 		r.assetBodyPrinted = false
 
 		errorMsg, ok := r.data.Errors[assetMrn]
@@ -291,7 +292,7 @@ func (r *defaultReporter) printAssetSections(orderedAssets []assetMrnName) {
 			if d := r.data.ErrorDetails[assetMrn]; d != nil {
 				errorMsg = describeErrorDetail(d) + ": " + errorMsg
 			}
-			r.out(r.Printer.Error(errorMsg))
+			r.out(r.Printer.Error(termtext.Clean(errorMsg)))
 			r.out(NewLineCharacter + NewLineCharacter)
 			continue
 		}
@@ -391,7 +392,7 @@ func (r *defaultReporter) printControl(score *policy.Score, control *policy.Cont
 		r.out(title)
 		r.out(NewLineCharacter)
 		if !r.Conf.isCompact {
-			errorMessage := strings.ReplaceAll(score.Message, "\n", NewLineCharacter)
+			errorMessage := strings.ReplaceAll(termtext.Clean(score.Message), "\n", NewLineCharacter)
 			r.out(termenv.String("  Message:    " + errorMessage).Foreground(r.Colors.Error).String())
 			r.out(NewLineCharacter)
 		}
@@ -757,9 +758,9 @@ func (r *defaultReporter) printAssetRisks(resolved *policy.ResolvedPolicy, repor
 		}
 
 		if risk.Risk > 0 {
-			text = termenv.String("✕ " + text).Foreground(r.Colors.High).String()
+			text = termenv.String("✕ " + termtext.Line(text)).Foreground(r.Colors.High).String()
 		} else {
-			text = termenv.String("✓ " + text).Foreground(r.Colors.Success).String()
+			text = termenv.String("✓ " + termtext.Line(text)).Foreground(r.Colors.Success).String()
 		}
 
 		res.WriteString(text + NewLineCharacter)
@@ -807,6 +808,7 @@ func (r *defaultReporter) printCheck(score simpleScore, query *policy.Mquery, re
 	if title == "" {
 		title = query.Mrn
 	}
+	title = termtext.Line(title)
 
 	switch score.Type {
 	case policy.ScoreType_Error:
@@ -839,7 +841,7 @@ func (r *defaultReporter) printCheck(score simpleScore, query *policy.Mquery, re
 
 		// additional information about the failed query
 		if !r.Conf.isCompact && score.Value != 100 {
-			queryString := strings.ReplaceAll(stringx.Indent(4, query.Query), "\n", NewLineCharacter)
+			queryString := strings.ReplaceAll(stringx.Indent(4, termtext.Clean(query.Query)), "\n", NewLineCharacter)
 			r.out("  Query:" + NewLineCharacter + queryString)
 			r.out(NewLineCharacter)
 

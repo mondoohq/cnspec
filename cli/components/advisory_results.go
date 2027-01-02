@@ -14,6 +14,7 @@ import (
 	"github.com/olekukonko/tablewriter/renderer"
 	"github.com/olekukonko/tablewriter/tw"
 	"go.mondoo.com/cnspec/cli/components/advisories"
+	"go.mondoo.com/cnspec/internal/termtext"
 	"go.mondoo.com/mql/providers-sdk/v1/upstream/mvd"
 	"go.mondoo.com/mql/providers-sdk/v1/upstream/mvd/cvss"
 )
@@ -116,7 +117,10 @@ func (a AdvisoryResultTable) Render(r *mvd.VulnReport) (string, error) {
 				patch = advisory.FixedPlatforms[0].PatchName
 			}
 
-			line := []string{icon, fmt.Sprintf("%v", score), advisory.ID, currentVersion, fixedVersion, patch}
+			line := []string{
+				icon, fmt.Sprintf("%v", score), termtext.Line(advisory.ID),
+				termtext.Line(currentVersion), termtext.Line(fixedVersion), termtext.Line(patch),
+			}
 			_ = table.Append(line)
 		}
 		_ = table.Render()
@@ -230,6 +234,9 @@ func (c *CliTableWriter) renderRow(row *advisories.ReportFindingRow, overrideInd
 		record = append(record, row.Advisory)
 	}
 
+	for i := range record {
+		record[i] = termtext.Line(record[i])
+	}
 	line := append([]string{icon}, record...)
 
 	_ = c.table.Append(line)

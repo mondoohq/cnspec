@@ -13,6 +13,7 @@ import (
 	"github.com/muesli/termenv"
 	"github.com/rs/zerolog/log"
 	"go.mondoo.com/cnspec/cli/components"
+	"go.mondoo.com/cnspec/internal/termtext"
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/mql/cli/printer"
 	"go.mondoo.com/mql/cli/theme/colors"
@@ -63,17 +64,17 @@ func (r *reportRenderer) print() error {
 
 		for name, errMsg := range r.data.Errors {
 			// TODO: most likely we need to fetch the asset name here
-			assetLine := termenv.String(fmt.Sprintf("■ Asset: %s%s", name, NewLineCharacter)).
+			assetLine := termenv.String(fmt.Sprintf("■ Asset: %s%s", termtext.Line(name), NewLineCharacter)).
 				Foreground(colors.DefaultColorTheme.Critical).String()
 			res.WriteString(assetLine)
-			errLine := termenv.String(stringx.Indent(2, fmt.Sprintf("Error: %s%s", errMsg, NewLineCharacter))).
+			errLine := termenv.String(stringx.Indent(2, fmt.Sprintf("Error: %s%s", termtext.Clean(errMsg), NewLineCharacter))).
 				Foreground(colors.DefaultColorTheme.Critical).String()
 			errLine = strings.ReplaceAll(errLine, "\n", NewLineCharacter)
 			res.WriteString(errLine)
 		}
 	}
 
-	fmt.Fprintln(r.out, res.String())
+	fmt.Fprintln(r.out, termtext.Frame(res.String()))
 	return nil
 }
 
@@ -119,7 +120,7 @@ func (r *reportRenderer) assetSummary(assetObj *inventory.Asset, score *policy.S
 	res.WriteString(NewLineCharacter)
 
 	// header with asset name
-	res.WriteString(r.printer.H1(assetObj.Name))
+	res.WriteString(r.printer.H1(termtext.Line(assetObj.Name)))
 	res.WriteString(components.NewScoreCard().Render(score))
 
 	res.WriteString(NewLineCharacter)

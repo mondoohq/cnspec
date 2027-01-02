@@ -57,33 +57,11 @@ func VulnReportToCSV(rows []fex.VulnRow, out iox.OutputHelper) error {
 			References:  strings.Join(row.References, " "),
 			Remediation: row.RemediationHint,
 		}
-		if err := w.Write(escapeCSVRow(rec.toSlice())); err != nil {
+		if err := w.Write(csvRow(rec.toSlice())); err != nil {
 			return err
 		}
 	}
 
 	w.Flush()
 	return w.Error()
-}
-
-// escapeCSVRow neutralizes any cell that a spreadsheet application would
-// interpret as a formula. Package fields come from the scanned target, so a
-// value such as "=HYPERLINK(...)" must not execute when the report is opened in
-// Excel, LibreOffice, or Sheets. See OWASP "CSV Injection".
-func escapeCSVRow(row []string) []string {
-	for i := range row {
-		row[i] = escapeCSVCell(row[i])
-	}
-	return row
-}
-
-func escapeCSVCell(value string) string {
-	if value == "" {
-		return value
-	}
-	switch value[0] {
-	case '=', '+', '-', '@', '\t', '\r':
-		return "'" + value
-	}
-	return value
 }

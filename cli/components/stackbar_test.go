@@ -46,3 +46,11 @@ func TestStackBarGeneration(t *testing.T) {
 	expected = "policy 1 ████████████████████████████████████████████████████████████████░░░░░░░ ( Error: 90% Failed: 10% Passed:  0% Unknown:  0% )\npolicy 2 ██████████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░▓▓▓▓▓▓▓░░░░░░░░░░░░░░░░░░░░░ ( Error: 20% Failed: 40% Passed: 10% Unknown: 30% )\n"
 	assert.Equal(t, expected, output)
 }
+
+func TestStackBarKeyIsPlainText(t *testing.T) {
+	data := StackBarData{Labels: []string{"A"}, Color: []termenv.Color{termenv.ANSIRed},
+		Entries: []StackBarDataEntry{{Key: "a\x1b[2J\nb", Values: []float64{1}}}}
+	out := NewStackBarChart(StackBarChartNoopLabelFunc).Render(data)
+	assert.Contains(t, out, "a[2J b ")
+	assert.Equal(t, "a\x1b[2J\nb", data.Entries[0].Key, "the caller's data stays")
+}

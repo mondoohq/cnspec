@@ -10,6 +10,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/charmbracelet/lipgloss"
+	"go.mondoo.com/cnspec/internal/termtext"
 )
 
 var (
@@ -22,7 +23,7 @@ var (
 type TextListFormatter struct{}
 
 func (f *TextListFormatter) Render(w io.Writer, bom *AiBom) error {
-	fmt.Fprintf(w, "\n%s\n", titleStyle.Render("AIBOM for "+bom.Asset.GetName()))
+	fmt.Fprintf(w, "\n%s\n", titleStyle.Render("AIBOM for "+termtext.Line(bom.Asset.GetName())))
 
 	// Collect totals across all agents
 	type skillEntry struct {
@@ -110,7 +111,7 @@ func (f *TextListFormatter) Render(w io.Writer, bom *AiBom) error {
 				license = license[:25] + "..."
 			}
 			fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\t%s\t%s\n",
-				m.Name, m.Provider, m.Version, license, m.ArchitectureFamily, m.ParameterSize)
+				cells(m.Name, m.Provider, m.Version, license, m.ArchitectureFamily, m.ParameterSize)...)
 		}
 		tw.Flush()
 	}
@@ -123,7 +124,7 @@ func (f *TextListFormatter) Render(w io.Writer, bom *AiBom) error {
 		fmt.Fprintln(tw, "  -----\t--------\t-------\t-----")
 		for _, a := range bom.Agents {
 			fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n",
-				a.Name, a.Provider, a.Version, a.Model)
+				cells(a.Name, a.Provider, a.Version, a.Model)...)
 		}
 		tw.Flush()
 	}
@@ -141,7 +142,7 @@ func (f *TextListFormatter) Render(w io.Writer, bom *AiBom) error {
 					where = e.Region
 				}
 				fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\t%s\t%s\n",
-					a.Name, e.Provider, e.Category, where, e.Source, strings.Join(e.Models, ", "))
+					cells(a.Name, e.Provider, e.Category, where, e.Source, strings.Join(e.Models, ", "))...)
 			}
 		}
 		tw.Flush()
@@ -154,7 +155,7 @@ func (f *TextListFormatter) Render(w io.Writer, bom *AiBom) error {
 		fmt.Fprintln(tw, "  SKILL\tAGENT")
 		fmt.Fprintln(tw, "  -----\t-----")
 		for _, s := range allSkills {
-			fmt.Fprintf(tw, "  %s\t%s\n", s.Skill.Name, s.Agent)
+			fmt.Fprintf(tw, "  %s\t%s\n", cells(s.Skill.Name, s.Agent)...)
 		}
 		tw.Flush()
 	}
@@ -177,7 +178,7 @@ func (f *TextListFormatter) Render(w io.Writer, bom *AiBom) error {
 				}
 			}
 			fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n",
-				m.Mcp.Name, m.Agent, m.Mcp.Type, endpoint)
+				cells(m.Mcp.Name, m.Agent, m.Mcp.Type, endpoint)...)
 		}
 		tw.Flush()
 	}
@@ -194,7 +195,7 @@ func (f *TextListFormatter) Render(w io.Writer, bom *AiBom) error {
 				enabled = "no"
 			}
 			fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n",
-				p.Plugin.Name, p.Agent, p.Plugin.Version, enabled)
+				cells(p.Plugin.Name, p.Agent, p.Plugin.Version, enabled)...)
 		}
 		tw.Flush()
 	}
@@ -211,7 +212,7 @@ func (f *TextListFormatter) Render(w io.Writer, bom *AiBom) error {
 				enabled = "no"
 			}
 			fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n",
-				e.Ext.Name, e.Agent, e.Ext.Type, enabled)
+				cells(e.Ext.Name, e.Agent, e.Ext.Type, enabled)...)
 		}
 		tw.Flush()
 	}
@@ -224,7 +225,7 @@ func (f *TextListFormatter) Render(w io.Writer, bom *AiBom) error {
 		fmt.Fprintln(tw, "  ---------\t--------\t------\t-------\t--------")
 		for _, g := range bom.Guardrails {
 			fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\t%d\n",
-				g.Name, g.Provider, g.Status, g.Version, len(g.Policies))
+				cells(g.Name, g.Provider, g.Status, g.Version, len(g.Policies))...)
 		}
 		tw.Flush()
 	}
@@ -237,7 +238,7 @@ func (f *TextListFormatter) Render(w io.Writer, bom *AiBom) error {
 		fmt.Fprintln(tw, "  ----\t--------\t------\t-------\t------------")
 		for _, kb := range bom.KnowledgeBases {
 			fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\t%d\n",
-				kb.Name, kb.Provider, kb.Status, kb.StorageType, len(kb.DataSources))
+				cells(kb.Name, kb.Provider, kb.Status, kb.StorageType, len(kb.DataSources))...)
 		}
 		tw.Flush()
 	}
@@ -254,7 +255,7 @@ func (f *TextListFormatter) Render(w io.Writer, bom *AiBom) error {
 				services = services[:30] + "..."
 			}
 			fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\t%s\t%d\n",
-				ca.Name, ca.Type, ca.Provider, ca.Runtime, services, len(ca.EnvHints))
+				cells(ca.Name, ca.Type, ca.Provider, ca.Runtime, services, len(ca.EnvHints))...)
 		}
 		tw.Flush()
 	}
@@ -267,13 +268,24 @@ func (f *TextListFormatter) Render(w io.Writer, bom *AiBom) error {
 		fmt.Fprintln(tw, "  -------\t-------\t--------\t--------")
 		for _, d := range bom.AIDependencies {
 			fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n",
-				d.Name, d.Version, d.Category, d.Language)
+				cells(d.Name, d.Version, d.Category, d.Language)...)
 		}
 		tw.Flush()
 	}
 
 	fmt.Fprintln(w)
 	return nil
+}
+
+// cells prepares the values of a table row for a terminal. Most of them come from
+// the scanned target.
+func cells(values ...any) []any {
+	for i, v := range values {
+		if s, ok := v.(string); ok {
+			values[i] = termtext.Line(s)
+		}
+	}
+	return values
 }
 
 func renderSection(w io.Writer, title, description string) {
