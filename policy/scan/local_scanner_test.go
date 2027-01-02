@@ -24,6 +24,8 @@ import (
 	"go.mondoo.com/mql/providers-sdk/v1/recording"
 	"go.mondoo.com/mql/providers-sdk/v1/testutils"
 	"go.mondoo.com/mql/providers-sdk/v1/upstream"
+	"go.mondoo.com/ranger-rpc/codes"
+	"go.mondoo.com/ranger-rpc/status"
 )
 
 func TestFilterPreprocess(t *testing.T) {
@@ -977,4 +979,48 @@ func TestMapPropOverridesIgnoresCase(t *testing.T) {
 			assert.Contains(t, req.Props[0].For[0].Mrn, "homeDir")
 		})
 	}
+}
+
+func TestJobsWithoutAnInventorySpecAreRejected(t *testing.T) {
+	scanner := NewLocalScanner()
+	scanner.queue = &diskQueueClient{entries: make(chan Job, 10)}
+	ctx := context.Background()
+	for name, job := range map[string]*Job{
+		"no job":       nil,
+		"no inventory": {},
+		"no spec":      {Inventory: &inventory.Inventory{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := scanner.Schedule(ctx, job)
+			assert.Equal(t, codes.InvalidArgument, status.Code(err))
+			_, err = scanner.Run(ctx, job)
+			assert.Equal(t, codes.InvalidArgument, status.Code(err))
+			_, err = scanner.RunIncognito(ctx, job)
+			assert.Equal(t, codes.InvalidArgument, status.Code(err))
+		})
+	}
+	assert.Empty(t, scanner.queue.entries)
+}
+
+func TestUpstreamClientPerUpstream(t *testing.T) {
+	scanner := NewLocalScanner(AllowJobCredentials())
+	conf := func(endpoint, token string) *upstream.UpstreamConfig {
+		return &upstream.UpstreamConfig{
+			ApiEndpoint: endpoint,
+			SpaceMrn:    "space",
+			Creds:       &upstream.ServiceAccountCredentials{Mrn: "sa", Token: token},
+		}
+	}
+	client := func(c *upstream.UpstreamConfig) *upstream.UpstreamClient {
+		res, err := scanner.upstreamClient(context.Background(), c)
+		require.NoError(t, err)
+		return res
+	}
+
+	first := client(conf("https://one.example.com", "a"))
+	assert.Same(t, first, client(conf("https://one.example.com", "a")), "assets of one job share a client")
+
+	otherEndpoint := client(conf("https://two.example.com", "a"))
+	assert.Equal(t, "https://two.example.com", otherEndpoint.ApiEndpoint)
+	assert.NotSame(t, first, client(conf("https://one.example.com", "b")), "other credentials need another client")
 }

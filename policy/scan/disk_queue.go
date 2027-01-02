@@ -6,6 +6,7 @@ package scan
 import (
 	"fmt"
 	"os"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -145,6 +146,17 @@ func (c *diskQueueClient) popper() {
 			log.Error().Err(err).Msg("could not unmarshal the scan job")
 			continue
 		}
-		c.handler(&scanJob)
+		c.handle(&scanJob)
 	}
+}
+
+// handle runs the handler. A job that makes it panic ends only that job, as it
+// does for a job that net/http serves; the queue goes on with the next one.
+func (c *diskQueueClient) handle(job *Job) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Error().Interface("panic", r).Bytes("stack", debug.Stack()).Msg("scan job from the queue panicked")
+		}
+	}()
+	c.handler(job)
 }

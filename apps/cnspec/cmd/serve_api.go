@@ -6,6 +6,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -103,19 +104,57 @@ var serveApiCmd = &cobra.Command{
 		log.Info().Str("url", "/Scan/").Msg("enable Scanner API")
 		mux.Handle("/Scan/", server)
 
-		if err := bindHTTP(mux, uri); err != nil {
+		if err := bindHTTP(mux, uri, time.Duration(viper.GetUint("http-timeout"))*time.Second); err != nil {
 			log.Fatal().Err(err).Msg("failed to bind http server")
 		}
 	},
 }
 
-func bindHTTP(mux http.Handler, uri *url.URL) error {
+// newAPIServer returns a server that gives a client timeout to send the headers
+// of a request, and timeout again to send its body, and closes a connection that
+// is idle for that long. How long a request takes to answer has no limit, since
+// a synchronous scan can run for minutes. For the same reason ReadTimeout is not
+// used: it still applies while the handler runs and would cancel the request's
+// context. A timeout of zero disables all of this.
+func newAPIServer(handler http.Handler, timeout time.Duration) *http.Server {
+	server := &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: timeout,
+		IdleTimeout:       timeout,
+	}
+	if timeout > 0 {
+		server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Body != nil && r.Body != http.NoBody {
+				rc := http.NewResponseController(w)
+				if err := rc.SetReadDeadline(time.Now().Add(timeout)); err == nil {
+					r.Body = &deadlineBody{ReadCloser: r.Body, rc: rc}
+				}
+			}
+			handler.ServeHTTP(w, r)
+		})
+	}
+	return server
+}
+
+// deadlineBody removes the connection's read deadline once the body is read.
+type deadlineBody struct {
+	io.ReadCloser
+	rc *http.ResponseController
+}
+
+func (b *deadlineBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err == io.EOF {
+		_ = b.rc.SetReadDeadline(time.Time{})
+	}
+	return n, err
+}
+
+func bindHTTP(mux http.Handler, uri *url.URL, timeout time.Duration) error {
 	addr := uri.Host
 	log.Info().Str("address", addr).Msg("start http server")
 
-	server := http.Server{
-		Handler: mux,
-	}
+	server := newAPIServer(mux, timeout)
 
 	var tcpListener net.Listener
 	var err error
