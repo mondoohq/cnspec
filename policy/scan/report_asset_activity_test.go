@@ -14,6 +14,7 @@ import (
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/mql/discovery"
 	"go.mondoo.com/mql/providers-sdk/v1/inventory"
+	"go.mondoo.com/mql/providers-sdk/v1/vault"
 )
 
 // activityRecorder is a resolver that syncs every asset it is given and
@@ -101,4 +102,39 @@ func TestWithActivityTriggerLastOptionWins(t *testing.T) {
 		WithActivityTrigger(policy.AssetActivityTrigger_ASSET_ACTIVITY_TRIGGER_SCHEDULED),
 	)
 	assert.Equal(t, policy.AssetActivityTrigger_ASSET_ACTIVITY_TRIGGER_SCHEDULED, s.activityTrigger)
+}
+
+// syncRecorder keeps the last SynchronizeAssets request.
+type syncRecorder struct {
+	*activityRecorder
+	req *policy.SynchronizeAssetsReq
+}
+
+func (r *syncRecorder) SynchronizeAssets(ctx context.Context, req *policy.SynchronizeAssetsReq) (*policy.SynchronizeAssetsResp, error) {
+	r.req = req
+	return r.activityRecorder.SynchronizeAssets(ctx, req)
+}
+
+// The platform identifies assets by their platform ids; it never connects to
+// them, while the scan goes on using the same asset and its credentials.
+func TestSyncBatchLeavesOutConnectionCredentials(t *testing.T) {
+	asset := &inventory.Asset{
+		Name: "a",
+		// Not the id in the response, so the sync needs no runtime to update.
+		PlatformIds: []string{"//platformid/other"},
+		Connections: []*inventory.Config{{
+			Type: "ssh", Host: "a.example.com",
+			Credentials: []*vault.Credential{{Type: vault.CredentialType_password, User: "me", Secret: []byte("s3cret")}},
+		}},
+	}
+	r := &syncRecorder{activityRecorder: newActivityRecorder()}
+	batch := []*discovery.TrackedAsset{{Asset: asset}}
+	require.NoError(t, syncBatchWithUpstream(context.Background(), batch, &policy.Services{PolicyResolver: r},
+		"//spaces/s", nil, policy.AssetActivityTrigger_ASSET_ACTIVITY_TRIGGER_AD_HOC, nil))
+
+	require.Len(t, r.req.List, 1)
+	require.Len(t, r.req.List[0].Connections, 1)
+	assert.Equal(t, "a.example.com", r.req.List[0].Connections[0].Host)
+	assert.Empty(t, r.req.List[0].Connections[0].Credentials)
+	assert.Len(t, asset.Connections[0].Credentials, 1)
 }
