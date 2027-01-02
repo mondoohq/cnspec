@@ -13,6 +13,7 @@ import (
 	"github.com/rs/zerolog/log"
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/cnspec/reports/ocsf"
+	"go.mondoo.com/cnspec/reports/reportdoc"
 	cr "go.mondoo.com/mql/cli/reporter"
 	"go.mondoo.com/mql/utils/iox"
 )
@@ -116,14 +117,7 @@ func assetDataResults(r *policy.ReportCollection, assetMrn string) map[string]st
 	}
 
 	// Queries with identical MQL share a code id; each of them gets an entry.
-	qid2mrns := map[string][]string{}
-	if r.Bundle != nil {
-		for _, query := range r.Bundle.Queries {
-			if query.CodeId != "" {
-				qid2mrns[query.CodeId] = append(qid2mrns[query.CodeId], query.Mrn)
-			}
-		}
-	}
+	qid2mrns := reportdoc.ExecutedQueryMrns(r.Bundle, resolved)
 
 	reportingJobs := map[string]*policy.ReportingJob{}
 	for _, job := range resolved.CollectorJob.ReportingJobs {

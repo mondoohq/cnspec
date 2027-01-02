@@ -489,7 +489,7 @@ func (r *defaultReporter) printAssetQueries(resolved *policy.ResolvedPolicy, rep
 				if !ok || query == nil || query.CodeId == "" {
 					continue
 				}
-				if _, ok := resolved.CollectorJob.ReportingQueries[query.CodeId]; !ok {
+				if _, ok := resolved.CollectorJob.ReportingQueries[resolved.ExecutedCodeID(query)]; !ok {
 					continue
 				}
 				matchedByMrn[query.Mrn] = query
@@ -536,7 +536,7 @@ func (r *defaultReporter) printAssetQueries(resolved *policy.ResolvedPolicy, rep
 			// excepted checks share Exceptions.
 			exception, isException := exceptionSet[mrn]
 			if !isException {
-				exception, isException = exceptionSet[query.CodeId]
+				exception, isException = exceptionSet[resolved.ExecutedCodeID(query)]
 			}
 			if isException {
 				if exception == reportdoc.ExceptionPreview {

@@ -31,7 +31,7 @@ const (
 	// This is used to change the checksum of the resolved policy when we want it to be recalculated
 	// This can be updated, e.g., when we change how the report jobs are generated
 	// A change of this string will force an update of all the stored resolved policies
-	RESOLVER_VERSION = "v2024-12-02"
+	RESOLVER_VERSION = "v2026-12-26"
 )
 
 type AssetMutation struct {

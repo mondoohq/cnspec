@@ -23,9 +23,54 @@ func (x *ResolvedPolicy) WithDataQueries(f func(id string, query *ExecutionQuery
 	}
 }
 
+// reportingJobsBaseChecksum is what the uuids of all reporting jobs of a
+// resolved policy start from
+func reportingJobsBaseChecksum(graphExecutionChecksum, filtersChecksum string) string {
+	return checksumStrings(graphExecutionChecksum, filtersChecksum, "v2")
+}
+
+// ExecutedCodeID returns the code id under which the query ran in this resolved
+// policy. Its result, its code and its reporting query are stored under this id.
+//
+// It is the code id of the query, unless another query of the resolved policy
+// has the same code with other property values. Use it instead of query.CodeId
+// for everything that is looked up in a resolved policy or a report.
+func (r *ResolvedPolicy) ExecutedCodeID(query *Mquery) string {
+	jobs := r.GetCollectorJob().GetReportingJobs()
+	uuid := checksumStrings(reportingJobsBaseChecksum(r.GetGraphExecutionChecksum(), r.GetFiltersChecksum()), query.GetMrn())
+	// a query has at most one child that is an enabled execution query, so the
+	// order in which the map is read does not matter
+	for child, impact := range jobs[uuid].GetChildJobs() {
+		// a disabled query is connected to a stand-in
+		if impact.GetScoring() == ScoringSystem_DISABLED {
+			continue
+		}
+		if job := jobs[child]; job.GetType() == ReportingJob_EXECUTION_QUERY {
+			return job.QrId
+		}
+	}
+	return query.GetCodeId()
+}
+
+// GroupByExecutedCodeID regroups queries, which are listed by their own code id,
+// by the code id they ran with (see ExecutedCodeID).
+func (r *ResolvedPolicy) GroupByExecutedCodeID(queries map[string][]*Mquery) map[string][]*Mquery {
+	res := make(map[string][]*Mquery, len(queries))
+	for id, list := range queries {
+		for _, query := range list {
+			executed := id
+			if query.GetCodeId() != "" {
+				executed = r.ExecutedCodeID(query)
+			}
+			res[executed] = append(res[executed], query)
+		}
+	}
+	return res
+}
+
 // TODO: attach to ResolvedPolicy
 func (r *ResolvedPolicy) GetCodeBundle(query *Mquery) *llx.CodeBundle {
-	executionQuery := r.ExecutionJob.Queries[query.CodeId]
+	executionQuery := r.ExecutionJob.Queries[r.ExecutedCodeID(query)]
 	return executionQuery.GetCode()
 }
 

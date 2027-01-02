@@ -70,6 +70,8 @@ func buildResolvedPolicy(ctx context.Context, bundleMrn string, bundle *Bundle, 
 		builder.addFramework(frameworkObj)
 	}
 
+	builder.separateBindings()
+
 	resolvedPolicyExecutionChecksum := BundleExecutionChecksum(ctx, policyObj, frameworkObj)
 	assetFiltersChecksum, err := ChecksumAssetFilters(assetFilters, compilerConf)
 	if err != nil {
@@ -77,7 +79,7 @@ func buildResolvedPolicy(ctx context.Context, bundleMrn string, bundle *Bundle, 
 	}
 
 	builderData := &rpBuilderData{
-		baseChecksum: checksumStrings(resolvedPolicyExecutionChecksum, assetFiltersChecksum, "v2"),
+		baseChecksum: reportingJobsBaseChecksum(resolvedPolicyExecutionChecksum, assetFiltersChecksum),
 		propsCache:   builder.propsCache,
 		compilerConf: compilerConf,
 	}
@@ -416,10 +418,14 @@ func (n *rpBuilderGenericQueryNode) build(rp *ResolvedPolicy, data *rpBuilderDat
 // any scores will be either 0 or 100
 type rpBuilderExecutionQueryNode struct {
 	query *Mquery
+	// id is the code id the query runs with. It differs from the code id of the
+	// query if another query has the same code and other property values, see
+	// separateBindings
+	id string
 }
 
 func (n *rpBuilderExecutionQueryNode) getId() string {
-	return n.query.CodeId
+	return n.id
 }
 
 func (n *rpBuilderExecutionQueryNode) isPrunable() bool {
@@ -435,20 +441,20 @@ func (n *rpBuilderExecutionQueryNode) build(rp *ResolvedPolicy, data *rpBuilderD
 		// reported as an error instead, and everything else still runs.
 		log.Warn().Err(err).
 			Str("mrn", n.query.Mrn).
-			Str("code_id", n.query.CodeId).
+			Str("code_id", n.id).
 			Msg("query failed to compile, it will be reported as an error")
-		executionQuery, err = uncompilableExecutionQuery(n.query, err, rp.CollectorJob, data.compilerConf)
+		executionQuery, err = uncompilableExecutionQuery(n.query, n.id, err, rp.CollectorJob, data.compilerConf)
 		if err != nil {
 			return err
 		}
 	}
 	// Add the query to the execution job
-	rp.ExecutionJob.Queries[n.query.CodeId] = executionQuery
+	rp.ExecutionJob.Queries[n.id] = executionQuery
 
-	codeIdReportingJobUUID := data.relativeChecksum(n.query.CodeId)
+	codeIdReportingJobUUID := data.relativeChecksum(n.id)
 
 	// Create a reporting job for the code id
-	codeIdReportingJob := addReportingJob(n.query.CodeId, false, codeIdReportingJobUUID, ReportingJob_EXECUTION_QUERY, rp, false)
+	codeIdReportingJob := addReportingJob(n.id, false, codeIdReportingJobUUID, ReportingJob_EXECUTION_QUERY, rp, false)
 	// Connect the datapoints to the reporting job
 	err = connectDatapointsToReportingJob(executionQuery, codeIdReportingJob, rp.CollectorJob.Datapoints)
 	if err != nil {
@@ -466,7 +472,11 @@ func (n *rpBuilderExecutionQueryNode) compile(rp *ResolvedPolicy, data *rpBuilde
 	if err != nil {
 		return nil, err
 	}
-	executionQuery, _, err := mquery2executionQuery(n.query, propTypes, propToChecksums, rp.CollectorJob, false, data.compilerConf)
+	var query queryLike = n.query
+	if n.id != n.query.CodeId {
+		query = boundQuery{Mquery: n.query, id: n.id}
+	}
+	executionQuery, _, err := mquery2executionQuery(query, propTypes, propToChecksums, rp.CollectorJob, false, data.compilerConf)
 	if err != nil {
 		return nil, err
 	}
@@ -478,18 +488,18 @@ func (n *rpBuilderExecutionQueryNode) compile(rp *ResolvedPolicy, data *rpBuilde
 // for each of its datapoints. Older clients run the stand-in code, which returns
 // nothing, so the query ends up skipped instead of being waited on forever.
 //
-// The stand-in keeps the code id of the original query, because the reporting
-// jobs and reporting queries refer to the query by it. Its code embeds that code
+// The stand-in gets the code id the original query would run with, because the
+// reporting jobs and reporting queries refer to the query by it. Its code embeds that code
 // id, so that its datapoints are not shared with any other query.
-func uncompilableExecutionQuery(query *Mquery, compileErr error, collectorJob *CollectorJob, conf mqlc.CompilerConfig) (*ExecutionQuery, error) {
+func uncompilableExecutionQuery(query *Mquery, codeID string, compileErr error, collectorJob *CollectorJob, conf mqlc.CompilerConfig) (*ExecutionQuery, error) {
 	standIn := &Mquery{
-		Mql: "if(false) { return " + strconv.Quote(query.CodeId) + " }",
+		Mql: "if(false) { return " + strconv.Quote(codeID) + " }",
 	}
 	executionQuery, _, err := mquery2executionQuery(standIn, nil, nil, collectorJob, false, conf)
 	if err != nil {
 		return nil, err
 	}
-	executionQuery.Code.CodeV2.Id = query.CodeId
+	executionQuery.Code.CodeV2.Id = codeID
 	executionQuery.Query = query.Mql
 	executionQuery.Checksum = checksumStrings(query.Checksum, "uncompilable")
 	executionQuery.CompileError = compileErr.Error()
@@ -590,6 +600,17 @@ func (b *resolvedPolicyBuilder) addEdge(from, to string, impact *Impact) {
 	}
 
 	b.reportsFromEdges[to] = append(b.reportsFromEdges[to], edgeImpact{edge: from, impact: impact})
+}
+
+// addExecutionQuery adds the node that runs the query and returns its id. For a
+// query with properties the id is preliminary until separateBindings ran.
+func (b *resolvedPolicyBuilder) addExecutionQuery(query *Mquery) string {
+	id := query.CodeId
+	if len(query.Props) != 0 {
+		id += "\x00" + query.Mrn
+	}
+	b.addNode(&rpBuilderExecutionQueryNode{query: query, id: id})
+	return id
 }
 
 func (b *resolvedPolicyBuilder) addNode(node rpBuilderNode) {
@@ -1039,7 +1060,7 @@ func (b *resolvedPolicyBuilder) addQuery(query *Mquery) (string, bool) {
 			return "", false
 		}
 		// Add node for execution query
-		b.addNode(&rpBuilderExecutionQueryNode{query: b.disabledQuery})
+		b.addNode(&rpBuilderExecutionQueryNode{query: b.disabledQuery, id: b.disabledQuery.CodeId})
 		// Add node for query
 		b.addNode(&rpBuilderGenericQueryNode{queryMrn: query.Mrn, selectedCodeId: b.disabledQuery.CodeId, queryType: queryType})
 		// Add edge from execution query to query
@@ -1098,14 +1119,14 @@ func (b *resolvedPolicyBuilder) addQuery(query *Mquery) (string, bool) {
 		b.propsCache.Add(query.Props...)
 
 		// Add node for execution query
-		b.addNode(&rpBuilderExecutionQueryNode{query: query})
+		codeID := b.addExecutionQuery(query)
 		// Add node for query
-		b.addNode(&rpBuilderGenericQueryNode{queryMrn: query.Mrn, selectedCodeId: query.CodeId, queryType: queryType})
+		b.addNode(&rpBuilderGenericQueryNode{queryMrn: query.Mrn, selectedCodeId: codeID, queryType: queryType})
 
 		// Add edge from execution query to query
-		b.addEdge(query.CodeId, query.Mrn, impact)
+		b.addEdge(codeID, query.Mrn, impact)
 
-		return query.CodeId, true
+		return codeID, true
 	}
 }
 
@@ -1132,11 +1153,11 @@ func (b *resolvedPolicyBuilder) addRiskFactor(riskFactor *RiskFactor) (bool, err
 		b.propsCache.Add(c.Props...)
 
 		// Add node for execution query
-		b.addNode(&rpBuilderExecutionQueryNode{query: c})
+		codeID := b.addExecutionQuery(c)
 		// TODO: we should just score the risk factor normally, I don't know why we ignore the score
-		b.addEdge(c.CodeId, riskFactor.Mrn, &Impact{Scoring: ScoringSystem_IGNORE_SCORE, Action: Action_IGNORE})
+		b.addEdge(codeID, riskFactor.Mrn, &Impact{Scoring: ScoringSystem_IGNORE_SCORE, Action: Action_IGNORE})
 
-		selectedCodeIds = append(selectedCodeIds, c.CodeId)
+		selectedCodeIds = append(selectedCodeIds, codeID)
 
 		// TODO: we cannot use addQuery here because of the way cnspec tries to filter out
 		// sending scores for queries that are risk factors. This code, which is in collector.go
@@ -1160,9 +1181,9 @@ func (b *resolvedPolicyBuilder) addRiskFactor(riskFactor *RiskFactor) (bool, err
 
 		b.propsCache.Add(q.Props...)
 
-		b.addNode(&rpBuilderExecutionQueryNode{query: q})
+		codeID := b.addExecutionQuery(q)
 
-		selectedDataQueryRefs = append(selectedDataQueryRefs, riskDataQueryRef{codeId: q.CodeId, queryMrn: q.Mrn})
+		selectedDataQueryRefs = append(selectedDataQueryRefs, riskDataQueryRef{codeId: codeID, queryMrn: q.Mrn})
 	}
 
 	if len(selectedCodeIds) == 0 && len(selectedDataQueryRefs) == 0 {
