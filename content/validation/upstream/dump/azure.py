@@ -352,6 +352,7 @@ def detect_policy_commands(commands: dict) -> set[str]:
     policy_dir = CONTENT_DIR
     policy_files = [
         policy_dir / "mondoo-azure-security.mql.yaml",
+        policy_dir / "mondoo-azure-resilience.mql.yaml",
         policy_dir / "mondoo-m365-security.mql.yaml",
     ]
 
