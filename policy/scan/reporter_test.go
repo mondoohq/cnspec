@@ -4,6 +4,8 @@
 package scan
 
 import (
+	"errors"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -72,4 +74,31 @@ func TestReporters_AddReportWithoutScore(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Assets that could not be connected have no MRN, and can share a name. Each of
+// them is in the report.
+func TestReporters_ScanErrorsOfAssetsWithoutMRN(t *testing.T) {
+	broken := []*inventory.Asset{
+		{Name: "web", PlatformIds: []string{"//id/1"}},
+		{Name: "web", PlatformIds: []string{"//id/2"}},
+		{Name: "web"}, {Name: "web"}, {}, {},
+	}
+	agg, errs := NewAggregateReporter(), NewErrorReporter()
+	for i, asset := range broken {
+		for range 2 { // the same asset again keeps its entry
+			agg.AddScanError(asset, errors.New("boom "+strconv.Itoa(i)))
+			errs.AddScanError(asset, errors.New("boom "+strconv.Itoa(i)))
+		}
+	}
+
+	full := agg.Reports().GetFull()
+	assert.Len(t, full.Assets, len(broken))
+	assert.Len(t, full.Errors, len(broken))
+	assert.Equal(t, "boom 1", full.Errors["//id/2"])
+	assert.Equal(t, "boom 2", full.Errors["web"])
+	assert.Equal(t, "boom 3", full.Errors["web (2)"])
+	assert.NotContains(t, full.Errors, "")
+
+	assert.Len(t, errs.Reports().GetErrors().Errors, len(broken))
 }

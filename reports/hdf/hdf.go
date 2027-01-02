@@ -392,13 +392,25 @@ func hdfFileBase(doc *hdfDocument) string {
 }
 
 // hdfUniqueName suffixes a name that has already been used, so no document
-// overwrites another.
+// overwrites another. A suffixed name can be the name of another asset, so it
+// counts as used too. Case does not tell names apart, because it does not on the
+// default filesystems of macOS and Windows.
 func hdfUniqueName(name string, used map[string]int) string {
-	used[name]++
-	if n := used[name]; n > 1 {
-		return name + "-" + strconv.Itoa(n)
+	key := strings.ToLower(name)
+	n := used[key]
+	unique := name
+	for n > 0 {
+		n++
+		unique = name + "-" + strconv.Itoa(n)
+		if used[strings.ToLower(unique)] == 0 {
+			break
+		}
 	}
-	return name
+	used[key] = max(n, 1) // the number to go on from
+	if unique != name {
+		used[strings.ToLower(unique)] = 1
+	}
+	return unique
 }
 
 // hdfPlatformFor describes the target of a document: the asset it covers.

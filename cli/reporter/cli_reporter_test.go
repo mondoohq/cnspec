@@ -299,6 +299,7 @@ func TestCompactReporterRiskThresholdSections(t *testing.T) {
 		{"passing", 100, result(100)},
 		{"medium", 50, result(50)},
 		{"critical", 100, result(0)},
+		{"raised", 20, result(5)}, // the policy raised its impact
 		{"erroring", 100, &policy.Score{Type: policy.ScoreType_Error, Value: 0, ScoreCompletion: 100, Message: "permission denied"}},
 		{"skipped", 100, &policy.Score{Type: policy.ScoreType_Skip, Value: 0, ScoreCompletion: 100}},
 	}
@@ -368,8 +369,12 @@ func TestCompactReporterRiskThresholdSections(t *testing.T) {
 	assert.Equal(t, "Passing:", sectionOf["passing"])
 	assert.Equal(t, "Warnings (below risk threshold 70):", sectionOf["medium"])
 	assert.Equal(t, "Failures (at or above risk threshold 70):", sectionOf["critical"])
+	assert.Equal(t, "Failures (at or above risk threshold 70):", sectionOf["raised"], "its scanned risk of 95 fails the exit code")
+	assert.Regexp(t, `✕ .*Check raised`, buf.String(), "the symbol says the same as the section")
 	assert.Equal(t, "Errors (not judged by the risk threshold):", sectionOf["erroring"])
 	assert.Equal(t, "Skipped:", sectionOf["skipped"])
+
+	assert.Equal(t, uint32(5), scores["//local.cnspec.io/queries/raised"].Value, "printing leaves the scores that decide the exit code alone")
 
 	// The same report decides the exit code from the critical check alone.
 	worst := policy.WorstCheckScore(data.ResolvedPolicies[assetMrn], data.Reports[assetMrn])

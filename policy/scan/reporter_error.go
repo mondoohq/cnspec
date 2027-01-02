@@ -4,6 +4,7 @@
 package scan
 
 import (
+	"strconv"
 	"strings"
 	"sync"
 
@@ -16,7 +17,7 @@ import (
 
 type ErrorReporter struct {
 	mu              sync.Mutex
-	assets          map[string]*policy.Asset
+	assets          map[string]*inventory.Asset // by the key in errors
 	errors          map[string]string
 	outcome         scanOutcome
 	worstScore      *policy.Score
@@ -24,7 +25,7 @@ type ErrorReporter struct {
 }
 
 func NewErrorReporter() Reporter {
-	return &ErrorReporter{assets: make(map[string]*policy.Asset), errors: make(map[string]string)}
+	return &ErrorReporter{assets: make(map[string]*inventory.Asset), errors: make(map[string]string)}
 }
 
 func (r *ErrorReporter) AddReport(asset *inventory.Asset, results *AssetReport) {
@@ -44,13 +45,9 @@ func (c *ErrorReporter) AddScanError(asset *inventory.Asset, err error) {
 		c.errors = make(map[string]string)
 	}
 	c.outcome.addError(err)
-	name := findNameForAsset(asset)
+	name := uniqueAssetKey(findNameForAsset(asset), asset, c.assets)
 	errMsg := assetScanErrToString(asset, err)
-	c.assets[asset.Mrn] = &policy.Asset{
-		Mrn:  asset.Mrn,
-		Name: asset.Name,
-		Url:  asset.Url,
-	}
+	c.assets[name] = asset
 	c.errors[name] = errMsg
 }
 
@@ -62,6 +59,19 @@ func (r *ErrorReporter) Reports() *ScanResult {
 		WorstScore:      r.worstScore,
 		WorstCheckScore: r.worstCheckScore,
 		Result:          &ScanResult_Errors{Errors: &ErrorCollection{Errors: r.errors}},
+	}
+}
+
+// uniqueAssetKey is base if no other asset in taken has it, or base with a
+// number.
+func uniqueAssetKey(base string, asset *inventory.Asset, taken map[string]*inventory.Asset) string {
+	key := base
+	for n := 2; ; n++ {
+		other, ok := taken[key]
+		if !ok || other == asset || asset.GetMrn() != "" && other.GetMrn() == asset.GetMrn() {
+			return key
+		}
+		key = base + " (" + strconv.Itoa(n) + ")"
 	}
 }
 

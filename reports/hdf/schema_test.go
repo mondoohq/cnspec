@@ -398,3 +398,22 @@ func multiAssetReportCollectionWith(t *testing.T, graphChecksum string) *policy.
 	}
 	return r
 }
+
+// A suffixed name can be the name of another asset, in either order, and some
+// filesystems do not tell case apart.
+func TestHDFUniqueName(t *testing.T) {
+	for _, names := range [][]string{
+		{"web-2", "web", "web"},
+		{"web", "web", "web-2"},
+		{"web", "web", "web", "web-2", "web-3", "web"},
+		{"Prod-DB", "prod-db"},
+	} {
+		used := map[string]int{}
+		seen := map[string]bool{}
+		for _, name := range names {
+			got := hdfUniqueName(name, used)
+			assert.False(t, seen[strings.ToLower(got)], "%v: %q is given out twice", names, got)
+			seen[strings.ToLower(got)] = true
+		}
+	}
+}

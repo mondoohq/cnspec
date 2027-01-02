@@ -92,8 +92,19 @@ func (r *AggregateReporter) AddScanError(asset *inventory.Asset, err error) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.assets[asset.Mrn] = asset
-	r.assetErrors[asset.Mrn] = err
+	// An asset that could not be connected has no MRN yet.
+	key := asset.Mrn
+	if key == "" {
+		key = "unknown"
+		if len(asset.PlatformIds) > 0 && asset.PlatformIds[0] != "" {
+			key = asset.PlatformIds[0]
+		} else if asset.Name != "" {
+			key = asset.Name
+		}
+		key = uniqueAssetKey(key, asset, r.assets)
+	}
+	r.assets[key] = asset
+	r.assetErrors[key] = err
 }
 
 // pullsFromRegistry reports whether scanning asset pulls an image from a

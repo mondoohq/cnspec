@@ -8,7 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"slices"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/cnspec/reports/reportdoc"
@@ -48,24 +51,34 @@ func ConvertToProto(data *policy.ReportCollection) (*Report, error) {
 	}
 
 	// fill in assets
-	for assetMrn, a := range data.Assets {
+	// protojson rejects a string that is not valid UTF-8, and one such string from
+	// a target would leave the report of every asset unwritten.
+	keys := assetKeys(data)
+	for id, a := range data.Assets {
 		var platformName string
 		if a.Platform != nil {
 			platformName = a.Platform.Name
 		}
-		pAsset := &cr.Asset{
-			Mrn:          a.GetMrn(),
-			Name:         a.GetName(),
-			PlatformName: platformName,
-			TraceId:      a.GetTraceId(),
-			Labels:       a.GetLabels(),
+		var labels map[string]string
+		if len(a.GetLabels()) != 0 {
+			labels = make(map[string]string, len(a.GetLabels()))
+			for k, v := range a.GetLabels() {
+				labels[validUTF8(k)] = validUTF8(v)
+			}
 		}
-		protoReport.Assets[assetMrn] = pAsset
+		pAsset := &cr.Asset{
+			Mrn:          validUTF8(a.GetMrn()),
+			Name:         validUTF8(a.GetName()),
+			PlatformName: validUTF8(platformName),
+			TraceId:      a.GetTraceId(),
+			Labels:       labels,
+		}
+		protoReport.Assets[keys[id]] = pAsset
 	}
 
 	// convert the data points to json
 	for id, report := range data.Reports {
-		assetMrn := prettyPrintString(id)
+		assetMrn := keys[id]
 
 		resolved, ok := data.ResolvedPolicies[id]
 		if !ok {
@@ -145,7 +158,7 @@ func ConvertToProto(data *policy.ReportCollection) (*Report, error) {
 						return nil, err
 					}
 				} else {
-					v, err = structpb.NewValue(buf.String())
+					v, err = structpb.NewValue(validUTF8(buf.String()))
 					if err != nil {
 						return nil, err
 					}
@@ -166,15 +179,16 @@ func ConvertToProto(data *policy.ReportCollection) (*Report, error) {
 
 	// convert scores
 	for mrn, report := range data.Reports {
-		if protoReport.Scores[mrn] == nil {
-			protoReport.Scores[mrn] = &ScoreValues{
+		assetKey := keys[mrn]
+		if protoReport.Scores[assetKey] == nil {
+			protoReport.Scores[assetKey] = &ScoreValues{
 				Values: map[string]*ScoreValue{},
 			}
 		}
 
 		score := gatherScoreValue(report.Scores[mrn])
 		if score != nil {
-			protoReport.Scores[mrn].Values[mrn] = score
+			protoReport.Scores[assetKey].Values[assetKey] = score
 		}
 
 		resolved, ok := data.ResolvedPolicies[mrn]
@@ -201,7 +215,7 @@ func ConvertToProto(data *policy.ReportCollection) (*Report, error) {
 					var exception reportdoc.Exception
 					exception, score.Excepted = excepted[qmrn]
 					score.Exception = string(exception)
-					protoReport.Scores[mrn].Values[qmrn] = score
+					protoReport.Scores[assetKey].Values[qmrn] = score
 				}
 			}
 		}
@@ -209,15 +223,13 @@ func ConvertToProto(data *policy.ReportCollection) (*Report, error) {
 		for _, qmrn := range aggregateQueries {
 			score := gatherScoreValue(report.Scores[qmrn])
 			if score != nil {
-				protoReport.Scores[mrn].Values[qmrn] = score
+				protoReport.Scores[assetKey].Values[qmrn] = score
 			}
 		}
 	}
 
 	for id, errStatus := range data.Errors {
-		assetMrn := prettyPrintString(id)
-		errorMsg := errStatus
-		protoReport.Errors[assetMrn] = errorMsg
+		protoReport.Errors[keys[id]] = validUTF8(errStatus)
 	}
 
 	return protoReport, nil
@@ -263,12 +275,50 @@ func JsonValue(v *structpb.Value) ([]byte, error) {
 	return protojson.Marshal(v)
 }
 
-// similar to llx.PrettyPrintString but no double quotes around the string
-func prettyPrintString(s string) string {
-	res := s
-	res = strings.ReplaceAll(res, "\\n", "\n")
-	res = strings.ReplaceAll(res, "\\t", "\t")
-	return res
+// assetKeys maps the key of every asset in data to its key in the report. An
+// asset that could not be connected has no MRN and is listed under a name from
+// the target, which need not be valid UTF-8. All parts of the report have to use
+// the same key, and two assets never share one.
+func assetKeys(data *policy.ReportCollection) map[string]string {
+	keys := map[string]string{}
+	taken := map[string]bool{}
+	var invalid []string
+	add := func(id string) {
+		if _, ok := keys[id]; ok {
+			return
+		}
+		keys[id] = id
+		if utf8.ValidString(id) {
+			taken[id] = true
+		} else {
+			invalid = append(invalid, id)
+		}
+	}
+	for id := range data.Assets {
+		add(id)
+	}
+	for id := range data.Reports {
+		add(id)
+	}
+	for id := range data.Errors {
+		add(id)
+	}
+
+	slices.Sort(invalid)
+	for _, id := range invalid {
+		base := validUTF8(id)
+		key := base
+		for n := 2; taken[key]; n++ {
+			key = base + " (" + strconv.Itoa(n) + ")"
+		}
+		taken[key] = true
+		keys[id] = key
+	}
+	return keys
+}
+
+func validUTF8(s string) string {
+	return strings.ToValidUTF8(s, "\uFFFD")
 }
 
 func gatherScoreValue(score *policy.Score) *ScoreValue {
