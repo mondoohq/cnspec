@@ -209,6 +209,21 @@ If you're interested in writing your own policies or contributing policies back 
 
 ## Supported targets
 
+Some examples below pass a token or password as an argument. Arguments stay in the shell history, and other users of the host can see them in the process list while cnspec runs. Use `--ask-pass` where the example shows it. Many providers also read the credential from an environment variable, so you can leave the flag out:
+
+| Provider       | Environment variable       |
+| -------------- | -------------------------- |
+| `cloudflare`   | `CLOUDFLARE_API_TOKEN`     |
+| `datadog`      | `DD_API_KEY`, `DD_APP_KEY` |
+| `digitalocean` | `DIGITALOCEAN_TOKEN`       |
+| `github`       | `GITHUB_TOKEN`             |
+| `gitlab`       | `GITLAB_TOKEN`             |
+| `hetzner`      | `HCLOUD_TOKEN`             |
+| `okta`         | `OKTA_API_TOKEN`           |
+| `slack`        | `SLACK_TOKEN`              |
+
+For the other providers, run `cnspec scan <provider> --help`, or put the credential in an inventory file that only you can read and pass it with `--inventory-file`.
+
 | Target                         | Provider                   | Example                                                                                                                                               |
 | ------------------------------ | -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Active Directory domains       | `activedirectory`          | `cnspec scan activedirectory --dc DC_HOSTNAME --user USER --password PASSWORD`                                                                        |

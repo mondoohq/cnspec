@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/rs/zerolog"
 	"go.mondoo.com/mql/providers"
@@ -67,11 +68,38 @@ func (d *debugLog) Write(p []byte) (int, error) {
 // and macOS.
 var ansiEscape = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)
 
+// credentialName matches the end of a field name whose value is a credential.
+const credentialName = `(?:token|password|passwd|passphrase|secret|authorization|api[_-]?key|private[_-]?key|access[_-]?key)`
+
+var (
+	// credentialField matches such a field as providers log it, token=value or
+	// token="some value", also inside a logged command line.
+	credentialField = regexp.MustCompile(`(?i)(` + credentialName + `=)(?:"(?:[^"\\]|\\.)*"|\\+"[^"\\]*|[^\s"\\]+)`)
+	// credentialJSON matches such a field in a logged JSON document, whose quotes
+	// can be escaped: "TokenValue":"value".
+	credentialJSON = regexp.MustCompile(`(?i)(` + credentialName + `(?:value)?\\*"\s*:\s*\\*")[^"\\]+`)
+)
+
+// cleanProviderLine replaces the values of credential fields with a placeholder,
+// because the bundle is made to be passed on, and removes control characters except
+// tab, so that debug.log is plain text.
+func cleanProviderLine(line []byte) []byte {
+	line = bytes.Map(func(r rune) rune {
+		if unicode.IsControl(r) && r != '\t' {
+			return -1
+		}
+		return r
+	}, line)
+	line = credentialField.ReplaceAll(line, []byte("${1}[redacted]"))
+	return credentialJSON.ReplaceAll(line, []byte("${1}[redacted]"))
+}
+
 // providerLine writes one line a provider process printed, and says whether
 // the terminal gets it too. It is the providers.ProviderOutputFunc the
 // bundle installs.
 func (d *debugLog) providerLine(p providers.ProviderProcess, raw []byte) (toTerminal bool) {
 	line := bytes.TrimSpace(ansiEscape.ReplaceAll(raw, nil))
+	line = cleanProviderLine(line)
 	toTerminal = providerLineLevel(line) >= d.terminalLevel
 	if len(line) == 0 {
 		return toTerminal

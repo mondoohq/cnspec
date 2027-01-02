@@ -1613,16 +1613,7 @@ func codingAgentToComponent(name string, a *CodingAgent) *aibom.AgentComponent {
 	}
 
 	for _, m := range a.McpServers {
-		ms := &aibom.McpServer{
-			Name:    m.Name,
-			Type:    m.Type,
-			Command: m.Command,
-			Args:    m.Args,
-			Url:     m.Url,
-			HasEnv:  m.HasEnv,
-			Purl:    mcpServerToPurl(m),
-		}
-		ac.McpServers = append(ac.McpServers, ms)
+		ac.McpServers = append(ac.McpServers, mcpServerToAibom(m))
 	}
 
 	for _, p := range a.Plugins {
@@ -1679,7 +1670,7 @@ func modelEndpointsToAibom(eps []CodingAgentModelEndpoint) []*aibom.ModelEndpoin
 		out = append(out, &aibom.ModelEndpoint{
 			Provider:   e.Provider,
 			Category:   e.Category,
-			Url:        e.URL,
+			Url:        cleanURL(e.URL),
 			Host:       e.Host,
 			Region:     e.Region,
 			Geography:  e.Geography,
@@ -1712,32 +1703,4 @@ func attachModelEndpoints(bom *aibom.AiBom, endpointsByAgent map[string][]*aibom
 		}
 		target.ModelEndpoints = append(target.ModelEndpoints, eps...)
 	}
-}
-
-func mcpServerToPurl(m CodingAgentMcp) string {
-	if m.Command == "" && m.Url == "" {
-		return ""
-	}
-	cmd := m.Command
-	args := m.Args
-
-	switch cmd {
-	case "npx", "bunx":
-		if len(args) > 0 {
-			pkg := args[0]
-			if pkg == "-y" && len(args) > 1 {
-				pkg = args[1]
-			}
-			return fmt.Sprintf("pkg:npm/%s", pkg)
-		}
-	case "uvx", "pipx":
-		if len(args) > 0 {
-			return fmt.Sprintf("pkg:pypi/%s", args[0])
-		}
-	case "docker":
-		if len(args) >= 2 && args[0] == "run" {
-			return fmt.Sprintf("pkg:docker/%s", args[len(args)-1])
-		}
-	}
-	return ""
 }

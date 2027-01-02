@@ -87,6 +87,32 @@ func TestDebugLog_TerminalGetsWhatTheUserAskedFor(t *testing.T) {
 	}
 }
 
+// The bundle is passed on and read in a terminal.
+func TestDebugLog_ProviderLinesArePlainAndWithoutCredentials(t *testing.T) {
+	// Synthetic: no real provider line, the values stand in for credentials.
+	tests := []struct{ name, line, want string }{
+		{"title sequence", "DBG name=a\x1b]0;title\x07b", "DBG name=a]0;titleb"},
+		{"private mode sequence", "DBG a\x1b[?25lb", "DBG a[?25lb"},
+		{"carriage return and C1", "DBG a\rb\u009bc\td", "DBG abc\td"},
+		{"field", "DBG add bearer authentication token=s3cret ref=x", "DBG add bearer authentication token=[redacted] ref=x"},
+		{"colored field", "DBG add \x1b[36mtoken=\x1b[0ms3cret", "DBG add token=[redacted]"},
+		{"quoted field", `DBG a client_secret="s3c \"ret" b=c`, `DBG a client_secret=[redacted] b=c`},
+		{"environment name", "DBG run command=\"API_KEY=s3cret run\"", "DBG run command=\"API_KEY=[redacted] run\""},
+		{"escaped quotes", `DBG run command="x --password=\"s3cret\" y"`, `DBG run command="x --password=[redacted]\" y"`},
+		{"JSON", `DBG cmd="plugin '{\"SessionId\":\"id-1\",\"TokenValue\":\"s3cret\"}'"`, `DBG cmd="plugin '{\"SessionId\":\"id-1\",\"TokenValue\":\"[redacted]\"}'"`},
+		{"other fields", "DBG tokens=5 keys=3 authentication=token", "DBG tokens=5 keys=3 authentication=token"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var file bytes.Buffer
+			d := newDebugLog(nopCloser{&file}, zerolog.InfoLevel)
+			d.providerLine(providers.ProviderProcess{Name: "os"}, []byte(tt.line))
+			_, got, _ := strings.Cut(file.String(), "[provider os] ")
+			assert.Equal(t, tt.want+"\n", got)
+		})
+	}
+}
+
 type nopCloser struct{ *bytes.Buffer }
 
 func (nopCloser) Close() error { return nil }

@@ -8,9 +8,12 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"unicode"
 
 	"github.com/cockroachdb/errors"
+	"github.com/hashicorp/hcl/v2/hclwrite"
 	"github.com/rs/zerolog/log"
+	"github.com/zclconf/go-cty/cty"
 
 	"go.mondoo.com/cnspec/internal/tfgen"
 	"go.mondoo.com/mql/cli/theme"
@@ -220,7 +223,7 @@ func GenerateAzureHCL(integration AzureIntegration) (string, error) {
 		dynamicObjects = append(dynamicObjects, readerRoleAssignmentBlocks...)
 		integrationDependsOn = append(integrationDependsOn, dependencies...)
 	} else {
-		// grant reader role to all subscriptions
+		// grant reader role to all subscriptions that are not denied
 		allSubscriptionsBlocks, dependencies, err := generateAllSubscriptionsBlocks(integration, resourceADServicePrincipal)
 		if err != nil {
 			return "", err
@@ -230,7 +233,6 @@ func GenerateAzureHCL(integration AzureIntegration) (string, error) {
 		if len(integration.Deny) != 0 {
 			// add the mondoo integration resource attribute to deny provided subscriptions
 			integrationAttributes["subscription_deny_list"] = integration.Deny
-			// TODO can we skip subscriptions if deny is provided
 		}
 	}
 
@@ -284,10 +286,20 @@ func generateAllSubscriptionsBlocks(integration AzureIntegration, resourceADServ
 	resources = append(resources, dataRMAllSubscriptions)
 	dependsOn = append(dependsOn, dataRMAllSubscriptions.TraverseRef())
 
-	// Filter only active subscriptions, excluding developer sandbox subscriptions.
+	// Filter only active subscriptions, excluding developer sandbox subscriptions and
+	// the denied ones. Every role assignment below covers exactly this list.
+	denied := ""
+	if len(integration.Deny) != 0 {
+		ids := make([]cty.Value, len(integration.Deny))
+		for i, id := range integration.Deny {
+			ids[i] = cty.StringVal(strings.ToLower(strings.TrimSpace(id)))
+		}
+		denied = fmt.Sprintf(" && !contains(%s, lower(sub.subscription_id))",
+			hclwrite.TokensForValue(cty.ListVal(ids)).Bytes())
+	}
 	varActiveSubscriptions := tfgen.NewLocal("active_subscriptions",
 		tfgen.CreateSimpleTraversal(
-			`[for sub in `+dataRMAllSubscriptions.TraverseRefString("subscriptions")+` : sub if sub.state == "Enabled" && !startswith(coalesce(sub.quota_id, "none"), "MSDN") && !startswith(coalesce(sub.quota_id, "none"), "MPN") ]`,
+			`[for sub in `+dataRMAllSubscriptions.TraverseRefString("subscriptions")+` : sub if sub.state == "Enabled" && !startswith(coalesce(sub.quota_id, "none"), "MSDN") && !startswith(coalesce(sub.quota_id, "none"), "MPN")`+denied+` ]`,
 		),
 	)
 	resources = append(resources, varActiveSubscriptions)
@@ -429,7 +441,7 @@ func (a AzAccount) PrintableKeys() []string {
 func (a AzAccount) PrintableValue(index int) string {
 	switch assetPrintableKeys[index] {
 	case "name":
-		return a.Name
+		return a.printableName()
 	case "subscription-id":
 		if a.IsDefault {
 			return fmt.Sprintf("(default) %s", a.ID)
@@ -443,9 +455,20 @@ func (a AzAccount) PrintableValue(index int) string {
 // Display implements SelectableItem from the cnquery/cli/components package.
 func (az AzAccount) Display() string {
 	if az.IsDefault {
-		return fmt.Sprintf("(%s) %s [default]", az.ID, az.Name)
+		return fmt.Sprintf("(%s) %s [default]", az.ID, az.printableName())
 	}
-	return fmt.Sprintf("(%s) %s", az.ID, az.Name)
+	return fmt.Sprintf("(%s) %s", az.ID, az.printableName())
+}
+
+// printableName is the subscription name without control characters, so that it
+// stays on its line and does not change the state of the terminal.
+func (az AzAccount) printableName() string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, az.Name)
 }
 
 func generateAzureIntegrationName(subscription string) string {

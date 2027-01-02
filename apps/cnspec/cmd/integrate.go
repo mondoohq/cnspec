@@ -177,7 +177,7 @@ To choose the subscriptions to scan, pass the list of subscriptions using the --
 	cnspec integrate azure --allow <subscription_id_1> --allow <subscription_id_2>
 
 To scan all subscriptions except those you specify, pass the list of subscriptions you don't
-want Mondoo to scan using the --deny flag.
+want Mondoo to scan using the --deny flag. The integration gets no role in those subscriptions.
 
 	cnspec integrate azure --deny "<subscription_id_1>,<subscription_id_2>"
 

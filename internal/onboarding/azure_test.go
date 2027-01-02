@@ -8,9 +8,34 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	subject "go.mondoo.com/cnspec/internal/onboarding"
 )
+
+func TestAzureGeneration_DeniedSubscriptionsGetNoRole(t *testing.T) {
+	hcl, err := subject.GenerateAzureHCL(subject.AzureIntegration{
+		Name:    "subscription-ffffffffffff",
+		Primary: "abc-123-xyz-456-1",
+		Deny:    []string{"ABC-1", `a"b${c}`},
+		ScanVMs: true,
+	})
+	require.NoError(t, err)
+	// Every role assignment covers active_subscriptions.
+	assert.Contains(t, hcl, `"MPN") && !contains(["abc-1", "a\"b$${c}"], lower(sub.subscription_id)) ]`)
+
+	hcl, err = subject.GenerateAzureHCL(subject.AzureIntegration{Name: "n", Primary: "abc"})
+	require.NoError(t, err)
+	assert.NotContains(t, hcl, "!contains(")
+}
+
+func TestAzAccount_NameStaysOnItsLine(t *testing.T) {
+	account := subject.AzAccount{ID: "id", Name: "prod\x1b[2J\r\n\u009bnext Größe", IsDefault: true}
+	assert.Equal(t, "(id) prod[2Jnext Größe [default]", account.Display())
+	assert.Equal(t, "prod[2Jnext Größe", account.PrintableValue(0))
+	account.IsDefault = false
+	assert.Equal(t, "(id) prod[2Jnext Größe", account.Display())
+}
 
 func TestGenerateAzureHCL(t *testing.T) {
 	code, err := subject.GenerateAzureHCL(subject.AzureIntegration{})
