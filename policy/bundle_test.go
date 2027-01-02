@@ -6,6 +6,7 @@ package policy_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -923,4 +924,91 @@ policies:
 		_, err := compile(t, bundleYaml("0.05", "3d"))
 		assert.ErrorContains(t, err, "is not a duration")
 	})
+}
+
+// A bundle with a list entry that has no content is not valid.
+func TestBundleFromYAML_NullEntries(t *testing.T) {
+	for doc, path := range map[string]string{
+		"policies:\n  -": "policies[0]",
+		"packs: [null]":  "packs[0]",
+		"queries: [{uid: a, mql: '1 == 1'}, null]":                      "queries[1]",
+		"policies: [{uid: p, groups: [null]}]":                          "policies[0].groups[0]",
+		"policies: [{uid: p, groups: [{policies: [null]}]}]":            "policies[0].groups[0].policies[0]",
+		"queries: [{uid: a, variants: [null]}]":                         "queries[0].variants[0]",
+		"queries: [{uid: a, mql: '1 == 1', props: [null]}]":             "queries[0].props[0]",
+		"frameworks: [{uid: f, groups: [{uid: g, controls: [null]}]}]":  "frameworks[0].groups[0].controls[0]",
+		"queries: [{uid: a, mql: '1 == 1', filters: [null]}]":           "queries[0].filters.items[0]",
+		"policies: [{uid: p, groups: [{filters: [{mql: 'true'}, ~]}]}]": "policies[0].groups[0].filters.items[1]",
+		"queries: [{uid: a, mql: '1 == 1', filters: {items: {x: ~}}}]":  "queries[0].filters.items[x]",
+	} {
+		_, err := policy.BundleFromYAML([]byte(doc))
+		assert.EqualError(t, err, path+" is null", doc)
+	}
+}
+
+// Variants can be shared and be listed twice. The work grows with the number of
+// queries, not with the number of ways to reach one.
+func TestBundle_SharedVariants(t *testing.T) {
+	const depth = 60
+	doc := "policies: [{uid: policy1, name: P, version: 1.0.0, groups: [{checks: [{uid: query0}]}]}]\nqueries:\n"
+	for i := range depth {
+		doc += fmt.Sprintf("  - {uid: query%d, title: t, variants: [{uid: query%d}, {uid: query%d}]}\n", i, i+1, i+1)
+	}
+	doc += fmt.Sprintf("  - {uid: query%d, title: t, filters: 'false', mql: 1 == props.nope}\n", depth)
+
+	within := func(what string, f func()) {
+		done := make(chan struct{})
+		go func() { defer close(done); f() }()
+		select {
+		case <-done:
+		case <-time.After(20 * time.Second):
+			t.Fatal(what + " does not end")
+		}
+	}
+
+	b, err := policy.BundleFromYAML([]byte(doc))
+	require.NoError(t, err)
+	within("compile with an unknown property", func() {
+		_, err = b.CompileExt(context.Background(), policy.BundleCompileConf{CompilerConfig: conf})
+	})
+	require.Error(t, err)
+
+	b, err = policy.BundleFromYAML([]byte(strings.ReplaceAll(doc, "props.nope", "1")))
+	require.NoError(t, err)
+	within("compile, store and resolve", func() {
+		var bundleMap *policy.PolicyBundleMap
+		bundleMap, err = b.CompileExt(context.Background(), policy.BundleCompileConf{CompilerConfig: conf})
+		if err != nil {
+			return
+		}
+		p := b.Policies[0]
+		get := policy.QueryMap(bundleMap.Queries).GetQuery
+		if _, err = p.ComputeAssetFilters(context.Background(), nil, get, false); err != nil {
+			return
+		}
+		_, err = p.UpdateChecksums(context.Background(), time.Now(), nil, get, bundleMap, conf)
+	})
+	require.NoError(t, err)
+}
+
+// A variant can carry the MRN of a policy that holds its query.
+func TestBundleCompile_VariantWithTheMrnOfItsPolicy(t *testing.T) {
+	b, err := policy.BundleFromYAML([]byte(`
+policies:
+  - mrn: //local.cnspec.io/run/local-execution/policies/policy1
+    name: P
+    version: 1.0.0
+    groups:
+      - checks: [{uid: parent}, {uid: other}]
+queries:
+  - uid: parent
+    title: q
+    variants: [{mrn: //local.cnspec.io/run/local-execution/policies/policy1}]
+  - uid: other
+    title: r
+    mql: props.nope == 1
+`))
+	require.NoError(t, err)
+	_, err = b.CompileExt(context.Background(), policy.BundleCompileConf{CompilerConfig: conf})
+	require.ErrorContains(t, err, "nope")
 }

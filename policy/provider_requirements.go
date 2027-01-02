@@ -217,16 +217,24 @@ func (r providerReads) ofRiskFactor(risk *RiskFactor) []providerRead {
 }
 
 // ofQuery returns the reads of a query: of its filters and properties, and of
-// its MQL or, for a query with variants, of each variant.
+// its MQL or, for a query with variants, of each variant once.
 func (r providerReads) ofQuery(query *Mquery) []providerRead {
+	return r.ofQueryOnce(query, map[string]struct{}{})
+}
+
+func (r providerReads) ofQueryOnce(query *Mquery, seen map[string]struct{}) []providerRead {
 	res := r.ofFilters(query.Filters)
 	res = append(res, r.ofProps(query.Props)...)
 	if len(query.Variants) == 0 {
 		return append(res, readsOfMql(query.Providers, query.Mql)...)
 	}
 	for _, ref := range query.Variants {
+		if _, ok := seen[ref.Mrn]; ok {
+			continue
+		}
+		seen[ref.Mrn] = struct{}{}
 		if variant := r.queries[ref.Mrn]; variant != nil {
-			res = append(res, r.ofQuery(variant)...)
+			res = append(res, r.ofQueryOnce(variant, seen)...)
 		}
 	}
 	return res

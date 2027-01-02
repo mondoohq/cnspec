@@ -689,3 +689,9 @@ func TestPipelineTagToModalities(t *testing.T) {
 		})
 	}
 }
+
+func TestOllamaVersionFromTheDigest(t *testing.T) {
+	assert.Equal(t, "0123456789ab", ollamaToModelComponent(OllamaModel{Name: "m", Digest: "0123456789abcdef"}).Version)
+	assert.Equal(t, "0123", ollamaToModelComponent(OllamaModel{Name: "m", Digest: "0123"}).Version)
+	assert.Empty(t, ollamaToModelComponent(OllamaModel{Name: "m"}).Version)
+}

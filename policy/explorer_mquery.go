@@ -89,15 +89,19 @@ func (m *Mquery) RefreshChecksum(
 	conf mqlc.CompilerConfig,
 	getQuery func(ctx context.Context, mrn string) (*Mquery, error),
 ) error {
-	return m.refreshChecksum(ctx, conf, getQuery, false)
+	return m.refreshChecksum(ctx, conf, getQuery, false, map[string]string{})
 }
 
+// variants has the checksums of the variants that are done, by MRN: queries can
+// share variants, and one can be reachable in many ways.
+//
 // strictProps fails on a property that does not compile (new content).
 func (m *Mquery) refreshChecksum(
 	ctx context.Context,
 	conf mqlc.CompilerConfig,
 	getQuery func(ctx context.Context, mrn string) (*Mquery, error),
 	strictProps bool,
+	variants map[string]string,
 ) error {
 	c := checksums.New.
 		Add(m.Mql).
@@ -138,14 +142,17 @@ func (m *Mquery) refreshChecksum(
 
 	for i := range m.Variants {
 		ref := m.Variants[i]
-		if q, err := getQuery(context.Background(), ref.Mrn); err == nil {
-			if err := q.refreshChecksum(ctx, conf, getQuery, strictProps); err != nil {
+		if checksum, ok := variants[ref.Mrn]; ok {
+			c = c.Add(checksum)
+		} else if q, err := getQuery(context.Background(), ref.Mrn); err == nil {
+			if err := q.refreshChecksum(ctx, conf, getQuery, strictProps, variants); err != nil {
 				return err
 			}
 			if q.Checksum == "" {
 				return errors.New("referenced query '" + ref.Mrn + "'checksum is empty")
 			}
 			c = c.Add(q.Checksum)
+			variants[ref.Mrn] = q.Checksum
 		} else {
 			return errors.New("cannot find dependent composed query '" + ref.Mrn + "'")
 		}
@@ -218,7 +225,7 @@ func (m *Mquery) refreshChecksumAndType(queries map[string]*Mquery, props mqlc.P
 		if m.Mql != "" {
 			log.Warn().Str("msn", m.Mrn).Msg("a composed query is trying to define an mql snippet, which will be ignored")
 		}
-		return nil, m.refreshChecksum(context.Background(), conf, QueryMap(queries).GetQuery, true)
+		return nil, m.refreshChecksum(context.Background(), conf, QueryMap(queries).GetQuery, true, map[string]string{})
 	}
 
 	bundle, err := m.Compile(props, conf)
@@ -247,7 +254,7 @@ func (m *Mquery) refreshChecksumAndType(queries map[string]*Mquery, props mqlc.P
 		m.Type = string(types.Any)
 	}
 
-	return bundle, m.refreshChecksum(context.Background(), conf, QueryMap(queries).GetQuery, true)
+	return bundle, m.refreshChecksum(context.Background(), conf, QueryMap(queries).GetQuery, true, map[string]string{})
 }
 
 // RefreshAsFilter treats this query as an asset filter and sets its Mrn, Title, and Checksum

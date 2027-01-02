@@ -549,7 +549,7 @@ func (p *Policy) updateAllChecksums(ctx context.Context,
 			contentChecksum = contentChecksum.Add(check.Checksum)
 
 			var err error
-			executionChecksum, err = variantsExecutionChecksum(check, executionChecksum, true, getQuery)
+			executionChecksum, err = variantsExecutionChecksum(check, executionChecksum, true, getQuery, map[string]struct{}{})
 			if err != nil {
 				return recalculateAt, err
 			}
@@ -601,7 +601,7 @@ func (p *Policy) updateAllChecksums(ctx context.Context,
 			contentChecksum = contentChecksum.Add(query.Checksum)
 
 			var err error
-			executionChecksum, err = variantsExecutionChecksum(query, executionChecksum, false, getQuery)
+			executionChecksum, err = variantsExecutionChecksum(query, executionChecksum, false, getQuery, map[string]struct{}{})
 			if err != nil {
 				return recalculateAt, err
 			}
@@ -907,7 +907,9 @@ func isMissingOverrideRef(err error, ref *Mquery, group *PolicyGroup) bool {
 	return errors.Is(err, ErrQueryNotFound) && IsOverrideEntry(ref.Action, group.Type)
 }
 
-func variantsExecutionChecksum(q *Mquery, c checksums.Fast, includeImpact bool, getQuery func(ctx context.Context, mrn string) (*Mquery, error)) (checksums.Fast, error) {
+// variantsExecutionChecksum adds the query and each of its variants, once, to c.
+// added has the MRNs of the variants that are done.
+func variantsExecutionChecksum(q *Mquery, c checksums.Fast, includeImpact bool, getQuery func(ctx context.Context, mrn string) (*Mquery, error), added map[string]struct{}) (checksums.Fast, error) {
 	// This code assumes there are no cycles in the variant graph.
 	c = c.
 		Add(q.CodeId)
@@ -936,8 +938,12 @@ func variantsExecutionChecksum(q *Mquery, c checksums.Fast, includeImpact bool, 
 	}
 
 	for _, ref := range q.Variants {
+		if _, ok := added[ref.Mrn]; ok {
+			continue
+		}
+		added[ref.Mrn] = struct{}{}
 		if v, err := getQuery(context.Background(), ref.Mrn); err == nil {
-			c, err = variantsExecutionChecksum(v, c, includeImpact, getQuery)
+			c, err = variantsExecutionChecksum(v, c, includeImpact, getQuery, added)
 			if err != nil {
 				return 0, err
 			}

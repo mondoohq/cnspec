@@ -887,7 +887,7 @@ func ollamaToModelComponent(m OllamaModel) *aibom.ModelComponent {
 
 	// Use digest as version fallback
 	if mc.Version == "" && m.Digest != "" {
-		mc.Version = m.Digest[:12]
+		mc.Version = m.Digest[:min(12, len(m.Digest))]
 	}
 
 	// Enrich from info block

@@ -171,6 +171,12 @@ func (s *Filters) AddQueryFilters(query *Mquery, lookupQueries map[string]*Mquer
 
 // AddQueryFiltersFn attempts to take a query (or nil) and register all its filters.
 func (s *Filters) AddQueryFiltersFn(ctx context.Context, query *Mquery, lookupQuery func(ctx context.Context, mrn string) (*Mquery, error)) error {
+	return s.addQueryFilters(ctx, query, lookupQuery, map[string]struct{}{})
+}
+
+// addQueryFilters looks at each variant once: queries can share variants, and
+// one query can be reachable in many ways. added has the MRNs of those.
+func (s *Filters) addQueryFilters(ctx context.Context, query *Mquery, lookupQuery func(ctx context.Context, mrn string) (*Mquery, error), added map[string]struct{}) error {
 	if query == nil {
 		return nil
 	}
@@ -179,11 +185,15 @@ func (s *Filters) AddQueryFiltersFn(ctx context.Context, query *Mquery, lookupQu
 
 	for i := range query.Variants {
 		mrn := query.Variants[i].Mrn
+		if _, ok := added[mrn]; ok {
+			continue
+		}
+		added[mrn] = struct{}{}
 		variant, err := lookupQuery(ctx, mrn)
 		if err != nil {
 			return multierr.Wrap(err, "cannot find query variant "+mrn)
 		}
-		if err := s.AddQueryFiltersFn(ctx, variant, lookupQuery); err != nil {
+		if err := s.addQueryFilters(ctx, variant, lookupQuery, added); err != nil {
 			return err
 		}
 	}
