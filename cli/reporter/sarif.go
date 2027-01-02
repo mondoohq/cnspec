@@ -425,8 +425,16 @@ func addAssetErrors(run *sarif.Run, r *policy.ReportCollection, ctx *sarifRunCon
 	// The classification, in the spelling of the JSON output's errorDetails,
 	// so a consumer can tell a refused credential from input that does not
 	// parse without matching the message.
+	props := sarif.Properties{}
 	if d := r.ErrorDetails[ctx.assetMrn]; d != nil {
-		result.Properties = sarif.Properties{"errorDetail": toErrorDetailJSON(d)}
+		props["errorDetail"] = toErrorDetailJSON(d)
+	}
+	// The stable code of the error, as in the JSON output's errorCodes.
+	if code := r.ErrorCodes[ctx.assetMrn]; code != "" {
+		props["errorCode"] = code
+	}
+	if len(props) != 0 {
+		result.Properties = props
 	}
 	run.AddResult(result)
 }
