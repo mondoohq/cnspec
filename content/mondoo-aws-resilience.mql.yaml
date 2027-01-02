@@ -104,7 +104,7 @@ policies:
           - uid: mondoo-aws-resilience-lambda-function-vpc-multi-az
           - uid: mondoo-aws-resilience-lambda-async-failure-destination
       - title: Amazon EC2
-        filters: asset.platform == "aws" || asset.platform == "cloudformation" || asset.family.contains("terraform")
+        filters: asset.platform == "aws" || asset.platform == "aws-ebs-volume" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
           - uid: mondoo-aws-resilience-ebs-volume-recent-snapshot
           - uid: mondoo-aws-resilience-ec2-instance-max-age
@@ -5573,15 +5573,12 @@ queries:
         desc: Raise the number if volumes are backed up less often than once a week.
         mql: |
           return 7
-    filters: asset.platform == "aws"
+    filters: asset.platform == "aws-ebs-volume"
     mql: |
-      aws.ec2.volumes.where(
-        state == "in-use" &&
-          createTime < time.now - props.mondooAWSResilienceEbsSnapshotMaxAgeDays * time.day &&
-          instances.all(autoScalingGroup == empty)
-      ).all(
-        snapshots.any(state == "completed" && startTime > time.now - props.mondooAWSResilienceEbsSnapshotMaxAgeDays * time.day)
-      )
+      aws.ec2.volume.state != "in-use" ||
+      aws.ec2.volume.createTime >= time.now - props.mondooAWSResilienceEbsSnapshotMaxAgeDays * time.day ||
+      aws.ec2.volume.instances.any(autoScalingGroup != empty) ||
+      aws.ec2.volume.snapshots.any(state == "completed" && startTime > time.now - props.mondooAWSResilienceEbsSnapshotMaxAgeDays * time.day)
     docs:
       desc: |
         This check verifies that each EBS volume in use has a completed snapshot from the last days.
