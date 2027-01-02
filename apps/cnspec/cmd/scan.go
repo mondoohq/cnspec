@@ -363,6 +363,9 @@ func getPoliciesForCompletion() []string {
 
 type scanConfig struct {
 	Features mql.Features
+	// DisabledFeatures are features explicitly switched off locally with
+	// no<Feature>. They override server-activated features.
+	DisabledFeatures mql.Features
 	// Strict is the operator's fallback MQL strict mode (mql ADR 043) for
 	// policies that declare none of their own, read from `strict` in the config
 	// file or --strict. A policy that declares a mode always wins.
@@ -506,30 +509,35 @@ func getCobraScanConfig(cmd *cobra.Command, runtime *providers.Runtime, cliRes *
 		reportType = scan.ReportType_NONE
 	}
 
-	features := withRateLimitRetry(opts.GetFeatures())
+	features, disabledFeatures := scan.ParseFeatureFlags(viper.GetStringSlice("features"))
+	features = withRateLimitRetry(features)
 	// --output-scan-db requires the SQLite scan-db datalake (UploadResultsV2);
 	// turn it on automatically so users don't have to know about the feature flag.
 	if viper.GetString("output-scan-db") != "" && !features.IsActive(mql.UploadResultsV2) {
 		features = append(features, byte(mql.UploadResultsV2))
+		disabledFeatures = slices.DeleteFunc(disabledFeatures, func(b byte) bool {
+			return mql.Feature(b) == mql.UploadResultsV2
+		})
 		log.Info().Msg("--output-scan-db: enabling UploadResultsV2 feature so the scan database is produced")
 	}
 
 	conf := scanConfig{
-		Features:      features,
-		Strict:        opts.GetStrict(),
-		IsIncognito:   viper.GetBool("incognito"),
-		Inventory:     inv,
-		ReportType:    reportType,
-		PolicyPaths:   dedupe(viper.GetStringSlice("policy-bundle")),
-		PolicyNames:   viper.GetStringSlice("policies"),
-		RiskThreshold: riskThreshold,
-		Props:         props,
-		runtime:       runtime,
-		AgentMrn:      opts.AgentMrn,
-		OutputTarget:  viper.GetString("output-target"),
-		OutputScanDB:  viper.GetString("output-scan-db"),
-		Parallelism:   viper.GetInt("parallelism"),
-		AssetName:     assetName,
+		Features:         features,
+		DisabledFeatures: disabledFeatures,
+		Strict:           opts.GetStrict(),
+		IsIncognito:      viper.GetBool("incognito"),
+		Inventory:        inv,
+		ReportType:       reportType,
+		PolicyPaths:      dedupe(viper.GetStringSlice("policy-bundle")),
+		PolicyNames:      viper.GetStringSlice("policies"),
+		RiskThreshold:    riskThreshold,
+		Props:            props,
+		runtime:          runtime,
+		AgentMrn:         opts.AgentMrn,
+		OutputTarget:     viper.GetString("output-target"),
+		OutputScanDB:     viper.GetString("output-scan-db"),
+		Parallelism:      viper.GetInt("parallelism"),
+		AssetName:        assetName,
 	}
 
 	// Resource recording (UploadResourcesData) is NOT armed here: the
@@ -822,6 +830,7 @@ func RunScanResult(parentCtx context.Context, config *scanConfig, scannerOpts ..
 	ctx, stop := signal.NotifyContext(parentCtx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	ctx = mql.SetFeatures(ctx, config.Features)
+	ctx = scan.WithDisabledFeatureSet(ctx, config.DisabledFeatures)
 	// Carry --output-scan-db through ctx so the SQLite datalake knows where
 	// to keep the captured scan db. No-op when the flag isn't set.
 	ctx = sqlite.WithOutputDir(ctx, config.OutputScanDB)

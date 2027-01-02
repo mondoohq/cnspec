@@ -399,8 +399,8 @@ func (s *LocalScanner) stampScanSource(job *Job) {
 
 // withServerFeatures layers the named server-activated mql features onto ctx.
 // Server features are layered on top of features already set by local config —
-// we never replace or disable what the user asked for. Unknown names are logged
-// and skipped. It is a no-op for an empty list.
+// a feature explicitly disabled locally stays off, even if the server enables
+// it. Unknown names are logged and skipped. It is a no-op for an empty list.
 func withServerFeatures(ctx context.Context, featureNames []string) context.Context {
 	if len(featureNames) == 0 {
 		return ctx
@@ -412,16 +412,21 @@ func withServerFeatures(ctx context.Context, featureNames []string) context.Cont
 			log.Warn().Str("feature", name).Msg("unknown server feature, ignoring")
 			continue
 		}
+		if IsFeatureDisabled(ctx, f) {
+			log.Warn().Msgf("feature %s is activated by the server, but disabled locally", name)
+			continue
+		}
 		ctx = mql.WithFeature(ctx, f)
 	}
 	return ctx
 }
 
 // resolveServerScanParameters fetches server-controlled scan parameters and
-// layers any server-activated features onto ctx. It returns the enriched ctx
-// plus the resolved remote services and space MRN, which the scan pipeline
-// reuses, and the parameters themselves for the settings the pipeline reads
-// directly (e.g. MaxParallelism).
+// layers any server-activated features onto ctx. A feature explicitly disabled
+// locally is skipped with a warning, so a local opt-out wins over the server.
+// It returns the enriched ctx plus the resolved remote services and space MRN,
+// which the scan pipeline reuses, and the parameters themselves for the
+// settings the pipeline reads directly (e.g. MaxParallelism).
 //
 // This MUST run before asset discovery. Connection-level features (e.g.
 // TerraformResolveVars, read at provider Connect time) only take effect if they
@@ -535,6 +540,11 @@ func (s *LocalScanner) distributeJob(job *Job, ctx context.Context, upstream *up
 	// TerraformResolveVars) are present when discovery connects the root asset.
 	ctx, services, spaceMrn, scanParams, err := s.resolveServerScanParameters(ctx, upstream)
 	if err != nil {
+		return nil, err
+	}
+	// Reject an unsatisfiable feature set before discovery instead of letting
+	// an upload or feature-dependent call fail at the end of the scan.
+	if err := ValidateFeatureSet(ctx); err != nil {
 		return nil, err
 	}
 
@@ -2138,6 +2148,11 @@ func sendErrorToMondooPlatform(serviceAccount *upstream.ServiceAccountCredential
 	}
 }
 
+// WithServices runs f against the asset's datalake. UploadResultsV2 selects
+// the SQLite datalake, whose scan database is uploaded to object storage and
+// carries findings, resources, and scan statistics. Without it, the in-memory
+// datalake is used and results go to the upstream PolicyResolver.StoreResults
+// RPC over the API endpoint; no scan database is uploaded.
 func WithServices(ctx context.Context, runtime llx.Runtime, asset *inventory.Asset, upstreamClient *upstream.UpstreamClient, f func(context.Context, *policy.LocalServices) error) error {
 	var withServicesFunc func(context.Context, llx.Runtime, *inventory.Asset, *upstream.UpstreamClient, func(context.Context, *policy.LocalServices) error) error
 	if mql.IsFeatureActive(ctx, mql.UploadResultsV2) {
