@@ -58,13 +58,13 @@ const (
 const memSampleInterval = time.Second
 
 type LocalScanner struct {
-	queue           *diskQueueClient
-	ctx             context.Context
-	fetcher         *fetcher
-	upstream        *upstream.UpstreamConfig
-	_upstreamClient *upstream.UpstreamClient
-	upstreamOnce    sync.Once
-	upstreamErr     error
+	queue    *diskQueueClient
+	ctx      context.Context
+	fetcher  *fetcher
+	upstream *upstream.UpstreamConfig
+	// upstreamClients holds one *cachedUpstreamClient per upstreamClientKey. A
+	// scanner that allows job credentials serves more than one upstream.
+	upstreamClients sync.Map
 	recording       llx.Recording
 	runtime         llx.Runtime
 
@@ -234,9 +234,23 @@ func (s *LocalScanner) EnableQueue() error {
 	return err
 }
 
-func (s *LocalScanner) Schedule(ctx context.Context, job *Job) (*Empty, error) {
+// validateJob checks for the parts of a job that every scan reads.
+func validateJob(job *Job) error {
 	if job == nil {
-		return nil, status.Errorf(codes.InvalidArgument, "missing scan job")
+		return status.Errorf(codes.InvalidArgument, "missing scan job")
+	}
+	if job.Inventory == nil {
+		return status.Errorf(codes.InvalidArgument, "missing inventory")
+	}
+	if job.Inventory.Spec == nil {
+		return status.Errorf(codes.InvalidArgument, "missing inventory spec")
+	}
+	return nil
+}
+
+func (s *LocalScanner) Schedule(ctx context.Context, job *Job) (*Empty, error) {
+	if err := validateJob(job); err != nil {
+		return nil, err
 	}
 
 	if s.queue == nil {
@@ -248,12 +262,8 @@ func (s *LocalScanner) Schedule(ctx context.Context, job *Job) (*Empty, error) {
 }
 
 func (s *LocalScanner) Run(ctx context.Context, job *Job) (*ScanResult, error) {
-	if job == nil {
-		return nil, status.Errorf(codes.InvalidArgument, "missing scan job")
-	}
-
-	if job.Inventory == nil {
-		return nil, status.Errorf(codes.InvalidArgument, "missing inventory")
+	if err := validateJob(job); err != nil {
+		return nil, err
 	}
 
 	if ctx == nil {
@@ -279,12 +289,8 @@ func (s *LocalScanner) Run(ctx context.Context, job *Job) (*ScanResult, error) {
 }
 
 func (s *LocalScanner) RunIncognito(ctx context.Context, job *Job) (*ScanResult, error) {
-	if job == nil {
-		return nil, status.Errorf(codes.InvalidArgument, "missing scan job")
-	}
-
-	if job.Inventory == nil {
-		return nil, status.Errorf(codes.InvalidArgument, "missing inventory")
+	if err := validateJob(job); err != nil {
+		return nil, err
 	}
 
 	if ctx == nil {
@@ -1328,10 +1334,34 @@ func (s *LocalScanner) RunAssetJob(job *AssetJob) {
 }
 
 func (s *LocalScanner) upstreamClient(ctx context.Context, conf *upstream.UpstreamConfig) (*upstream.UpstreamClient, error) {
-	s.upstreamOnce.Do(func() {
-		s._upstreamClient, s.upstreamErr = conf.InitClient(ctx)
+	entry, _ := s.upstreamClients.LoadOrStore(newUpstreamClientKey(conf), &cachedUpstreamClient{})
+	cached := entry.(*cachedUpstreamClient)
+	cached.once.Do(func() {
+		cached.client, cached.err = conf.InitClient(ctx)
 	})
-	return s._upstreamClient, s.upstreamErr
+	return cached.client, cached.err
+}
+
+type cachedUpstreamClient struct {
+	once   sync.Once
+	client *upstream.UpstreamClient
+	err    error
+}
+
+// upstreamClientKey is everything in an upstream config that decides which
+// service a client talks to, and as whom.
+type upstreamClientKey struct {
+	apiEndpoint, apiProxy, spaceMrn string
+	creds                           uint64
+}
+
+func newUpstreamClientKey(conf *upstream.UpstreamConfig) upstreamClientKey {
+	return upstreamClientKey{
+		apiEndpoint: conf.GetApiEndpoint(),
+		apiProxy:    conf.GetApiProxy(),
+		spaceMrn:    conf.GetSpaceMrn(),
+		creds:       conf.Hash(),
+	}
 }
 
 func (s *LocalScanner) runMotorizedAsset(job *AssetJob) (*AssetReport, error) {
