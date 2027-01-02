@@ -13,8 +13,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -473,6 +475,86 @@ func TestLLMRemoteOnlyWhenSet(t *testing.T) {
 	assert.ErrorContains(t, err, "use https")
 	_, err = probeCustom(t.Context(), "https://user:pw@h/v1", "m", "", func(string) string { return "" })
 	assert.Error(t, err)
+}
+
+// The server the user names comes before the ones found at their default
+// ports, so it is the one used without a choice.
+func TestDetectLLMNamedServerFirst(t *testing.T) {
+	models := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"data":[{"id":"m"}]}`)
+	}))
+	defer models.Close()
+	withPresets(t, closedBase(t), models.URL+"/v1", closedBase(t))
+	env := map[string]string{EnvLLMBaseURL: models.URL + "/v1"}
+	probe := DetectLLM(t.Context(), func(k string) string { return env[k] }, "")
+	require.Len(t, probe.Found, 2)
+	assert.Equal(t, "custom", probe.Found[0].ID)
+	assert.Equal(t, "lmstudio", probe.Found[1].ID)
+}
+
+// A server that another user of the machine runs at a default port is not
+// offered, and gets no request once it took the place of the one found. The
+// user can still name it.
+func TestDetectLLMOthersServer(t *testing.T) {
+	var asked atomic.Int32
+	models := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked.Add(1)
+		fmt.Fprint(w, `{"data":[{"id":"m"}]}`)
+	}))
+	defer models.Close()
+	withPresets(t, closedBase(t), models.URL+"/v1", models.URL+"/v1")
+	none := func(string) string { return "" }
+	found := DetectLLM(t.Context(), none, "").Found
+	require.Len(t, found, 2)
+
+	old := isOthersServer
+	isOthersServer = func(port int) bool { return strings.HasSuffix(models.URL, fmt.Sprintf(":%d", port)) }
+	t.Cleanup(func() { isOthersServer = old })
+	asked.Store(0)
+	probe := DetectLLM(t.Context(), none, "")
+	assert.Empty(t, probe.Found)
+	assert.Equal(t, []string{"LM Studio's port is used by another user of this machine; set CNSPEC_LLM_BASE_URL to use that server."}, probe.Hints)
+	_, err := (&openaiChat{l: found[0].LLM}).chat(t.Context(), nil, nil, llmStream{text: func(string) {}, thought: func(string) {}})
+	assert.ErrorIs(t, err, errOthersServer)
+	assert.Zero(t, asked.Load())
+
+	env := map[string]string{EnvLLMBaseURL: models.URL + "/v1"}
+	probe = DetectLLM(t.Context(), func(k string) string { return env[k] }, "")
+	require.Len(t, probe.Found, 1)
+	assert.Equal(t, "custom", probe.Found[0].ID)
+}
+
+// An answer has a size limit, and a limit on its tool calls: past either, the
+// turn ends with an error and no tool runs.
+func TestLLMAnswerLimits(t *testing.T) {
+	ts := fakeTools(t)
+	calls := func(n int) string {
+		var b strings.Builder
+		for i := range n {
+			fmt.Fprintf(&b, `%s{"index":%d,"id":"c%d","function":{"name":"version","arguments":"{}"}}`, map[bool]string{true: ","}[i > 0], i, i)
+		}
+		return `data: {"choices":[{"delta":{"tool_calls":[` + b.String() + `]}}]}`
+	}
+	done := `data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}`
+	srv := httptest.NewServer(&fakeLLM{t: t, answers: [][]string{{calls(maxToolCalls + 1)}, {calls(maxToolCalls)}, {done}}})
+	defer srv.Close()
+	a, _ := llmSession(t, openaiFound(srv.URL+"/v1"))
+	_, err := prompt(t, a, "go")
+	assert.ErrorContains(t, err, "65 tools at once")
+	assert.Empty(t, ts.called())
+	_, err = prompt(t, a, "go")
+	require.NoError(t, err)
+	assert.Len(t, ts.called(), maxToolCalls)
+
+	old := maxAnswer
+	maxAnswer = 1 << 20
+	t.Cleanup(func() { maxAnswer = old })
+	line := `data: {"choices":[{"delta":{"content":"` + strings.Repeat("x", 1<<10) + `"}}]}`
+	big := httptest.NewServer(&fakeLLM{t: t, answers: [][]string{slices.Repeat([]string{line}, 1100)}})
+	defer big.Close()
+	b, _ := llmSession(t, openaiFound(big.URL+"/v1"))
+	_, err = prompt(t, b, "go")
+	assert.ErrorContains(t, err, "larger than 1 MB")
 }
 
 // The API key: read from the variable the user names, sent only to the

@@ -37,6 +37,12 @@ import (
 // requirements takes a few calls each (guides/checks.md).
 var maxToolRounds = 40
 
+// maxToolCalls bounds the tool calls of one answer, and maxAnswer the bytes a
+// server streams for it.
+const maxToolCalls = 64
+
+var maxAnswer = 64 << 20
+
 // idleTimeout ends a streamed answer that stops arriving.
 var idleTimeout = 2 * time.Minute
 
@@ -190,6 +196,9 @@ func (a *llmAdapter) loop(ctx context.Context, tools *mcpClient) (acp.StopReason
 			}
 			return acp.StopReasonEndTurn, nil
 		}
+		if len(turn.Calls) > maxToolCalls {
+			return "", a.serverError(fmt.Errorf("the model called %d tools at once; at most %d run", len(turn.Calls), maxToolCalls))
+		}
 		for _, c := range turn.Calls {
 			if ctx.Err() != nil {
 				return acp.StopReasonCancelled, nil
@@ -304,8 +313,12 @@ func (l *LLM) stream(ctx context.Context, u string, body any, line func([]byte) 
 	}
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 0, 64<<10), 16<<20)
+	size := 0
 	for sc.Scan() {
 		timer.Reset(idleTimeout)
+		if size += len(sc.Bytes()) + 1; size > maxAnswer {
+			return fmt.Errorf("the model server's answer is larger than %d MB", maxAnswer>>20)
+		}
 		done, err := line(sc.Bytes())
 		if err != nil || done {
 			return err

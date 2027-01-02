@@ -6,9 +6,16 @@
 package agent
 
 import (
+	"os"
 	"os/exec"
 	"syscall"
 )
+
+// isMine tells whether the user cnspec runs as owns a file.
+func isMine(fi os.FileInfo) bool {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return ok && int(st.Uid) == os.Geteuid()
+}
 
 // ownGroup starts cmd in a process group of its own, so that kill ends
 // what it started too.

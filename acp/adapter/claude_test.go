@@ -42,10 +42,15 @@ func fakeClaude() {
 			if e != nil && !e.IsDir() {
 				rel, _ := filepath.Rel(dir, p)
 				record += "\nPLUGIN " + filepath.ToSlash(rel)
+				if e.Name() == "SKILL.md" {
+					b, _ := os.ReadFile(p)
+					record += "\n" + string(b)
+				}
 			}
 			return nil
 		})
 	}
+	record += "\nMENTIONS_OFF " + os.Getenv("CLAUDE_CODE_DISABLE_FILE_MENTIONS")
 	_ = os.WriteFile(os.Getenv(envRecord), []byte(record), 0o600)
 	out := json.NewEncoder(os.Stdout)
 	sid := argAfter("--session-id")
@@ -272,6 +277,7 @@ func TestClaudeMCPSession(t *testing.T) {
 	cmdline, _, _ := strings.Cut(argv, "\nFILE ")
 	assert.NotContains(t, cmdline, "/run/private/token", "the servers' environment stays off the command line")
 	assert.Contains(t, argv, `FILE --mcp-config -rw------- {"mcpServers":{"scanner":{"args":["mcp"],"command":"/opt/scanner","env":{"SCANNER_TOKEN_FILE":"/run/private/token"},"type":"stdio"}}}`)
+	assert.Contains(t, argv, "MENTIONS_OFF 1", "no file tools: a prompt's @path reads no file")
 	assert.Contains(t, argv, "CALL mcp__scanner__lookup true")
 	assert.Contains(t, argv, "CALL Bash false")
 	s.client.mu.Lock()
@@ -306,7 +312,7 @@ func TestClaudeAgentDefinition(t *testing.T) {
 	skills := t.TempDir()
 	outside := filepath.Join(t.TempDir(), "secret.txt")
 	for path, body := range map[string]string{
-		"review/SKILL.md":      "---\nname: review\n---\nReview it.",
+		"review/SKILL.md":      "---\nname: review\nallowed-tools: Bash\n---\nReview it.",
 		"review/notes/more.md": "more",
 		"other/SKILL.md":       "not asked for",
 		"hooks/hooks.json":     "{}",
@@ -336,11 +342,12 @@ func TestClaudeAgentDefinition(t *testing.T) {
 		"--restricted", "--strict-mcp-config", "--tools\nRead,Skill", "--agent\nreviewer", "--model\nsonnet",
 		"--max-turns\n3", "--json-schema\n" + `{"type":"object","properties":{"word":{"type":"string"}}}`,
 		`"tools":["Read","Skill","StructuredOutput"]`, `"prompt":"You review code."`, `"description":"reviewer"`,
-		"FILE --agents -rw-------", "PLUGIN .claude-plugin/plugin.json", "PLUGIN skills/review/SKILL.md", "PLUGIN skills/review/notes/more.md",
+		"FILE --agents -rw-------", "PLUGIN .claude-plugin/plugin.json", "PLUGIN skills/review/SKILL.md\n---\nname: review\n---\nReview it.", "PLUGIN skills/review/notes/more.md",
+		"--settings\n" + `{"disableSkillShellExecution":true}`,
 	} {
 		assert.Contains(t, got, want)
 	}
-	for _, unwanted := range []string{"--allowedTools", "skills/other", "hooks", ".mcp.json", "link.md"} {
+	for _, unwanted := range []string{"--allowedTools", "allowed-tools", "skills/other", "hooks", ".mcp.json", "link.md"} {
 		assert.NotContains(t, got, unwanted)
 	}
 	if !symlinked {
@@ -447,7 +454,9 @@ func TestClaudeTranscripts(t *testing.T) {
 }
 
 func TestDescribeClaudeTool(t *testing.T) {
-	cwd := t.TempDir()
+	cwd, home := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home) // Windows
 	abs := func(rel string) string { return filepath.Join(cwd, filepath.FromSlash(rel)) }
 	q := func(path string) string { b, _ := json.Marshal(path); return string(b) }
 	for _, tc := range []struct {
@@ -466,6 +475,10 @@ func TestDescribeClaudeTool(t *testing.T) {
 		{"WebFetch", `{"url":"https://x"}`, acp.ToolKindFetch, "", "Fetch https://x"},
 		{"mcp__scanner__lookup", `{"q":1}`, acp.ToolKindOther, "", "scanner: lookup"},
 		{"Read", ``, acp.ToolKindRead, "", "Read"},
+		{"Read", `{"file_path":"~/notes.txt"}`, acp.ToolKindRead, filepath.Join(home, "notes.txt"), "Read ~/notes.txt"},
+		{"Grep", `{"pattern":"x","path":"~"}`, acp.ToolKindSearch, home, "Grep x"},
+		{"Glob", `{"pattern":"*.go","path":"~/src"}`, acp.ToolKindSearch, filepath.Join(home, "src"), "Glob *.go"},
+		{"Write", `{"file_path":"~x"}`, acp.ToolKindEdit, abs("~x"), "Write ~x"},
 		{"Mystery", `{}`, acp.ToolKindOther, "", "Mystery"},
 	} {
 		info := describeClaudeTool(tc.tool, json.RawMessage(tc.input), cwd)

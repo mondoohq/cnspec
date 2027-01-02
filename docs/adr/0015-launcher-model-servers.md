@@ -86,3 +86,11 @@ own API lets a request set the context size (`options.num_ctx`).
   tool error.
 - cnspec now has its own agent loop to maintain, and the stdio MCP client
   beside the server.
+
+## Revisions
+
+- 2026-12-24: the server named in `CNSPEC_LLM_BASE_URL` comes before the
+  presets, so it is the default. On Linux, a preset whose port another regular
+  user of the machine listens on is not offered and gets no requests; naming it
+  in `CNSPEC_LLM_BASE_URL` still works. An answer is limited to 64 MB and 64
+  tool calls.

@@ -59,6 +59,9 @@ type LLM struct {
 	Remote string
 	// Native talks Ollama's own chat API, which takes the context size.
 	Native bool
+	// preset is set for a server found at its default port, not named by the
+	// user: no request goes to one that another user of this machine runs.
+	preset bool
 }
 
 // LLMModel is a model the server has.
@@ -126,7 +129,8 @@ type LLMProbe struct {
 var probeTimeout = 2 * time.Second
 
 // DetectLLM asks the preset servers on this machine and the one in
-// CNSPEC_LLM_BASE_URL which models they have. getenv reads the
+// CNSPEC_LLM_BASE_URL which models they have. The one the user named comes
+// first, so it is the default. getenv reads the
 // environment and pathEnv is PATH; tests pass their own.
 // IsAgentEnv tells whether variable k chooses or configures an agent or a
 // model server for `cnspec agent`; tests clear them.
@@ -154,18 +158,20 @@ func DetectLLM(ctx context.Context, getenv func(string) string, pathEnv string) 
 			hints = append(hints, "OLLAMA_HOST points to another machine; cnspec uses a model server there only when you set "+EnvLLMBaseURL+".")
 		}
 	}
-	results := make([]result, len(presets)+1)
+	results := make([]result, 1+len(presets)) // the server the user named comes first
 	var wg sync.WaitGroup
 	for i, p := range presets {
 		wg.Go(func() {
 			f, err := probePreset(ctx, p, strings.TrimSpace(getenv(EnvLLMModel)))
 			switch {
 			case f != nil:
-				results[i].found = f
+				results[1+i].found = f
+			case errors.Is(err, errOthersServer) && p.id != "llamacpp": // its port, 8080, is any web server's
+				results[1+i].hint = p.name + "'s port is used by another user of this machine; set " + EnvLLMBaseURL + " to use that server."
 			case errors.Is(err, errNoToolModel):
-				results[i].hint = p.name + " has no model that can use tools: run `ollama pull qwen3`, then Check again."
+				results[1+i].hint = p.name + " has no model that can use tools: run `ollama pull qwen3`, then Check again."
 			case p.id == "ollama" && lookPath(p.bin, pathEnv) != "":
-				results[i].hint = "Start Ollama: run `ollama serve`, then Check again."
+				results[1+i].hint = "Start Ollama: run `ollama serve`, then Check again."
 			}
 		})
 	}
@@ -173,10 +179,10 @@ func DetectLLM(ctx context.Context, getenv func(string) string, pathEnv string) 
 		wg.Go(func() {
 			f, err := probeCustom(ctx, base, getenv(EnvLLMModel), getenv(EnvLLMKeyEnv), getenv)
 			if err != nil {
-				results[len(presets)].hint = err.Error()
+				results[0].hint = err.Error()
 				return
 			}
-			results[len(presets)].found = f
+			results[0].found = f
 		})
 	}
 	wg.Wait()
@@ -221,12 +227,17 @@ func isLoopback(host string) bool {
 
 var errNoToolModel = errors.New("no model can use tools")
 
+var errOthersServer = errors.New("the server belongs to another user of this machine")
+
+// isOthersServer is othersServer; tests replace it.
+var isOthersServer = othersServer
+
 // probePreset asks a server on this machine for its models; it uses the
 // one CNSPEC_LLM_MODEL names when the server has it.
 func probePreset(ctx context.Context, p llmPreset, want string) (*Found, error) {
 	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
-	l := &LLM{BaseURL: p.base, Native: p.native}
+	l := &LLM{BaseURL: p.base, Native: p.native, preset: true}
 	var err error
 	if p.native {
 		l.Models, err = ollamaModels(ctx, l)
@@ -464,10 +475,27 @@ func (l *LLM) key() string {
 // without the API key.
 func (l *LLM) client() *http.Client {
 	base, _ := url.Parse(l.BaseURL)
+	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	dial := dialer.DialContext
+	if l.preset {
+		// Checked for each connection: the server may have changed since it
+		// was found.
+		dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			c, err := dialer.DialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			if a, ok := c.RemoteAddr().(*net.TCPAddr); ok && isOthersServer(a.Port) {
+				_ = c.Close()
+				return nil, errOthersServer
+			}
+			return c, nil
+		}
+	}
 	return &http.Client{
 		Transport: &http.Transport{
 			Proxy:                 http.ProxyFromEnvironment,
-			DialContext:           (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
+			DialContext:           dial,
 			ResponseHeaderTimeout: 5 * time.Minute, // a model may load first
 		},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {

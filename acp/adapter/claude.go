@@ -46,6 +46,16 @@ var claudeAgentFields = []string{"name", "description", "prompt", "tools", "mode
 // to can_use_tool and so to the ACP client.
 const claudeGateHook = "acp-permission-gate"
 
+// claudeSkillSettings keep the CLI from running the shell commands a SKILL.md
+// embeds (!`command` and "```!" blocks) when it loads the skill: it asks for no
+// permission for the ones it classes as read-only.
+const claudeSkillSettings = `{"disableSkillShellExecution":true}`
+
+// claudeNoMentions, in the CLI's environment, keeps it from reading the files
+// a prompt mentions as @path. It is set for NoTools, where a session reads no
+// files. Measured on Claude Code 2.1.357.
+const claudeNoMentions = "CLAUDE_CODE_DISABLE_FILE_MENTIONS=1"
+
 // claudeInitTimeout bounds the CLI's answer to the initialize control request.
 const claudeInitTimeout = 60 * time.Second
 
@@ -398,7 +408,7 @@ func (s *claudeSession) agentArgs() ([]string, error) {
 				return nil, err
 			}
 		}
-		args = append(args, "--plugin-dir", plugin)
+		args = append(args, "--plugin-dir", plugin, "--settings", claudeSkillSettings)
 	}
 	return args, nil
 }
@@ -444,7 +454,11 @@ func (s *claudeSession) start(ctx context.Context) error {
 		return err
 	}
 	s.pending = map[string]chan claudeControlResponse{}
-	p, err := startProc(s.owner.opts.exec(argv, s.cwd), s.owner.opts.Trace, s.dispatch, nil)
+	cmd := s.owner.opts.exec(argv, s.cwd)
+	if s.owner.opts.Tools == NoTools {
+		cmd.Env = append(cmd.Environ(), claudeNoMentions)
+	}
+	p, err := startProc(cmd, s.owner.opts.Trace, s.dispatch, nil)
 	if err != nil {
 		s.mu.Unlock()
 		return err
@@ -912,15 +926,9 @@ func (s *claudeSession) reportToolResults(ctx context.Context, t *claudeTurn, me
 // its first wildcard. A client that decides on locations sees every place
 // the search reaches without parsing the tool's input.
 func searchLocations(tool, path, pattern, cwd string) []acp.ToolCallLocation {
-	abs := func(p string) string {
-		if !filepath.IsAbs(p) {
-			p = filepath.Join(cwd, p)
-		}
-		return filepath.Clean(p)
-	}
 	base := cwd
 	if path != "" {
-		base = abs(path)
+		base = absPath(path, cwd)
 	}
 	locs := []acp.ToolCallLocation{{Path: base}}
 	if tool != "Glob" || pattern == "" {
@@ -965,10 +973,7 @@ func describeClaudeTool(tool string, input json.RawMessage, cwd string) toolInfo
 		if p == "" {
 			return nil
 		}
-		if !filepath.IsAbs(p) {
-			p = filepath.Join(cwd, p)
-		}
-		return []acp.ToolCallLocation{{Path: filepath.Clean(p)}}
+		return []acp.ToolCallLocation{{Path: absPath(p, cwd)}}
 	}
 	withArg := func(verb, arg string) string {
 		if arg == "" {

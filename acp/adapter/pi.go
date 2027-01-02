@@ -1137,16 +1137,7 @@ func describePiTool(tool string, input json.RawMessage, cwd string) toolInfo {
 }
 
 // piPath resolves a tool's path argument as pi does: a leading @ is dropped,
-// ~ is the home directory, and a relative path is relative to cwd.
+// and the rest is resolved by absPath.
 func piPath(p, cwd string) string {
-	p = strings.TrimPrefix(p, "@")
-	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
-		if home, err := os.UserHomeDir(); err == nil {
-			p = filepath.Join(home, p[1:])
-		}
-	}
-	if !filepath.IsAbs(p) {
-		p = filepath.Join(cwd, p)
-	}
-	return filepath.Clean(p)
+	return absPath(strings.TrimPrefix(p, "@"), cwd)
 }

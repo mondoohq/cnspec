@@ -87,6 +87,7 @@ const (
 	NoTools Tools = iota
 	// GatedTools turns on the CLI's file, search and shell tools. Each call
 	// is asked of the client with session/request_permission before it runs.
+	// Codex must be 0.154.0 or newer.
 	GatedTools
 )
 
@@ -475,6 +476,20 @@ type toolInfo struct {
 	title     string
 	kind      acp.ToolKind
 	locations []acp.ToolCallLocation
+}
+
+// absPath resolves a tool's path argument as the CLIs do: ~ is the home
+// directory, and a relative path is relative to cwd.
+func absPath(p, cwd string) string {
+	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
+		if home, err := os.UserHomeDir(); err == nil {
+			p = filepath.Join(home, p[1:])
+		}
+	}
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(cwd, p)
+	}
+	return filepath.Clean(p)
 }
 
 // allowOptions are the options every permission request offers.
