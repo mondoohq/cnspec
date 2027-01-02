@@ -239,6 +239,40 @@ func TestSarifAssetErrorCarriesItsKind(t *testing.T) {
 	assert.Nil(t, kinds["unreachable"])
 }
 
+func TestSarifAssetErrorCarriesItsCode(t *testing.T) {
+	yr := &policy.ReportCollection{
+		Assets: map[string]*inventory.Asset{
+			"":       {Name: "unrouted"},
+			"asset2": {Name: "unreachable"},
+		},
+		Bundle: &policy.Bundle{},
+		Errors: map[string]string{
+			"":       "no asset routing rule matched this asset",
+			"asset2": "connection refused",
+		},
+		// An unrouted asset has no MRN, so its key is empty.
+		ErrorCodes: map[string]string{"": "no_routing_rule"},
+	}
+
+	buf := bytes.Buffer{}
+	writer := iox.IOWriter{Writer: &buf}
+	require.NoError(t, ConvertToSarif(yr, &writer))
+
+	report, err := sarif.FromBytes(buf.Bytes())
+	require.NoError(t, err)
+	props := map[string]sarif.Properties{}
+	for _, run := range report.Runs {
+		for _, res := range run.Results {
+			require.Equal(t, "asset-error", *res.RuleID)
+			props[run.Properties["asset"].(string)] = res.Properties
+		}
+	}
+	require.Len(t, props, 2)
+	assert.Equal(t, "no_routing_rule", props["unrouted"]["errorCode"])
+	// An error without a code says nothing about one.
+	assert.NotContains(t, props["unreachable"], "errorCode")
+}
+
 func TestSarifWithNilCollectorJob(t *testing.T) {
 	yr := &policy.ReportCollection{
 		Assets: map[string]*inventory.Asset{

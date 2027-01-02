@@ -284,6 +284,16 @@ func ConvertToJSON(data *policy.ReportCollection, out iox.OutputHelper) error {
 		_ = out.WriteString("}")
 	}
 
+	// Codes of the asset errors that programs tell apart, beside the messages
+	// above. A scan without any writes nothing here. json.Marshal sorts the keys.
+	if len(data.ErrorCodes) != 0 {
+		raw, err := json.Marshal(data.ErrorCodes)
+		if err != nil {
+			return err
+		}
+		_ = out.WriteString(",\"errorCodes\":" + string(raw))
+	}
+
 	// What became of the exceptions read from config files (ADR-0006). A scan
 	// without any writes nothing here, so its output keeps today's shape.
 	if decisions := convertExceptionDecisions(data.ExceptionDecisions); decisions != nil {
