@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"syscall"
 	"testing"
 
@@ -68,4 +69,34 @@ func TestStreamRejectsClosedFileDescriptor(t *testing.T) {
 
 	_, err = NewStream(fmt.Sprintf("fd:%d", fd))
 	assert.ErrorContains(t, err, fmt.Sprintf("file descriptor %d is not open", fd))
+}
+
+// The stream truncates its file, so a symlink at the path is not followed.
+func TestStreamRefusesSymlink(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target")
+	require.NoError(t, os.WriteFile(target, []byte("keep"), 0o600))
+	link := filepath.Join(dir, "progress.ndjson")
+	require.NoError(t, os.Symlink(target, link))
+
+	_, err := NewStream(link)
+	require.ErrorContains(t, err, link)
+	content, err := os.ReadFile(target)
+	require.NoError(t, err)
+	assert.Equal(t, "keep", string(content))
+}
+
+// /dev/fd holds symlinks to the open files of the process, which a shell passes
+// for >(command).
+func TestStreamToDevFd(t *testing.T) {
+	out, err := os.Create(filepath.Join(t.TempDir(), "out"))
+	require.NoError(t, err)
+	defer out.Close()
+
+	s, err := NewStream(fmt.Sprintf("/dev/fd/%d", out.Fd()))
+	require.NoError(t, err)
+	s.Close()
+	content, err := os.ReadFile(out.Name())
+	require.NoError(t, err)
+	assert.Contains(t, string(content), EventScanDone)
 }

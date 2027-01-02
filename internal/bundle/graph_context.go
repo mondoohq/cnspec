@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/cockroachdb/errors"
+	"go.mondoo.com/cnspec/internal/termtext"
 )
 
 // WriteContext writes a markdown-formatted context document for an LLM.
@@ -25,10 +26,10 @@ func (g *PolicyGraph) WriteContext(w io.Writer, nodeID string, depth int, rootDi
 
 	nodes := g.Neighborhood(nodeID, depth)
 
-	fmt.Fprintf(w, "# Policy context for %s\n\n", center.QualName)
-	fmt.Fprintf(w, "**Focus**: `%s` (%s) at %s:%d\n", center.QualName, center.Kind, center.File, center.Line)
+	fmt.Fprint(w, termtext.Linef("# Policy context for %s\n\n", center.QualName))
+	fmt.Fprint(w, termtext.Linef("**Focus**: `%s` (%s) at %s:%d\n", center.QualName, center.Kind, center.File, center.Line))
 	if center.Title != "" {
-		fmt.Fprintf(w, "**Title**: %s\n", center.Title)
+		fmt.Fprint(w, termtext.Linef("**Title**: %s\n", center.Title))
 	}
 	if center.Impact > 0 {
 		fmt.Fprintf(w, "**Impact**: %d\n", center.Impact)
@@ -39,7 +40,7 @@ func (g *PolicyGraph) WriteContext(w io.Writer, nodeID string, depth int, rootDi
 			tags = append(tags, k+"="+v)
 		}
 		sort.Strings(tags)
-		fmt.Fprintf(w, "**Tags**: %s\n", strings.Join(tags, ", "))
+		fmt.Fprint(w, termtext.Linef("**Tags**: %s\n", strings.Join(tags, ", ")))
 	}
 	fmt.Fprintf(w, "**Neighborhood**: %d nodes within %d hops\n\n", len(nodes), depth)
 
@@ -57,16 +58,16 @@ func (g *PolicyGraph) WriteContext(w io.Writer, nodeID string, depth int, rootDi
 	fileCache := make(map[string][]string)
 
 	for _, file := range files {
-		fmt.Fprintf(w, "## %s\n\n", file)
+		fmt.Fprint(w, termtext.Linef("## %s\n\n", file))
 
 		for _, n := range fileGroups[file] {
 			role := ""
 			if n.ID == nodeID {
 				role = " ← FOCUS"
 			}
-			fmt.Fprintf(w, "### %s (%s, L%d)%s\n", n.QualName, n.Kind, n.Line, role)
+			fmt.Fprint(w, termtext.Linef("### %s (%s, L%d)%s\n", n.QualName, n.Kind, n.Line, role))
 			if n.Title != "" {
-				fmt.Fprintf(w, "**Title**: %s\n", n.Title)
+				fmt.Fprint(w, termtext.Linef("**Title**: %s\n", n.Title))
 			}
 			if n.Impact > 0 {
 				fmt.Fprintf(w, "**Impact**: %d\n", n.Impact)
@@ -75,10 +76,10 @@ func (g *PolicyGraph) WriteContext(w io.Writer, nodeID string, depth int, rootDi
 			inNames := g.inEdgeNames(n.ID)
 			outNames := g.outEdgeNames(n.ID)
 			if len(inNames) > 0 {
-				fmt.Fprintf(w, "Referenced by: %s\n", strings.Join(inNames, ", "))
+				fmt.Fprint(w, termtext.Linef("Referenced by: %s\n", strings.Join(inNames, ", ")))
 			}
 			if len(outNames) > 0 {
-				fmt.Fprintf(w, "Contains: %s\n", strings.Join(outNames, ", "))
+				fmt.Fprint(w, termtext.Linef("Contains: %s\n", strings.Join(outNames, ", ")))
 			}
 			fmt.Fprintln(w)
 
@@ -91,7 +92,7 @@ func (g *PolicyGraph) WriteContext(w io.Writer, nodeID string, depth int, rootDi
 				endLine := estimateEndLine(nodes, n, len(lines))
 				snippet := extractSnippet(lines, n.Line, endLine)
 				if snippet != "" {
-					fmt.Fprintf(w, "```yaml\n%s\n```\n\n", snippet)
+					fmt.Fprintf(w, "```yaml\n%s\n```\n\n", termtext.Clean(snippet))
 				}
 			}
 		}

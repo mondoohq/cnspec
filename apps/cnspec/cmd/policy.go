@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 	"go.mondoo.com/cnspec/internal/bundle"
+	"go.mondoo.com/cnspec/internal/termtext"
 	"go.mondoo.com/cnspec/policy"
 	cnspec_upstream "go.mondoo.com/cnspec/upstream"
 	mondoogql "go.mondoo.com/mondoo-go"
@@ -143,12 +144,12 @@ var policyListCmd = &cobra.Command{
 			if len(extraInfo) > 0 {
 				extraInfoStr = " (" + strings.Join(extraInfo, ", ") + ")"
 			}
-			fmt.Println(policy.Name + " " + policy.Version + extraInfoStr)
+			fmt.Println(termtext.Line(policy.Name+" "+policy.Version) + extraInfoStr)
 			id := policy.Uid
 			if policy.Mrn != "" {
 				id = policy.Mrn
 			}
-			fmt.Println(termenv.String("  " + id).Foreground(theme.DefaultTheme.Colors.Disabled))
+			fmt.Println(termenv.String("  " + termtext.Line(id)).Foreground(theme.DefaultTheme.Colors.Disabled))
 		}
 
 		return nil
@@ -413,23 +414,23 @@ var policyInfoCmd = &cobra.Command{
 				}
 			}
 
-			fmt.Println("Name:        " + p.Name)
-			fmt.Println("Version:     " + p.Version)
+			fmt.Println("Name:        " + termtext.Line(p.Name))
+			fmt.Println("Version:     " + termtext.Line(p.Version))
 			if p.Uid != "" {
-				fmt.Println("UID:         " + p.Uid)
+				fmt.Println("UID:         " + termtext.Line(p.Uid))
 			}
 			if p.Mrn != "" {
-				fmt.Println("MRN:         " + p.Mrn)
+				fmt.Println("MRN:         " + termtext.Line(p.Mrn))
 			}
 			if len(p.Authors) > 0 {
-				fmt.Printf("Authors:     %s <%s>\n", p.Authors[0].Name, p.Authors[0].Email)
+				fmt.Print(termtext.Linef("Authors:     %s <%s>\n", p.Authors[0].Name, p.Authors[0].Email))
 				p.Authors = p.Authors[1:]
 				for _, a := range p.Authors {
-					fmt.Printf("          %s <%s>\n", a.Name, a.Email)
+					fmt.Print(termtext.Linef("          %s <%s>\n", a.Name, a.Email))
 				}
 			}
 			if p.License != "" {
-				fmt.Println("License:     " + p.License)
+				fmt.Println("License:     " + termtext.Line(p.License))
 			} else {
 				fmt.Println("License:     none")
 			}
@@ -443,16 +444,16 @@ var policyInfoCmd = &cobra.Command{
 				fmt.Printf("Policies:    %d\n", len(referenced))
 			}
 			if p.Summary != "" {
-				fmt.Println("Summary:     " + p.Summary)
+				fmt.Println("Summary:     " + termtext.Clean(p.Summary))
 			}
 			if p.Docs != nil && p.Docs.Desc != "" {
 				fmt.Println("Description:")
-				fmt.Println(p.Docs.Desc)
+				fmt.Println(termtext.Clean(p.Docs.Desc))
 			}
 			if len(sections) > 0 {
 				fmt.Println("Sections:")
 				for i, s := range sections {
-					fmt.Printf("  %d. %s\n", i+1, s.Title)
+					fmt.Print(termtext.Linef("  %d. %s\n", i+1, s.Title))
 				}
 			}
 			fmt.Println()

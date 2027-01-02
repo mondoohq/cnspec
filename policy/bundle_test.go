@@ -226,6 +226,22 @@ func TestPolicyBundleSort(t *testing.T) {
 	assert.Equal(t, "//assets.api.mondoo.app/spaces/adoring-moore-542492/assets/1dKBiOi5lkI2ov48plcowIy8WEl", policies[2].Mrn)
 }
 
+func TestExtractDocsPrintsPlainText(t *testing.T) {
+	b := &policy.Bundle{Queries: []*policy.Mquery{{
+		Uid:   "q",
+		Title: "Title\x1b[2J",
+		Docs: &policy.MqueryDocs{
+			Desc:        "First\x1b]0;x\a line\nsecond line",
+			Remediation: &policy.Remediation{Items: []*policy.TypedDoc{{Id: "cli\x1b[2K", Desc: "run\r"}}},
+		},
+	}}}
+	var out strings.Builder
+	b.ExtractDocs(&out, false, false)
+	assert.Contains(t, out.String(), "query title: Title[2J\n")
+	assert.Contains(t, out.String(), "query description: First]0;x line\nsecond line\n")
+	assert.Contains(t, out.String(), "query remediation cli[2K: run\n")
+}
+
 func TestBundleCompile(t *testing.T) {
 	loader := policy.DefaultBundleLoader()
 	bundle, err := loader.BundleFromPaths("../examples/complex.mql.yaml")

@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"go.mondoo.com/cnspec/internal/termtext"
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/mql/checksums"
 	"go.mondoo.com/mql/cli/config"
@@ -73,9 +74,9 @@ type Issue struct {
 
 func (i Issue) String() string {
 	if i.Entry == 0 {
-		return i.Source + ": " + i.Message
+		return termtext.Line(i.Source) + ": " + i.Message
 	}
-	return fmt.Sprintf("%s: exception %d: %s", i.Source, i.Entry, i.Message)
+	return fmt.Sprintf("%s: exception %d: %s", termtext.Line(i.Source), i.Entry, i.Message)
 }
 
 // Entry is one entry of a config file, validated.
@@ -301,9 +302,9 @@ func dropConflicts(entries []*Entry) ([]*Entry, []string) {
 				}
 				where := "every path"
 				if p != "" {
-					where = "path " + p
+					where = fmt.Sprintf("path %q", p)
 				}
-				msgs = append(msgs, fmt.Sprintf("exceptions %d and %d give check %s different actions for %s; neither applies",
+				msgs = append(msgs, fmt.Sprintf("exceptions %d and %d give check %q different actions for %s; neither applies",
 					prev.Index, e.Index, c, where))
 				bad[prev] = struct{}{}
 				bad[e] = struct{}{}

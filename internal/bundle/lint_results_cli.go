@@ -12,6 +12,7 @@ import (
 	"github.com/olekukonko/tablewriter"
 	"github.com/olekukonko/tablewriter/renderer"
 	"github.com/olekukonko/tablewriter/tw"
+	"go.mondoo.com/cnspec/internal/termtext"
 )
 
 // Entry represents a single linting issue found.
@@ -167,9 +168,9 @@ func (r *Results) ToCli() []byte {
 		_ = table.Append([]string{
 			entry.RuleID,
 			entry.Level,
-			fileName,
+			termtext.Line(fileName),
 			lineNumber,
-			entry.Message,
+			termtext.Clean(entry.Message),
 		})
 	}
 	_ = table.Render()

@@ -7,11 +7,13 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
+	"go.mondoo.com/cnspec/internal/termtext"
 	"go.mondoo.com/cnspec/upload"
 	rc "go.mondoo.com/cnspec/upload/report_conversion"
 	_ "go.mondoo.com/cnspec/upload/report_conversion/all"
@@ -123,8 +125,10 @@ func runUpload(cmd *cobra.Command, args []string) error {
 		// --dry-run must not touch the network: stop after the local decode.
 		if dryRun {
 			fmt.Printf("Parsed SBOM from %s (dry run — not uploaded)\n", args[0])
+			fmt.Println(sbomAssetNote(bom))
 			return nil
 		}
+		fmt.Println(sbomAssetNote(bom))
 		res, uerr := upload.UploadSBOM(cmd.Context(), opts, []*sbom.Sbom{bom}, true)
 		if uerr != nil {
 			if upload.IsNoCredentials(uerr) {
@@ -175,4 +179,21 @@ func runUpload(cmd *cobra.Command, args []string) error {
 
 	fmt.Printf("Uploaded %d finding(s) from %s\n", len(docs), args[0])
 	return nil
+}
+
+// sbomAssetNote names the asset an SBOM describes. The SBOM, not the command
+// line, decides which asset the platform stores it for.
+func sbomAssetNote(bom *sbom.Sbom) string {
+	name := bom.GetAsset().GetName()
+	if name == "" {
+		name = "<unnamed asset>"
+	}
+	ids := slices.Clone(bom.GetAsset().GetPlatformIds())
+	for _, id := range bom.GetAsset().GetExternalIds() {
+		ids = append(ids, id.GetId())
+	}
+	if len(ids) == 0 {
+		ids = []string{"none"}
+	}
+	return termtext.Linef("Asset named by the SBOM: %s (ids: %s)", name, strings.Join(ids, ", "))
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"go.mondoo.com/cnspec/internal/termtext"
 	"go.mondoo.com/cnspec/policy"
 )
 
@@ -78,7 +79,7 @@ func (r *ScanResult) RiskThresholdVerdict(riskThreshold int, title func(checkMrn
 	finding := fmt.Sprintf("%s (%d)", strings.ToUpper(worst.Rating().Text()), 100-worst.Value)
 	if title != nil {
 		if t := title(worst.QrId); t != "" {
-			finding += " " + t
+			finding += " " + termtext.Line(t)
 		}
 	}
 	if met {

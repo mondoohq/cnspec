@@ -93,6 +93,10 @@ func TestBomFailuresError(t *testing.T) {
 	err := bomFailuresError("SBOM", []bomFailure{{Asset: "host-1", Reason: "no data points found"}}, 0)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `asset "host-1": no data points found`)
+
+	// A reason can quote what the target answered: it stays on its line.
+	err = bomFailuresError("SBOM", []bomFailure{{Asset: "host-1", Reason: "bad reply\x1b[2K\n  - asset"}}, 0)
+	assert.ErrorContains(t, err, `asset "host-1": bad reply[2K   - asset`)
 }
 
 func keys[V any](m map[string]V) []string {

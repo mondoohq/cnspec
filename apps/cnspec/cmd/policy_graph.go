@@ -9,9 +9,11 @@ import (
 	"os"
 	"strings"
 
+	"github.com/mattn/go-isatty"
 	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
 	"go.mondoo.com/cnspec/internal/bundle"
+	"go.mondoo.com/cnspec/internal/termtext"
 )
 
 func init() {
@@ -69,7 +71,7 @@ var policyGraphCallersCmd = &cobra.Command{
 			printJSON(edgesWithNodes(g, edges, true))
 			return
 		}
-		fmt.Printf("%s is referenced by:\n", node.QualName)
+		fmt.Print(termtext.Linef("%s is referenced by:\n", node.QualName))
 		for _, e := range edges {
 			name := e.Source
 			loc := ""
@@ -77,7 +79,7 @@ var policyGraphCallersCmd = &cobra.Command{
 				name = n.QualName
 				loc = fmt.Sprintf(" (%s:%d)", n.File, n.Line)
 			}
-			fmt.Printf("  [%s] %s%s\n", e.Kind, name, loc)
+			fmt.Print(termtext.Linef("  [%s] %s%s\n", e.Kind, name, loc))
 		}
 	},
 }
@@ -96,7 +98,7 @@ var policyGraphCalleesCmd = &cobra.Command{
 			printJSON(edgesWithNodes(g, edges, false))
 			return
 		}
-		fmt.Printf("%s contains/references:\n", node.QualName)
+		fmt.Print(termtext.Linef("%s contains/references:\n", node.QualName))
 		for _, e := range edges {
 			name := e.Target
 			loc := ""
@@ -104,7 +106,7 @@ var policyGraphCalleesCmd = &cobra.Command{
 				name = n.QualName
 				loc = fmt.Sprintf(" (%s:%d)", n.File, n.Line)
 			}
-			fmt.Printf("  [%s] %s%s\n", e.Kind, name, loc)
+			fmt.Print(termtext.Linef("  [%s] %s%s\n", e.Kind, name, loc))
 		}
 	},
 }
@@ -162,28 +164,28 @@ the output.`,
 			return
 		}
 		if len(results) == 0 {
-			fmt.Fprintf(os.Stderr, "No matching remediations found for %s\n", node.QualName)
+			fmt.Fprint(os.Stderr, termtext.Linef("No matching remediations found for %s\n", node.QualName))
 			os.Exit(1)
 		}
 
 		if codeOnly || len(langs) > 0 {
-			writeRemediationCode(results)
+			writeRemediationCode(results, isatty.IsTerminal(os.Stdout.Fd()))
 			return
 		}
 		for i, r := range results {
 			if i > 0 {
 				fmt.Println()
 			}
-			fmt.Printf("# %s (%s:%d)\n", r.QualName, r.File, r.Line)
+			fmt.Print(termtext.Linef("# %s (%s:%d)\n", r.QualName, r.File, r.Line))
 			if r.Title != "" {
-				fmt.Printf("%s\n", r.Title)
+				fmt.Println(termtext.Line(r.Title))
 			}
 			for _, rem := range r.Remediations {
 				id := rem.ID
 				if id == "" {
 					id = "(no id)"
 				}
-				fmt.Printf("\n## %s\n\n%s\n", id, strings.TrimRight(rem.Desc, "\n"))
+				fmt.Printf("\n## %s\n\n%s\n", termtext.Line(id), termtext.Visible(strings.TrimRight(rem.Desc, "\n")))
 			}
 		}
 	},
@@ -193,7 +195,10 @@ the output.`,
 // single check the output is the code alone, ready to pipe. For several, a
 // "# <check>" line precedes each check's code, which is a comment in shell,
 // PowerShell, Ruby, YAML, and HCL; use --json for other languages.
-func writeRemediationCode(results []bundle.NodeRemediations) {
+//
+// A terminal gets control characters as escapes, so the code is shown as it
+// would run. A file or a pipe gets the code unchanged.
+func writeRemediationCode(results []bundle.NodeRemediations, terminal bool) {
 	var total int
 	for _, r := range results {
 		for _, rem := range r.Remediations {
@@ -210,7 +215,7 @@ func writeRemediationCode(results []bundle.NodeRemediations) {
 			if i > 0 {
 				fmt.Println()
 			}
-			fmt.Printf("# %s\n", r.QualName)
+			fmt.Print(termtext.Linef("# %s\n", r.QualName))
 		}
 		var n int
 		for _, rem := range r.Remediations {
@@ -218,7 +223,11 @@ func writeRemediationCode(results []bundle.NodeRemediations) {
 				if n > 0 {
 					fmt.Println()
 				}
-				fmt.Print(block.Code)
+				code := block.Code
+				if terminal {
+					code = termtext.Visible(code)
+				}
+				fmt.Print(code)
 				n++
 			}
 		}
@@ -241,7 +250,7 @@ var policyGraphPathsCmd = &cobra.Command{
 			return
 		}
 		if len(results) == 0 {
-			fmt.Printf("No paths found from %s to %s\n", fromNode.QualName, toNode.QualName)
+			fmt.Print(termtext.Linef("No paths found from %s to %s\n", fromNode.QualName, toNode.QualName))
 			return
 		}
 		for i, path := range results {
@@ -256,7 +265,7 @@ var policyGraphPathsCmd = &cobra.Command{
 				} else {
 					fmt.Print("  ")
 				}
-				fmt.Println(name)
+				fmt.Println(termtext.Line(name))
 			}
 		}
 	},
@@ -282,7 +291,7 @@ var policyGraphReachableCmd = &cobra.Command{
 			printJSON(nodes)
 			return
 		}
-		fmt.Printf("%d nodes reachable from %s:\n", len(reachable), node.QualName)
+		fmt.Print(termtext.Linef("%d nodes reachable from %s:\n", len(reachable), node.QualName))
 		for _, id := range reachable {
 			name := id
 			loc := ""
@@ -290,7 +299,7 @@ var policyGraphReachableCmd = &cobra.Command{
 				name = n.QualName
 				loc = fmt.Sprintf(" (%s:%d)", n.File, n.Line)
 			}
-			fmt.Printf("  %s%s\n", name, loc)
+			fmt.Print(termtext.Linef("  %s%s\n", name, loc))
 		}
 	},
 }
@@ -347,9 +356,9 @@ var policyGraphSearchCmd = &cobra.Command{
 		}
 
 		for _, n := range results {
-			title := truncateRunes(n.Title, 40)
-			qualName := truncateRunes(n.QualName, 50)
-			fmt.Printf("%-12s %-50s %-40s (%s:%d)\n", n.Kind, qualName, title, n.File, n.Line)
+			title := truncateRunes(termtext.Line(n.Title), 40)
+			qualName := truncateRunes(termtext.Line(n.QualName), 50)
+			fmt.Print(termtext.Linef("%-12s %-50s %-40s (%s:%d)\n", n.Kind, qualName, title, n.File, n.Line))
 		}
 	},
 }
@@ -385,7 +394,7 @@ func mustFindNode(g *bundle.PolicyGraph, uid string) *bundle.GraphNode {
 	// Ambiguous — show options
 	fmt.Fprintf(os.Stderr, "Ambiguous query %q matched %d nodes:\n", uid, len(nodes))
 	for _, n := range nodes {
-		fmt.Fprintf(os.Stderr, "  %s (%s) at %s:%d\n", n.QualName, n.Kind, n.File, n.Line)
+		fmt.Fprint(os.Stderr, termtext.Linef("  %s (%s) at %s:%d\n", n.QualName, n.Kind, n.File, n.Line))
 	}
 	os.Exit(1)
 	return nil

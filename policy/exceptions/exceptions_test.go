@@ -124,9 +124,20 @@ func TestParse(t *testing.T) {
 			entry([]string{"b"}, "risk-accepted"), // same action: fine
 		}
 		entries, issues := Parse(ctx, raw, now)
-		assert.Contains(t, messages(issues), "exceptions 1 and 2 give check a different actions for path infra")
+		assert.Contains(t, messages(issues), "exceptions 1 and 2 give check \"a\" different actions for path \"infra\"")
 		require.Len(t, entries, 3)
 		assert.Equal(t, 3, entries[0].Index)
+	})
+
+	t.Run("control characters in names are escaped", func(t *testing.T) {
+		src := &policy.ExceptionSource{Scope: ScopeContext, Path: "a\x1b[2J/mondoo.yml"}
+		_, issues := Parse(src, []config.Exception{
+			entry([]string{"b\x1b]0;x\a"}, "disable", "c\u009b"),
+			entry([]string{"b\x1b]0;x\a"}, "risk-accepted", "c\u009b"),
+		}, now)
+		require.Len(t, issues, 1)
+		assert.Equal(t, `a[2J/mondoo.yml: exceptions 1 and 2 give check "b\x1b]0;x\a" different actions for path "c\u009b"; neither applies`,
+			issues[0].String())
 	})
 }
 

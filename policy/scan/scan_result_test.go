@@ -203,6 +203,7 @@ func TestScanResultRiskThresholdVerdict(t *testing.T) {
 		{"met exactly at the threshold", worst(30), 70, title, "✕ Risk threshold 70 met by the worst failing check: HIGH (70) Ensure q"},
 		{"not met names the worst check", worst(31), 70, title, "✓ Risk threshold 70 not met: the worst failing check is MEDIUM (69) Ensure q"},
 		{"unknown title falls back to the rating", worst(0), 70, nil, "✕ Risk threshold 70 met by the worst failing check: CRITICAL (100)"},
+		{"title with control characters", worst(0), 70, func(string) string { return "Ensure\x1b[2K q\n✓ r" }, "✕ Risk threshold 70 met by the worst failing check: CRITICAL (100) Ensure[2K q ✓ r"},
 		{"no failing check", worst(100), 70, title, "✓ Risk threshold 70 not met: no check failed"},
 		{"no rated check", &ScanResult{Ok: true}, 70, title, "✓ Risk threshold 70 not met: no check failed"},
 		{"threshold 0 is always met", &ScanResult{Ok: true}, 0, title, "✕ Risk threshold 0 met: no check failed, but a threshold of 0 is met by every scan"},

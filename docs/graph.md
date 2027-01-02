@@ -401,6 +401,8 @@ done
 
 With `--code` and more than one check, a `# check:<uid>` line precedes each check's code. That line is a comment in shell, PowerShell, Ruby, YAML, and HCL; for other languages, use `--json`.
 
+Control characters in a remediation are printed as escapes such as `\x1b`. With `--code`, that applies to a terminal only: a file or a pipe gets the code unchanged.
+
 What to expect from the output:
 
 - **The code is what the policy author wrote, and it is not verified to run on your system.** Read it before running it; most scripts need root.
