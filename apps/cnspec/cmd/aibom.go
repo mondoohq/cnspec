@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/rs/zerolog/log"
@@ -17,6 +16,7 @@ import (
 	"go.mondoo.com/cnspec/internal/aibom"
 	"go.mondoo.com/cnspec/internal/aibom/generator"
 	"go.mondoo.com/cnspec/internal/aibom/pack"
+	"go.mondoo.com/cnspec/internal/reportfile"
 	"go.mondoo.com/cnspec/policy/scan"
 	"go.mondoo.com/mql/logger"
 	"go.mondoo.com/mql/providers"
@@ -153,7 +153,7 @@ var aibomCmdRun = func(cmd *cobra.Command, runtime *providers.Runtime, cliRes *p
 
 		if outputTarget != "" {
 			filename := bomOutputFile(outputTarget, i, len(boms))
-			if err := os.WriteFile(filename, buf.Bytes(), 0o600); err != nil {
+			if err := reportfile.WriteFile(filename, buf.Bytes()); err != nil {
 				log.Fatal().Err(err).Msg("failed to write AIBOM to file")
 			}
 		} else {

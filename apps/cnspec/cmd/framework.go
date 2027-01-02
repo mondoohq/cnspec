@@ -13,6 +13,7 @@ import (
 	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
+	"go.mondoo.com/cnspec/internal/reportfile"
 	"go.mondoo.com/cnspec/policy"
 	cnspec_upstream "go.mondoo.com/cnspec/upstream"
 	mondoogql "go.mondoo.com/mondoo-go"
@@ -169,7 +170,7 @@ var frameworkDownloadCmd = &cobra.Command{
 			os.Exit(1)
 		}
 
-		if err := os.WriteFile(outputFile, []byte(data), 0o644); err != nil {
+		if err := reportfile.WriteFile(outputFile, []byte(data)); err != nil {
 			log.Error().Msgf("failed to store framework: %s", err)
 			os.Exit(1)
 		}

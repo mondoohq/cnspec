@@ -54,6 +54,8 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"go.mondoo.com/cnspec"
+	"go.mondoo.com/cnspec/internal/privatedir"
+	"go.mondoo.com/cnspec/internal/reportfile"
 	"go.mondoo.com/cnspec/internal/scandump"
 	"go.mondoo.com/mql"
 	"go.mondoo.com/mql/logger"
@@ -75,7 +77,8 @@ type Bundle struct {
 	// Archive is the absolute path to the <bundle>.tar.gz produced by Finalize.
 	// Empty until Finalize succeeds in packing the directory.
 	Archive string
-	// Args are the command-line arguments recorded in the manifest.
+	// Args are the command-line arguments recorded in the manifest. Pass them
+	// through RedactArgs first.
 	Args []string
 	// Features are the features the scan was configured with, recorded in
 	// the manifest.
@@ -104,19 +107,24 @@ type Bundle struct {
 }
 
 // New creates a bundle directory at the given path. If path is empty, a
-// timestamped directory under the current working directory is used.
+// timestamped directory under the current working directory is used. Only the
+// current user can access the directory.
 func New(path string) (*Bundle, error) {
 	started := time.Now().UTC()
 
+	name := "cnspec-support-bundle-" + started.Format("20060102T150405Z")
 	if path == "" {
-		path = "cnspec-support-bundle-" + started.Format("20060102T150405Z")
+		path = name
 	}
 
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to resolve support-bundle path")
 	}
-	if err := os.MkdirAll(abs, 0o755); err != nil {
+	if exists, reusable := existingDir(abs); exists && !reusable {
+		abs = filepath.Join(abs, name)
+	}
+	if err := privatedir.Ensure(abs); err != nil {
 		return nil, errors.Wrap(err, "failed to create support-bundle directory")
 	}
 
@@ -125,6 +133,23 @@ func New(path string) (*Bundle, error) {
 		started:  started,
 		debugDir: filepath.Join(abs, debugSubdir),
 	}, nil
+}
+
+// existingDir reports whether path is a directory, and whether the bundle can take
+// it over: only an empty one that nobody else can access. Finalize removes the
+// bundle's directory with everything in it, and the bundle must not change who can
+// access a directory that others use, such as /tmp. In any other directory the
+// bundle gets a new one of its own.
+func existingDir(path string) (exists, reusable bool) {
+	info, err := os.Stat(path)
+	if err != nil || !info.IsDir() {
+		return false, false
+	}
+	if privatedir.Check(path) != nil || !privatedir.Private(info) {
+		return true, false
+	}
+	entries, err := os.ReadDir(path)
+	return true, err == nil && len(entries) == 0
 }
 
 // Activate stands up the dump pipeline:
@@ -161,7 +186,7 @@ func (b *Bundle) Activate(parent context.Context) (context.Context, error) {
 	// Tee logs to debug.log with full timestamps; the CLI console writer
 	// strips them.
 	logPath := filepath.Join(b.Dir, "debug.log")
-	f, err := os.Create(logPath)
+	f, err := reportfile.Create(logPath)
 	if err != nil {
 		return parent, errors.Wrap(err, "failed to create support-bundle debug log")
 	}
@@ -375,7 +400,7 @@ func (b *Bundle) writeManifest() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(b.Dir, "manifest.json"), raw, 0o644)
+	return reportfile.WriteFile(filepath.Join(b.Dir, "manifest.json"), raw)
 }
 
 // loggedEnvVars is the curated list of environment variables we record in
@@ -393,6 +418,9 @@ func collectRelevantEnv() map[string]string {
 	out := map[string]string{}
 	for _, k := range loggedEnvVars {
 		if v, ok := os.LookupEnv(k); ok {
+			if k == "HTTP_PROXY" || k == "HTTPS_PROXY" {
+				v = redactProxy(v)
+			}
 			out[k] = v
 		}
 	}
@@ -420,7 +448,7 @@ func (b *Bundle) writeProviders() error {
 			Error string `json:"error"`
 		}{Error: err.Error()}
 		raw, _ := json.MarshalIndent(entry, "", "  ")
-		return os.WriteFile(filepath.Join(b.Dir, "providers.json"), raw, 0o644)
+		return reportfile.WriteFile(filepath.Join(b.Dir, "providers.json"), raw)
 	}
 
 	doc := ProvidersDoc{}
@@ -446,5 +474,5 @@ func (b *Bundle) writeProviders() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(b.Dir, "providers.json"), raw, 0o644)
+	return reportfile.WriteFile(filepath.Join(b.Dir, "providers.json"), raw)
 }

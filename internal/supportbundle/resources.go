@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"go.mondoo.com/cnspec/internal/procstats"
+	"go.mondoo.com/cnspec/internal/reportfile"
 	"go.mondoo.com/cnspec/policy/scanstats"
 	"go.mondoo.com/mql/providers"
 )
@@ -227,7 +228,7 @@ type resourceSampler struct {
 }
 
 func newResourceSampler(path string, cfg samplerConfig, deps samplerDeps) (*resourceSampler, error) {
-	f, err := os.Create(path)
+	f, err := reportfile.Create(path)
 	if err != nil {
 		return nil, err
 	}

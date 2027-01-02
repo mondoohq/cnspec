@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -89,6 +91,82 @@ func TestAssetDir_EmptyNameFallsBackToAsset(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "asset", filepath.Base(dir),
 		"empty asset name should fall back to a generic placeholder")
+}
+
+func TestAssetDir_DotNamesStayBelowTheRun(t *testing.T) {
+	r, err := NewRun(t.TempDir())
+	require.NoError(t, err)
+
+	for _, name := range []string{".", "..", "..."} {
+		dir, err := r.AssetDir(name)
+		require.NoError(t, err)
+		assert.Equal(t, r.Dir, filepath.Dir(dir), name)
+	}
+}
+
+func TestAssetDir_SkipsNamesThatAreTaken(t *testing.T) {
+	r, err := NewRun(t.TempDir())
+	require.NoError(t, err)
+
+	seen := map[string]struct{}{}
+	for _, name := range []string{"web", "web", "web-1", "web-1", "web", "Web"} {
+		dir, err := r.AssetDir(name)
+		require.NoError(t, err)
+		key := strings.ToLower(dir)
+		assert.NotContains(t, seen, key)
+		seen[key] = struct{}{}
+	}
+}
+
+func TestDumps_AreOwnerOnly(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no permission bits")
+	}
+	r, err := NewRun(filepath.Join(t.TempDir(), "run"))
+	require.NoError(t, err)
+	ctx, assetDir, err := WithAsset(WithRun(context.Background(), r), "web")
+	require.NoError(t, err)
+	JSON(ctx, "a", 1)
+	YAML(ctx, "b", 1)
+	f, err := Create(ctx, "c.dot")
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+
+	want := map[string]os.FileMode{
+		r.Dir:                             0o700,
+		assetDir:                          0o700,
+		filepath.Join(assetDir, "a.json"): 0o600,
+		filepath.Join(assetDir, "b.yaml"): 0o600,
+		filepath.Join(assetDir, "c.dot"):  0o600,
+	}
+	for path, mode := range want {
+		info, err := os.Stat(path)
+		require.NoError(t, err)
+		assert.Equal(t, mode, info.Mode().Perm(), path)
+	}
+}
+
+func TestDumps_DoNotFollowSymlinks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need a privilege on Windows")
+	}
+	dir := t.TempDir()
+	target := filepath.Join(t.TempDir(), "target")
+	require.NoError(t, os.WriteFile(target, []byte("keep"), 0o600))
+	for _, name := range []string{"a.json", "b.yaml", "c.dot"} {
+		require.NoError(t, os.Symlink(target, filepath.Join(dir, name)))
+	}
+	r, err := NewRun(dir)
+	require.NoError(t, err)
+	ctx := WithRun(context.Background(), r)
+	JSON(ctx, "a", 1)
+	YAML(ctx, "b", 1)
+	_, err = Create(ctx, "c.dot")
+	assert.Error(t, err)
+
+	got, err := os.ReadFile(target)
+	require.NoError(t, err)
+	assert.Equal(t, "keep", string(got))
 }
 
 func TestAssetDir_InactiveRunReturnsEmpty(t *testing.T) {

@@ -25,7 +25,9 @@ func TestNextAvailableFilename(t *testing.T) {
 	defer os.RemoveAll(testDir) // Clean up
 
 	// Initialize a new Queue
-	q := &Queue{Name: "testQueue", path: testDir}
+	q, err := New("testQueue", testDir, 0, func() any { return nil })
+	require.NoError(t, err)
+	defer q.Close()
 
 	var timestamps sync.Map
 	var wg sync.WaitGroup
