@@ -6,6 +6,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"testing"
@@ -241,4 +242,78 @@ func TestMQLTools(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, out, `"cnspec":"13.0.0"`)
 	assert.Contains(t, out, `"signed_in":false`)
+}
+
+// platformCheck is a check as a search of Mondoo Platform finds it.
+func platformCheck(uid, title, mql, source string) FoundCheck {
+	mrn := "//policy.api.mondoo.app/queries/" + uid
+	return FoundCheck{Source: source, Bundle: &policy.Bundle{
+		Queries: []*policy.Mquery{{Mrn: mrn, Title: title, Mql: mql}},
+		Policies: []*policy.Policy{{Mrn: "//policy.api.mondoo.app/policies/big", Name: "Big", Groups: []*policy.PolicyGroup{
+			{Checks: []*policy.Mquery{{Mrn: mrn}}}}}},
+	}}
+}
+
+func TestSearchChecksInPlatform(t *testing.T) {
+	host := &fakeHost{
+		policies: []PolicyRef{{UID: "linux", Source: "default"}},
+		bundles: map[string]*policy.Bundle{"linux": {Policies: []*policy.Policy{{Uid: "linux", Groups: []*policy.PolicyGroup{
+			{Checks: []*policy.Mquery{{Uid: "ssh-root", Title: "No SSH root login", Mql: "local"}}}}}}}},
+	}
+	search := func(args string) (string, error) { return callTool(t, host, "search", args) }
+
+	// not signed in: the policies here
+	out, err := search(`{"searchType":"check","query":"ssh root"}`)
+	require.NoError(t, err)
+	assert.Contains(t, out, `"uid":"ssh-root"`)
+	assert.NotContains(t, out, "latform")
+	_, err = search(`{"searchType":"check","query":"kerberos"}`)
+	assert.ErrorContains(t, err, `no check matches "kerberos" in linux. Try`)
+
+	// signed in: also what the platform finds
+	host.platform = PlatformChecks{Asked: true, Others: 3, Unread: []string{"Broken"}, Checks: []FoundCheck{
+		platformCheck("ssh-root", "No SSH root login", "theirs", "from Mondoo Platform"),
+		platformCheck("krb", "Kerberos tickets expire", "krb.ok == true", "from Mondoo Platform, not enabled in the space"),
+	}}
+	out, err = search(`{"searchType":"check","query":"kerberos"}`)
+	require.NoError(t, err)
+	assert.Contains(t, out, `"uid":"krb"`)
+	assert.Contains(t, out, `"policy":"big"`)
+	assert.Contains(t, out, `"mql":"krb.ok == true"`)
+	assert.Contains(t, out, "not enabled in the space")
+	assert.Contains(t, out, `"for_other_systems":3`)
+	assert.Contains(t, out, `"unread":["Broken"]`)
+	out, err = search(`{"searchType":"check","query":"ssh root"}`)
+	require.NoError(t, err)
+	assert.Contains(t, out, `"mql":"local"`, "a check cnspec has here comes from here")
+	assert.NotContains(t, out, "theirs")
+	n := len(host.searched)
+	_, err = search(`{"searchType":"check","category":"linux"}`)
+	require.NoError(t, err)
+	assert.Len(t, host.searched, n, "the checks of one policy need no search")
+
+	// a found check covers a requirement, with its text
+	copies, err := shippedChecks(context.Background(), host, []string{"krb"})
+	require.NoError(t, err)
+	src, err := copies[0].Sources()
+	require.NoError(t, err)
+	assert.Equal(t, "krb.ok == true", src[0].MQL)
+	_, err = callTool(t, host, "save_policy", `{"checks":["krb"]}`)
+	require.NoError(t, err)
+	assert.Equal(t, []string{":  + big/krb"}, host.saves)
+
+	// the platform alone is enough
+	host.policies = nil
+	_, err = search(`{"searchType":"check","query":"kerberos"}`)
+	require.NoError(t, err)
+
+	// it fails: the policies here, and why
+	host.policies = []PolicyRef{{UID: "linux", Source: "default"}}
+	host.platform, host.searchErr = PlatformChecks{Asked: true}, errors.New("no permission")
+	out, err = search(`{"searchType":"check","query":"ssh root"}`)
+	require.NoError(t, err)
+	assert.Contains(t, out, `"uid":"ssh-root"`)
+	assert.Contains(t, out, `"platform":"no permission, so cnspec searched only the policies it has here"`)
+	_, err = search(`{"searchType":"check","query":"kerberos"}`)
+	assert.ErrorContains(t, err, "no permission")
 }

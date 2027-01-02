@@ -174,7 +174,7 @@ func Tools(catalog []forms.Connector, host Host) []Tool {
 			Info{Effect: Reads, Did: "looked up what cnspec can scan"},
 			"Search what cnspec knows: target (default), connectors and their form's fields; "+
 				"policy, those a scan of the current target runs or this session ran; "+
-				"check, their checks with impact and MQL; "+
+				"check, their checks with impact and MQL, signed in also Mondoo Platform's; "+
 				"framework, compliance frameworks; provider, installed providers.",
 			obj(map[string]any{
 				"searchType": enum("what to search", "target", "policy", "check", "framework", "provider"),

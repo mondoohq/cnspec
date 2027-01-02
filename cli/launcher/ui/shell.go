@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -100,6 +101,7 @@ type pendingQuery struct {
 	entry      int    // its line in the dock, -1 without one
 	local      bool   // it runs on this computer
 	silent     bool   // cnspec's own: not in the dock
+	unasked    bool   // it fails where it needs the user's approval
 	check      string // the title of the check it tries
 	approved   bool   // the user approved the commands it runs
 	took       time.Duration
@@ -139,6 +141,9 @@ type (
 		silent bool
 		// quiet is the agent's query, with all its rules, but not in the dock
 		quiet bool
+		// unasked is a query that fails where it needs the user's approval,
+		// for what runs in the background
+		unasked bool
 		// check is the title of the check the query tries
 		check string
 	}
@@ -404,9 +409,15 @@ func (m *model) runOnly(q pendingQuery, c *connection) tea.Cmd {
 	mode := m.mode()
 	return func() tea.Msg {
 		if q.byAgent && !q.approved {
+			if q.unasked {
+				mode = mqlshell.ModeApprove // the network too
+			}
 			needs, err := sess.Needs(q.src, mode)
 			if err != nil { // not known what it runs: it does not run
 				return queryDoneMsg{pendingQuery: q, err: err}
+			}
+			if !needs.None() && q.unasked {
+				return queryDoneMsg{pendingQuery: q, err: errors.New("it uses " + strings.Join(needs.Uses(), ", ") + ", which needs the user's approval")}
 			}
 			if !needs.None() {
 				return approveMsg{q, c, needs}
