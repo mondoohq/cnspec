@@ -36,6 +36,8 @@ type AssetJob struct {
 	// vulnerability result before the scan. UNSUPPORTED skips the
 	// GetUploadVulnResult call after the upload.
 	vulnResult policy.VulnResultState
+	// notRouted is why SynchronizeAssets gave the asset no MRN.
+	notRouted policy.AssetNotRoutedReason
 	// findings is the findings sink installed on runtime, nil when the scan
 	// keeps no findings. The asset's scan binds it to its scan file and
 	// records its verdicts there.

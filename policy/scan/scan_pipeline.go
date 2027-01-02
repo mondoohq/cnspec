@@ -110,10 +110,12 @@ func (sb *syncBatcher) Flush(ctx context.Context) error {
 
 	if len(readyToSync) > 0 {
 		var hints *vulnResultHints
+		var notRouted *notRoutedReasons
 		if sb.dispatcher != nil {
 			hints = &sb.dispatcher.vulnHints
+			notRouted = &sb.dispatcher.notRouted
 		}
-		if err := syncBatchWithUpstream(ctx, readyToSync, sb.services, sb.spaceMrn, sb.recording, sb.trigger, hints); err != nil {
+		if err := syncBatchWithUpstream(ctx, readyToSync, sb.services, sb.spaceMrn, sb.recording, sb.trigger, hints, notRouted); err != nil {
 			for _, tracked := range batch {
 				assetName := ""
 				if tracked.Asset != nil {
@@ -166,6 +168,8 @@ type scanDispatcher struct {
 	// vulnHints is what SynchronizeAssets said about each asset's
 	// vulnerability result; RunAssetJob gets it on the AssetJob.
 	vulnHints vulnResultHints
+	// notRouted is why SynchronizeAssets gave an asset no MRN.
+	notRouted notRoutedReasons
 
 	// held are the assets whose runtime stays open after their scan, until
 	// release: a node scanned before its children, which connect through it.
@@ -352,7 +356,7 @@ func (d *scanDispatcher) scanSingleAsset(ctx context.Context, tracked *discovery
 		if len(asset.PlatformIds) > 0 {
 			d.multiprogress.AddTask(asset.PlatformIds[0], asset)
 		}
-		if syncErr := syncBatchWithUpstream(ctx, []*discovery.TrackedAsset{tracked}, d.services, d.spaceMrn, d.scanner.recording, d.scanner.activityTrigger, &d.vulnHints); syncErr != nil {
+		if syncErr := syncBatchWithUpstream(ctx, []*discovery.TrackedAsset{tracked}, d.services, d.spaceMrn, d.scanner.recording, d.scanner.activityTrigger, &d.vulnHints, &d.notRouted); syncErr != nil {
 			d.reporter.AddScanError(asset, syncErr)
 			if len(asset.PlatformIds) > 0 {
 				d.multiprogress.Errored(asset.PlatformIds[0])
@@ -383,6 +387,7 @@ func (d *scanDispatcher) scanSingleAsset(ctx context.Context, tracked *discovery
 		runtime:          runtime,
 		providers:        d.providers,
 		vulnResult:       d.vulnHints.take(asset.Mrn),
+		notRouted:        d.notRouted.of(asset.PlatformIds),
 		findings:         findings,
 	})
 
