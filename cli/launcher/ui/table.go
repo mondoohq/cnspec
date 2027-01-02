@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // GitHub-flavored Markdown tables, as agents write them: aligned columns
@@ -74,6 +75,14 @@ func compactTable(lines []string, width int) []string {
 	return renderTable(lines, width, "", true)
 }
 
+// A table with more columns than this, or with more cells that are mostly
+// filled in, shows as its source lines: every row takes the cells of the
+// widest one, however short it is.
+const (
+	maxTableCols  = 200
+	maxTableCells = 50_000
+)
+
 func renderTable(lines []string, width int, pad string, compact bool) []string {
 	var rows [][]string
 	var aligns []tableAlign
@@ -96,12 +105,22 @@ func renderTable(lines []string, width int, pad string, compact bool) []string {
 		}
 		rows = append(rows, cells)
 	}
-	cols := 0
+	cols, written := 0, 0
 	for _, r := range rows {
 		cols = max(cols, len(r))
+		written += len(r)
 	}
 	if cols == 0 {
 		return nil
+	}
+	if cells := cols * len(rows); cols > maxTableCols || cells > maxTableCells && cells > 2*written {
+		var out []string
+		for _, l := range lines {
+			for _, wl := range strings.Split(ansi.Hardwrap(l, max(width, 1), true), "\n") {
+				out = append(out, pad+wl)
+			}
+		}
+		return out
 	}
 	for i := range rows {
 		for len(rows[i]) < cols {
@@ -123,6 +142,9 @@ func renderTable(lines []string, width int, pad string, compact bool) []string {
 	}
 	widths := append([]int(nil), natural...)
 	room := width - gap*(cols-1)
+	for j := range widths {
+		widths[j] = min(widths[j], max(room, minCell)) // where a wider one ends up
+	}
 	for sum(widths) > room {
 		k := 0
 		for j := range widths {

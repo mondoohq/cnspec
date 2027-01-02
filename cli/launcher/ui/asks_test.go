@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.mondoo.com/cnspec/cli/launcher/agent"
+	"go.mondoo.com/cnspec/cli/launcher/mqlshell"
 	"go.mondoo.com/cnspec/internal/reportfixture"
 )
 
@@ -37,6 +38,16 @@ func permEvent(title string) (agent.PermissionEvent, chan acp.PermissionOptionId
 			{OptionId: "no", Name: "Reject", Kind: acp.PermissionOptionKindRejectOnce},
 		},
 	}, Reply: reply}, reply
+}
+
+// Characters that do not show, or that turn the text around them, are written
+// out in what the user approves.
+func TestAskShowsHiddenCharacters(t *testing.T) {
+	m, _ := agentModel(t)
+	fakeShell(t, m)
+	c := m.setTarget(command{conn: connector(t, "local")})
+	m.approve(approveMsg{pendingQuery{src: "command('a\u202eb\u2066c\u200bd\u2028e größe')"}, c, mqlshell.Needed{Commands: []string{"command"}}})
+	assert.Equal(t, `command('a\u{202e}b\u{2066}c\u{200b}d\u{2028}e größe')`, m.agent.asking().detail)
 }
 
 // A request takes over the dock: typing meant for the prompt never answers

@@ -7,13 +7,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 	acp "github.com/coder/acp-go-sdk"
 	"go.mondoo.com/cnspec/cli/launcher/forms"
 	"go.mondoo.com/cnspec/cli/launcher/mqlshell"
@@ -70,10 +73,31 @@ func (c *connection) name() string {
 		return localLabel
 	}
 	if c.session != nil {
-		return c.session.Name
+		return nameLine(c.session.Name)
 	}
-	return targetLabel(c.cmd)
+	return nameLine(targetLabel(c.cmd))
 }
+
+// maxName is how wide a name shows.
+const maxName = 100
+
+// nameLine is a name as the target gives it, for the screen, a question or
+// the agent: on one line, without characters that do not show, and not
+// longer than a name needs.
+func nameLine(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if hiddenRune(r) {
+			return -1
+		}
+		return r
+	}, clean(s))
+	return ansi.Truncate(strings.Join(strings.Fields(s), " "), maxName, "…")
+}
+
+// hiddenRune tells whether a character shows as nothing or changes how the
+// text around it shows: the zero-width ones, and those that set the writing
+// direction or end a line.
+func hiddenRune(r rune) bool { return unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) }
 
 type shellState struct {
 	conns  []*connection
@@ -102,6 +126,7 @@ type pendingQuery struct {
 	silent     bool   // cnspec's own: not in the dock
 	check      string // the title of the check it tries
 	approved   bool   // the user approved the commands it runs
+	onAsset    int    // the asset they approved it for
 	took       time.Duration
 	target     string // where it ran
 }
@@ -169,15 +194,23 @@ func sameTarget(a, b command) bool {
 		slices.Equal(a.env, b.env) && slices.Equal(a.secretValues, b.secretValues)
 }
 
+// connTo is the connection to c's target, or nil.
+func (m *model) connTo(c command) *connection {
+	for _, conn := range m.shell.conns {
+		if sameTarget(conn.cmd, c) {
+			return conn
+		}
+	}
+	return nil
+}
+
 // setTarget makes c's target the active one, reusing its connection when
 // there is one; a new one connects on its first query.
 func (m *model) setTarget(c command) *connection {
 	s := &m.shell
-	for _, conn := range s.conns {
-		if sameTarget(conn.cmd, c) {
-			s.active = conn
-			return conn
-		}
+	if conn := m.connTo(c); conn != nil {
+		s.active = conn
+		return conn
 	}
 	s.nextID++
 	conn := &connection{id: s.nextID, cmd: c}
@@ -262,11 +295,15 @@ func (m *model) targetName() string {
 	return ""
 }
 
-// findConn is the connection an id or a name means.
+// findConn is the connection an id or a name means. A number is always an
+// id: a target can have any name, a number too.
 func (m *model) findConn(ref string) *connection {
 	ref = strings.TrimPrefix(strings.TrimSpace(ref), "#")
+	if id, err := strconv.Atoi(ref); err == nil {
+		return m.connByID(id)
+	}
 	for _, c := range m.shell.conns {
-		if strconv.Itoa(c.id) == ref || strings.EqualFold(c.name(), ref) {
+		if strings.EqualFold(c.name(), ref) || c.session != nil && strings.EqualFold(c.session.Name, ref) {
 			return c
 		}
 	}
@@ -301,7 +338,7 @@ func (m *model) query(q pendingQuery) tea.Cmd {
 		c.waiting = append(c.waiting, q)
 		return m.connectConn(c)
 	case q.asset != "" && !matchName(c.session.Name, q.asset):
-		return m.queryDone(queryDoneMsg{pendingQuery: q, err: fmt.Errorf("cnspec is connected to %s, not %s", c.session.Name, q.asset)})
+		return m.queryDone(queryDoneMsg{pendingQuery: q, err: fmt.Errorf("cnspec is connected to %s, not %s", nameLine(c.session.Name), q.asset)})
 	}
 	q.local = c.local
 	return m.runOnly(q, c)
@@ -352,6 +389,9 @@ func (m *model) shellReady(msg shellReadyMsg) tea.Cmd {
 		msg.session.Close() // disconnected meanwhile
 		return nil
 	}
+	if msg.err != nil { // it can quote what the user typed
+		msg.err = errors.New(mqlshell.Hide(msg.err.Error(), m.secrets()))
+	}
 	c.connecting = false
 	waiting := c.waiting
 	c.waiting = nil
@@ -390,7 +430,7 @@ func (m *model) connectDone(c *connection, msg shellReadyMsg) {
 			if msg.err != nil {
 				e.status, e.summary = acp.ToolCallStatusFailed, scrub(msg.err.Error())
 			} else if msg.session != nil && msg.session.Name != "" {
-				e.summary = "connected to " + msg.session.Name
+				e.summary = "connected to " + nameLine(msg.session.Name)
 			}
 		}
 	}
@@ -418,7 +458,13 @@ func (m *model) runOnly(q pendingQuery, c *connection) tea.Cmd {
 		if !q.agent {
 			capped = userMaxBytes // the user's own: the details pane shows it all
 		}
-		res, err := sess.RunCapped(context.Background(), q.src, capped, rules...)
+		var res mqlshell.Result
+		var err error
+		if q.approved {
+			res, err = sess.RunOn(context.Background(), q.onAsset, q.src, capped, rules...)
+		} else {
+			res, err = sess.RunCapped(context.Background(), q.src, capped, rules...)
+		}
 		q.took = time.Since(start)
 		return queryDoneMsg{pendingQuery: q, res: res, err: err}
 	}
@@ -435,6 +481,9 @@ type approveMsg struct {
 // it; until then its "ran" line says it waits.
 func (m *model) approve(msg approveMsg) tea.Cmd {
 	q, c := msg.q, msg.conn
+	if c.session != nil { // the asset the question names
+		q.onAsset = c.session.Current()
+	}
 	if ran := m.ranLine(q); ran != nil {
 		ran.summary = "waits for you"
 	}
@@ -516,8 +565,12 @@ func (m *model) ranLine(q pendingQuery) *chatEntry {
 // user sees the result under its "ran" line; an error meant for the agent
 // stays out of the user's way, behind the line's details.
 func (m *model) queryDone(msg queryDoneMsg) tea.Cmd {
+	// a query on one target can read what was typed for another, such as the
+	// inventory of a scan that runs
+	secrets := m.secrets()
+	msg.res.JSON, msg.res.Printed = mqlshell.Hide(msg.res.JSON, secrets), mqlshell.Hide(msg.res.Printed, secrets)
 	if msg.err != nil { // errors can quote what the target said
-		msg.err = mqlshell.WithText(msg.err, hideSecrets(msg.err.Error()))
+		msg.err = mqlshell.WithText(msg.err, hideSecrets(mqlshell.Hide(msg.err.Error(), secrets)))
 	}
 	out := msg.res.JSON
 	if msg.err == nil && msg.res.Truncated > 0 {
@@ -578,6 +631,19 @@ func (m *model) queryDone(msg queryDoneMsg) tea.Cmd {
 		msg.reply <- queryReply{out: reply, err: msg.err, verdict: msg.res.Verdict, target: msg.target}
 	}
 	return nil
+}
+
+// secrets are what the user typed into secret fields in this session, for the
+// connections and the scan.
+func (m *model) secrets() []string {
+	var out []string
+	for _, c := range m.shell.conns {
+		out = append(out, c.cmd.secretValues...)
+	}
+	if m.scan != nil {
+		out = append(out, m.scan.cmd.secretValues...)
+	}
+	return out
 }
 
 // verdictText is a check's result in a word.

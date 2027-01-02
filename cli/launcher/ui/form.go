@@ -42,6 +42,14 @@ type formModel struct {
 	// target… or by an agent that asked to connect: Connect is its primary
 	// button, and what enter on the last field does.
 	connectFirst bool
+	// proposed is a form an agent filled in. A command in it runs only once
+	// all of it was on screen: cmdKey is the command as last drawn, cmdRead
+	// how many of its lines were shown, from the first, and cmdUnread that
+	// some were not.
+	proposed  bool
+	cmdKey    string
+	cmdRead   int
+	cmdUnread bool
 }
 
 // dirty reports whether the user changed a value since the form opened.
@@ -270,8 +278,21 @@ func (f *formModel) command() (command, error) {
 	return buildCommand(f.conn, f.fields, f.values, f.visible)
 }
 
+// unread tells whether the form holds a command that an agent proposed and
+// that was not on screen in full yet; the form then says so.
+func (f *formModel) unread() bool {
+	if f.proposed && f.cmdUnread {
+		f.err = "read the command to its end first: scroll the form, or make the window larger"
+		return true
+	}
+	return false
+}
+
 // submit starts the scan, or shows why the form cannot run yet.
 func (f *formModel) submit() tea.Cmd {
+	if f.unread() {
+		return nil
+	}
 	cmd, err := f.command()
 	if err != nil {
 		f.err = err.Error()
@@ -287,6 +308,9 @@ func (f *formModel) submit() tea.Cmd {
 
 // connect connects to the form's target, without a scan.
 func (f *formModel) connect() tea.Cmd {
+	if f.unread() {
+		return nil
+	}
 	cmd, err := f.command()
 	if err != nil {
 		f.err = err.Error()
@@ -310,6 +334,8 @@ func (f *formModel) valueView(i int) string {
 		v = strings.Repeat("•", min(len(v), 12))
 	case v == "" && i != f.cursor:
 		v = styleFaint.Render("—")
+	default:
+		v = showHidden(visible(v))
 	}
 	switch {
 	case len(f.options[i]) == 0:
