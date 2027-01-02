@@ -151,3 +151,16 @@ func TestConvertMultiSiteDistinctIDs(t *testing.T) {
 		t.Errorf("Ref = %q, want 40012", docs[0].GetFex().GetRef())
 	}
 }
+
+func TestConvertReferenceText(t *testing.T) {
+	docs, err := zap.Convert([]byte(`<OWASPZAPReport><site name="s"><alerts><alertitem><pluginid>1</pluginid><name>n</name>` +
+		`<reference>&lt;p&gt;https://example.com/a&lt;/p&gt;` + "\n" + `&lt;p&gt;ftp://example.com/x&lt;/p&gt;</reference>` +
+		`</alertitem></alerts></site></OWASPZAPReport>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs := docs[0].GetFex().GetDetails().GetReferences()
+	if len(refs) != 2 || refs[0].GetUrl() != "https://example.com/a" || refs[1].GetUrl() != "" || refs[1].GetName() != "ftp://example.com/x" {
+		t.Errorf("references = %+v", refs)
+	}
+}

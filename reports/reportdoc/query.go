@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"go.mondoo.com/cnspec/internal/weburl"
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/mql/llx"
 	"go.mondoo.com/mql/mrn"
@@ -171,9 +172,18 @@ func QueryRemediation(query *policy.Mquery, platformKeys map[string]bool) string
 	return b.String()
 }
 
-// QueryRefs returns the references of a query. It prefers docs.refs (the canonical
-// location) and falls back to the deprecated refs field.
+// QueryRefs returns the references of a query that link to a web page, for the
+// fields a report viewer renders as links. A bundle can hold any text as the url
+// of a reference; QueryReferences renders those too.
 func QueryRefs(query *policy.Mquery) []*policy.MqueryRef {
+	return slices.DeleteFunc(allRefs(query), func(ref *policy.MqueryRef) bool {
+		return !weburl.Is(ref.Url)
+	})
+}
+
+// allRefs returns the references of a query that have a url. It prefers docs.refs
+// (the canonical location) and falls back to the deprecated refs field.
+func allRefs(query *policy.Mquery) []*policy.MqueryRef {
 	refs := query.Refs
 	if query.Docs != nil && len(query.Docs.Refs) > 0 {
 		refs = query.Docs.Refs
@@ -192,7 +202,7 @@ func QueryRefs(query *policy.Mquery) []*policy.MqueryRef {
 // QueryReferences renders a query's references as "Title: URL" lines.
 func QueryReferences(query *policy.Mquery) string {
 	var b strings.Builder
-	for _, ref := range QueryRefs(query) {
+	for _, ref := range allRefs(query) {
 		if b.Len() > 0 {
 			b.WriteString("\n")
 		}

@@ -28,7 +28,7 @@ func (h *localFileHandler) WriteReport(ctx context.Context, report *policy.Repor
 	// ocsf-json, hdf -- and they all carry the same content the dir handlers do:
 	// account ids and ARNs, the MQL source of every check, rendered assessments
 	// with the observed values. See internal/reportfile.
-	f, err := reportfile.Create(trimmedFile)
+	f, err := reportfile.CreatePrivate(trimmedFile)
 	if err != nil {
 		return err
 	}

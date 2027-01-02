@@ -34,7 +34,7 @@ func (c *converter) detectionFinding(resolved *policy.ResolvedPolicy, report *po
 	outcome := reportdoc.OutcomeOf(score).Label()
 	message := title + ": " + outcome
 	if msg := score.MessageLine(); msg != "" {
-		message += " · " + msg
+		message += " · " + truncateUnmapped(msg, "message")
 	}
 
 	finding := ocsf.NewDetectionFinding(ocsf.DetectionFindingActivityCreate)
@@ -109,6 +109,7 @@ func (c *converter) detectionUnmapped(query *policy.Mquery, score *policy.Score,
 
 // detectionAssetError reports an asset that could not be scanned as class 2004.
 func (c *converter) detectionAssetError(errMsg string, ctx *assetContext) ocsf.DetectionFinding {
+	errMsg = truncateUnmapped(errMsg, "error")
 	finding := ocsf.NewDetectionFinding(ocsf.DetectionFindingActivityCreate)
 	finding.Time = c.now
 	finding.SeverityID = assetErrorSeverity

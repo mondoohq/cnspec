@@ -406,7 +406,7 @@ func addAssetErrors(run *sarif.Run, r *policy.ReportCollection, ctx *sarifRunCon
 		return
 	}
 	text := fmt.Sprintf("Asset %s: %s", ctx.asset.Name, errMsg)
-	markdown := "**" + ctx.asset.Name + "** could not be scanned\n\n" + markdownCode(errMsg)
+	markdown := "**" + markdownText(ctx.asset.Name) + "** could not be scanned\n\n" + markdownCode(errMsg)
 	result := sarif.NewRuleResult(sarifAssetErrorRuleID).
 		WithLevel("error").
 		WithKind("fail").
@@ -557,16 +557,18 @@ func checkResultMessage(query *policy.Mquery, score *policy.Score, detail, findi
 
 	// "FAIL · CRITICAL · score 0/100 · <what the check reported>"
 	status := scoreStatusLabel(score)
-	var details string
+	var details, reported string
 	if score != nil && score.Type == policy.ScoreType_Result {
 		details += " · " + reportdoc.RiskSeverityLabel(reportdoc.ScoreRisk(score)) + " · score " + strconv.Itoa(int(score.Value)) + "/100"
 	}
+	mdReported := ""
 	if msg := score.MessageLine(); msg != "" {
-		details += " · " + msg
+		reported = " · " + msg
+		mdReported = " · " + markdownText(msg)
 	}
 
-	text := title + ": " + status + details
-	markdown := "**" + title + "**\n\n" + scoreStatusIcon(score) + " **" + status + "**" + details
+	text := title + ": " + status + details + reported
+	markdown := "**" + title + "**\n\n" + scoreStatusIcon(score) + " **" + status + "**" + details + mdReported
 
 	// The link goes ahead of the assessment, which can run to many lines.
 	text, markdown = appendFindingLink(text, markdown, findingURL)
@@ -842,23 +844,26 @@ func vulnResult(ruleID string, advisory *mvd.Advisory, pkg *mvd.Package, ctx *sa
 	}
 
 	update := "No fixed version is available yet."
+	mdUpdate := update
 	if pkg.Available != "" {
 		update = "Update to " + pkg.Available + "."
+		mdUpdate = "Update to " + markdownText(pkg.Available) + "."
 	}
+	mdPkg := "**" + markdownText(pkg.Name) + "** " + markdownText(pkg.Version)
 
 	text := pkg.Name + " " + pkg.Version + " has known vulnerabilities"
-	markdown := "**" + pkg.Name + "** " + pkg.Version + " has known vulnerabilities"
+	markdown := mdPkg + " has known vulnerabilities"
 	if advisory != nil {
 		title := advisory.Title
 		if title == "" {
 			title = advisory.ID
 		}
 		text = pkg.Name + " " + pkg.Version + " is affected by " + advisory.ID + " (" + title + ")"
-		markdown = "**" + pkg.Name + "** " + pkg.Version + " is affected by **" + advisory.ID + "** — " + title
+		markdown = mdPkg + " is affected by **" + advisory.ID + "** — " + markdownText(title)
 	}
 	text += " · " + reportdoc.RiskSeverityLabel(score) + " (score " + securitySeverity(score) + ") · " + update
 	markdown += "\n\n" + scoreIcon(score) + " **" + reportdoc.RiskSeverityLabel(score) + "**" +
-		" · score " + securitySeverity(score) + " · " + update
+		" · score " + securitySeverity(score) + " · " + mdUpdate
 
 	// The console addresses an advisory on an asset by its plain ID. A package
 	// that no advisory accounts for has no ID the console knows, so no link.
@@ -1083,6 +1088,20 @@ func markdownList(items []string) string {
 		b.WriteString("- " + item)
 	}
 	return b.String()
+}
+
+// markdownEscaper escapes the characters that can start markdown syntax inside a
+// line.
+var markdownEscaper = strings.NewReplacer(
+	"\\", "\\\\", "`", "\\`", "*", "\\*", "_", "\\_", "~", "\\~", "|", "\\|",
+	"[", "\\[", "]", "\\]", "<", "\\<", ">", "\\>", "&", "\\&",
+	"\r", " ", "\n", " ",
+)
+
+// markdownText renders text of the scanned asset, such as its name, a package
+// name or an error message, so that markdown shows it as it is.
+func markdownText(s string) string {
+	return markdownEscaper.Replace(s)
 }
 
 // markdownCode wraps content in a fenced block, growing the fence if the content

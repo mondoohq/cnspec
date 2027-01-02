@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
@@ -165,4 +166,64 @@ func TestNewHTTPClient_NoProxyConfigured(t *testing.T) {
 	client, err := newHTTPClient()
 	require.NoError(t, err)
 	require.NotNil(t, client)
+}
+
+// stalledServer accepts a request and never answers it.
+func stalledServer(t *testing.T, readBody bool) string {
+	t.Helper()
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		if readBody {
+			_, _ = io.Copy(io.Discard, r.Body)
+		}
+		<-release
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) })
+	return srv.URL
+}
+
+func TestUploadFile_GivesUpWhenNothingMoves(t *testing.T) {
+	for name, readBody := range map[string]bool{"during the body": false, "before the response": true} {
+		t.Run(name, func(t *testing.T) {
+			url := stalledServer(t, readBody) + "?X-Goog-Signature=abc"
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			_, err := uploadFile(ctx, url, nil, writeTempFileSize(t, 32<<20), "application/octet-stream", 200*time.Millisecond)
+			require.Error(t, err)
+			assert.NoError(t, ctx.Err(), "the upload gave up on its own")
+			assert.Equal(t, FailureTimeout, ClassifyFailure(err))
+			assert.ErrorContains(t, err, "stalled")
+			assert.NotContains(t, err.Error(), "Signature")
+		})
+	}
+}
+
+func TestUploadFile_SlowProgressIsNotAStall(t *testing.T) {
+	const stall = time.Second
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		for range 6 {
+			time.Sleep(stall / 4)
+			_, _ = io.WriteString(w, "x")
+			w.(http.Flusher).Flush()
+		}
+	}))
+	defer srv.Close()
+
+	res, err := uploadFile(context.Background(), srv.URL, nil, writeTempFile(t, "data"), "application/octet-stream", stall)
+	require.NoError(t, err)
+	body, err := io.ReadAll(res.Response.Body)
+	require.NoError(t, err, "the response took longer than the stall timeout in total")
+	assert.Equal(t, "xxxxxx", string(body))
+	require.NoError(t, res.Response.Body.Close())
+}
+
+func TestUploadFile_ErrorHasNoSignature(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	srv.Close() // refuses connections
+	_, err := UploadFile(context.Background(), srv.URL+"/o?X-Goog-Signature=abc", nil, writeTempFile(t, "data"), "application/octet-stream")
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "Signature")
+	assert.Equal(t, FailureConnectionRefused, ClassifyFailure(err), "the cause stays reachable")
 }

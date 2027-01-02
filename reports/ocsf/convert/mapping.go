@@ -8,11 +8,15 @@
 package convert
 
 import (
+	"iter"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/rs/zerolog/log"
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/cnspec/reports/ocsf"
 	"go.mondoo.com/cnspec/reports/reportdoc"
@@ -139,6 +143,35 @@ func truncateUnmapped(value, what string) string {
 		cut--
 	}
 	return value[:cut] + "\n… " + what + " truncated"
+}
+
+// maxAssetValuesBytes caps the labels, and likewise the annotations, of an asset
+// in one event. An event carries all of them, so a cap on each value alone does
+// not bound it.
+const maxAssetValuesBytes = 4 * maxUnmappedBytes
+
+// cappedValues iterates over the labels or annotations of an asset in key order.
+// Each value is capped like any other, and the entries that no longer fit into
+// maxAssetValuesBytes are left out, with a warning.
+func cappedValues(values map[string]string, what string) iter.Seq2[string, string] {
+	return func(yield func(string, string) bool) {
+		size, omitted := 0, 0
+		for _, key := range slices.Sorted(maps.Keys(values)) {
+			value := truncateUnmapped(values[key], what)
+			if size+len(key)+len(value) > maxAssetValuesBytes {
+				omitted++
+				continue
+			}
+			size += len(key) + len(value)
+			if !yield(key, value) {
+				return
+			}
+		}
+		if omitted > 0 {
+			log.Warn().Int("omitted", omitted).Str("kind", what).
+				Msg("the asset has more labels or annotations than an OCSF event can hold; left some out")
+		}
+	}
 }
 
 func refURLs(query *policy.Mquery) []string {

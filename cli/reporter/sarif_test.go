@@ -205,6 +205,40 @@ func TestSarifWithAssetErrors(t *testing.T) {
 	assert.Contains(t, sarifReport, "test-server")
 }
 
+// Text of the scanned asset is shown as it is and does not become markdown.
+func TestSarifMarkdownShowsAssetTextAsIs(t *testing.T) {
+	const name = "web [a](https://example.com) **b** <i> `c`"
+	const escaped = "web \\[a\\](https://example.com) \\*\\*b\\*\\* \\<i\\> \\`c\\`"
+
+	yr := withAdvisoryAndPackage(reportfixture.Sample())
+	yr.Errors = map[string]string{}
+	for mrn, asset := range yr.Assets {
+		asset.Name = name
+		yr.Errors[mrn] = "connection refused"
+		for _, score := range yr.Reports[mrn].Scores {
+			score.Message = name
+		}
+		vulns := yr.VulnReports["//assets.api.mondoo.app/spaces/test/assets/abc"]
+		vulns.Packages[1] = &mvd.Package{Name: name, Version: name, Available: name, Affected: true, Score: 50}
+		yr.VulnReports[mrn] = vulns
+	}
+
+	count := map[string]int{}
+	for _, run := range toSarif(t, yr).Runs {
+		for _, res := range run.Results {
+			md := *res.Message.Markdown
+			assert.NotContains(t, md, name, "result of %s", *res.RuleID)
+			if n := strings.Count(md, escaped); n > 0 {
+				count[*res.RuleID] = n
+				assert.Contains(t, *res.Message.Text, name, "the plain text stays as it is")
+			}
+		}
+	}
+	assert.Equal(t, 1, count["asset-error"])
+	assert.Equal(t, 3, count["vulnerable-package"])
+	assert.Greater(t, len(count), 2, "the checks carry the message too: %v", count)
+}
+
 func TestSarifAssetErrorCarriesItsKind(t *testing.T) {
 	yr := &policy.ReportCollection{
 		Assets: map[string]*inventory.Asset{

@@ -353,6 +353,16 @@ func TestConvertToDirWritesPrivateFiles(t *testing.T) {
 		info, err := os.Stat(path)
 		require.NoError(t, err)
 		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm(), "%s is not world-readable", path)
+		require.NoError(t, os.Chmod(path, 0o644))
+	}
+
+	// A second run into the same directory does not keep the mode it finds.
+	_, err = ConvertToDir(advisoryReportCollection(), dir, Options{}, EncodingJSON)
+	require.NoError(t, err)
+	for _, path := range written {
+		info, err := os.Stat(path)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm(), "%s is not world-readable after a second run", path)
 	}
 }
 

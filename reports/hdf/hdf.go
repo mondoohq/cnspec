@@ -263,7 +263,7 @@ func writeHDFFile(report *hdfReport, path string) error {
 	// and have a scan -- frequently running as root -- truncate and overwrite the
 	// link's target with the report. See internal/reportfile and, for what is in
 	// the document, ConvertToDir.
-	f, err := reportfile.Create(path)
+	f, err := reportfile.CreatePrivate(path)
 	if err != nil {
 		return err
 	}

@@ -50,10 +50,10 @@ func (c *converter) assetUnmapped(r *policy.ReportCollection, ctx *assetContext)
 	if len(asset.PlatformIds) > 0 {
 		res["platform_ids"] = strings.Join(asset.PlatformIds, ",")
 	}
-	for k, v := range asset.Labels {
+	for k, v := range cappedValues(asset.Labels, "label") {
 		res["label."+k] = v
 	}
-	for k, v := range asset.Annotations {
+	for k, v := range cappedValues(asset.Annotations, "annotation") {
 		res["annotation."+k] = v
 	}
 	if asset.Platform != nil {

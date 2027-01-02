@@ -5,6 +5,7 @@ package upload
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -13,6 +14,16 @@ import (
 
 	"go.mondoo.com/mql/cli/config"
 )
+
+// uploadStallTimeout is how long an upload may go without moving a byte in
+// either direction before it is given up. It limits the silence and not the
+// total time, because a large scan database on a slow line takes long and is
+// still making progress.
+const uploadStallTimeout = 5 * time.Minute
+
+// errStalled is what an upload that made no progress fails with. It wraps
+// context.DeadlineExceeded, so ClassifyFailure reports a timeout.
+var errStalled = fmt.Errorf("upload stalled: %w", context.DeadlineExceeded)
 
 // Result carries the outcome of an upload attempt. BytesSent and Duration are
 // populated even when err is non-nil, so a caller can tell a connection that
@@ -37,12 +48,38 @@ type Result struct {
 type countingReader struct {
 	r io.Reader
 	n atomic.Int64
+	// progress is called for every read, if set.
+	progress func()
 }
 
 func (c *countingReader) Read(p []byte) (int, error) {
 	n, err := c.r.Read(p)
 	c.n.Add(int64(n))
+	if c.progress != nil {
+		c.progress()
+	}
 	return n, err
+}
+
+// watchedBody is a response body whose reads count as progress. Closing it ends
+// the watch.
+type watchedBody struct {
+	io.ReadCloser
+	progress func()
+	stop     func()
+}
+
+func (b *watchedBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if n > 0 {
+		b.progress()
+	}
+	return n, err
+}
+
+func (b *watchedBody) Close() error {
+	defer b.stop()
+	return b.ReadCloser.Close()
 }
 
 // UploadFile uploads a file to a pre-signed URL via HTTP PUT.
@@ -56,7 +93,14 @@ func (c *countingReader) Read(p []byte) (int, error) {
 //
 // The returned Result reports bytes sent and elapsed time on both the success
 // and the error path — see Result.
+//
+// An upload that moves no data for uploadStallTimeout fails with a timeout, and
+// an error of the request never contains the signed URL.
 func UploadFile(ctx context.Context, url string, headers map[string]string, filePath string, contentType string) (Result, error) {
+	return uploadFile(ctx, url, headers, filePath, contentType, uploadStallTimeout)
+}
+
+func uploadFile(ctx context.Context, url string, headers map[string]string, filePath string, contentType string, stallTimeout time.Duration) (Result, error) {
 	file, err := os.Open(filePath)
 	if err != nil {
 		return Result{}, err
@@ -68,10 +112,24 @@ func UploadFile(ctx context.Context, url string, headers map[string]string, file
 		return Result{}, err
 	}
 
-	counter := &countingReader{r: file}
-	req, err := http.NewRequestWithContext(ctx, "PUT", url, counter)
+	client, err := newHTTPClient()
 	if err != nil {
 		return Result{}, err
+	}
+
+	ctx, cancel := context.WithCancelCause(ctx)
+	watchdog := time.AfterFunc(stallTimeout, func() { cancel(errStalled) })
+	stop := func() {
+		watchdog.Stop()
+		cancel(nil)
+	}
+	progress := func() { watchdog.Reset(stallTimeout) }
+
+	counter := &countingReader{r: file, progress: progress}
+	req, err := http.NewRequestWithContext(ctx, "PUT", url, counter)
+	if err != nil {
+		stop()
+		return Result{}, withoutURL(err)
 	}
 
 	for key, value := range headers {
@@ -87,15 +145,22 @@ func UploadFile(ctx context.Context, url string, headers map[string]string, file
 	req.ContentLength = fileInfo.Size()
 	req.Header.Set("Content-Type", contentType)
 
-	client, err := newHTTPClient()
-	if err != nil {
-		return Result{}, err
-	}
-
 	start := time.Now()
 	resp, err := client.Do(req)
 	// BytesSent/Duration are filled in on both paths on purpose.
-	return Result{Response: resp, BytesSent: counter.n.Load(), Duration: time.Since(start)}, err
+	res := Result{Response: resp, BytesSent: counter.n.Load(), Duration: time.Since(start)}
+	if err != nil {
+		if context.Cause(ctx) == errStalled {
+			err = errStalled
+		}
+		stop()
+		return res, withoutURL(err)
+	}
+	// The caller still reads the response, so the watch goes on until it closes
+	// the body.
+	progress()
+	resp.Body = &watchedBody{ReadCloser: resp.Body, progress: progress, stop: stop}
+	return res, nil
 }
 
 // newHTTPClient builds the HTTP client used by UploadFile. Its transport

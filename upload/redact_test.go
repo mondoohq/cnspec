@@ -79,3 +79,12 @@ func TestRedactError_PassesThroughPlainError(t *testing.T) {
 func TestRedactError_Nil(t *testing.T) {
 	require.Equal(t, "", RedactError(nil))
 }
+
+func TestWithoutURL(t *testing.T) {
+	err := withoutURL(&url.Error{Op: "Put", URL: signedURL, Err: context.DeadlineExceeded})
+	assert.Equal(t, "Put: context deadline exceeded", err.Error())
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	_, ok := errors.AsType[*url.Error](err)
+	assert.False(t, ok, "the error that holds the URL is not reachable")
+	assert.NoError(t, withoutURL(nil))
+}
