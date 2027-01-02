@@ -216,14 +216,16 @@ func getServeConfig(runtimeEnv *execruntime.RuntimeEnv, explicitInventory bool) 
 
 	runtime := providers.DefaultRuntime()
 
+	features, disabledFeatures := scan.ParseFeatureFlags(opts.Features)
 	conf := scanConfig{
-		Features:     withRateLimitRetry(opts.GetFeatures()),
-		Strict:       opts.GetStrict(),
-		DoRecord:     viper.GetBool("record"),
-		ReportType:   scan.ReportType_ERROR,
-		OutputFormat: "",
-		runtime:      runtime,
-		AgentMrn:     opts.AgentMrn,
+		Features:         withRateLimitRetry(features),
+		DisabledFeatures: disabledFeatures,
+		Strict:           opts.GetStrict(),
+		DoRecord:         viper.GetBool("record"),
+		ReportType:       scan.ReportType_ERROR,
+		OutputFormat:     "",
+		runtime:          runtime,
+		AgentMrn:         opts.AgentMrn,
 	}
 
 	serviceAccount := opts.GetServiceCredential()
