@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-aws-security
     name: Mondoo AWS Security
-    version: 14.21.1
+    version: 14.21.2
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -376,7 +376,7 @@ policies:
           - uid: mondoo-aws-security-ecr-no-overly-permissive-policy
           - uid: mondoo-aws-security-ecr-repository-continuous-scanning
       - title: Amazon ECS
-        filters: asset.platform == "aws" || asset.platform == "aws-ecs-taskdefinition" || asset.platform == "cloudformation" || asset.family.contains("terraform")
+        filters: asset.platform == "aws-ecs-cluster" || asset.platform == "aws-ecs-taskdefinition" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
           - uid: mondoo-aws-security-ecs-no-privileged-containers
           - uid: mondoo-aws-security-ecs-task-definition-no-host-pid-namespace
@@ -43834,7 +43834,7 @@ queries:
     variants:
       - uid: mondoo-aws-security-ecs-cluster-container-insights-aws
         tags:
-          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-title: AWS ECS Cluster
           mondoo.com/filter-icon: aws
       - uid: mondoo-aws-security-ecs-cluster-container-insights-terraform-hcl
         tags:
@@ -43937,11 +43937,9 @@ queries:
       - url: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/cloudwatch-container-insights.html
         title: Amazon ECS Container Insights
   - uid: mondoo-aws-security-ecs-cluster-container-insights-aws
-    filters: asset.platform == "aws"
+    filters: asset.platform == "aws-ecs-cluster"
     mql: |
-      aws.ecs.clusters.all(
-        settings["containerInsights"] == /^(enabled|enhanced)$/
-      )
+      aws.ecs.cluster.settings["containerInsights"] == /^(enabled|enhanced)$/
   - uid: mondoo-aws-security-ecs-cluster-container-insights-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_ecs_cluster")
     mql: |
@@ -43995,7 +43993,7 @@ queries:
     variants:
       - uid: mondoo-aws-security-ecs-cluster-fargate-encryption-aws
         tags:
-          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-title: AWS ECS Cluster
           mondoo.com/filter-icon: aws
       - uid: mondoo-aws-security-ecs-cluster-fargate-encryption-terraform-hcl
         tags:
@@ -44105,9 +44103,9 @@ queries:
       - url: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-task-storage.html
         title: Fargate task ephemeral storage for Amazon ECS
   - uid: mondoo-aws-security-ecs-cluster-fargate-encryption-aws
-    filters: asset.platform == "aws"
+    filters: asset.platform == "aws-ecs-cluster"
     mql: |
-      aws.ecs.clusters.all(fargateEphemeralStorageKmsKey != empty)
+      aws.ecs.cluster.fargateEphemeralStorageKmsKey != empty
   - uid: mondoo-aws-security-ecs-cluster-fargate-encryption-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_ecs_cluster")
     mql: |
@@ -81346,9 +81344,9 @@ queries:
   - uid: mondoo-aws-security-ecs-container-no-public-ip
     title: Ensure ECS containers are not assigned public IP addresses
     impact: 80
-    filters: asset.platform == "aws"
+    filters: asset.platform == "aws-ecs-cluster"
     mql: |
-      aws.ecs.containers.all(publicIp == empty)
+      aws.ecs.cluster.tasks.all(containers.all(publicIp == empty))
     tags:
       compliance/bsi-sys-1-5: false
       compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-06
@@ -81489,11 +81487,11 @@ queries:
   - uid: mondoo-aws-security-ecs-service-not-internet-reachable
     title: Ensure ECS service tasks are not reachable from the internet
     impact: 80
-    filters: asset.platform == "aws"
+    filters: asset.platform == "aws-ecs-cluster"
     mql: |
       # `exposure` is null for services that do not use awsvpc networking (host/bridge),
       # where the container instance rather than the task decides reachability.
-      aws.ecs.clusters.all(services.all(exposure == null || exposure.internetReachable == false))
+      aws.ecs.cluster.services.all(exposure == null || exposure.internetReachable == false)
     tags:
       compliance/bsi-sys-1-5: false
       compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-06
@@ -81653,7 +81651,7 @@ queries:
     variants:
       - uid: mondoo-aws-security-ecs-task-set-no-public-ip-aws
         tags:
-          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-title: AWS ECS Cluster
           mondoo.com/filter-icon: aws
       - uid: mondoo-aws-security-ecs-task-set-no-public-ip-terraform-hcl
         tags:
@@ -81788,12 +81786,10 @@ queries:
       - url: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-task-networking.html
         title: Fargate task networking
   - uid: mondoo-aws-security-ecs-task-set-no-public-ip-aws
-    filters: asset.platform == "aws"
+    filters: asset.platform == "aws-ecs-cluster"
     mql: |
-      aws.ecs.clusters.all(
-        services.all(
-          taskSets.all(networkConfiguration == null || networkConfiguration.assignPublicIp != "ENABLED")
-        )
+      aws.ecs.cluster.services.all(
+        taskSets.all(networkConfiguration == null || networkConfiguration.assignPublicIp != "ENABLED")
       )
   - uid: mondoo-aws-security-ecs-task-set-no-public-ip-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_ecs_task_set")
@@ -81827,9 +81823,9 @@ queries:
   - uid: mondoo-aws-security-ecs-container-no-latest-tag
     title: Ensure ECS containers do not run images with the mutable latest tag
     impact: 60
-    filters: asset.platform == "aws"
+    filters: asset.platform == "aws-ecs-cluster"
     mql: |
-      aws.ecs.containers.all(image != /:latest$/ && image == /[:@][^\/]*$/)
+      aws.ecs.cluster.tasks.all(containers.all(image != /:latest$/ && image == /[:@][^\/]*$/))
     tags:
       compliance/bsi-sys-1-5: false
       compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ccc-06
@@ -81946,9 +81942,9 @@ queries:
   - uid: mondoo-aws-security-ecs-container-image-from-ecr
     title: Ensure ECS containers pull images from Amazon ECR
     impact: 60
-    filters: asset.platform == "aws"
+    filters: asset.platform == "aws-ecs-cluster"
     mql: |
-      aws.ecs.containers.all(image == /\.dkr\.ecr(-fips)?\.[a-z0-9-]+\.amazonaws\.com\//)
+      aws.ecs.cluster.tasks.all(containers.all(image == /\.dkr\.ecr(-fips)?\.[a-z0-9-]+\.amazonaws\.com\//))
     tags:
       compliance/bsi-sys-1-5: false
       compliance/csa-cloud-controls-matrix-4: false
@@ -82086,7 +82082,7 @@ queries:
   - uid: mondoo-aws-security-ecs-container-supported-fargate-version
     title: Ensure ECS Fargate containers run a supported platform version
     impact: 70
-    filters: asset.platform == "aws"
+    filters: asset.platform == "aws-ecs-cluster"
     mql: |
       # Deny-list of retired Linux Fargate platform versions (1.3.0 was the last
       # pre-1.4.0 version; LATEST currently resolves to 1.4.0). MQL string comparison is
@@ -82094,11 +82090,13 @@ queries:
       # would be incorrect — keep this explicit list and extend it whenever AWS retires
       # another version (including a future 1.4.0):
       # https://docs.aws.amazon.com/AmazonECS/latest/developerguide/platform-fargate.html
-      aws.ecs.containers.where(platformFamily == "Linux" && platformVersion != empty).all(
-        platformVersion != "1.0.0" &&
-        platformVersion != "1.1.0" &&
-        platformVersion != "1.2.0" &&
-        platformVersion != "1.3.0"
+      aws.ecs.cluster.tasks.all(
+        containers.where(platformFamily == "Linux" && platformVersion != empty).all(
+          platformVersion != "1.0.0" &&
+          platformVersion != "1.1.0" &&
+          platformVersion != "1.2.0" &&
+          platformVersion != "1.3.0"
+        )
       )
     tags:
       compliance/bsi-sys-1-5: false
