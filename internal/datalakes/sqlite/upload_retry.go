@@ -91,7 +91,10 @@ func doScanUpload(ctx context.Context, resolver uploadResolver, scanDataPath, as
 			return false, 0, errors.New("no upload URL for scan data store")
 		}
 
-		res, err := upload.UploadFile(ctx, uploadURL.Url, uploadURL.Headers, scanDataPath, "application/octet-stream")
+		// The deadline covers the response body too, so it is lifted after the drain.
+		putCtx, cancel := context.WithTimeout(ctx, uploadTimeout(out.bytesTotal))
+		defer cancel()
+		res, err := upload.UploadFile(putCtx, uploadURL.Url, uploadURL.Headers, scanDataPath, "application/octet-stream")
 		if err != nil {
 			out.lastKind = upload.ClassifyFailure(err)
 			out.lastStatus = 0
@@ -104,13 +107,13 @@ func doScanUpload(ctx context.Context, resolver uploadResolver, scanDataPath, as
 		defer drainAndClose(res.Response.Body)
 
 		if res.Response.StatusCode != http.StatusOK && res.Response.StatusCode != http.StatusCreated {
-			// Truncate to 512 bytes to avoid leaking sensitive details. The
+			// 512 bytes hold the error code and message of a storage service. The
 			// deferred drain consumes whatever is left.
 			body, _ := io.ReadAll(io.LimitReader(res.Response.Body, 512))
 			out.lastKind = upload.FailureHTTPStatus
 			out.lastStatus = res.Response.StatusCode
 			out.lastRes = res
-			out.lastBody = string(body)
+			out.lastBody = upload.SummarizeErrorBody(string(body))
 			out.lastErrMsg = fmt.Sprintf("upload failed with status %d", res.Response.StatusCode)
 			return upstream.RetryableHTTPStatus(res.Response.StatusCode),
 				upstream.RetryAfter(res.Response.Header),
@@ -162,14 +165,32 @@ func doScanUpload(ctx context.Context, resolver uploadResolver, scanDataPath, as
 	return out, nil
 }
 
-// drainAndClose reads a response body to EOF before closing it. Go's transport
+// uploadBaseTimeout is the time one PUT gets on top of the time for its size.
+var uploadBaseTimeout = 2 * time.Minute
+
+// minUploadRate is the slowest transfer, in bytes per second, that an upload
+// attempt still completes at.
+const minUploadRate = 16 << 10
+
+// uploadTimeout bounds one PUT of size bytes, so that a connection that stops
+// moving ends the attempt and not the scan.
+func uploadTimeout(size int64) time.Duration {
+	return uploadBaseTimeout + time.Duration(size/minUploadRate)*time.Second
+}
+
+// maxDrainBytes is how much of a response body is read to keep the connection.
+// The answers of storage services are a few hundred bytes long.
+const maxDrainBytes = 256 << 10
+
+// drainAndClose reads a response body to EOF, or up to maxDrainBytes, before
+// closing it. Go's transport
 // only recycles a connection whose body was fully consumed, and with no
 // api_proxy configured UploadFile runs on http.DefaultTransport's process-wide
 // pool — so a body left undrained costs a pooled connection on every scan.
 // Errors are ignored deliberately: this runs on the way out and must not mask
 // the upload's own result.
 func drainAndClose(body io.ReadCloser) {
-	_, _ = io.Copy(io.Discard, body)
+	_, _ = io.Copy(io.Discard, io.LimitReader(body, maxDrainBytes))
 	_ = body.Close()
 }
 

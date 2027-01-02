@@ -29,6 +29,8 @@ type query struct {
 }
 
 type GraphBuilder struct {
+	// noErrorReports keeps a panic from being reported to Mondoo Platform
+	noErrorReports bool
 	// queries is a map of QrID to query
 	queries []query
 	// datapointCollectors contains the collectors which will receive
@@ -112,6 +114,12 @@ func (b *GraphBuilder) AddUncompilableQuery(c *llx.CodeBundle, compileError stri
 
 func (b *GraphBuilder) AddDatapointType(datapointChecksum string, typ string) {
 	b.datapointType[datapointChecksum] = typ
+}
+
+// WithoutErrorReports keeps a panic during the execution from being reported to
+// Mondoo Platform
+func (b *GraphBuilder) WithoutErrorReports() {
+	b.noErrorReports = true
 }
 
 func (b *GraphBuilder) WithDumpDatapoints() {
@@ -206,6 +214,7 @@ func (b *GraphBuilder) Build(runtime llx.Runtime, assetMrn string) (*GraphExecut
 		ge.resultChan = resultChan
 		ge.executionManager = newExecutionManager(runtime, make(chan runQueueItem, len(queries)),
 			resultChan, b.queryTimeout, b.dumpDatapoints)
+		ge.executionManager.noErrorReports = b.noErrorReports
 	}
 
 	ge.nodes[DatapointCollectorID] = &Node{

@@ -612,3 +612,15 @@ func TestErrNothingScanned(t *testing.T) {
 	assert.NoError(t, (&scanContext{claimedCount: 1}).errNothingScanned())
 	assert.NoError(t, (&scanContext{platformIdsExclude: map[string]struct{}{"x": {}}}).errNothingScanned())
 }
+
+func TestClaimLaneScannerOption(t *testing.T) {
+	services := claimServices(&claimResolver{})
+	on := &policy.ScanParameters{ClaimAssetsEnabled: true}
+
+	t.Setenv(claimAssetsEnvVar, "")
+	assert.True(t, NewLocalScanner().newClaimLane(on, services).active())
+	assert.False(t, NewLocalScanner(WithClaimedAssetsScanned(true)).newClaimLane(on, services).active())
+
+	t.Setenv(claimAssetsEnvVar, "force")
+	assert.True(t, NewLocalScanner(WithClaimedAssetsScanned(true)).newClaimLane(on, services).active(), "the env value wins")
+}

@@ -29,10 +29,11 @@ type FormatOptions struct {
 	AutoUpdateProviders bool
 }
 
-// FormatRecursive iterates recursively through all .mql.yaml files and formats them
+// FormatRecursive iterates recursively through all .mql.yaml files and formats them.
+// It leaves symlinks in a directory alone. A symlink given as the path is followed.
 func FormatRecursive(mqlBundlePath string, opts FormatOptions) error {
 	log.Info().Str("file", mqlBundlePath).Msg("format policy bundle(s)")
-	_, err := os.Stat(mqlBundlePath)
+	root, err := os.Stat(mqlBundlePath)
 	if err != nil {
 		return errors.New("file " + mqlBundlePath + " does not exist")
 	}
@@ -44,6 +45,18 @@ func FormatRecursive(mqlBundlePath string, opts FormatOptions) error {
 
 	for i := range files {
 		f := files[i]
+		if root.IsDir() {
+			// The content of a symlink belongs to another place, which is not
+			// necessarily in the directory.
+			info, err := os.Lstat(f)
+			if err != nil {
+				return err
+			}
+			if !info.Mode().IsRegular() {
+				log.Warn().Str("file", f).Msg("skip a symlink in the directory, format the file that it points to instead")
+				continue
+			}
+		}
 		err := FormatFile(f, opts)
 		if err != nil {
 			return errors.Wrap(err, "could not format file: "+f)

@@ -166,3 +166,21 @@ func TestNewHTTPClient_NoProxyConfigured(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, client)
 }
+
+// The error of a failed upload is shown in reports, and the query string of a
+// signed URL is not part of it.
+func TestUploadFile_ErrorHasNoURLQuery(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "data")
+	require.NoError(t, os.WriteFile(path, []byte("x"), 0o600))
+	srv := httptest.NewServer(nil)
+	srv.Close()
+
+	_, err := UploadFile(context.Background(), srv.URL+"/obj?X-Goog-Signature=8a1f", nil, path, "text/plain")
+	require.ErrorContains(t, err, srv.URL+"/obj")
+	assert.NotContains(t, err.Error(), "8a1f")
+	assert.Equal(t, FailureConnectionRefused, ClassifyFailure(err), "the cause is still there")
+
+	_, err = UploadFile(context.Background(), "http://a b/obj?X-Goog-Signature=8a1f", nil, path, "text/plain")
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "8a1f")
+}

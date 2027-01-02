@@ -44,6 +44,10 @@ type MQLHandler struct {
 	cnqueryFeatures mql.Features
 	documents       map[protocol.DocumentUri]string      // Cache for document contents
 	yamlBundles     map[protocol.DocumentUri]*YAMLBundle // Cache for parsed YAML bundles
+
+	// validations has the documents that are validated now. The value says
+	// whether the document has to be validated once more afterwards.
+	validations map[protocol.DocumentUri]bool
 }
 
 // NewMQLHandler creates a new MQL language server handler
@@ -51,6 +55,7 @@ func NewMQLHandler() *MQLHandler {
 	handler := &MQLHandler{
 		documents:   make(map[protocol.DocumentUri]string),
 		yamlBundles: make(map[protocol.DocumentUri]*YAMLBundle),
+		validations: make(map[protocol.DocumentUri]bool),
 	}
 
 	// Use the same approach as cnquery shell - get the combined schema from DefaultRuntime
@@ -178,7 +183,7 @@ func (h *MQLHandler) completion(context *glsp.Context, params *protocol.Completi
 			}
 		}
 
-		codeBundle, _ := mqlc.Compile(partialMQL, props, mqlc.NewConfig(h.combinedSchema, h.cnqueryFeatures))
+		codeBundle, _ := compileMQL(partialMQL, props, h.combinedSchema, h.cnqueryFeatures)
 		if codeBundle == nil || len(codeBundle.Suggestions) == 0 {
 			log.Debug().
 				Str("partialMQL", partialMQL).
@@ -299,7 +304,7 @@ func (h *MQLHandler) completion(context *glsp.Context, params *protocol.Completi
 	}
 
 	// Compile and get suggestions
-	codeBundle, _ := mqlc.Compile(query, nil, mqlc.NewConfig(h.combinedSchema, h.cnqueryFeatures))
+	codeBundle, _ := compileMQL(query, nil, h.combinedSchema, h.cnqueryFeatures)
 
 	// For completions, we want to ignore compilation errors since the user is still typing
 	if codeBundle == nil || len(codeBundle.Suggestions) == 0 {
@@ -376,7 +381,7 @@ func (h *MQLHandler) getCompletions(query string) []protocol.CompletionItem {
 	parts := strings.Split(query, ".")
 	if len(parts) > 1 {
 		baseResource := parts[0]
-		bundle, err := mqlc.Compile(baseResource, nil, mqlc.NewConfig(h.combinedSchema, h.cnqueryFeatures))
+		bundle, err := compileMQL(baseResource, nil, h.combinedSchema, h.cnqueryFeatures)
 		if err == nil && bundle != nil && len(bundle.Suggestions) > 0 {
 			var items []protocol.CompletionItem
 			lastPart := parts[len(parts)-1]
@@ -581,7 +586,7 @@ func (h *MQLHandler) didOpen(context *glsp.Context, params *protocol.DidOpenText
 	h.mutex.Unlock()
 
 	// Validate the document and publish diagnostics
-	go h.validateDocument(context, params.TextDocument.URI)
+	go h.runValidation(params.TextDocument.URI, func() { h.validateDocument(context, params.TextDocument.URI) })
 	return nil
 }
 
@@ -631,7 +636,7 @@ func (h *MQLHandler) didChange(context *glsp.Context, params *protocol.DidChange
 	// Validate the document and publish diagnostics
 	go func() {
 		time.Sleep(50 * time.Millisecond) // Small delay for document processing
-		h.validateDocument(context, params.TextDocument.URI)
+		h.runValidation(params.TextDocument.URI, func() { h.validateDocument(context, params.TextDocument.URI) })
 	}()
 
 	return nil
@@ -661,9 +666,54 @@ func (h *MQLHandler) didSave(context *glsp.Context, params *protocol.DidSaveText
 	}
 
 	// Validate the document and publish diagnostics
-	go h.validateDocument(context, params.TextDocument.URI)
+	go h.runValidation(params.TextDocument.URI, func() { h.validateDocument(context, params.TextDocument.URI) })
 
 	return nil
+}
+
+// runValidation runs validate for the document, unless a validation of it is
+// running. That one then runs once more when it is done, with the newest
+// content, however many changes came in.
+func (h *MQLHandler) runValidation(uri protocol.DocumentUri, validate func()) {
+	h.mutex.Lock()
+	_, running := h.validations[uri]
+	h.validations[uri] = running
+	h.mutex.Unlock()
+	if running {
+		return
+	}
+
+	for again := true; again; {
+		validate()
+
+		h.mutex.Lock()
+		again = h.validations[uri]
+		if again {
+			h.validations[uri] = false
+		} else {
+			delete(h.validations, uri)
+		}
+		h.mutex.Unlock()
+	}
+}
+
+// maxMQLSize is the size of the longest query, in bytes, that the server
+// compiles. The compiler recurses into nested expressions, so the size of a
+// query limits the stack that it needs.
+const maxMQLSize = 256 << 10
+
+// compileMQL compiles a query. A panic of the compiler is an error, so that one
+// query does not end the server.
+func compileMQL(query string, props mqlc.PropsHandler, schema resources.ResourcesSchema, features mql.Features) (bundle *llx.CodeBundle, err error) {
+	if len(query) > maxMQLSize {
+		return nil, fmt.Errorf("the query is too long to be checked: it has %d bytes, the limit is %d", len(query), maxMQLSize)
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			bundle, err = nil, fmt.Errorf("cannot compile the query: %v", r)
+		}
+	}()
+	return mqlc.Compile(query, props, mqlc.NewConfig(schema, features))
 }
 
 // validateDocument validates the MQL content and publishes diagnostics
@@ -713,7 +763,7 @@ func (h *MQLHandler) validateYAMLMQLNode(mqlNode *MQLNode, diagnostics *[]protoc
 		}
 	}
 
-	_, compileErr := mqlc.Compile(mqlNode.Content, props, mqlc.NewConfig(h.combinedSchema, h.cnqueryFeatures))
+	_, compileErr := compileMQL(mqlNode.Content, props, h.combinedSchema, h.cnqueryFeatures)
 	if compileErr != nil {
 		// Create diagnostic range for the entire MQL node
 		startLine := uint32(mqlNode.StartLine)
@@ -739,7 +789,7 @@ func (h *MQLHandler) validateYAMLMQLNode(mqlNode *MQLNode, diagnostics *[]protoc
 
 func (h *MQLHandler) validateMQL(mqlContent string, diagnostics *[]protocol.Diagnostic) {
 	// Compile the MQL and check for errors
-	_, compileErr := mqlc.Compile(mqlContent, nil, mqlc.NewConfig(h.combinedSchema, h.cnqueryFeatures))
+	_, compileErr := compileMQL(mqlContent, nil, h.combinedSchema, h.cnqueryFeatures)
 
 	if compileErr != nil {
 		// Calculate end position more accurately
@@ -781,7 +831,7 @@ func (h *MQLHandler) codeAction(context *glsp.Context, params *protocol.CodeActi
 
 			// Try to get suggestions by compiling the content
 			mqlContent := h.extractMQLFromContent(content, "codeaction")
-			bundle, _ := mqlc.Compile(mqlContent, nil, mqlc.NewConfig(h.combinedSchema, h.cnqueryFeatures))
+			bundle, _ := compileMQL(mqlContent, nil, h.combinedSchema, h.cnqueryFeatures)
 
 			if bundle != nil && len(bundle.Suggestions) > 0 {
 				// Create quick fix actions for each suggestion
@@ -849,7 +899,7 @@ func (h *MQLHandler) hover(context *glsp.Context, params *protocol.HoverParams) 
 			}
 		}
 
-		codeBundle, _ := mqlc.Compile(expression, props, mqlc.NewConfig(h.combinedSchema, h.cnqueryFeatures))
+		codeBundle, _ := compileMQL(expression, props, h.combinedSchema, h.cnqueryFeatures)
 		if codeBundle == nil {
 			return nil, nil
 		}
@@ -887,7 +937,7 @@ func (h *MQLHandler) hover(context *glsp.Context, params *protocol.HoverParams) 
 	}
 
 	// Compile the query to get rich type information
-	codeBundle, _ := mqlc.Compile(query, nil, mqlc.NewConfig(h.combinedSchema, h.cnqueryFeatures))
+	codeBundle, _ := compileMQL(query, nil, h.combinedSchema, h.cnqueryFeatures)
 	if codeBundle == nil {
 		return nil, nil
 	}

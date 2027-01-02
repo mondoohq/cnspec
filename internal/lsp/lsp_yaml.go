@@ -6,12 +6,12 @@ package lsp
 import (
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/rs/zerolog/log"
 	protocol "github.com/tliron/glsp/protocol_3_16"
 	"go.mondoo.com/mql"
 	"go.mondoo.com/mql/llx"
-	"go.mondoo.com/mql/mqlc"
 	"go.mondoo.com/mql/providers-sdk/v1/resources"
 	"go.mondoo.com/mql/types"
 	"gopkg.in/yaml.v3"
@@ -27,6 +27,30 @@ type MQLNode struct {
 	IsBlock   bool            // Whether this is a block scalar (|) or inline
 	Context   *MQLNodeContext // Additional context about this node
 	YAMLNode  *yaml.Node      // Reference to the original YAML node
+
+	resultTypeOnce sync.Once
+	resultType     types.Type // Type of the query's result, see typeOfResult
+}
+
+// typeOfResult compiles the query once and returns the type of its result, or
+// Any if it does not compile.
+func (n *MQLNode) typeOfResult(schema resources.ResourcesSchema, features mql.Features) types.Type {
+	n.resultTypeOnce.Do(func() {
+		n.resultType = types.Any
+		if n.Content == "" {
+			return
+		}
+		bundle, err := compileMQL(n.Content, nil, schema, features)
+		if err != nil || bundle == nil || bundle.CodeV2 == nil {
+			return
+		}
+		if entrypoints := bundle.CodeV2.Entrypoints(); len(entrypoints) > 0 {
+			if chunk := bundle.CodeV2.Chunk(entrypoints[0]); chunk != nil {
+				n.resultType = chunk.DereferencedTypeV2(bundle.CodeV2)
+			}
+		}
+	})
+	return n.resultType
 }
 
 // MQLNodeContext provides additional context for an MQL node
@@ -61,29 +85,8 @@ func (h *YAMLPropsHandler) Get(name string) *llx.Primitive {
 		return nil
 	}
 
-	// Try to compile the prop to get its actual type
-	// For now, we'll use a simple string type as placeholder
-	// In a full implementation, we would cache compiled props
-	if node.Content != "" {
-		bundle, err := mqlc.Compile(node.Content, nil, mqlc.NewConfig(h.Schema, h.Features))
-		if err == nil && bundle != nil && bundle.CodeV2 != nil {
-			// Get the return type from the compiled code
-			entrypoints := bundle.CodeV2.Entrypoints()
-			if len(entrypoints) > 0 {
-				chunk := bundle.CodeV2.Chunk(entrypoints[0])
-				if chunk != nil {
-					resultType := chunk.DereferencedTypeV2(bundle.CodeV2)
-					return &llx.Primitive{
-						Type: string(resultType),
-					}
-				}
-			}
-		}
-	}
-
-	// Fallback to Any type if we can't determine the type
 	return &llx.Primitive{
-		Type: string(types.Any),
+		Type: string(node.typeOfResult(h.Schema, h.Features)),
 	}
 }
 

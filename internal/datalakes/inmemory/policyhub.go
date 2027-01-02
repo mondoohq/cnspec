@@ -548,6 +548,9 @@ func (db *Db) EntityGraphContentChecksum(ctx context.Context, mrn string) (strin
 }
 
 func (db *Db) fixInvalidatedPolicy(ctx context.Context, wrap *wrapPolicy) error {
+	// The caller of SetPolicy can still hold the policy and compile it again,
+	// which resets its checksums. The updated policy is a copy of our own.
+	wrap.Policy = wrap.CloneVT()
 	wrap.InvalidateGraphChecksums()
 	if _, err := wrap.UpdateChecksums(ctx,
 		time.Now(),
@@ -559,6 +562,7 @@ func (db *Db) fixInvalidatedPolicy(ctx context.Context, wrap *wrapPolicy) error 
 		return err
 	}
 
+	wrap.invalidated = false
 	ok := db.cache.Set(dbIDPolicy+wrap.Mrn, *wrap, 2)
 	if !ok {
 		return errors.New("failed to save policy '" + wrap.Mrn + "' to cache")

@@ -4,6 +4,7 @@
 package scan
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.mondoo.com/cnspec/internal/errorreport"
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/cnspec/policy/scanwarnings"
 	"go.mondoo.com/mql/llx"
@@ -85,7 +87,7 @@ func TestReportCriticalErrors_DedupesCapsAndReportsWithAssetTags(t *testing.T) {
 		errors.New("the 'aws' provider crashed: EOF"),
 	}
 
-	reportCriticalErrors(asset, errs)
+	reportCriticalErrors(context.Background(), asset, errs)
 
 	require.Len(t, calls, 2, "3 repeats of one crash + 1 distinct crash = 2 deduplicated reports")
 	msgs := []string{calls[0].msg, calls[1].msg}
@@ -109,7 +111,7 @@ func TestReportCriticalErrors_NoErrorsIsNoOp(t *testing.T) {
 		called = true
 	})
 
-	reportCriticalErrors(asset, nil)
+	reportCriticalErrors(context.Background(), asset, nil)
 	assert.False(t, called, "no critical errors must mean no report to the platform")
 }
 
@@ -129,7 +131,7 @@ func TestReportCriticalErrors_CapsCount(t *testing.T) {
 		errs = append(errs, fmt.Errorf("distinct crash #%d", i))
 	}
 
-	reportCriticalErrors(asset, errs)
+	reportCriticalErrors(context.Background(), asset, errs)
 	assert.Equal(t, scanwarnings.Max, calls)
 }
 
@@ -145,7 +147,7 @@ func TestReportCriticalErrors_CapsMessageLength(t *testing.T) {
 	})
 
 	long := strings.Repeat("x", scanwarnings.MaxLen+500)
-	reportCriticalErrors(asset, []error{errors.New(long)})
+	reportCriticalErrors(context.Background(), asset, []error{errors.New(long)})
 
 	assert.Len(t, captured, scanwarnings.MaxLen)
 }
@@ -169,7 +171,7 @@ func TestReportCriticalErrors_DoesNotAffectReporterOrExitCode(t *testing.T) {
 
 	withReportErrorFnSpy(t, func(product, version, build, errMsg string, tags map[string]string) {})
 
-	reportCriticalErrors(asset, []error{errors.New("the 'os' provider crashed: connection refused")})
+	reportCriticalErrors(context.Background(), asset, []error{errors.New("the 'os' provider crashed: connection refused")})
 
 	result := r.Reports()
 	require.True(t, result.Ok, "a crash warning must not flip Reports().Ok / the CLI exit code")
@@ -212,4 +214,11 @@ func TestPullsFromRegistry(t *testing.T) {
 	}
 	assert.False(t, pullsFromRegistry(&inventory.Asset{Connections: []*inventory.Config{{Type: "aws"}}}))
 	assert.False(t, pullsFromRegistry(&inventory.Asset{}))
+}
+
+func TestReportCriticalErrors_IncognitoSendsNothing(t *testing.T) {
+	withReportErrorFnSpy(t, func(product, version, build, errMsg string, tags map[string]string) {
+		t.Error("an incognito scan sent a report")
+	})
+	reportCriticalErrors(errorreport.Disable(context.Background()), &inventory.Asset{Mrn: "//assets/1"}, []error{errors.New("the 'os' provider crashed")})
 }

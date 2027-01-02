@@ -22,12 +22,17 @@ func Format(data []byte) ([]byte, error) {
 }
 
 type LintOptions struct {
+	// AutoUpdateProviders installs and updates the providers that the bundle
+	// requires. Lint does not do this unless it is asked to.
+	AutoUpdateProviders bool
+	// SkipProviderDownload keeps Lint from installing providers, also when
+	// AutoUpdateProviders is set.
 	SkipProviderDownload bool
 }
 
 func Lint(schema resources.ResourcesSchema, filename string, data []byte, opts LintOptions) []*bundlefmt.Entry {
 	return bundlefmt.LintPolicyBundle(schema, filename, data, bundlefmt.LintOptions{
-		SkipProviderDownload: opts.SkipProviderDownload,
+		AutoUpdateProviders: opts.AutoUpdateProviders && !opts.SkipProviderDownload,
 	})
 }
 

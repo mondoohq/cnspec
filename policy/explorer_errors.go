@@ -5,6 +5,7 @@ package policy
 
 import (
 	"errors"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -17,6 +18,17 @@ import (
 // notApplicablePrefix starts the message of the error for an asset nothing
 // applies to; the object type (policies, querypacks) follows.
 const notApplicablePrefix = "asset doesn't support any "
+
+// notApplicableHint follows the message where a scan that reports only its
+// errors explains it. The link to the asset comes after it.
+const notApplicableHint = "\nWe could not find a policy that matches your asset.\nEnable policies at:"
+
+var notApplicableMessage = func() *regexp.Regexp {
+	message := regexp.QuoteMeta(notApplicablePrefix) + `\w+`
+	full := `(?:\w+ \(after \d+ attempt\(s\)\): )*rpc error: code = InvalidArgument desc = ` + message
+	hint := regexp.QuoteMeta(notApplicableHint) + `[^\n]*`
+	return regexp.MustCompile(`^(?:` + full + `|(?:` + full + `|` + message + `)` + hint + `)\n?$`)
+}()
 
 type ErrorStatusCode uint32
 
@@ -100,7 +112,10 @@ func IsNotApplicable(err error) bool {
 }
 
 // IsNotApplicableMessage tells the same from an error's text. Reports keep
-// asset errors as text, so whoever prints one has only that.
+// asset errors as text, so whoever prints one has only that. The whole text has
+// to be that error, as it comes from the resolver, from the retry around it or
+// from the report of a scan's errors: an error with another cause can contain
+// the same words.
 func IsNotApplicableMessage(msg string) bool {
-	return strings.Contains(msg, notApplicablePrefix)
+	return notApplicableMessage.MatchString(msg)
 }

@@ -5,12 +5,11 @@ package scan
 
 import (
 	"context"
-	"io"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/cockroachdb/errors"
-	"go.mondoo.com/cnspec"
 	"go.mondoo.com/cnspec/policy"
 	"go.mondoo.com/mql/mqlc"
 )
@@ -43,7 +42,7 @@ func (f *fetcher) fetchBundles(ctx context.Context, conf mqlc.CompilerConfig, ur
 			continue
 		}
 
-		cur, err := f.fetchBundle(url)
+		cur, err := f.fetchBundle(ctx, url)
 		if err != nil {
 			return nil, err
 		}
@@ -69,35 +68,18 @@ func (f *fetcher) fetchBundles(ctx context.Context, conf mqlc.CompilerConfig, ur
 	return res, nil
 }
 
-func (f *fetcher) fetchBundle(url string) (*policy.Bundle, error) {
-	client := http.Client{
+// fetchTimeout bounds the download of one bundle.
+const fetchTimeout = 2 * time.Minute
+
+func (f *fetcher) fetchBundle(ctx context.Context, url string) (*policy.Bundle, error) {
+	return policy.NewHTTPBundleResolver(&http.Client{
+		Timeout: fetchTimeout,
 		CheckRedirect: func(r *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
 			r.URL.Opaque = r.URL.Path
 			return nil
 		},
-	}
-
-	req, err := http.NewRequest("GET", url, nil)
-	if err != nil {
-		return nil, errors.Wrap(err, "failed to set up request to fetch bundle")
-	}
-
-	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; cnspec/"+cnspec.Version+"; +http://www.mondoo.com)")
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != 200 {
-		return nil, errors.New("failed to fetch policy bundle from " + url + ": " + resp.Status)
-	}
-
-	raw, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-
-	return policy.BundleFromYAML(raw)
+	}).Load(ctx, url)
 }

@@ -5,6 +5,7 @@ package bundle
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -22,13 +23,22 @@ func runRulePolicyCyclicDependency(ctx *LintContext, item any) []*Entry {
 		return nil
 	}
 
-	wayBack := newPolicyRefs(ctx.PolicyBundle.Policies).wayBack(p, p, map[*Policy]bool{p: true})
-	if wayBack == nil {
+	if ctx.policyCycles == nil {
+		ctx.policyCycles = findPolicyCycles(ctx.PolicyBundle.Policies)
+	}
+	cycle := ctx.policyCycles.of(p)
+	if cycle == nil {
 		return nil
+	}
+	message := fmt.Sprintf("%s depends on itself through the policies of its groups", policyIdentifier(p))
+	if len(cycle) > maxWayBackPolicies {
+		message += fmt.Sprintf(", with %d other policies", len(cycle)-1)
+	} else {
+		message += ": " + strings.Join(newPolicyRefs(cycle).wayBack(p, p, map[*Policy]bool{p: true}), " -> ")
 	}
 	return []*Entry{{
 		RuleID:  PolicyCyclicDependencyRuleID,
-		Message: fmt.Sprintf("%s depends on itself through the policies of its groups: %s", policyIdentifier(p), strings.Join(wayBack, " -> ")),
+		Message: message,
 		Level:   LevelError,
 		Location: []Location{{
 			File:   ctx.FilePath,
@@ -36,6 +46,64 @@ func runRulePolicyCyclicDependency(ctx *LintContext, item any) []*Entry {
 			Column: p.FileContext.Column,
 		}},
 	}}
+}
+
+// maxWayBackPolicies is the largest number of connected policies for which each
+// of them is reported with the way back to it.
+const maxWayBackPolicies = 100
+
+// policyCycles are the policies of a file that reach themselves.
+type policyCycles struct {
+	refs policyRefs
+	// connected maps each policy to the policies that it reaches and that reach
+	// it, itself included.
+	connected map[*Policy][]*Policy
+}
+
+// of returns the policies that are on cycles together with p, or nil when p is
+// on none.
+func (c *policyCycles) of(p *Policy) []*Policy {
+	if len(c.connected[p]) > 1 || slices.Contains(c.refs.referencedBy(p), p) {
+		return c.connected[p]
+	}
+	return nil
+}
+
+// findPolicyCycles looks at each policy and each reference once (Tarjan's
+// strongly connected components).
+func findPolicyCycles(policies []*Policy) *policyCycles {
+	res := &policyCycles{refs: newPolicyRefs(policies), connected: map[*Policy][]*Policy{}}
+	index := map[*Policy]int{} // in the order of the visits, from 1
+	var stack []*Policy
+
+	// visit returns the lowest index on the stack that p reaches.
+	var visit func(p *Policy) int
+	visit = func(p *Policy) int {
+		index[p] = len(index) + 1
+		low, start := index[p], len(stack)
+		stack = append(stack, p)
+		for _, next := range res.refs.referencedBy(p) {
+			if index[next] == 0 {
+				low = min(low, visit(next))
+			} else if res.connected[next] == nil {
+				low = min(low, index[next])
+			}
+		}
+		if low == index[p] {
+			component := slices.Clone(stack[start:])
+			stack = stack[:start]
+			for _, member := range component {
+				res.connected[member] = component
+			}
+		}
+		return low
+	}
+	for _, p := range policies {
+		if index[p] == 0 {
+			visit(p)
+		}
+	}
+	return res
 }
 
 // policyRefs finds the policies of a file that a policy reference names.

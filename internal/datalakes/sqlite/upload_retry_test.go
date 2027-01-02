@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/iotest"
 	"time"
@@ -229,4 +230,72 @@ func TestDrainAndClose_ClosesEvenWhenReadFails(t *testing.T) {
 	drainAndClose(body)
 
 	assert.True(t, body.closed, "a read error must not leak the body")
+}
+
+// An attempt ends at its deadline when the server does not answer, or does not
+// finish its answer, and the next attempt runs.
+func TestDoScanUpload_StalledServer(t *testing.T) {
+	defer func(d time.Duration) { uploadBaseTimeout = d }(uploadBaseTimeout)
+	uploadBaseTimeout = 200 * time.Millisecond
+
+	for name, stall := range map[string]func(w http.ResponseWriter){
+		"no answer": func(http.ResponseWriter) {},
+		"open body": func(w http.ResponseWriter) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			w.(http.Flusher).Flush()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			release := make(chan struct{})
+			var n atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				if n.Add(1) == 1 {
+					stall(w)
+					<-release
+				}
+			}))
+			defer srv.Close()
+			defer close(release)
+
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				out, err := doScanUpload(context.Background(), &fakeResolver{uploadURL: srv.URL}, testScanDataFile(t), "//assets/a1", nil)
+				assert.NoError(t, err)
+				assert.Equal(t, 2, out.attempts)
+			}()
+			select {
+			case <-done:
+			case <-time.After(20 * time.Second):
+				t.Fatal("the upload does not end")
+			}
+		})
+	}
+}
+
+func TestUploadTimeout(t *testing.T) {
+	assert.Equal(t, 2*time.Minute, uploadTimeout(0))
+	assert.Equal(t, 2*time.Minute+64*time.Second, uploadTimeout(1<<20), "a large database gets the time a slow link needs")
+}
+
+func TestDoScanUpload_ReportsTheErrorCodeOfTheStorage(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, "<Error><Code>ExpiredToken</Code><StringToSign>X-Goog-Credential=svc</StringToSign></Error>")
+	}))
+	defer srv.Close()
+
+	out, err := doScanUpload(context.Background(), &fakeResolver{uploadURL: srv.URL}, testScanDataFile(t), "//assets/a1", nil)
+	require.Error(t, err)
+	assert.Equal(t, "ExpiredToken", uploadOutcomeTags(uploadReportKindFailure, out, "//assets/a1")["responseBody"])
+}
+
+func TestDrainAndClose_StopsAtTheLimit(t *testing.T) {
+	body := &trackedBody{Reader: strings.NewReader(strings.Repeat("x", 2*maxDrainBytes))}
+
+	drainAndClose(body)
+
+	assert.False(t, body.readToIO, "a body without an end is not read to its end")
+	assert.True(t, body.closed)
 }
