@@ -509,7 +509,7 @@ func getCobraScanConfig(cmd *cobra.Command, runtime *providers.Runtime, cliRes *
 		reportType = scan.ReportType_NONE
 	}
 
-	features, disabledFeatures := scan.ParseFeatureFlags(viper.GetStringSlice("features"))
+	features, disabledFeatures := scan.ParseFeatureFlags(opts.Features)
 	features = withRateLimitRetry(features)
 	// --output-scan-db requires the SQLite scan-db datalake (UploadResultsV2);
 	// turn it on automatically so users don't have to know about the feature flag.

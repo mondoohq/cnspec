@@ -216,7 +216,7 @@ func getServeConfig(runtimeEnv *execruntime.RuntimeEnv, explicitInventory bool) 
 
 	runtime := providers.DefaultRuntime()
 
-	features, disabledFeatures := scan.ParseFeatureFlags(viper.GetStringSlice("features"))
+	features, disabledFeatures := scan.ParseFeatureFlags(opts.Features)
 	conf := scanConfig{
 		Features:         withRateLimitRetry(features),
 		DisabledFeatures: disabledFeatures,
