@@ -497,7 +497,7 @@ func detectComputeAIAccess(bom *aibom.AiBom, lambdas []AWSLambdaFunction, gcpFun
 
 func detectLambdaAIAccess(fn AWSLambdaFunction) *aibom.ComputeAIAccess {
 	aiActions := extractAIActionsFromRole(fn.Role)
-	envHints := extractAIEnvHints(fn.Environment)
+	envHints := extractAIEnvHints(fn.EnvironmentNames)
 
 	if len(aiActions) == 0 && len(envHints) == 0 {
 		return nil
@@ -551,7 +551,7 @@ func detectCloudFuncAIAccess(fn GCPCloudFunction, aiRoles map[string][]string) *
 	// Check environment variables for AI hints
 	envHints := map[string]string{}
 	if fn.ServiceConfig != nil {
-		envHints = extractAIEnvHints(fn.ServiceConfig.EnvironmentVariables)
+		envHints = extractAIEnvHints(fn.ServiceConfig.EnvironmentNames)
 	}
 
 	if len(roles) == 0 && len(envHints) == 0 {
@@ -595,7 +595,7 @@ func detectCloudRunAIAccess(svc GCPCloudRunService, aiRoles map[string][]string)
 	envHints := map[string]string{}
 	if svc.Template != nil {
 		for _, c := range svc.Template.Containers {
-			maps.Copy(envHints, extractAIEnvHints(c.Env))
+			maps.Copy(envHints, extractAIEnvHints(c.EnvNames))
 		}
 	}
 
@@ -712,12 +712,14 @@ func extractActionsFromPolicyDoc(doc map[string]any) []string {
 	return actions
 }
 
-func extractAIEnvHints(env map[string]string) map[string]string {
-	if len(env) == 0 {
+// extractAIEnvHints returns the variable names that point to an AI service. The
+// query pack collects only the names.
+func extractAIEnvHints(names []string) map[string]string {
+	if len(names) == 0 {
 		return nil
 	}
 	hints := map[string]string{}
-	for k := range env {
+	for _, k := range names {
 		for _, kw := range aiEnvKeywords {
 			if strings.Contains(strings.ToUpper(k), kw) {
 				hints[k] = "(configured)"
