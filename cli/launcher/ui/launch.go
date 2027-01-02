@@ -5,8 +5,8 @@ package ui
 
 import (
 	"bufio"
+	"bytes"
 	"context"
-	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -42,8 +42,8 @@ type command struct {
 	// for when the command has to go through an inventory file.
 	typed   map[string]*llx.Primitive
 	secrets bool
-	// secretValues are what the user typed into secret fields: the MQL
-	// shell hides them in results.
+	// secretValues are what the user typed into secret fields, and the
+	// credentials in URIs: the MQL shell hides them in results.
 	secretValues []string
 	// values are the form's values by flag or label, secret fields left
 	// out, to fill the form in again for a rescan.
@@ -83,8 +83,8 @@ func (c command) bundleFlags() []string {
 	return out
 }
 
-// buildCommand turns a form's values into a command. Secret values are kept
-// off the command line; see inventoryYAML.
+// buildCommand turns a form's values into a command. Secret values, and URIs
+// with a password in them, are kept off the command line; see inventoryYAML.
 func buildCommand(c forms.Connector, fields []forms.Field, values []string, visible func(int) bool) (command, error) {
 	out := command{conn: c, typed: map[string]*llx.Primitive{}, values: map[string]string{}}
 	declared := map[string]plugin.Flag{}
@@ -117,6 +117,11 @@ func buildCommand(c forms.Connector, fields []forms.Field, values []string, visi
 				key = fd.Label
 			}
 			out.values[key] = v
+			if creds := uriSecrets(v); len(creds) > 0 { // such as mongodb --host
+				out.secrets = true
+				out.secretValues = append(out.secretValues, creds...)
+				out.values[key] = noUserinfo(v)
+			}
 		}
 		switch {
 		case fd.Special != "":
@@ -179,9 +184,7 @@ func splitList(s string) []string {
 // inventoryYAML asks the provider to turn the form into an asset, the way
 // `cnspec scan` parses its own flags, as an inventory. It carries the
 // secrets, so it never goes on the child's command line, where other users
-// can read it, and never to disk where a pipe can take it: the child reads
-// it from /dev/fd/N. Only on Windows, which has no such path, it is a file
-// readable only by this user, removed when the run ends.
+// can read it, and never to disk: the child reads it from its standard input.
 var inventoryOf = inventoryYAML // tests replace the provider's parsing
 
 func inventoryYAML(c command) ([]byte, error) {
@@ -297,9 +300,9 @@ func startScan(c command) (*scanRun, error) {
 	if err != nil {
 		return nil, err
 	}
-	// extra are the child's files from fd 3 on: the progress stream, then
-	// the inventory; Windows passes no extra files
-	var extra, mine []*os.File
+	// extra is the child's fd 3, the progress stream; Windows passes no extra
+	// files
+	var extra []*os.File
 	var prog *progressState
 	var progR *os.File
 	if runtime.GOOS != "windows" {
@@ -307,14 +310,13 @@ func startScan(c command) (*scanRun, error) {
 			extra, prog, progR = append(extra, sw), &progressState{}, sr
 		}
 	}
-	closeAll := func(fs []*os.File) {
-		for _, f := range fs {
+	closeExtra := func() {
+		for _, f := range extra {
 			f.Close()
 		}
 	}
 	fail := func(err error) (*scanRun, error) {
-		closeAll(extra)
-		closeAll(mine)
+		closeExtra()
 		if progR != nil {
 			progR.Close()
 		}
@@ -322,26 +324,14 @@ func startScan(c command) (*scanRun, error) {
 		return nil, err
 	}
 	argv := c.argv()
-	var inventory []byte
+	var stdin io.Reader // nothing to read unless there is an inventory
 	if c.secrets {
-		if inventory, err = inventoryOf(c); err != nil {
+		inventory, err := inventoryOf(c)
+		if err != nil {
 			return fail(err)
 		}
-		path := filepath.Join(dir, "inventory.yml")
-		if runtime.GOOS == "windows" {
-			if err := os.WriteFile(path, inventory, 0o600); err != nil {
-				return fail(err)
-			}
-			inventory = nil
-		} else {
-			ir, iw, err := os.Pipe()
-			if err != nil {
-				return fail(err)
-			}
-			extra, mine = append(extra, ir), append(mine, iw)
-			path = fmt.Sprintf("/dev/fd/%d", 3+len(extra)-1)
-		}
-		argv = append([]string{modeOf(c), "--inventory-file", path}, c.bundleFlags()...)
+		stdin = bytes.NewReader(inventory)
+		argv = append([]string{modeOf(c), "--inventory-file", "-"}, c.bundleFlags()...)
 	}
 	report := ""
 	if modeOf(c) == "scan" {
@@ -358,6 +348,7 @@ func startScan(c command) (*scanRun, error) {
 	cmd.Env = append(append(os.Environ(), c.env...), "MONDOO_AUTO_UPDATE=false")
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
 	cmd.WaitDelay = 5 * time.Second
+	cmd.Stdin = stdin
 	pr, pw := io.Pipe()
 	cmd.Stdout, cmd.Stderr = pw, pw
 	out := &runOutput{}
@@ -374,18 +365,10 @@ func startScan(c command) (*scanRun, error) {
 		cancel()
 		return fail(err)
 	}
-	closeAll(extra) // the child has its own copies; readers end when it exits
+	closeExtra() // the child has its own copy; the reader ends when it exits
 	if prog != nil {
 		go prog.read(progR, r.nudge)
 	}
-	if len(mine) > 0 {
-		iw := mine[0]
-		go func() {
-			_, _ = iw.Write(inventory)
-			iw.Close()
-		}()
-	}
-
 	go func() {
 		sc := bufio.NewScanner(pr)
 		sc.Buffer(make([]byte, 0, 64<<10), 1<<20)
@@ -436,7 +419,7 @@ func (r *scanRun) add(line string) {
 	}
 }
 
-// removeFiles removes the run's files: its inventory and report.
+// removeFiles removes the run's files: its report.
 func (r *scanRun) removeFiles() { os.RemoveAll(r.dir) }
 
 // close stops the child if it still runs and removes its files.

@@ -104,7 +104,8 @@ func box(lines []string, w, h int, title, topRight, bottomRight string, focused 
 	for i := 0; i < h-2; i++ {
 		line := ""
 		if i < len(lines) {
-			line = ansi.Truncate(lines[i], inner, "")
+			// a line break in it would push the lines under it down
+			line = ansi.Truncate(strings.ReplaceAll(lines[i], "\n", " "), inner, "")
 		}
 		out = append(out, side+" "+line+strings.Repeat(" ", max(inner-lipgloss.Width(line), 0))+" "+side)
 	}
