@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-redis-security
     name: Mondoo Redis Security
-    version: 1.0.4
+    version: 1.1.0
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -32,6 +32,7 @@ policies:
         filters: asset.platform == "redisdb"
         checks:
           - uid: mondoo-redis-security-tls-enabled
+          - uid: mondoo-redis-security-plaintext-port-disabled
       - title: Authentication
         filters: asset.platform == "redisdb"
         checks:
@@ -120,6 +121,84 @@ queries:
             ```
 
             If the certificate files were not already loaded at startup, restart the server so the new TLS listener takes effect.
+    refs:
+      - url: https://redis.io/docs/latest/operate/oss_and_stack/management/security/encryption/
+        title: Redis TLS
+  - uid: mondoo-redis-security-plaintext-port-disabled
+    filters: asset.platform == "redisdb"
+    title: Ensure Redis disables the plaintext port
+    impact: 80
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-ivs-03
+      compliance/dora: dora-art-9
+      compliance/hipaa: hipaa-security-ss164-312-e-1-transmission
+      compliance/iso-27001-2022: iso-27001-2022-a-8-24
+      compliance/nis-2: nis-2-21-2-h
+      compliance/nist-csf-1: nist-csf-1-pr-ds-2
+      compliance/nist-csf-2: nist-csf-2-pr-ds-02
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-sc-8
+      compliance/nist-sp-800-171: nist-sp-800-171--3-13-8
+      compliance/owasp-top-10-2025: owasp-top-10-2025-a04
+      compliance/pci-dss-4: pcidss-requirement-4-2-1
+      compliance/soc2-2017: soc2-control-cc6-7-2
+      compliance/vda-isa-5: vda-isa-5-5-1-2
+    mql: |
+      redisdb.instance.port == 0
+    docs:
+      desc: |
+        This check verifies that the server accepts no unencrypted client connections.
+
+        Redis has two separate listeners. `tls-port` opens the encrypted one and `port` opens the plaintext one, and turning on the first does not turn off the second. The plaintext port is set with `port` in `redis.conf` and has to be `0`. It defaults to `6379`, so a configuration that adds only a TLS port serves both. The check fails for any other value, including on a server that has no TLS listener at all.
+
+        **Why this matters**
+
+        A server with both listeners encrypts only the clients that ask for it. A client with an old connection string, a script that calls `redis-cli` without `--tls`, or a library that defaults to the plaintext scheme connects without an error and works normally. Its `AUTH` password, its keys, and its values cross the network in the clear, and nothing on either side reports it.
+
+        Anyone who can capture that traffic reads the password from a single connection and can then sign in as that user, over TLS if they like. The clients that were moved to the encrypted port do not help, because the credential and the data are the same on both.
+
+        Replicas and cluster nodes also use the plaintext port unless they are told otherwise. Set `tls-replication yes`, and `tls-cluster yes` on a cluster, before closing it, or replication stops. Then move every client to the TLS port, because clients that still use the plaintext port lose their connection.
+      audit: |-
+        ### Audit via redis-cli
+
+        1. Read the configured plaintext port:
+
+           ```bash
+           redis-cli CONFIG GET port
+           ```
+
+        If `port` is `0`, the plaintext listener is off and the check passes. If it is any other value, the server accepts unencrypted connections on that port and the check fails. The check also fails when the command is refused with `NOPERM`.
+      remediation:
+        - id: config
+          desc: |-
+            To disable the plaintext port in the server configuration:
+
+            1. Confirm that the TLS listener works and that every client, replica, and cluster node uses it.
+            2. In `redis.conf`, keep the TLS listener and set the plaintext port to `0`:
+
+               ```ini
+               tls-port 6380
+               port 0
+               tls-replication yes
+               ```
+            3. On a cluster, also set `tls-cluster yes`.
+            4. Restart the server so the plaintext listener is closed.
+        - id: cli
+          desc: |-
+            To disable the plaintext port at runtime on a server that already has a working TLS listener:
+
+            1. Connect over TLS, so that the change does not depend on the port you are closing:
+
+               ```bash
+               redis-cli --tls --cacert /etc/redis/tls/ca.crt -p 6380 CONFIG SET port 0
+               ```
+            2. Persist the change to the configuration file:
+
+               ```bash
+               redis-cli --tls --cacert /etc/redis/tls/ca.crt -p 6380 CONFIG REWRITE
+               ```
+
+            Replace `6380` with the TLS port of your server. Redis 6.2.0 and earlier cannot change `port` at runtime, so set it in `redis.conf` and restart the server instead.
     refs:
       - url: https://redis.io/docs/latest/operate/oss_and_stack/management/security/encryption/
         title: Redis TLS
