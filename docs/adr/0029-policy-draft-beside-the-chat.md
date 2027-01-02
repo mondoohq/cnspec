@@ -57,8 +57,7 @@ had before, was not shown.
 8. **A shipped check is copied complete**: MQL, properties, variants, texts and
    tags. It goes into a group of its own with the filters of the group it is
    from, so it runs on the same assets. The tag `mondoo.com/copied-from` has the
-   policy, uid and version, and `mondoo.com/requirements` the rows. The coverage
-   file names both checks.
+   policy, uid and version. The coverage file names both checks.
 9. **The user's severity decides.** When the list has one, the copy gets it as
    its impact: the agent translates the user's words or numbers, as it does for
    new checks. A check for several requirements gets the highest of theirs. A

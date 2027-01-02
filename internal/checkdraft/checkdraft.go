@@ -145,7 +145,7 @@ func Compile(schema resources.ResourcesSchema, src bundle.Source) (*llx.CodeBund
 
 // NewCheck is the draft as a bundle takes it, its uid derived from the title.
 func (d Draft) NewCheck() bundle.NewCheck {
-	return bundle.NewCheck{UID: bundle.CheckUIDForTitle(d.Title), Title: d.Title, Desc: d.Desc, MQL: d.MQL, Filter: d.Filter, Provider: d.Provider, Impact: d.Impact, Requirements: d.Requirements}
+	return bundle.NewCheck{UID: bundle.CheckUIDForTitle(d.Title), Title: d.Title, Desc: d.Desc, MQL: d.MQL, Filter: d.Filter, Provider: d.Provider, Impact: d.Impact}
 }
 
 // compile compiles a query as the policy linter does.

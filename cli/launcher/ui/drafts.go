@@ -255,7 +255,7 @@ func (m *model) saveRequest(req agent.SaveRequest, byAgent bool) (policyRequest,
 			from := requirements.Check{UID: c.UID, Policy: c.Policy}
 			for _, known := range all {
 				if known.from == from {
-					c.Requirements, c.Impact = known.Requirements, known.Impact
+					c.Impact = known.Impact
 				}
 			}
 			out.copies = append(out.copies, copied{c, from})

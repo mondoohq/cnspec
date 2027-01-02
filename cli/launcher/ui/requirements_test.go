@@ -18,8 +18,7 @@ import (
 	"go.mondoo.com/cnspec/policy"
 )
 
-// From a list to a policy whose checks name their requirements, and a coverage
-// file that names the checks.
+// From a list to a policy, and a coverage file that names the checks.
 func TestRequirementsCoverage(t *testing.T) {
 	t.Chdir(t.TempDir())
 	m, _, _ := agentSession(t)
@@ -51,7 +50,7 @@ func TestRequirementsCoverage(t *testing.T) {
 	answer(true)
 	assert.Equal(t, 2, list.Counts().By[requirements.Saved])
 	b := savedBundle(t, "team.mql.yaml")
-	assert.Equal(t, "A-1, A-2", b.Policies[0].Groups[0].Checks[0].Tags[bundle.RequirementsTag])
+	assert.Empty(t, b.Policies[0].Groups[0].Checks[0].Tags, "the coverage file has the link")
 	assert.Contains(t, m.agent.queued[len(m.agent.queued)-1], "3 requirements: 2 covered by a saved policy, 1 open")
 
 	offer("Three", "A-3")
@@ -74,7 +73,7 @@ func TestRequirementsCoverage(t *testing.T) {
 	assert.Equal(t, 3, list.Counts().By[requirements.Saved])
 	b = savedBundle(t, "team.mql.yaml")
 	require.Len(t, b.Policies[0].Groups, 2)
-	assert.Equal(t, map[string]string{bundle.RequirementsTag: "A-3", bundle.CopiedFromTag: "linux/linux-no-guest@"}, b.Policies[0].Groups[1].Checks[0].Tags)
+	assert.Equal(t, map[string]string{bundle.CopiedFromTag: "linux/linux-no-guest@"}, b.Policies[0].Groups[1].Checks[0].Tags)
 	assert.EqualValues(t, 90, b.Policies[0].Groups[1].Checks[0].Impact.Value.Value, "the user's severity")
 	assert.Empty(t, m.shippedCopies(), "it is not offered again")
 

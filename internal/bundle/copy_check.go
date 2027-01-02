@@ -25,8 +25,6 @@ type CopiedCheck struct {
 	// UID is the check's uid in the policy it is from; Policy, Name and Version
 	// are the policy's.
 	UID, Policy, Name, Version string
-	// Requirements are the IDs of the requirements it covers.
-	Requirements []string
 	// Impact is 1 to 100 and replaces the check's own; 0 keeps that.
 	Impact int
 
@@ -185,8 +183,8 @@ func plainFilters(f *Filters) {
 
 // addCopy adds a copied check to the bundle's first policy, in a group with the
 // title and the filters of the one it is from, and returns its uid there, and
-// those of its variants. A check that was copied before gets the requirements
-// only: the file's owner may have changed it since. There is nothing to do where
+// those of its variants. A check that was copied before stays as it
+// is: the file's owner may have changed it since. There is nothing to do where
 // the policy it is from has it. had are the uids the file had before anything
 // was added: a policy with that uid may lack the check, such as a new one in a
 // file named like the shipped policy, and a new check may have taken its uid.
@@ -211,7 +209,6 @@ func addCopy(b *Bundle, policyUID string, had map[string]bool, c CopiedCheck) (u
 	}
 	for _, q := range queriesOf(b) {
 		if from, _, _ := strings.Cut(q.Tags[CopiedFromTag], "@"); from == c.origin() {
-			tagRequirements(q, c.Requirements)
 			return []string{q.Uid}, false, nil
 		}
 	}
@@ -246,7 +243,6 @@ func addCopy(b *Bundle, policyUID string, had map[string]bool, c CopiedCheck) (u
 		q.Tags = map[string]string{}
 	}
 	q.Tags[CopiedFromTag] = c.origin() + "@" + c.Version
-	tagRequirements(q, c.Requirements)
 	if c.Impact > 0 {
 		if q.Impact == nil {
 			q.Impact = &Impact{}
@@ -298,24 +294,4 @@ func copiedGroup(p *Policy, c CopiedCheck, from *PolicyGroup) *PolicyGroup {
 	g := &PolicyGroup{Title: title, Filters: from.Filters}
 	p.Groups = append(p.Groups, g)
 	return g
-}
-
-// tagRequirements adds IDs to a check's RequirementsTag.
-func tagRequirements(q *Mquery, ids []string) {
-	if len(ids) == 0 {
-		return
-	}
-	var all []string
-	if have := q.Tags[RequirementsTag]; have != "" {
-		all = strings.Split(have, ", ")
-	}
-	for _, id := range ids {
-		if !slices.Contains(all, id) {
-			all = append(all, id)
-		}
-	}
-	if q.Tags == nil {
-		q.Tags = map[string]string{}
-	}
-	q.Tags[RequirementsTag] = strings.Join(all, ", ")
 }

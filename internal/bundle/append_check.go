@@ -35,9 +35,6 @@ type NewCheck struct {
 	Provider string
 	// Impact is 1 to 100; 0 leaves it out.
 	Impact int
-	// Requirements are the IDs of the requirements it covers, for its
-	// RequirementsTag.
-	Requirements []string
 }
 
 // Plan is a bundle file with checks added to it, not written yet.
@@ -153,9 +150,6 @@ func AddCheck(b *Bundle, policyUID string, c NewCheck) error {
 	if strings.TrimSpace(c.Desc) != "" {
 		q.Docs = &MqueryDocs{Desc: c.Desc}
 	}
-	if len(c.Requirements) > 0 {
-		q.Tags = map[string]string{RequirementsTag: strings.Join(c.Requirements, ", ")}
-	}
 	if c.Impact > 0 {
 		q.Impact = &Impact{Value: &ImpactValue{Value: int32(c.Impact)}}
 	}
@@ -166,10 +160,6 @@ func AddCheck(b *Bundle, policyUID string, c NewCheck) error {
 	CompletePolicy(policy, c.Provider, c.Filter)
 	return nil
 }
-
-// RequirementsTag is the tag of a check with the IDs of the requirements it
-// covers, in the terms of whoever wrote them, separated by commas.
-const RequirementsTag = "mondoo.com/requirements"
 
 // Policy tags lint requires on every policy (policy-required-tags-missing).
 const (

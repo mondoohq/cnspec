@@ -1,7 +1,7 @@
 # 0027. A policy from a file of requirements, in the chat
 
 - **Status:** Proposed
-- **Date:** 2026-12-30 (point 9: 2026-12-31)
+- **Date:** 2026-12-30 (point 9: 2026-12-31, point 7 changed: 2027-01-01)
 - **Deciders:** @chris-rock
 - **Consulted / Informed:** cnspec launcher owners, policy owners
 
@@ -102,10 +102,16 @@ program is cnspec.
    - A row without an ID gets its row number as ID, and a repeated ID gets it
      added. Rows without a text are not taken; the agent is told which.
    - The list belongs to the conversation and is not kept after it.
-7. **The policy carries the link.** A check gets the IDs of its requirements in
-   the tag `mondoo.com/requirements`, separated by commas. After a question, the
-   full list with checks and reasons is saved as a CSV file. It replaces an
-   earlier coverage file, and no other file.
+7. **The coverage file carries the link.** After a question, the full list is
+   saved as a CSV file: each row with its checks, or the reason it has none. It
+   replaces an earlier coverage file, and no other file.
+   - The policy has no link of its own. A tag on each check with the IDs of its
+     rows was the first version. Nothing reads such a tag, and it says
+     the same as the coverage file in a second place that an edit can make wrong.
+   - The cost: the policy alone does not tell which row a check is for, and for
+     requirements that are not in a table there is no coverage file.
+   - Results per requirement are what a compliance framework is for. Making one
+     from the list is not decided here.
 8. **cnspec reads `.xlsx` with the standard library** (`internal/document`). The format is XML in a
    zip file, and only cell text is needed. A formula gives the value Excel
    stored with it.

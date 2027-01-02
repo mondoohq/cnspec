@@ -68,7 +68,6 @@ func TestCopyCheck(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "Few tries", tries.Title)
 	assert.Zero(t, tries.Impact, "the shipped one stays")
-	tries.Requirements = []string{"R-1"}
 	both, err := CopyCheck(src, "acme-linux", "acme-linux-both")
 	require.NoError(t, err)
 
@@ -93,7 +92,7 @@ func TestCopyCheck(t *testing.T) {
 	assert.Equal(t, []string{`package("openssh-server").installed`}, filterMQL(q.Filters))
 	assert.Equal(t, "4", q.Props[0].Mql)
 	assert.Equal(t, "Set it.", q.Docs.Remediation.Items[0].Desc)
-	assert.Equal(t, map[string]string{"compliance/x": "1", RequirementsTag: "R-1", CopiedFromTag: "acme-linux/acme-linux-tries@2.1.0"}, q.Tags)
+	assert.Equal(t, map[string]string{"compliance/x": "1", CopiedFromTag: "acme-linux/acme-linux-tries@2.1.0"}, q.Tags)
 	require.Len(t, b.Queries, 2)
 	for i, v := range g.Checks[1].Variants {
 		assert.Equal(t, b.Queries[i].Uid, v.Uid)
@@ -112,13 +111,12 @@ func TestCopyCheck(t *testing.T) {
 		assert.Nil(t, v.Impact)
 	}
 
-	// again: no second copy, the requirements are added
-	tries.Requirements = []string{"R-1", "R-2"}
+	// again: no second copy
 	plan, err = PlanChecks(file, nil, []CopiedCheck{tries})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"tries"}, plan.Copies)
 	assert.Empty(t, plan.Added)
-	assert.Contains(t, string(plan.Data), RequirementsTag+": R-1, R-2")
+	assert.Equal(t, string(plan.Before), string(plan.Data))
 	assert.Equal(t, 1, strings.Count(string(plan.Data), "Few tries"))
 
 	// the policy it is from has it
