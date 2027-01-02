@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-aws-security
     name: Mondoo AWS Security
-    version: 14.21.1
+    version: 14.21.2
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -871,7 +871,7 @@ policies:
           - uid: mondoo-aws-security-documentdb-instance-not-internet-reachable
           - uid: mondoo-aws-security-documentdb-snapshot-not-public
       - title: AWS Glue
-        filters: asset.platform == "aws" || asset.platform == "cloudformation" || asset.family.contains("terraform")
+        filters: asset.platform == "aws" || asset.platform == "aws-glue-job" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
           - uid: mondoo-aws-security-glue-job-security-configuration
           - uid: mondoo-aws-security-glue-job-continuous-logging
@@ -57009,7 +57009,7 @@ queries:
     variants:
       - uid: mondoo-aws-security-glue-job-security-configuration-aws
         tags:
-          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-title: AWS Glue Job
           mondoo.com/filter-icon: aws
       - uid: mondoo-aws-security-glue-job-security-configuration-terraform-hcl
         tags:
@@ -57164,8 +57164,9 @@ queries:
       - url: https://docs.aws.amazon.com/glue/latest/dg/encryption-security-configuration.html
         title: AWS Documentation - Setting up encryption in AWS Glue
   - uid: mondoo-aws-security-glue-job-security-configuration-aws
-    filters: asset.platform == "aws"
-    mql: aws.glue.jobs.all(securityConfiguration != empty)
+    filters: asset.platform == "aws-glue-job"
+    mql: |
+      aws.glue.job.securityConfiguration != empty
   - uid: mondoo-aws-security-glue-job-security-configuration-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_glue_job")
     mql: |
@@ -57212,7 +57213,7 @@ queries:
     variants:
       - uid: mondoo-aws-security-glue-job-continuous-logging-aws
         tags:
-          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-title: AWS Glue Job
           mondoo.com/filter-icon: aws
       - uid: mondoo-aws-security-glue-job-continuous-logging-terraform-hcl
         tags:
@@ -57329,11 +57330,11 @@ queries:
       - url: https://docs.aws.amazon.com/glue/latest/dg/monitor-continuous-logging-enable.html
         title: Enabling continuous logging for AWS Glue 4.0 and earlier jobs
   - uid: mondoo-aws-security-glue-job-continuous-logging-aws
-    filters: asset.platform == "aws"
+    filters: asset.platform == "aws-glue-job"
     mql: |
-      aws.glue.jobs.where(command["Name"] == /^(glueetl|gluestreaming)$/ && glueVersion != /^([5-9]|[1-9]\d)(\.|$)/).all(
-        defaultArguments["--enable-continuous-cloudwatch-log"] == "true"
-      )
+      aws.glue.job.command["Name"] != /^(glueetl|gluestreaming)$/ ||
+      aws.glue.job.glueVersion == /^([5-9]|[1-9]\d)(\.|$)/ ||
+      aws.glue.job.defaultArguments["--enable-continuous-cloudwatch-log"] == "true"
   - uid: mondoo-aws-security-glue-job-continuous-logging-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_glue_job")
     mql: |
@@ -58348,7 +58349,7 @@ queries:
     variants:
       - uid: mondoo-aws-security-glue-job-supported-version-aws
         tags:
-          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-title: AWS Glue Job
           mondoo.com/filter-icon: aws
       - uid: mondoo-aws-security-glue-job-supported-version-terraform-hcl
         tags:
@@ -58473,8 +58474,9 @@ queries:
       - url: https://docs.aws.amazon.com/securityhub/latest/userguide/glue-controls.html
         title: AWS Documentation - AWS Glue controls
   - uid: mondoo-aws-security-glue-job-supported-version-aws
-    filters: asset.platform == "aws"
-    mql: aws.glue.jobs.all(glueVersion == /^[3-6]\.0$/)
+    filters: asset.platform == "aws-glue-job"
+    mql: |
+      aws.glue.job.glueVersion == /^[3-6]\.0$/
   - uid: mondoo-aws-security-glue-job-supported-version-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_glue_job")
     mql: |
@@ -58521,7 +58523,7 @@ queries:
     variants:
       - uid: mondoo-aws-security-glue-job-arguments-no-secrets-aws
         tags:
-          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-title: AWS Glue Job
           mondoo.com/filter-icon: aws
       - uid: mondoo-aws-security-glue-job-arguments-no-secrets-terraform-hcl
         tags:
@@ -58668,22 +58670,20 @@ queries:
       - url: https://docs.aws.amazon.com/glue/latest/dg/connection-properties-secrets-manager.html
         title: Storing connection credentials in AWS Secrets Manager
   - uid: mondoo-aws-security-glue-job-arguments-no-secrets-aws
-    filters: asset.platform == "aws"
+    filters: asset.platform == "aws-glue-job"
     mql: |
-      aws.glue.jobs.all(
-        defaultArguments == empty ||
-        defaultArguments.values.none(
-          _ == /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ ||
-          _ == /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ ||
-          _ == /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/\s:@]+:[^\/\s:@]+@/
-        ) &&
-        defaultArguments.where(
-          key == /(?i)(password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)/ &&
-          key != /(?i)(arn|name|id|path|url|uri|file|prefix|parameter|endpoint|ttl|expiry|expiration|region|table|bucket|issuer|audience|header|type|length|version)$/ &&
-          value != empty &&
-          value != /^(arn:aws|\/)|\.(arn|name|id)$/
-        ) == empty
-      )
+      aws.glue.job.defaultArguments == empty ||
+      aws.glue.job.defaultArguments.values.none(
+        _ == /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ ||
+        _ == /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ ||
+        _ == /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/\s:@]+:[^\/\s:@]+@/
+      ) &&
+      aws.glue.job.defaultArguments.where(
+        key == /(?i)(password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)/ &&
+        key != /(?i)(arn|name|id|path|url|uri|file|prefix|parameter|endpoint|ttl|expiry|expiration|region|table|bucket|issuer|audience|header|type|length|version)$/ &&
+        value != empty &&
+        value != /^(arn:aws|\/)|\.(arn|name|id)$/
+      ) == empty
   - uid: mondoo-aws-security-glue-job-arguments-no-secrets-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_glue_job")
     mql: |
