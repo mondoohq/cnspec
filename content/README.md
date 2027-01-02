@@ -37,6 +37,7 @@ Our comprehensive collection of security policies covers major platforms and ser
 - **AWS** - `mondoo-aws-security.mql.yaml` - Comprehensive AWS security baseline and best practices
 - **AWS Resilience** - `mondoo-aws-resilience.mql.yaml` - AWS availability, backup, and recovery checks for databases, compute, networking, and storage
 - **Azure** - `mondoo-azure-security.mql.yaml` - Microsoft Azure security configuration and compliance checks
+- **Azure Resilience** - `mondoo-azure-resilience.mql.yaml` - Azure availability, backup, and recovery checks for databases, compute, and storage
 - **DigitalOcean** - `mondoo-digitalocean-security.mql.yaml` - DigitalOcean Droplets, Databases, Load Balancers, DOKS, Spaces, and App Platform security
 - **Exoscale** - `mondoo-exoscale-security.mql.yaml` - Exoscale security groups, compute instances, SKS clusters, managed databases, KMS keys, and IAM security
 - **GCP** - `mondoo-gcp-security.mql.yaml` - Google Cloud Platform security assessment and hardening
@@ -75,7 +76,7 @@ Our comprehensive collection of security policies covers major platforms and ser
 ### Network Devices
 
 - **Arista EOS** - `mondoo-arista-eos-security.mql.yaml` - Arista EOS network device security hardening
-- **Check Point** - `mondoo-checkpoint-security.mql.yaml` - Check Point Security Management servers, access policy, gateways, VPN communities, and Gaia hardening
+- **Check Point** - `mondoo-checkpoint-security.mql.yaml` - Check Point Security Management servers, Security Gateways and clusters: access policy, threat prevention, VPN communities, and Gaia hardening
 - **Cisco APIC** - `mondoo-cisco-apic-security.mql.yaml` - Cisco ACI fabric security configuration through the APIC controllers
 - **Cisco Meraki** - `mondoo-meraki-security.mql.yaml` - Secure Cisco Meraki Dashboard access, wireless, security appliances, and switches
 - **Cisco IOS-XE** - `mondoo-cisco-iosxe-security.mql.yaml` - Cisco IOS-XE security configuration and hardening

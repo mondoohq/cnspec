@@ -1,0 +1,1533 @@
+# Copyright Mondoo, Inc. 2024, 2027
+# SPDX-License-Identifier: BUSL-1.1
+policies:
+  - uid: mondoo-azure-resilience
+    name: Mondoo Microsoft Azure Resilience
+    version: 1.0.0
+    license: BUSL-1.1
+    tags:
+      mondoo.com/category: best-practices
+      mondoo.com/platform: azure,cloud
+      mondoo.com/icon: azure
+    require:
+      - provider: azure
+      - provider: terraform
+      - provider: bicep
+    authors:
+      - name: Mondoo, Inc.
+        email: hello@mondoo.com
+    summary: Validate Azure availability, backups, and redundancy for databases, virtual machines, and storage
+    docs:
+      desc: |
+        The Mondoo Azure Resilience policy finds Azure resources that would stop working or lose data when a server, an availability zone, or a region fails, or when data is deleted by mistake. It covers high availability, backups and their retention, versioning, and redundancy across regions.
+
+        A finding here is a risk to availability, not a weakness that an attacker can use. For checks of the security configuration, use the Mondoo Microsoft Azure Security policy next to this one. Some of the settings raise the cost of a resource, so apply the policy to the subscriptions whose workloads have to stay available, such as production.
+
+        Learn more about scanning Azure in the [cnspec Azure documentation](https://mondoo.com/docs/cnspec/cloud/azure).
+
+        Have suggestions for new checks in this policy? Visit our [cnspec repository](https://github.com/mondoohq/cnspec).
+    groups:
+      - title: Azure Database for MySQL
+        filters: asset.platform == "azure-mysql-flexible-server" || asset.platform == "bicep" || asset.family.contains("terraform")
+        docs:
+          desc: |
+            High availability and geo-redundant backups for MySQL flexible servers.
+        checks:
+          - uid: mondoo-azure-resilience-mysql-flexible-geo-redundant-backup
+          - uid: mondoo-azure-resilience-mysql-flexible-high-availability
+      - title: Azure Storage
+        filters: asset.platform == "azure-storage-account" || asset.platform == "bicep" || asset.family.contains("terraform")
+        docs:
+          desc: |
+            Blob versioning and geo-redundant storage for storage accounts.
+        checks:
+          - uid: mondoo-azure-resilience-storage-blob-versioning-enabled
+          - uid: mondoo-azure-resilience-storage-geo-redundancy
+      - title: Azure Monitor
+        filters: asset.platform == "azure" || asset.platform == "bicep" || asset.family.contains("terraform")
+        docs:
+          desc: |
+            Notifications about Azure outages that affect the subscription.
+        checks:
+          - uid: mondoo-azure-resilience-service-health-alert-exists
+      - title: Azure Database for PostgreSQL
+        filters: asset.platform == "azure-postgresql-flexible-server" || asset.platform == "bicep" || asset.family.contains("terraform")
+        docs:
+          desc: |
+            High availability for PostgreSQL flexible servers.
+        checks:
+          - uid: mondoo-azure-resilience-postgresql-flexible-high-availability
+      - title: Azure Backup
+        filters: asset.platform == "azure" || asset.platform == "azure-recovery-services-vault" || asset.platform == "bicep" || asset.family.contains("terraform")
+        docs:
+          desc: |
+            Backups of virtual machines and the retention of backup policies.
+        checks:
+          - uid: mondoo-azure-resilience-vm-backup-enabled
+          - uid: mondoo-azure-resilience-backup-policy-daily-retention
+queries:
+  - uid: mondoo-azure-resilience-mysql-flexible-geo-redundant-backup
+    title: Ensure MySQL flexible servers keep geo-redundant backups
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-bcr-08
+      compliance/dora: dora-art-12
+      compliance/hipaa: hipaa-security-ss164-308-a-7-ii-a-contingency-plan-data-backup-plan
+      compliance/iso-27001-2022: iso-27001-2022-a-8-13
+      compliance/nis-2: nis-2-21-2-c
+      compliance/nist-csf-1: nist-csf-1-pr-ip-4
+      compliance/nist-csf-2: nist-csf-2-pr-ds-11
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cp-9
+      compliance/nist-sp-800-171: false
+      compliance/owasp-top-10-2025: false
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc9-1-1
+      compliance/vda-isa-5: false
+    variants:
+      - uid: mondoo-azure-resilience-mysql-flexible-geo-redundant-backup-azure
+        tags:
+          mondoo.com/filter-title: Azure MySQL Flexible Server
+          mondoo.com/filter-icon: azure
+      - uid: mondoo-azure-resilience-mysql-flexible-geo-redundant-backup-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-azure-resilience-mysql-flexible-geo-redundant-backup-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-azure-resilience-mysql-flexible-geo-redundant-backup-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-azure-resilience-mysql-flexible-geo-redundant-backup-bicep
+        tags:
+          mondoo.com/filter-title: Bicep
+          mondoo.com/filter-icon: bicep
+    docs:
+      desc: |
+        This check verifies that an Azure Database for MySQL flexible server stores its automatic backups in a second region as well.
+
+        By default the backups stay in the region of the server. The option **Geo-redundancy** under **Compute + storage** copies them to the paired Azure region.
+
+        You can turn the option on later for a server without high availability and for a server with same-zone high availability. A server with zone-redundant high availability accepts it only when the server is created.
+
+        **Why this matters**
+
+        If a region is down or lost, a server without geo-redundant backups cannot be restored anywhere else. The database stays unavailable until the region returns, and there is no copy to fall back on.
+
+        With geo-redundant backups, you can restore the server in the paired region while the outage lasts. You lose at most the changes that were not copied yet.
+
+        A server that holds only test data, or whose data must not leave its region, does not need this.
+      audit: |
+        ### Audit via Portal
+
+        1. Open **Azure Database for MySQL flexible servers** in the Azure Portal and select the server.
+        2. Under **Settings**, select **Compute + storage** and find **Geo-redundancy** in the backup section.
+
+        A passing server has geo-redundant backup turned on. A failing server has it turned off.
+
+        ### Audit via CLI
+
+        Read the backup settings of the server:
+
+        ```bash
+        az mysql flexible-server show --resource-group <ResourceGroupName> --name <ServerName> --query "backup.geoRedundantBackup"
+        ```
+
+        A passing server returns `Enabled`. A failing server returns `Disabled`.
+      remediation:
+        - id: portal
+          desc: |
+            To turn on geo-redundant backups using the Azure Portal:
+
+            1. Open **Azure Database for MySQL flexible servers** and select the server.
+            2. Under **Settings**, select **Compute + storage**.
+            3. In the backup section, turn on **Geo-redundancy**.
+            4. Select **Save**.
+
+            A server with zone-redundant high availability does not offer this change. Restore it to a new server with geo-redundancy turned on, and move the applications to the new server.
+        - id: cli
+          desc: |
+            To turn on geo-redundant backups using the Azure CLI:
+
+            ```bash
+            az mysql flexible-server update --resource-group <ResourceGroupName> --name <ServerName> --geo-redundant-backup Enabled
+            ```
+
+            Azure rejects the change on a server with zone-redundant high availability. Create a new server with the same option and move the data to it.
+        - id: terraform
+          desc: |
+            To turn on geo-redundant backups in Terraform, set `geo_redundant_backup_enabled` to `true`. Changing this argument on an existing server makes Terraform replace it, so check the plan and change a running server with the Azure CLI first:
+
+            ```hcl
+            resource "azurerm_mysql_flexible_server" "example" {
+              name                = "example-mysql"
+              resource_group_name = "example"
+              location            = "westeurope"
+              sku_name            = "GP_Standard_D2ds_v4"
+
+              administrator_login    = "exampleadmin"
+              administrator_password = var.administrator_password
+
+              geo_redundant_backup_enabled = true
+            }
+            ```
+        - id: bicep
+          desc: |
+            To turn on geo-redundant backups in Bicep:
+
+            ```bicep
+            param administratorLogin string
+            @secure()
+            param administratorLoginPassword string
+
+            resource mysqlServer 'Microsoft.DBforMySQL/flexibleServers@2023-12-30' = {
+              name: 'example-mysql'
+              location: resourceGroup().location
+              sku: {
+                name: 'Standard_D2ds_v4'
+                tier: 'GeneralPurpose'
+              }
+              properties: {
+                version: '8.0.21'
+                administratorLogin: administratorLogin
+                administratorLoginPassword: administratorLoginPassword
+                backup: {
+                  backupRetentionDays: 14
+                  geoRedundantBackup: 'Enabled'
+                }
+              }
+            }
+            ```
+    refs:
+      - url: https://learn.microsoft.com/en-us/azure/mysql/flexible-server/concepts-backup-restore
+        title: Backup and restore in Azure Database for MySQL flexible server
+  - uid: mondoo-azure-resilience-mysql-flexible-geo-redundant-backup-azure
+    filters: asset.platform == "azure-mysql-flexible-server"
+    mql: |
+      azure.subscription.mySql.flexibleServer.geoRedundantBackup == "Enabled"
+  - uid: mondoo-azure-resilience-mysql-flexible-geo-redundant-backup-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "azurerm_mysql_flexible_server")
+    mql: |
+      terraform.resources("azurerm_mysql_flexible_server").all(
+        arguments["geo_redundant_backup_enabled"] == true
+      )
+  - uid: mondoo-azure-resilience-mysql-flexible-geo-redundant-backup-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "azurerm_mysql_flexible_server")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "azurerm_mysql_flexible_server" && change.actions.any(_ != /delete|forget/)).all(
+        change.after["geo_redundant_backup_enabled"] == true
+      )
+  - uid: mondoo-azure-resilience-mysql-flexible-geo-redundant-backup-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "azurerm_mysql_flexible_server")
+    mql: |
+      terraform.state.resources.where(type == "azurerm_mysql_flexible_server").all(
+        values["geo_redundant_backup_enabled"] == true
+      )
+  - uid: mondoo-azure-resilience-mysql-flexible-geo-redundant-backup-bicep
+    filters: asset.platform == "bicep" && bicep.resources.any(type == "Microsoft.DBforMySQL/flexibleServers")
+    mql: |
+      bicep.resources.where(type == "Microsoft.DBforMySQL/flexibleServers").all(
+        properties["backup"]["geoRedundantBackup"] == "Enabled"
+      )
+  - uid: mondoo-azure-resilience-storage-blob-versioning-enabled
+    title: Ensure blob versioning is enabled on storage accounts
+    impact: 50
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-bcr-08
+      compliance/dora: dora-art-12
+      compliance/hipaa: hipaa-security-ss164-308-a-7-ii-a-contingency-plan-data-backup-plan
+      compliance/iso-27001-2022: iso-27001-2022-a-8-13
+      compliance/nis-2: nis-2-21-2-c
+      compliance/nist-csf-1: nist-csf-1-pr-ip-4
+      compliance/nist-csf-2: nist-csf-2-pr-ds-11
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cp-9
+      compliance/nist-sp-800-171: false
+      compliance/owasp-top-10-2025: false
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc9-1-1
+      compliance/vda-isa-5: false
+    variants:
+      - uid: mondoo-azure-resilience-storage-blob-versioning-enabled-azure
+        tags:
+          mondoo.com/filter-title: Azure Storage Account
+          mondoo.com/filter-icon: azure
+      - uid: mondoo-azure-resilience-storage-blob-versioning-enabled-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-azure-resilience-storage-blob-versioning-enabled-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-azure-resilience-storage-blob-versioning-enabled-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-azure-resilience-storage-blob-versioning-enabled-bicep
+        tags:
+          mondoo.com/filter-title: Bicep
+          mondoo.com/filter-icon: bicep
+    docs:
+      desc: |
+        This check verifies that a storage account keeps the earlier versions of a blob when the blob is changed or deleted.
+
+        The setting is **Enable versioning for blobs** under **Data management** > **Data protection**. It is off on a new account.
+
+        **Why this matters**
+
+        A job with a bug can write empty or broken files over good ones. Without versions, the good content is gone at that moment, and you can only restore it from a separate backup.
+
+        With versioning, every write keeps the state before it. You copy the last good version back and the file is repaired. Ransomware that overwrites blobs with encrypted content is undone in the same way.
+
+        Every version is stored and billed. Add a lifecycle rule that deletes old versions after some weeks. For data that changes all the time, such as temporary files, use a separate account without versioning.
+
+        Accounts with a hierarchical namespace, general-purpose v1 accounts and premium file share accounts do not support versioning and are not reported.
+      audit: |
+        ### Audit via Portal
+
+        1. Open **Storage accounts** in the Azure Portal and select the account.
+        2. Under **Data management**, select **Data protection**.
+        3. In the **Tracking** section, find **Enable versioning for blobs**.
+
+        A passing account has the box selected. A failing account has it cleared.
+
+        ### Audit via CLI
+
+        Read the blob service settings of the account:
+
+        ```bash
+        az storage account blob-service-properties show --account-name <StorageAccountName> --resource-group <ResourceGroupName> --query "isVersioningEnabled"
+        ```
+
+        A passing account returns `true`. A failing account returns `false` or no value.
+      remediation:
+        - id: portal
+          desc: |
+            To enable blob versioning using the Azure Portal:
+
+            1. Open **Storage accounts** and select the account.
+            2. Under **Data management**, select **Data protection**.
+            3. In the **Tracking** section, select **Enable versioning for blobs**.
+            4. Choose whether to keep all versions or to delete them after a number of days.
+            5. Select **Save**.
+        - id: cli
+          desc: |
+            To enable blob versioning using the Azure CLI:
+
+            ```bash
+            az storage account blob-service-properties update --account-name <StorageAccountName> --resource-group <ResourceGroupName> --enable-versioning true
+            ```
+        - id: terraform
+          desc: |
+            To enable blob versioning in Terraform:
+
+            ```hcl
+            resource "azurerm_storage_account" "example" {
+              name                     = "examplestorageaccount"
+              resource_group_name      = "example-rg"
+              location                 = "westeurope"
+              account_tier             = "Standard"
+              account_replication_type = "LRS"
+
+              blob_properties {
+                versioning_enabled = true
+              }
+            }
+            ```
+        - id: bicep
+          desc: |
+            To enable blob versioning in Bicep:
+
+            ```bicep
+            resource storageAccount 'Microsoft.Storage/storageAccounts@2023-05-01' = {
+              name: 'examplestorageaccount'
+              location: resourceGroup().location
+              sku: {
+                name: 'Standard_LRS'
+              }
+              kind: 'StorageV2'
+              properties: {
+                minimumTlsVersion: 'TLS1_2'
+              }
+            }
+
+            resource blobServices 'Microsoft.Storage/storageAccounts/blobServices@2023-05-01' = {
+              parent: storageAccount
+              name: 'default'
+              properties: {
+                isVersioningEnabled: true
+              }
+            }
+            ```
+    refs:
+      - url: https://learn.microsoft.com/en-us/azure/storage/blobs/versioning-overview
+        title: Blob versioning
+      - url: https://learn.microsoft.com/en-us/azure/storage/blobs/versioning-enable
+        title: Enable and manage blob versioning
+  - uid: mondoo-azure-resilience-storage-blob-versioning-enabled-azure
+    filters: asset.platform == "azure-storage-account"
+    mql: |
+      azure.subscription.storage.account.kind == /^(Storage|FileStorage)$/ ||
+      azure.subscription.storage.account.isHnsEnabled == true ||
+      azure.subscription.storage.account.blobProperties.isVersioningEnabled == true
+  - uid: mondoo-azure-resilience-storage-blob-versioning-enabled-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "azurerm_storage_account")
+    mql: |
+      terraform.resources("azurerm_storage_account").all(
+        arguments["account_kind"] == /^(Storage|FileStorage)$/ ||
+        arguments["is_hns_enabled"] == true ||
+        blocks.where(type == "blob_properties").any(arguments["versioning_enabled"] == true)
+      )
+  - uid: mondoo-azure-resilience-storage-blob-versioning-enabled-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "azurerm_storage_account")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "azurerm_storage_account" && change.actions.any(_ != /delete|forget/)).all(
+        change.after["account_kind"] == /^(Storage|FileStorage)$/ ||
+        change.after["is_hns_enabled"] == true ||
+        change.after["blob_properties"] != empty &&
+        change.after["blob_properties"].all(_["versioning_enabled"] == true)
+      )
+  - uid: mondoo-azure-resilience-storage-blob-versioning-enabled-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "azurerm_storage_account")
+    mql: |
+      terraform.state.resources.where(type == "azurerm_storage_account").all(
+        values["account_kind"] == /^(Storage|FileStorage)$/ ||
+        values["is_hns_enabled"] == true ||
+        values["blob_properties"] != empty &&
+        values["blob_properties"].all(_["versioning_enabled"] == true)
+      )
+  - uid: mondoo-azure-resilience-storage-blob-versioning-enabled-bicep
+    filters: asset.platform == "bicep" && bicep.resources.any(type == "Microsoft.Storage/storageAccounts/blobServices")
+    mql: |
+      bicep.resources.where(type == "Microsoft.Storage/storageAccounts").any(properties["isHnsEnabled"] == true) ||
+      bicep.resources.where(type == "Microsoft.Storage/storageAccounts/blobServices").all(
+        properties["isVersioningEnabled"] == true
+      )
+  - uid: mondoo-azure-resilience-storage-geo-redundancy
+    title: Ensure storage accounts replicate data to a second region
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-bcr-11
+      compliance/dora: dora-art-11
+      compliance/hipaa: hipaa-security-ss164-308-a-7-i-contingency-plan
+      compliance/iso-27001-2022: iso-27001-2022-a-8-14
+      compliance/nis-2: nis-2-21-2-c
+      compliance/nist-csf-1: nist-csf-1-pr-pt-5
+      compliance/nist-csf-2: nist-csf-2-pr-ir-03
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cp-10
+      compliance/nist-sp-800-171: false
+      compliance/owasp-top-10-2025: false
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc9-1-1
+      compliance/vda-isa-5: false
+    variants:
+      - uid: mondoo-azure-resilience-storage-geo-redundancy-azure
+        tags:
+          mondoo.com/filter-title: Azure Storage Account
+          mondoo.com/filter-icon: azure
+      - uid: mondoo-azure-resilience-storage-geo-redundancy-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-azure-resilience-storage-geo-redundancy-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-azure-resilience-storage-geo-redundancy-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-azure-resilience-storage-geo-redundancy-bicep
+        tags:
+          mondoo.com/filter-title: Bicep
+          mondoo.com/filter-icon: bicep
+    docs:
+      desc: |
+        This check verifies that a storage account keeps a copy of its data in a second Azure region.
+
+        The setting is **Redundancy** under **Data management**. The check accepts the geo-redundant options `GRS`, `RA-GRS`, `GZRS` and `RA-GZRS`. The options `LRS` and `ZRS` keep all copies in one region.
+
+        **Why this matters**
+
+        If a whole region fails, an account with `LRS` or `ZRS` cannot be reached until the region is back. If the region is lost, the data is lost with it.
+
+        With geo-redundant storage, Azure copies each write to the paired region. You can then fail over and work from the copy. The copy runs a little behind, so the last few minutes of writes can be missing.
+
+        Replication is not a backup. A deleted or broken file is deleted or broken in the second region too, so keep soft delete and versioning on.
+
+        Leave an account in one region when its data can be created again, when another tool already copies it, or when a law keeps the data in one region. Premium accounts and accounts with NFS 3.0 do not offer geo-redundancy and are not reported.
+      audit: |
+        ### Audit via Portal
+
+        1. Open **Storage accounts** in the Azure Portal and select the account.
+        2. Under **Data management**, select **Redundancy**.
+
+        A passing account shows a geo-redundant or geo-zone-redundant option. A failing account shows locally redundant or zone-redundant storage.
+
+        ### Audit via CLI
+
+        Read the SKU of the account:
+
+        ```bash
+        az storage account show --name <StorageAccountName> --resource-group <ResourceGroupName> --query "sku.name"
+        ```
+
+        A passing account returns a value such as `Standard_GRS`, `Standard_RAGRS`, `Standard_GZRS` or `Standard_RAGZRS`. A failing account returns `Standard_LRS` or `Standard_ZRS`.
+      remediation:
+        - id: portal
+          desc: |
+            To replicate a storage account to a second region using the Azure Portal:
+
+            1. Open **Storage accounts** and select the account.
+            2. Under **Data management**, select **Redundancy**.
+            3. Select a geo-redundant option. For an account that is zone-redundant today, select geo-zone-redundant storage.
+            4. Select **Save**.
+
+            Azure bills the first copy to the second region once. Blobs in the archive tier can block the change until you move them to another tier.
+        - id: cli
+          desc: |
+            To replicate a storage account to a second region using the Azure CLI:
+
+            ```bash
+            az storage account update --name <StorageAccountName> --resource-group <ResourceGroupName> --sku Standard_GRS
+            ```
+
+            Use `Standard_GZRS` for an account that is zone-redundant today.
+        - id: terraform
+          desc: |
+            To replicate a storage account to a second region in Terraform. Read the plan before you apply it, because some changes between redundancy options replace the account:
+
+            ```hcl
+            resource "azurerm_storage_account" "example" {
+              name                     = "examplestorageaccount"
+              resource_group_name      = "example-rg"
+              location                 = "westeurope"
+              account_tier             = "Standard"
+              account_replication_type = "GRS"
+            }
+            ```
+        - id: bicep
+          desc: |
+            To replicate a storage account to a second region in Bicep:
+
+            ```bicep
+            resource storageAccount 'Microsoft.Storage/storageAccounts@2023-05-01' = {
+              name: 'examplestorageaccount'
+              location: resourceGroup().location
+              sku: {
+                name: 'Standard_GRS'
+              }
+              kind: 'StorageV2'
+              properties: {
+                minimumTlsVersion: 'TLS1_2'
+              }
+            }
+            ```
+    refs:
+      - url: https://learn.microsoft.com/en-us/azure/storage/common/storage-redundancy
+        title: Azure Storage redundancy
+      - url: https://learn.microsoft.com/en-us/azure/storage/common/redundancy-migration
+        title: Change how a storage account is replicated
+  - uid: mondoo-azure-resilience-storage-geo-redundancy-azure
+    filters: asset.platform == "azure-storage-account"
+    mql: |
+      azure.subscription.storage.account.skuData.name == /^Premium/ ||
+      azure.subscription.storage.account.enableNfsV3 == true ||
+      azure.subscription.storage.account.skuData.name == /^Standard(V2)?_(RA)?GZ?RS$/
+  - uid: mondoo-azure-resilience-storage-geo-redundancy-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "azurerm_storage_account")
+    mql: |
+      terraform.resources("azurerm_storage_account").all(
+        arguments["account_tier"] == "Premium" ||
+        arguments["nfsv3_enabled"] == true ||
+        arguments["account_replication_type"] == /^(RA)?GZ?RS$/
+      )
+  - uid: mondoo-azure-resilience-storage-geo-redundancy-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "azurerm_storage_account")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "azurerm_storage_account" && change.actions.any(_ != /delete|forget/)).all(
+        change.after["account_tier"] == "Premium" ||
+        change.after["nfsv3_enabled"] == true ||
+        change.after["account_replication_type"] == /^(RA)?GZ?RS$/
+      )
+  - uid: mondoo-azure-resilience-storage-geo-redundancy-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "azurerm_storage_account")
+    mql: |
+      terraform.state.resources.where(type == "azurerm_storage_account").all(
+        values["account_tier"] == "Premium" ||
+        values["nfsv3_enabled"] == true ||
+        values["account_replication_type"] == /^(RA)?GZ?RS$/
+      )
+  - uid: mondoo-azure-resilience-storage-geo-redundancy-bicep
+    filters: asset.platform == "bicep" && bicep.resources.any(type == "Microsoft.Storage/storageAccounts")
+    mql: |
+      bicep.resources.where(type == "Microsoft.Storage/storageAccounts").all(
+        body["sku"]["name"] == /^Premium/ ||
+        properties["isNfsV3Enabled"] == true ||
+        body["sku"]["name"] == /^Standard(V2)?_(RA)?GZ?RS$/
+      )
+  - uid: mondoo-azure-resilience-service-health-alert-exists
+    title: Ensure an alert reports Azure service issues for the subscription
+    impact: 50
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: false
+      compliance/dora: dora-art-17
+      compliance/hipaa: false
+      compliance/iso-27001-2022: iso-27001-2022-a-8-16
+      compliance/nis-2: nis-2-21-2-b
+      compliance/nist-csf-1: nist-csf-1-de-cm-6
+      compliance/nist-csf-2: nist-csf-2-de-cm-06
+      compliance/nist-sp-800-53-rev5: false
+      compliance/nist-sp-800-171: false
+      compliance/owasp-top-10-2025: false
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc7-3-2
+      compliance/vda-isa-5: false
+    variants:
+      - uid: mondoo-azure-resilience-service-health-alert-exists-azure
+        tags:
+          mondoo.com/filter-title: Azure Subscription
+          mondoo.com/filter-icon: azure
+      - uid: mondoo-azure-resilience-service-health-alert-exists-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-azure-resilience-service-health-alert-exists-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-azure-resilience-service-health-alert-exists-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-azure-resilience-service-health-alert-exists-bicep
+        tags:
+          mondoo.com/filter-title: Bicep
+          mondoo.com/filter-icon: bicep
+    docs:
+      desc: |
+        This check verifies that somebody is told when an outage on the Azure side affects the subscription.
+
+        Azure publishes outages, maintenance, and advisories in **Service Health**. It sends a message only when an alert rule for the category `ServiceHealth` exists. The rule has to be enabled, cover the subscription, have an action group, and include the event type **Service issue**. A rule without a choice of event types includes all of them.
+
+        **Why this matters**
+
+        When an Azure region or service has a problem, your own monitoring only shows that an application fails. The team then searches for the cause in its own code and network, while Azure has already published the outage.
+
+        With an alert, the team knows from the start that the cause is on the Azure side. It can switch to another region, inform customers, or wait, instead of changing systems that work.
+
+        Azure recommends selecting all services and all regions. You only get messages about services and regions that the subscription uses.
+
+        A subscription without workloads that anyone depends on does not need this alert.
+      audit: |
+        ### Audit via Portal
+
+        1. Open **Monitor** in the Azure Portal and select **Alerts**, then **Alert rules**.
+        2. Look for a rule whose condition is Service Health, and open it.
+        3. Confirm that the rule is enabled, that the scope is the subscription, that the event types include **Service issue**, and that an action group is set.
+
+        A passing subscription has such a rule. A failing subscription has none, or the rule is disabled, has no action group, or leaves out service issues.
+
+        ### Audit via CLI
+
+        List the activity log alerts with their scope, condition, and actions:
+
+        ```bash
+        az monitor activity-log alert list --query "[].{Name:name, Enabled:enabled, Scopes:scopes, Condition:condition.allOf, Actions:actions.actionGroups}"
+        ```
+
+        A passing subscription returns an enabled alert whose condition has `category` equal to `ServiceHealth`, with the subscription in `Scopes` and an entry in `Actions`. If the condition names `properties.incidentType`, one of the values is `Incident`. A failing subscription returns no such alert.
+      remediation:
+        - id: portal
+          desc: |
+            To create the alert using the Azure Portal:
+
+            1. Open **Service Health** in the Azure Portal.
+            2. In the **Service Issues** panel, select **Create service health alert**.
+            3. Under **Scope**, select the subscription.
+            4. Under **Condition**, select all services and all regions, and include **Service issue** in the event types.
+            5. Under **Details**, select the resource group and enter a name for the rule.
+            6. Under **Notify me by**, enter who gets the message.
+            7. Select **Create**.
+        - id: cli
+          desc: |
+            To create the alert using the Azure CLI:
+
+            ```bash
+            az monitor activity-log alert create --name <AlertName> --resource-group <ResourceGroupName> --scope /subscriptions/<SubscriptionId> --condition "category=ServiceHealth" --action-group <ActionGroupId>
+            ```
+        - id: terraform
+          desc: |
+            To create the alert in Terraform:
+
+            ```hcl
+            data "azurerm_subscription" "current" {}
+
+            resource "azurerm_monitor_activity_log_alert" "service_health" {
+              name                = "example-service-health"
+              resource_group_name = azurerm_resource_group.example.name
+              location            = "global"
+              scopes              = [data.azurerm_subscription.current.id]
+
+              criteria {
+                category = "ServiceHealth"
+
+                service_health {
+                  events = ["Incident", "Maintenance", "Informational", "ActionRequired", "Security"]
+                }
+              }
+
+              action {
+                action_group_id = azurerm_monitor_action_group.example.id
+              }
+            }
+            ```
+        - id: bicep
+          desc: |
+            To create the alert in Bicep:
+
+            ```bicep
+            resource serviceHealthAlert 'Microsoft.Insights/activityLogAlerts@2020-10-01' = {
+              name: 'example-service-health'
+              location: 'global'
+              properties: {
+                enabled: true
+                scopes: [
+                  subscription().id
+                ]
+                condition: {
+                  allOf: [
+                    {
+                      field: 'category'
+                      equals: 'ServiceHealth'
+                    }
+                  ]
+                }
+                actions: {
+                  actionGroups: [
+                    {
+                      actionGroupId: actionGroup.id
+                    }
+                  ]
+                }
+              }
+            }
+            ```
+    refs:
+      - url: https://learn.microsoft.com/en-us/azure/service-health/alerts-activity-log-service-notifications-portal
+        title: Create Service Health alerts in the Azure portal
+      - url: https://learn.microsoft.com/en-us/azure/service-health/service-health-notifications-properties
+        title: Azure Service Health notifications
+  - uid: mondoo-azure-resilience-service-health-alert-exists-azure
+    filters: asset.platform == "azure"
+    mql: |
+      azure.subscription.monitor.activityLog.alerts
+        .where(
+          enabled == true && actions != empty && scopes.any(downcase == azure.subscription.id.downcase)
+        )
+        .where(conditions.any(fieldName == "category" && equals == /(?i)^ServiceHealth$/))
+        .any(
+          conditions.none(fieldName == /(?i)incidentType$/ || anyOf.any(fieldName == /(?i)incidentType$/)) ||
+          conditions.any(
+            fieldName == /(?i)incidentType$/ && equals == /(?i)^Incident$/ ||
+            anyOf.any(fieldName == /(?i)incidentType$/ && equals == /(?i)^Incident$/)
+          )
+        )
+  - uid: mondoo-azure-resilience-service-health-alert-exists-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "azurerm_monitor_activity_log_alert")
+    mql: |
+      terraform.resources("azurerm_monitor_activity_log_alert")
+        .where(arguments['enabled'] != false && blocks.any(type == "action"))
+        .where(arguments['scopes'].any(_ == /(?i)azurerm_subscription\.[^.]+\.id$|^\/subscriptions\/[^\/]*$|^(var|local|module|each)\./))
+        .any(
+          blocks.where(type == "criteria").any(
+            arguments['category'] == "ServiceHealth" &&
+            blocks.where(type == "service_health").all(
+              arguments['events'] == empty || arguments['events'].any(_ == "Incident")
+            )
+          )
+        )
+  - uid: mondoo-azure-resilience-service-health-alert-exists-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "azurerm_monitor_activity_log_alert")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "azurerm_monitor_activity_log_alert" && change.actions.any(_ != /delete|forget/))
+        .where(change.after['enabled'] != false && change.after['action'] != empty)
+        .where(change.after['scopes'] != empty && change.after['scopes'].any(_ == /(?i)^\/subscriptions\/[^\/]+$/))
+        .any(
+          change.after['criteria'].where(_['category'] == "ServiceHealth").any(
+            _['service_health'] == empty ||
+            _['service_health'].all(_['events'] == empty || _['events'].any(_ == "Incident"))
+          )
+        )
+  - uid: mondoo-azure-resilience-service-health-alert-exists-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "azurerm_monitor_activity_log_alert")
+    mql: |
+      terraform.state.resources.where(type == "azurerm_monitor_activity_log_alert")
+        .where(values['enabled'] != false && values['action'] != empty)
+        .where(values['scopes'] != empty && values['scopes'].any(_ == /(?i)^\/subscriptions\/[^\/]+$/))
+        .any(
+          values['criteria'].where(_['category'] == "ServiceHealth").any(
+            _['service_health'] == empty ||
+            _['service_health'].all(_['events'] == empty || _['events'].any(_ == "Incident"))
+          )
+        )
+  - uid: mondoo-azure-resilience-service-health-alert-exists-bicep
+    filters: asset.platform == "bicep" && bicep.resources.any(type == "Microsoft.Insights/activityLogAlerts")
+    mql: |
+      bicep.resources.where(type == "Microsoft.Insights/activityLogAlerts")
+        .where(properties["enabled"] != false && properties["actions"]["actionGroups"] != empty)
+        .where(properties["scopes"].any(_ == /(?i)^subscription\(\)\.id$|^\/subscriptions\/[^\/]+$|^[a-z_][a-z0-9_]*$/))
+        .where(properties["condition"]["allOf"].any(_["equals"] == "ServiceHealth"))
+        .any(
+          properties["condition"]["allOf"].none(
+            _["field"] == /(?i)incidentType$/ || _["anyOf"].any(_["field"] == /(?i)incidentType$/)
+          ) ||
+          properties["condition"]["allOf"].any(
+            _["equals"] == "Incident" || _["anyOf"].any(_["equals"] == "Incident")
+          )
+        )
+  - uid: mondoo-azure-resilience-postgresql-flexible-high-availability
+    title: Ensure PostgreSQL flexible servers use high availability
+    impact: 65
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-bcr-11
+      compliance/dora: dora-art-11
+      compliance/hipaa: hipaa-security-ss164-308-a-7-i-contingency-plan
+      compliance/iso-27001-2022: iso-27001-2022-a-8-14
+      compliance/nis-2: nis-2-21-2-c
+      compliance/nist-csf-1: nist-csf-1-pr-pt-5
+      compliance/nist-csf-2: nist-csf-2-pr-ir-03
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cp-10
+      compliance/nist-sp-800-171: false
+      compliance/owasp-top-10-2025: false
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc9-1-1
+      compliance/vda-isa-5: false
+    variants:
+      - uid: mondoo-azure-resilience-postgresql-flexible-high-availability-azure
+        tags:
+          mondoo.com/filter-title: Azure PostgreSQL Flexible Server
+          mondoo.com/filter-icon: azure
+      - uid: mondoo-azure-resilience-postgresql-flexible-high-availability-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-azure-resilience-postgresql-flexible-high-availability-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-azure-resilience-postgresql-flexible-high-availability-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-azure-resilience-postgresql-flexible-high-availability-bicep
+        tags:
+          mondoo.com/filter-title: Bicep
+          mondoo.com/filter-icon: bicep
+    docs:
+      desc: |
+        This check verifies that an Azure Database for PostgreSQL flexible server runs with a standby server that takes over when the primary server fails.
+
+        High availability keeps a second server with a synchronous copy of the data. With `ZoneRedundant` the standby server is in another availability zone. With `SameZone` it is in the zone of the primary server. Both modes pass. The setting is **Zonal resiliency** on the **High availability** page of the server.
+
+        **Why this matters**
+
+        Without a standby server, a failure of the host or of the zone takes the database down. Azure must then start a new server, and every application that needs the database waits until that is finished.
+
+        With a standby server, Azure fails over on its own and no committed transaction is lost. A zone-redundant server also stays available when a complete availability zone fails.
+
+        The standby server costs as much compute and storage as the primary server. Servers for development or tests usually do not need it. The Burstable compute tier does not support high availability, and a read replica cannot have a standby server, so the check does not apply to them.
+      audit: |
+        ### Audit via Portal
+
+        1. Open **Azure Database for PostgreSQL flexible servers** in the Azure Portal and select the server.
+        2. Under **Settings**, select **High availability**.
+
+        A passing server has **Zonal resiliency** set to **Enabled**. A failing server has it set to **Disabled**.
+
+        ### Audit via CLI
+
+        Read the high availability mode of the server:
+
+        ```bash
+        az postgres flexible-server show --resource-group <ResourceGroupName> --name <ServerName> --query "highAvailability.mode"
+        ```
+
+        A passing server returns `ZoneRedundant` or `SameZone`. A failing server returns `Disabled` or nothing.
+      remediation:
+        - id: portal
+          desc: |
+            To turn on high availability using the Azure Portal:
+
+            1. Open **Azure Database for PostgreSQL flexible servers** and select the server.
+            2. Under **Settings**, select **High availability**.
+            3. Set **Zonal resiliency** to **Enabled**.
+            4. If the region has no free capacity in a second zone, select the checkbox that allows a standby server in the same zone.
+            5. Select **Save**, read the cost change, and select **Enable high availability**.
+        - id: cli
+          desc: |
+            To turn on high availability using the Azure CLI, version 2.87.0 or later:
+
+            ```bash
+            az postgres flexible-server update --resource-group <ResourceGroupName> --name <ServerName> --zonal-resiliency Enabled
+            ```
+
+            If the region has no free capacity in a second zone, add `--allow-same-zone`.
+        - id: terraform
+          desc: |
+            To turn on high availability in Terraform, add a `high_availability` block. The compute size must be General Purpose or Memory Optimized:
+
+            ```hcl
+            resource "azurerm_postgresql_flexible_server" "example" {
+              name                = "example-postgres"
+              resource_group_name = "example"
+              location            = "westeurope"
+              version             = "16"
+              sku_name            = "GP_Standard_D2ds_v5"
+              zone                = "1"
+
+              administrator_login    = "exampleadmin"
+              administrator_password = var.administrator_password
+
+              high_availability {
+                mode                      = "ZoneRedundant"
+                standby_availability_zone = "2"
+              }
+            }
+            ```
+        - id: bicep
+          desc: |
+            To turn on high availability in Bicep:
+
+            ```bicep
+            param administratorLogin string
+            @secure()
+            param administratorLoginPassword string
+
+            resource postgresServer 'Microsoft.DBforPostgreSQL/flexibleServers@2024-08-01' = {
+              name: 'example-postgres'
+              location: resourceGroup().location
+              sku: {
+                name: 'Standard_D2ds_v5'
+                tier: 'GeneralPurpose'
+              }
+              properties: {
+                version: '16'
+                administratorLogin: administratorLogin
+                administratorLoginPassword: administratorLoginPassword
+                storage: {
+                  storageSizeGB: 128
+                }
+                highAvailability: {
+                  mode: 'ZoneRedundant'
+                }
+              }
+            }
+            ```
+    refs:
+      - url: https://learn.microsoft.com/en-us/azure/postgresql/high-availability/concepts-high-availability
+        title: High availability in Azure Database for PostgreSQL
+      - url: https://learn.microsoft.com/en-us/azure/postgresql/high-availability/how-to-configure-high-availability
+        title: Configure high availability in Azure Database for PostgreSQL
+  - uid: mondoo-azure-resilience-postgresql-flexible-high-availability-azure
+    filters: asset.platform == "azure-postgresql-flexible-server" && azure.subscription.postgreSql.flexibleServer.skuTier != "Burstable" && azure.subscription.postgreSql.flexibleServer.replicationRole != /Replica$/
+    mql: |
+      azure.subscription.postgreSql.flexibleServer.highAvailabilityMode == /^(ZoneRedundant|SameZone)$/
+  - uid: mondoo-azure-resilience-postgresql-flexible-high-availability-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "azurerm_postgresql_flexible_server")
+    mql: |
+      terraform.resources("azurerm_postgresql_flexible_server").all(
+        arguments["sku_name"] == /^B_/ ||
+        arguments["create_mode"] == /Replica$/ ||
+        blocks.where(type == "high_availability").any(arguments["mode"] == /^(ZoneRedundant|SameZone)$/)
+      )
+  - uid: mondoo-azure-resilience-postgresql-flexible-high-availability-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "azurerm_postgresql_flexible_server")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "azurerm_postgresql_flexible_server" && change.actions.any(_ != /delete|forget/)).all(
+        change.after["sku_name"] == /^B_/ ||
+        change.after["create_mode"] == /Replica$/ ||
+        change.after["high_availability"][0]["mode"] == /^(ZoneRedundant|SameZone)$/
+      )
+  - uid: mondoo-azure-resilience-postgresql-flexible-high-availability-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "azurerm_postgresql_flexible_server")
+    mql: |
+      terraform.state.resources.where(type == "azurerm_postgresql_flexible_server").all(
+        values["sku_name"] == /^B_/ ||
+        values["create_mode"] == /Replica$/ ||
+        values["high_availability"][0]["mode"] == /^(ZoneRedundant|SameZone)$/
+      )
+  - uid: mondoo-azure-resilience-postgresql-flexible-high-availability-bicep
+    filters: asset.platform == "bicep" && bicep.resources.any(type == "Microsoft.DBforPostgreSQL/flexibleServers")
+    mql: |
+      bicep.resources.where(type == "Microsoft.DBforPostgreSQL/flexibleServers").all(
+        body["sku"]["tier"] == "Burstable" ||
+        properties["createMode"] == /Replica$/ ||
+        properties["highAvailability"]["mode"] == /^(ZoneRedundant|SameZone)$/
+      )
+  - uid: mondoo-azure-resilience-mysql-flexible-high-availability
+    title: Ensure MySQL flexible servers use high availability
+    impact: 65
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-bcr-11
+      compliance/dora: dora-art-11
+      compliance/hipaa: hipaa-security-ss164-308-a-7-i-contingency-plan
+      compliance/iso-27001-2022: iso-27001-2022-a-8-14
+      compliance/nis-2: nis-2-21-2-c
+      compliance/nist-csf-1: nist-csf-1-pr-pt-5
+      compliance/nist-csf-2: nist-csf-2-pr-ir-03
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cp-10
+      compliance/nist-sp-800-171: false
+      compliance/owasp-top-10-2025: false
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc9-1-1
+      compliance/vda-isa-5: false
+    variants:
+      - uid: mondoo-azure-resilience-mysql-flexible-high-availability-azure
+        tags:
+          mondoo.com/filter-title: Azure MySQL Flexible Server
+          mondoo.com/filter-icon: azure
+      - uid: mondoo-azure-resilience-mysql-flexible-high-availability-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-azure-resilience-mysql-flexible-high-availability-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-azure-resilience-mysql-flexible-high-availability-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-azure-resilience-mysql-flexible-high-availability-bicep
+        tags:
+          mondoo.com/filter-title: Bicep
+          mondoo.com/filter-icon: bicep
+    docs:
+      desc: |
+        This check verifies that an Azure Database for MySQL flexible server runs with a standby server that takes over when the primary server fails.
+
+        High availability keeps a second server with a synchronous copy of the data. With `ZoneRedundant` the standby server is in another availability zone. With `SameZone` it is in the zone of the primary server. Both modes pass. The setting is on the **High availability** page of the server.
+
+        **Why this matters**
+
+        Without a standby server, a failure of the host or of the zone takes the database down. Azure must then start a new server, and every application that needs the database waits until that is finished.
+
+        With a standby server, Azure fails over on its own and no committed transaction is lost. A zone-redundant server also stays available when a complete availability zone fails.
+
+        The standby server costs as much compute and storage as the primary server. Servers for development or tests usually do not need it. The Burstable compute tier does not support high availability, and a read replica cannot have a standby server, so the check does not apply to them.
+      audit: |
+        ### Audit via Portal
+
+        1. Open **Azure Database for MySQL flexible servers** in the Azure Portal and select the server.
+        2. Select **High availability**.
+
+        A passing server shows high availability as enabled. A failing server shows it as not enabled.
+
+        ### Audit via CLI
+
+        Read the high availability mode of the server:
+
+        ```bash
+        az mysql flexible-server show --resource-group <ResourceGroupName> --name <ServerName> --query "highAvailability.mode"
+        ```
+
+        A passing server returns `ZoneRedundant` or `SameZone`. A failing server returns `Disabled` or nothing.
+      remediation:
+        - id: portal
+          desc: |
+            To turn on high availability using the Azure Portal:
+
+            1. Open **Azure Database for MySQL flexible servers** and select the server.
+            2. Select **High availability**.
+            3. Turn on high availability and save the change.
+
+            An existing server without high availability accepts only a standby server in the same zone. For a standby server in another zone, create a new server, select **Zone-redundant** under **High availability**, and move the data to it.
+        - id: cli
+          desc: |
+            To turn on high availability for an existing server using the Azure CLI:
+
+            ```bash
+            az mysql flexible-server update --resource-group <ResourceGroupName> --name <ServerName> --high-availability SameZone
+            ```
+
+            Zone-redundant high availability must be chosen when the server is created:
+
+            ```bash
+            az mysql flexible-server create --resource-group <ResourceGroupName> --name <ServerName> --tier GeneralPurpose --sku-name Standard_D2ds_v4 --storage-auto-grow Enabled --high-availability ZoneRedundant
+            ```
+        - id: terraform
+          desc: |
+            To turn on high availability in Terraform, add a `high_availability` block. The compute size must be General Purpose or Memory Optimized, and storage auto-grow must stay on. Terraform may replace a server that was created without high availability, so read the plan and move the data first:
+
+            ```hcl
+            resource "azurerm_mysql_flexible_server" "example" {
+              name                = "example-mysql"
+              resource_group_name = "example"
+              location            = "westeurope"
+              sku_name            = "GP_Standard_D2ds_v4"
+              zone                = "1"
+
+              administrator_login    = "exampleadmin"
+              administrator_password = var.administrator_password
+
+              storage {
+                auto_grow_enabled = true
+              }
+
+              high_availability {
+                mode                      = "ZoneRedundant"
+                standby_availability_zone = "2"
+              }
+            }
+            ```
+        - id: bicep
+          desc: |
+            To turn on high availability in Bicep:
+
+            ```bicep
+            param administratorLogin string
+            @secure()
+            param administratorLoginPassword string
+
+            resource mysqlServer 'Microsoft.DBforMySQL/flexibleServers@2023-12-30' = {
+              name: 'example-mysql'
+              location: resourceGroup().location
+              sku: {
+                name: 'Standard_D2ds_v4'
+                tier: 'GeneralPurpose'
+              }
+              properties: {
+                version: '8.0.21'
+                administratorLogin: administratorLogin
+                administratorLoginPassword: administratorLoginPassword
+                storage: {
+                  autoGrow: 'Enabled'
+                }
+                highAvailability: {
+                  mode: 'ZoneRedundant'
+                }
+              }
+            }
+            ```
+    refs:
+      - url: https://learn.microsoft.com/en-us/azure/mysql/flexible-server/concepts-high-availability
+        title: High availability concepts in Azure Database for MySQL
+  - uid: mondoo-azure-resilience-mysql-flexible-high-availability-azure
+    filters: asset.platform == "azure-mysql-flexible-server" && azure.subscription.mySql.flexibleServer.skuTier != "Burstable" && azure.subscription.mySql.flexibleServer.replicationRole != "Replica"
+    mql: |
+      azure.subscription.mySql.flexibleServer.highAvailabilityMode == /^(ZoneRedundant|SameZone)$/
+  - uid: mondoo-azure-resilience-mysql-flexible-high-availability-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "azurerm_mysql_flexible_server")
+    mql: |
+      terraform.resources("azurerm_mysql_flexible_server").all(
+        arguments["sku_name"] == /^B_/ ||
+        arguments["create_mode"] == /Replica$/ ||
+        blocks.where(type == "high_availability").any(arguments["mode"] == /^(ZoneRedundant|SameZone)$/)
+      )
+  - uid: mondoo-azure-resilience-mysql-flexible-high-availability-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "azurerm_mysql_flexible_server")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "azurerm_mysql_flexible_server" && change.actions.any(_ != /delete|forget/)).all(
+        change.after["sku_name"] == /^B_/ ||
+        change.after["create_mode"] == /Replica$/ ||
+        change.after["high_availability"][0]["mode"] == /^(ZoneRedundant|SameZone)$/
+      )
+  - uid: mondoo-azure-resilience-mysql-flexible-high-availability-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "azurerm_mysql_flexible_server")
+    mql: |
+      terraform.state.resources.where(type == "azurerm_mysql_flexible_server").all(
+        values["sku_name"] == /^B_/ ||
+        values["create_mode"] == /Replica$/ ||
+        values["high_availability"][0]["mode"] == /^(ZoneRedundant|SameZone)$/
+      )
+  - uid: mondoo-azure-resilience-mysql-flexible-high-availability-bicep
+    filters: asset.platform == "bicep" && bicep.resources.any(type == "Microsoft.DBforMySQL/flexibleServers")
+    mql: |
+      bicep.resources.where(type == "Microsoft.DBforMySQL/flexibleServers").all(
+        body["sku"]["tier"] == "Burstable" ||
+        properties["createMode"] == /Replica$/ ||
+        properties["highAvailability"]["mode"] == /^(ZoneRedundant|SameZone)$/
+      )
+  # No Terraform variants: whether a machine is backed up follows from a backup item in a vault, which another configuration or a backup policy often creates. A machine without one in the same files is no finding. The same holds for Bicep.
+  - uid: mondoo-azure-resilience-vm-backup-enabled
+    title: Ensure virtual machines are protected by Azure Backup
+    impact: 65
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-bcr-08
+      compliance/dora: dora-art-12
+      compliance/hipaa: hipaa-security-ss164-308-a-7-ii-a-contingency-plan-data-backup-plan
+      compliance/iso-27001-2022: iso-27001-2022-a-8-13
+      compliance/nis-2: nis-2-21-2-c
+      compliance/nist-csf-1: nist-csf-1-pr-ip-4
+      compliance/nist-csf-2: nist-csf-2-pr-ds-11
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cp-9
+      compliance/nist-sp-800-171: false
+      compliance/owasp-top-10-2025: false
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc9-1-1
+      compliance/vda-isa-5: false
+    filters: asset.platform == "azure"
+    mql: |
+      protectedMachines = azure.subscription.recoveryServices.vaults.map(
+        protectedItems.where(
+          properties["workloadType"] == "VM" &&
+          properties["protectionState"] == /^(Protected|IRPending|ProtectionError)$/ &&
+          properties["sourceResourceId"] != empty
+        ).map(properties["sourceResourceId"].downcase)
+      ).flat
+      azure.subscription.compute.vms
+        .where(managedBy == empty && properties["virtualMachineScaleSet"] == empty)
+        .all(id.downcase.in(protectedMachines))
+    docs:
+      desc: |
+        This check verifies that every virtual machine of the subscription is protected by Azure Backup in a Recovery Services vault.
+
+        Azure does not back up a virtual machine on its own. You turn backups on per machine on its **Backup** page, or for many machines at once with a backup policy. The check looks for an active backup item of each machine in the vaults of the same subscription.
+
+        **Why this matters**
+
+        Without a backup, a deleted disk, a failed update or a ransomware infection destroys the data of the machine for good. Redundant storage does not help, because it copies the damage as well.
+
+        A recovery point in a vault is separate from the machine. You can restore the whole machine, a single disk or single files from a day before the damage.
+
+        A machine whose backup was stopped also fails. The old recovery points still exist, but no new ones are created.
+
+        Members of scale sets and machines that another Azure service manages are not counted, because they are replaced and not restored. Machines that hold no data, or that another backup product protects, do not need this. The check cannot see backups of other products, and it cannot see disk backups in a Backup vault.
+      audit: |
+        ### Audit via Portal
+
+        1. Open **Virtual machines** in the Azure Portal and select the machine.
+        2. On the menu of the machine, select **Backup**.
+
+        A passing machine shows its backup status and its recovery points. A failing machine shows the form to turn on backups.
+
+        ### Audit via CLI
+
+        List the machines of the subscription, then the protected machines of each vault:
+
+        ```bash
+        az vm list --query "[].id" --output tsv
+        az backup item list --resource-group <VaultResourceGroupName> --vault-name <VaultName> --backup-management-type AzureIaasVM --workload-type VM --query "[].{Machine:properties.sourceResourceId, State:properties.protectionState}" --output table
+        ```
+
+        A passing machine is listed in a vault with the state `Protected`, `IRPending` or `ProtectionError`. A failing machine is in no vault, or its state is `ProtectionStopped`, `ProtectionPaused` or `BackupsSuspended`.
+      remediation:
+        - id: portal
+          desc: |
+            To turn on backups using the Azure Portal:
+
+            1. Open **Virtual machines** and select the machine.
+            2. On the menu of the machine, select **Backup**.
+            3. Under **Recovery Services vault**, select an existing vault or create a new one. The vault must be in the region of the machine.
+            4. Under **Choose backup policy**, select a policy.
+            5. Select **Enable Backup**.
+        - id: cli
+          desc: |
+            To turn on backups using the Azure CLI, name a vault in the region of the machine:
+
+            ```bash
+            az backup protection enable-for-vm --resource-group <VaultResourceGroupName> --vault-name <VaultName> --vm <VMResourceId> --policy-name DefaultPolicy
+            ```
+        - id: terraform
+          desc: |
+            To turn on backups in Terraform:
+
+            ```hcl
+            resource "azurerm_backup_policy_vm" "example" {
+              name                = "daily-30-days"
+              resource_group_name = azurerm_resource_group.example.name
+              recovery_vault_name = azurerm_recovery_services_vault.example.name
+
+              backup {
+                frequency = "Daily"
+                time      = "23:00"
+              }
+
+              retention_daily {
+                count = 30
+              }
+            }
+
+            resource "azurerm_backup_protected_vm" "example" {
+              resource_group_name = azurerm_resource_group.example.name
+              recovery_vault_name = azurerm_recovery_services_vault.example.name
+              source_vm_id        = azurerm_linux_virtual_machine.example.id
+              backup_policy_id    = azurerm_backup_policy_vm.example.id
+            }
+            ```
+        - id: bicep
+          desc: |
+            To turn on backups in Bicep, deploy the backup item to the resource group of the vault:
+
+            ```bicep
+            param vaultName string
+            param vmName string
+            param vmResourceGroup string
+
+            resource vault 'Microsoft.RecoveryServices/vaults@2024-04-01' existing = {
+              name: vaultName
+            }
+
+            resource vmBackup 'Microsoft.RecoveryServices/vaults/backupFabrics/protectionContainers/protectedItems@2024-04-01' = {
+              name: '${vaultName}/Azure/iaasvmcontainer;iaasvmcontainerv2;${vmResourceGroup};${vmName}/vm;iaasvmcontainerv2;${vmResourceGroup};${vmName}'
+              properties: {
+                protectedItemType: 'Microsoft.Compute/virtualMachines'
+                policyId: '${vault.id}/backupPolicies/DefaultPolicy'
+                sourceResourceId: resourceId(vmResourceGroup, 'Microsoft.Compute/virtualMachines', vmName)
+              }
+            }
+            ```
+    refs:
+      - url: https://learn.microsoft.com/en-us/azure/backup/backup-azure-vms-first-look-arm
+        title: Back up an Azure virtual machine from its settings
+  - uid: mondoo-azure-resilience-backup-policy-daily-retention
+    title: Ensure backup policies keep daily recovery points for 30 days
+    impact: 60
+    tags:
+      compliance/bsi-sys-1-5: false
+      compliance/csa-cloud-controls-matrix-4: cloud-controls-matrix-4-bcr-08
+      compliance/dora: dora-art-12
+      compliance/hipaa: hipaa-security-ss164-308-a-7-ii-a-contingency-plan-data-backup-plan
+      compliance/iso-27001-2022: iso-27001-2022-a-8-13
+      compliance/nis-2: nis-2-21-2-c
+      compliance/nist-csf-1: nist-csf-1-pr-ip-4
+      compliance/nist-csf-2: nist-csf-2-pr-ds-11
+      compliance/nist-sp-800-53-rev5: nist-sp-800-53-rev5-cp-9
+      compliance/nist-sp-800-171: false
+      compliance/owasp-top-10-2025: false
+      compliance/pci-dss-4: false
+      compliance/soc2-2017: soc2-control-cc9-1-1
+      compliance/vda-isa-5: false
+    props:
+      - uid: mondooAzureResilienceBackupDailyRetentionDays
+        title: Smallest number of days that a backup policy keeps daily recovery points
+        mql: |
+          return 30
+    variants:
+      - uid: mondoo-azure-resilience-backup-policy-daily-retention-azure
+        tags:
+          mondoo.com/filter-title: Azure Recovery Services Vault
+          mondoo.com/filter-icon: azure
+      - uid: mondoo-azure-resilience-backup-policy-daily-retention-terraform-hcl
+        tags:
+          mondoo.com/filter-title: Terraform HCL
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-azure-resilience-backup-policy-daily-retention-terraform-plan
+        tags:
+          mondoo.com/filter-title: Terraform Plan
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-azure-resilience-backup-policy-daily-retention-terraform-state
+        tags:
+          mondoo.com/filter-title: Terraform State
+          mondoo.com/filter-icon: terraform
+      - uid: mondoo-azure-resilience-backup-policy-daily-retention-bicep
+        tags:
+          mondoo.com/filter-title: Bicep
+          mondoo.com/filter-icon: bicep
+    docs:
+      desc: |
+        This check verifies that the backup policies in a Recovery Services vault keep daily recovery points long enough to go back to a state before the damage.
+
+        A backup policy says when Azure Backup creates recovery points and how long it keeps them. The check reads the retention of the daily recovery points for virtual machines, for file shares, and for full backups of databases in virtual machines. The default limit is 30 days, which is also the default of Azure. You can change the limit.
+
+        **Why this matters**
+
+        Damage is often found late. An attacker may be in the network for weeks before the ransomware starts, and a wrong change of data may only show up at the end of the month. If the policy keeps recovery points for one week, every one of them already holds the damage.
+
+        A longer retention costs storage in the vault, but most recovery points are incremental and small.
+
+        Policies that protect nothing are not checked in a running vault. Policies that create only weekly recovery points are not checked at all, because they have no daily retention. Data that must be deleted after a short time can need a shorter limit.
+      audit: |
+        ### Audit via Portal
+
+        1. Open the Recovery Services vault in the Azure Portal.
+        2. Under **Manage**, select **Backup policies** and open each policy that protects items.
+        3. Read how long daily backup points are kept.
+
+        A passing policy keeps them for 30 days or longer. A failing policy keeps them for a shorter time.
+
+        ### Audit via CLI
+
+        1. List the protected items and the policy that each of them uses:
+
+        ```bash
+        az backup item list --resource-group <ResourceGroupName> --vault-name <VaultName> --query "[].{Item:properties.friendlyName, Policy:properties.policyName}" --output table
+        ```
+
+        2. List the daily retention of all policies in the vault:
+
+        ```bash
+        az backup policy list --resource-group <ResourceGroupName> --vault-name <VaultName> --query "[].{Policy:name, Days:properties.retentionPolicy.dailySchedule.retentionDuration.count, VaultDays:properties.vaultRetentionPolicy.vaultRetention.dailySchedule.retentionDuration.count, FullDays:properties.subProtectionPolicy[?policyType=='Full'].retentionPolicy.dailySchedule.retentionDuration.count | [0]}" --output table
+        ```
+
+        A passing policy shows `30` or more in each column of days that has a value. A failing policy is used by an item and shows a smaller number.
+      remediation:
+        - id: portal
+          desc: |
+            To raise the retention using the Azure Portal:
+
+            1. Open the dashboard of the Recovery Services vault.
+            2. Under **Manage**, select **Backup policies** and select the policy.
+            3. Select **Modify**, set the retention of the daily backup points to at least 30 days, and save the policy.
+
+            The new retention also applies to the recovery points that already exist.
+        - id: cli
+          desc: |
+            To raise the retention using the Azure CLI, export the policy to a file:
+
+            ```bash
+            az backup policy show --resource-group <ResourceGroupName> --vault-name <VaultName> --name <PolicyName> > policy.json
+            ```
+
+            Set `count` under `dailySchedule` and `retentionDuration` in the file to at least `30`, then apply the file:
+
+            ```bash
+            az backup policy set --resource-group <ResourceGroupName> --vault-name <VaultName> --name <PolicyName> --policy policy.json
+            ```
+        - id: terraform
+          desc: |
+            To raise the retention in Terraform, set `count` in the `retention_daily` block:
+
+            ```hcl
+            resource "azurerm_backup_policy_vm" "example" {
+              name                = "example-daily"
+              resource_group_name = "example"
+              recovery_vault_name = "example-vault"
+
+              backup {
+                frequency = "Daily"
+                time      = "23:00"
+              }
+
+              retention_daily {
+                count = 30
+              }
+            }
+            ```
+        - id: bicep
+          desc: |
+            To raise the retention in Bicep, set `count` under `retentionDuration`:
+
+            ```bicep
+            resource backupPolicy 'Microsoft.RecoveryServices/vaults/backupPolicies@2024-04-01' = {
+              name: 'example-vault/example-daily'
+              properties: {
+                backupManagementType: 'AzureIaasVM'
+                timeZone: 'UTC'
+                schedulePolicy: {
+                  schedulePolicyType: 'SimpleSchedulePolicy'
+                  scheduleRunFrequency: 'Daily'
+                  scheduleRunTimes: [
+                    '2024-01-01T23:00:00Z'
+                  ]
+                }
+                retentionPolicy: {
+                  retentionPolicyType: 'LongTermRetentionPolicy'
+                  dailySchedule: {
+                    retentionTimes: [
+                      '2024-01-01T23:00:00Z'
+                    ]
+                    retentionDuration: {
+                      count: 30
+                      durationType: 'Days'
+                    }
+                  }
+                }
+              }
+            }
+            ```
+    refs:
+      - url: https://learn.microsoft.com/en-us/azure/backup/backup-azure-manage-vms
+        title: Manage and monitor Azure VM backups
+      - url: https://learn.microsoft.com/en-us/azure/backup/modify-vm-policy-cli
+        title: Update an existing VM backup policy using the Azure CLI
+  - uid: mondoo-azure-resilience-backup-policy-daily-retention-azure
+    filters: asset.platform == "azure-recovery-services-vault"
+    # The list of backup policies always reports a protectedItemsCount of 0, so the policies in use come from the protected items.
+    mql: |
+      policiesInUse = azure.subscription.recoveryServices.vault.protectedItems.where(properties["policyId"] != empty).map(properties["policyId"].downcase)
+      azure.subscription.recoveryServices.vault.backupPolicies
+        .where(id.downcase.in(policiesInUse) && properties["retentionPolicy"]["dailySchedule"] != empty)
+        .all(properties["retentionPolicy"]["dailySchedule"]["retentionDuration"]["count"] >= props.mondooAzureResilienceBackupDailyRetentionDays)
+      azure.subscription.recoveryServices.vault.backupPolicies
+        .where(id.downcase.in(policiesInUse) && properties["vaultRetentionPolicy"]["vaultRetention"]["dailySchedule"] != empty)
+        .all(properties["vaultRetentionPolicy"]["vaultRetention"]["dailySchedule"]["retentionDuration"]["count"] >= props.mondooAzureResilienceBackupDailyRetentionDays)
+      azure.subscription.recoveryServices.vault.backupPolicies
+        .where(id.downcase.in(policiesInUse) && properties["subProtectionPolicy"] != empty)
+        .all(
+          properties["subProtectionPolicy"]
+            .where(_["policyType"] == "Full" && _["retentionPolicy"]["dailySchedule"] != empty)
+            .all(_["retentionPolicy"]["dailySchedule"]["retentionDuration"]["count"] >= props.mondooAzureResilienceBackupDailyRetentionDays)
+        )
+  - uid: mondoo-azure-resilience-backup-policy-daily-retention-terraform-hcl
+    filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "azurerm_backup_policy_vm") || asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "azurerm_backup_policy_file_share") || asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "azurerm_backup_policy_vm_workload")
+    mql: |
+      terraform.resources("azurerm_backup_policy_vm").all(
+        blocks.where(type == "retention_daily").all(arguments["count"] >= props.mondooAzureResilienceBackupDailyRetentionDays)
+      )
+      terraform.resources("azurerm_backup_policy_file_share").all(
+        blocks.where(type == "retention_daily").all(arguments["count"] >= props.mondooAzureResilienceBackupDailyRetentionDays)
+      )
+      terraform.resources("azurerm_backup_policy_vm_workload").all(
+        blocks.where(type == "protection_policy" && arguments["policy_type"] == "Full").all(
+          blocks.where(type == "retention_daily").all(arguments["count"] >= props.mondooAzureResilienceBackupDailyRetentionDays)
+        )
+      )
+  - uid: mondoo-azure-resilience-backup-policy-daily-retention-terraform-plan
+    filters: asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "azurerm_backup_policy_vm") || asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "azurerm_backup_policy_file_share") || asset.platform == "terraform-plan" && terraform.plan.resourceChanges.contains(type == "azurerm_backup_policy_vm_workload")
+    mql: |
+      terraform.plan.resourceChanges.where(type == "azurerm_backup_policy_vm" && change.actions.any(_ != /delete|forget/)).all(
+        change.after["retention_daily"] == empty ||
+        change.after["retention_daily"].all(_["count"] >= props.mondooAzureResilienceBackupDailyRetentionDays)
+      )
+      terraform.plan.resourceChanges.where(type == "azurerm_backup_policy_file_share" && change.actions.any(_ != /delete|forget/)).all(
+        change.after["retention_daily"] == empty ||
+        change.after["retention_daily"].all(_["count"] >= props.mondooAzureResilienceBackupDailyRetentionDays)
+      )
+      terraform.plan.resourceChanges.where(type == "azurerm_backup_policy_vm_workload" && change.actions.any(_ != /delete|forget/)).all(
+        change.after["protection_policy"].where(_["policy_type"] == "Full" && _["retention_daily"] != empty).all(
+          _["retention_daily"].all(_["count"] >= props.mondooAzureResilienceBackupDailyRetentionDays)
+        )
+      )
+  - uid: mondoo-azure-resilience-backup-policy-daily-retention-terraform-state
+    filters: asset.platform == "terraform-state" && terraform.state.resources.contains(type == "azurerm_backup_policy_vm") || asset.platform == "terraform-state" && terraform.state.resources.contains(type == "azurerm_backup_policy_file_share") || asset.platform == "terraform-state" && terraform.state.resources.contains(type == "azurerm_backup_policy_vm_workload")
+    mql: |
+      terraform.state.resources.where(type == "azurerm_backup_policy_vm").all(
+        values["retention_daily"] == empty ||
+        values["retention_daily"].all(_["count"] >= props.mondooAzureResilienceBackupDailyRetentionDays)
+      )
+      terraform.state.resources.where(type == "azurerm_backup_policy_file_share").all(
+        values["retention_daily"] == empty ||
+        values["retention_daily"].all(_["count"] >= props.mondooAzureResilienceBackupDailyRetentionDays)
+      )
+      terraform.state.resources.where(type == "azurerm_backup_policy_vm_workload").all(
+        values["protection_policy"].where(_["policy_type"] == "Full" && _["retention_daily"] != empty).all(
+          _["retention_daily"].all(_["count"] >= props.mondooAzureResilienceBackupDailyRetentionDays)
+        )
+      )
+  - uid: mondoo-azure-resilience-backup-policy-daily-retention-bicep
+    filters: asset.platform == "bicep" && bicep.resources.any(type == "Microsoft.RecoveryServices/vaults/backupPolicies")
+    mql: |
+      bicep.resources.where(type == "Microsoft.RecoveryServices/vaults/backupPolicies")
+        .where(properties["retentionPolicy"]["dailySchedule"] != empty)
+        .all(properties["retentionPolicy"]["dailySchedule"]["retentionDuration"]["count"] >= props.mondooAzureResilienceBackupDailyRetentionDays)
+      bicep.resources.where(type == "Microsoft.RecoveryServices/vaults/backupPolicies")
+        .where(properties["vaultRetentionPolicy"]["vaultRetention"]["dailySchedule"] != empty)
+        .all(properties["vaultRetentionPolicy"]["vaultRetention"]["dailySchedule"]["retentionDuration"]["count"] >= props.mondooAzureResilienceBackupDailyRetentionDays)
+      bicep.resources.where(type == "Microsoft.RecoveryServices/vaults/backupPolicies")
+        .where(properties["subProtectionPolicy"] != empty)
+        .all(
+          properties["subProtectionPolicy"]
+            .where(_["policyType"] == "Full" && _["retentionPolicy"]["dailySchedule"] != empty)
+            .all(_["retentionPolicy"]["dailySchedule"]["retentionDuration"]["count"] >= props.mondooAzureResilienceBackupDailyRetentionDays)
+        )

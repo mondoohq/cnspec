@@ -20,10 +20,12 @@ import (
 )
 
 // guardedPolicies are the policies the rule is enforced for, relative to this
-// package.
-var guardedPolicies = []string{
-	"../../mondoo-aws-resilience.mql.yaml",
-	"../../mondoo-aws-security.mql.yaml",
+// package, with the number of plan variants each has to exceed. The floor
+// catches a changed uid suffix, which would leave nothing to test.
+var guardedPolicies = map[string]int{
+	"../../mondoo-aws-resilience.mql.yaml":   30,
+	"../../mondoo-aws-security.mql.yaml":     30,
+	"../../mondoo-azure-resilience.mql.yaml": 5,
 }
 
 const (
@@ -35,7 +37,7 @@ const (
 // TestPlanVariantsSkipDestroyedResources requires the guard in the first
 // selection of every read of resourceChanges.
 func TestPlanVariantsSkipDestroyedResources(t *testing.T) {
-	for _, f := range guardedPolicies {
+	for f, floor := range guardedPolicies {
 		t.Run(filepath.Base(f), func(t *testing.T) {
 			raw, err := os.ReadFile(f)
 			require.NoError(t, err)
@@ -59,7 +61,7 @@ func TestPlanVariantsSkipDestroyedResources(t *testing.T) {
 			}
 			// A suffix that silently matched nothing would make this test pass
 			// while checking nothing.
-			require.Greater(t, checked, 30, "too few plan variants; is the uid suffix still right?")
+			require.Greater(t, checked, floor, "too few plan variants; is the uid suffix still right?")
 		})
 	}
 }

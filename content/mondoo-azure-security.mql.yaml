@@ -830,6 +830,11 @@ queries:
               network_interface_ids = [azurerm_network_interface.example.id]
               admin_username        = "adminuser"
 
+              admin_ssh_key {
+                username   = "adminuser"
+                public_key = file("~/.ssh/id_rsa.pub")
+              }
+
               os_disk {
                 caching                = "ReadWrite"
                 storage_account_type   = "Premium_LRS"
@@ -880,11 +885,20 @@ queries:
             Reference a disk encryption set from the OS disk's `managedDisk` block:
 
             ```bicep
+            param adminUsername string
+            param sshPublicKey string
+
             resource linuxVM 'Microsoft.Compute/virtualMachines@2024-07-01' = {
               name: 'example-linux-machine'
               location: resourceGroup().location
               properties: {
                 storageProfile: {
+                  imageReference: {
+                    publisher: 'Canonical'
+                    offer: 'ubuntu-24_04-lts'
+                    sku: 'server'
+                    version: 'latest'
+                  }
                   osDisk: {
                     createOption: 'FromImage'
                     managedDisk: {
@@ -895,7 +909,31 @@ queries:
                     }
                   }
                 }
-                // ...
+                hardwareProfile: {
+                  vmSize: 'Standard_D2s_v5'
+                }
+                osProfile: {
+                  computerName: 'example-vm'
+                  adminUsername: adminUsername
+                  linuxConfiguration: {
+                    disablePasswordAuthentication: true
+                    ssh: {
+                      publicKeys: [
+                        {
+                          path: '/home/${adminUsername}/.ssh/authorized_keys'
+                          keyData: sshPublicKey
+                        }
+                      ]
+                    }
+                  }
+                }
+                networkProfile: {
+                  networkInterfaces: [
+                    {
+                      id: nic.id
+                    }
+                  ]
+                }
               }
             }
             ```
@@ -1795,7 +1833,6 @@ queries:
 
             ```hcl
             resource "azurerm_storage_account" "example_storage_account" {
-              ...
               https_traffic_only_enabled = true
               name                       = "examplestorageacct"
               resource_group_name        = azurerm_resource_group.example.name
@@ -1971,7 +2008,6 @@ queries:
             # Ensure the `allow_nested_items_to_be_public` is set to `false`
 
             resource "azurerm_storage_account" "example_storage_account" {
-              ...
               allow_nested_items_to_be_public = false
               name                            = "examplestorageacct"
               resource_group_name             = azurerm_resource_group.example.name
@@ -1984,7 +2020,6 @@ queries:
             ```hcl
             # Ensure the `container_access_type` is set to `private`
             resource "azurerm_storage_container" "example_container" {
-              ...
               container_access_type = "private"
               name                  = "example-container"
               storage_account_id    = azurerm_storage_account.example.id
@@ -2605,7 +2640,6 @@ queries:
               location                 = azurerm_resource_group.example.location
               account_tier             = "Standard"
               account_replication_type = "LRS"
-              ...
               network_rules {
                 default_action = "Deny"
                 bypass         = ["AzureServices"]
@@ -3377,10 +3411,10 @@ queries:
                   name: 'standard'
                 }
                 tenantId: subscription().tenantId
+                enableRbacAuthorization: true
                 enableSoftDelete: true
                 softDeleteRetentionInDays: 90
                 enablePurgeProtection: true
-                // ...
               }
             }
             ```
@@ -3749,10 +3783,15 @@ queries:
             To ensure expiration dates are set for all Key Vault keys and secrets in Bicep:
 
             ```bicep
+            @secure()
+            param secretValue string
+
             resource keyVaultKey 'Microsoft.KeyVault/vaults/keys@2023-07-01' = {
               parent: keyVault
               name: 'example-key'
               properties: {
+                kty: 'RSA'
+                keySize: 2048
                 attributes: {
                   enabled: true
                   exp: 1819756800
@@ -3764,6 +3803,7 @@ queries:
               parent: keyVault
               name: 'example-secret'
               properties: {
+                value: secretValue
                 attributes: {
                   enabled: true
                   exp: 1819756800
@@ -5999,6 +6039,9 @@ queries:
             To ensure SSL connection enabled for PostgreSQL database servers in Bicep:
 
             ```bicep
+            @secure()
+            param adminPassword string
+
             resource postgresServer 'Microsoft.DBforPostgreSQL/flexibleServers@2024-08-01' = {
               name: 'example-postgresql'
               location: resourceGroup().location
@@ -6172,6 +6215,9 @@ queries:
             To ensure SSL is enabled with latest TLS for MySQL Database Server in Bicep:
 
             ```bicep
+            @secure()
+            param adminPassword string
+
             resource mysqlServer 'Microsoft.DBforMySQL/flexibleServers@2023-12-30' = {
               name: 'example-mysql'
               location: resourceGroup().location
@@ -6493,11 +6539,11 @@ queries:
                   name: 'standard'
                 }
                 tenantId: subscription().tenantId
+                enableRbacAuthorization: true
                 publicNetworkAccess: 'Disabled'
                 networkAcls: {
                   defaultAction: 'Deny'
                 }
-                // ...
               }
             }
             ```
@@ -9480,7 +9526,6 @@ queries:
                 }
                 tenantId: subscription().tenantId
                 enableRbacAuthorization: true
-                // ...
               }
             }
             ```
@@ -11276,6 +11321,8 @@ queries:
             To ensure Microsoft Defender for App Service is enabled in Bicep:
 
             ```bicep
+            targetScope = 'subscription'
+
             resource defenderForAppServices 'Microsoft.Security/pricings@2024-01-01' = {
               name: 'AppServices'
               properties: {
@@ -11417,6 +11464,8 @@ queries:
             To ensure Microsoft Defender for Azure SQL Databases is enabled in Bicep:
 
             ```bicep
+            targetScope = 'subscription'
+
             resource defenderForSqlDatabases 'Microsoft.Security/pricings@2024-01-01' = {
               name: 'SqlServers'
               properties: {
@@ -11558,6 +11607,8 @@ queries:
             To ensure Microsoft Defender for Storage is enabled in Bicep:
 
             ```bicep
+            targetScope = 'subscription'
+
             resource defenderForStorage 'Microsoft.Security/pricings@2024-01-01' = {
               name: 'StorageAccounts'
               properties: {
@@ -11697,6 +11748,8 @@ queries:
             To ensure Microsoft Defender for Key Vault is enabled in Bicep:
 
             ```bicep
+            targetScope = 'subscription'
+
             resource defenderForKeyVault 'Microsoft.Security/pricings@2024-01-01' = {
               name: 'KeyVaults'
               properties: {
@@ -11838,6 +11891,8 @@ queries:
             To ensure Microsoft Defender for Containers is enabled in Bicep:
 
             ```bicep
+            targetScope = 'subscription'
+
             resource defenderForContainers 'Microsoft.Security/pricings@2024-01-01' = {
               name: 'Containers'
               properties: {
@@ -12157,6 +12212,8 @@ queries:
             To ensure Microsoft Defender for Resource Manager is enabled in Bicep:
 
             ```bicep
+            targetScope = 'subscription'
+
             resource defenderForArm 'Microsoft.Security/pricings@2024-01-01' = {
               name: 'Arm'
               properties: {
@@ -12302,7 +12359,7 @@ queries:
               default_node_pool {
                 name       = "default"
                 node_count = 1
-                vm_size    = "Standard_D2_v2"
+                vm_size    = "Standard_D2s_v5"
               }
 
               identity {
@@ -12322,9 +12379,20 @@ queries:
             resource aksCluster 'Microsoft.ContainerService/managedClusters@2024-09-01' = {
               name: 'example-aks'
               location: resourceGroup().location
+              identity: {
+                type: 'SystemAssigned'
+              }
               properties: {
+                dnsPrefix: 'example-aks'
+                agentPoolProfiles: [
+                  {
+                    name: 'system'
+                    mode: 'System'
+                    count: 1
+                    vmSize: 'Standard_D2s_v5'
+                  }
+                ]
                 enableRBAC: true
-                // ...
               }
             }
             ```
@@ -12473,7 +12541,7 @@ queries:
               default_node_pool {
                 name       = "default"
                 node_count = 1
-                vm_size    = "Standard_D2_v2"
+                vm_size    = "Standard_D2s_v5"
               }
 
               identity {
@@ -12493,14 +12561,25 @@ queries:
             resource aksCluster 'Microsoft.ContainerService/managedClusters@2024-09-01' = {
               name: 'example-aks'
               location: resourceGroup().location
+              identity: {
+                type: 'SystemAssigned'
+              }
               properties: {
+                dnsPrefix: 'example-aks'
+                agentPoolProfiles: [
+                  {
+                    name: 'system'
+                    mode: 'System'
+                    count: 1
+                    vmSize: 'Standard_D2s_v5'
+                  }
+                ]
                 apiServerAccessProfile: {
                   authorizedIPRanges: [
                     '203.0.113.0/24'
                     '198.51.100.0/24'
                   ]
                 }
-                // ...
               }
             }
             ```
@@ -12659,7 +12738,7 @@ queries:
               default_node_pool {
                 name       = "default"
                 node_count = 1
-                vm_size    = "Standard_D2_v2"
+                vm_size    = "Standard_D2s_v5"
               }
 
               identity {
@@ -12679,12 +12758,23 @@ queries:
             resource aksCluster 'Microsoft.ContainerService/managedClusters@2024-09-01' = {
               name: 'example-aks'
               location: resourceGroup().location
+              identity: {
+                type: 'SystemAssigned'
+              }
               properties: {
+                dnsPrefix: 'example-aks'
+                agentPoolProfiles: [
+                  {
+                    name: 'system'
+                    mode: 'System'
+                    count: 1
+                    vmSize: 'Standard_D2s_v5'
+                  }
+                ]
                 networkProfile: {
                   networkPlugin: 'azure'
                   networkPolicy: 'azure'
                 }
-                // ...
               }
             }
             ```
@@ -13326,7 +13416,6 @@ queries:
               properties: {
                 enableNonSslPort: false
                 minimumTlsVersion: '1.2'
-                // ...
                 sku: {
                   name: 'Standard'
                   family: 'C'
@@ -13448,7 +13537,6 @@ queries:
               location: resourceGroup().location
               properties: {
                 publicNetworkAccess: 'Disabled'
-                // ...
                 sku: {
                   name: 'Premium'
                   family: 'P'
@@ -13572,7 +13660,7 @@ queries:
               default_node_pool {
                 name       = "default"
                 node_count = 1
-                vm_size    = "Standard_D2_v2"
+                vm_size    = "Standard_D2s_v5"
               }
 
               identity {
@@ -13592,11 +13680,22 @@ queries:
             resource aksCluster 'Microsoft.ContainerService/managedClusters@2024-09-01' = {
               name: 'example-aks'
               location: resourceGroup().location
+              identity: {
+                type: 'SystemAssigned'
+              }
               properties: {
+                dnsPrefix: 'example-aks'
+                agentPoolProfiles: [
+                  {
+                    name: 'system'
+                    mode: 'System'
+                    count: 1
+                    vmSize: 'Standard_D2s_v5'
+                  }
+                ]
                 apiServerAccessProfile: {
                   enablePrivateCluster: true
                 }
-                // ...
               }
             }
             ```
@@ -13744,7 +13843,7 @@ queries:
               default_node_pool {
                 name       = "default"
                 node_count = 1
-                vm_size    = "Standard_D2_v2"
+                vm_size    = "Standard_D2s_v5"
               }
 
               identity {
@@ -13764,11 +13863,22 @@ queries:
             resource aksCluster 'Microsoft.ContainerService/managedClusters@2024-09-01' = {
               name: 'example-aks'
               location: resourceGroup().location
+              identity: {
+                type: 'SystemAssigned'
+              }
               properties: {
+                dnsPrefix: 'example-aks'
+                agentPoolProfiles: [
+                  {
+                    name: 'system'
+                    mode: 'System'
+                    count: 1
+                    vmSize: 'Standard_D2s_v5'
+                  }
+                ]
                 apiServerAccessProfile: {
                   disableRunCommand: true
                 }
-                // ...
               }
             }
             ```
@@ -13917,7 +14027,7 @@ queries:
               default_node_pool {
                 name       = "default"
                 node_count = 1
-                vm_size    = "Standard_D2_v2"
+                vm_size    = "Standard_D2s_v5"
               }
 
               identity {
@@ -13937,13 +14047,24 @@ queries:
             resource aksCluster 'Microsoft.ContainerService/managedClusters@2024-09-01' = {
               name: 'example-aks'
               location: resourceGroup().location
+              identity: {
+                type: 'SystemAssigned'
+              }
               properties: {
+                dnsPrefix: 'example-aks'
+                agentPoolProfiles: [
+                  {
+                    name: 'system'
+                    mode: 'System'
+                    count: 1
+                    vmSize: 'Standard_D2s_v5'
+                  }
+                ]
                 addonProfiles: {
                   azurepolicy: {
                     enabled: true
                   }
                 }
-                // ...
               }
             }
             ```
@@ -14092,7 +14213,7 @@ queries:
               default_node_pool {
                 name       = "default"
                 node_count = 1
-                vm_size    = "Standard_D2_v2"
+                vm_size    = "Standard_D2s_v5"
               }
 
               identity {
@@ -14112,12 +14233,23 @@ queries:
             resource aksCluster 'Microsoft.ContainerService/managedClusters@2024-09-01' = {
               name: 'example-aks'
               location: resourceGroup().location
+              identity: {
+                type: 'SystemAssigned'
+              }
               properties: {
+                dnsPrefix: 'example-aks'
+                agentPoolProfiles: [
+                  {
+                    name: 'system'
+                    mode: 'System'
+                    count: 1
+                    vmSize: 'Standard_D2s_v5'
+                  }
+                ]
                 apiServerAccessProfile: {
                   enablePrivateCluster: true
                   enablePrivateClusterPublicFQDN: false
                 }
-                // ...
               }
             }
             ```
@@ -14247,8 +14379,6 @@ queries:
               resource_group_name = azurerm_resource_group.example.name
               dns_prefix          = "example"
 
-              ...
-
               microsoft_defender {
                 log_analytics_workspace_id = azurerm_log_analytics_workspace.example.id
               }
@@ -14256,7 +14386,7 @@ queries:
               default_node_pool {
                 name       = "default"
                 node_count = 1
-                vm_size    = "Standard_D2_v2"
+                vm_size    = "Standard_D2s_v5"
               }
 
               node_provisioning_profile {
@@ -14276,7 +14406,19 @@ queries:
             resource aksCluster 'Microsoft.ContainerService/managedClusters@2024-09-01' = {
               name: 'example-aks'
               location: resourceGroup().location
+              identity: {
+                type: 'SystemAssigned'
+              }
               properties: {
+                dnsPrefix: 'example-aks'
+                agentPoolProfiles: [
+                  {
+                    name: 'system'
+                    mode: 'System'
+                    count: 1
+                    vmSize: 'Standard_D2s_v5'
+                  }
+                ]
                 securityProfile: {
                   defender: {
                     logAnalyticsWorkspaceResourceId: logAnalyticsWorkspace.id
@@ -14285,7 +14427,6 @@ queries:
                     }
                   }
                 }
-                // ...
               }
             }
             ```
@@ -14414,15 +14555,13 @@ queries:
               resource_group_name = azurerm_resource_group.example.name
               dns_prefix          = "example"
 
-              ...
-
               image_cleaner_enabled        = true
               image_cleaner_interval_hours = 48
 
               default_node_pool {
                 name       = "default"
                 node_count = 1
-                vm_size    = "Standard_D2_v2"
+                vm_size    = "Standard_D2s_v5"
               }
 
               node_provisioning_profile {
@@ -14442,14 +14581,25 @@ queries:
             resource aksCluster 'Microsoft.ContainerService/managedClusters@2024-09-01' = {
               name: 'example-aks'
               location: resourceGroup().location
+              identity: {
+                type: 'SystemAssigned'
+              }
               properties: {
+                dnsPrefix: 'example-aks'
+                agentPoolProfiles: [
+                  {
+                    name: 'system'
+                    mode: 'System'
+                    count: 1
+                    vmSize: 'Standard_D2s_v5'
+                  }
+                ]
                 securityProfile: {
                   imageCleaner: {
                     enabled: true
                     intervalHours: 48
                   }
                 }
-                // ...
               }
             }
             ```
@@ -14578,15 +14728,13 @@ queries:
               resource_group_name = azurerm_resource_group.example.name
               dns_prefix          = "example"
 
-              ...
-
               workload_identity_enabled = true
               oidc_issuer_enabled       = true
 
               default_node_pool {
                 name       = "default"
                 node_count = 1
-                vm_size    = "Standard_D2_v2"
+                vm_size    = "Standard_D2s_v5"
               }
 
               node_provisioning_profile {
@@ -14606,7 +14754,19 @@ queries:
             resource aksCluster 'Microsoft.ContainerService/managedClusters@2024-09-01' = {
               name: 'example-aks'
               location: resourceGroup().location
+              identity: {
+                type: 'SystemAssigned'
+              }
               properties: {
+                dnsPrefix: 'example-aks'
+                agentPoolProfiles: [
+                  {
+                    name: 'system'
+                    mode: 'System'
+                    count: 1
+                    vmSize: 'Standard_D2s_v5'
+                  }
+                ]
                 securityProfile: {
                   workloadIdentity: {
                     enabled: true
@@ -14615,7 +14775,6 @@ queries:
                 oidcIssuerProfile: {
                   enabled: true
                 }
-                // ...
               }
             }
             ```
@@ -14743,7 +14902,7 @@ queries:
             ```
         - id: terraform
           desc: |
-            To ensure AKS agent pool nodes have encryption at host enabled in Terraform:
+            To ensure AKS agent pool nodes have encryption at host enabled in Terraform, register the `EncryptionAtHost` feature of `Microsoft.Compute` on the subscription first. Then set the property on every node pool:
 
             ```hcl
             resource "azurerm_kubernetes_cluster" "example" {
@@ -14752,13 +14911,11 @@ queries:
               resource_group_name = azurerm_resource_group.example.name
               dns_prefix          = "example"
 
-              ...
-
               default_node_pool {
-                name                   = "default"
+                name                    = "default"
+                node_count              = 1
+                vm_size                 = "Standard_D2s_v5"
                 host_encryption_enabled = true
-
-                ...
               }
 
               node_provisioning_profile {
@@ -14777,28 +14934,32 @@ queries:
             resource "azurerm_kubernetes_cluster_node_pool" "example" {
               name                    = "extra"
               kubernetes_cluster_id   = azurerm_kubernetes_cluster.example.id
+              vm_size                 = "Standard_D2s_v5"
               host_encryption_enabled = true
-
-              ...
             }
             ```
         - id: bicep
           desc: |
-            To ensure AKS agent pool nodes have encryption at host enabled in Bicep:
+            To ensure AKS agent pool nodes have encryption at host enabled in Bicep, register the `EncryptionAtHost` feature of `Microsoft.Compute` on the subscription first. Then set the property on every node pool:
 
             ```bicep
             resource aksCluster 'Microsoft.ContainerService/managedClusters@2024-09-01' = {
               name: 'example-aks'
               location: resourceGroup().location
+              identity: {
+                type: 'SystemAssigned'
+              }
               properties: {
+                dnsPrefix: 'example-aks'
                 agentPoolProfiles: [
                   {
-                    name: 'default'
+                    name: 'system'
+                    mode: 'System'
+                    count: 1
+                    vmSize: 'Standard_D2s_v5'
                     enableEncryptionAtHost: true
-                    // ...
                   }
                 ]
-                // ...
               }
             }
             ```
@@ -14941,8 +15102,6 @@ queries:
               resource_group_name = azurerm_resource_group.example.name
               dns_prefix          = "example"
 
-              ...
-
               network_profile {
                 network_plugin = "azure"
               }
@@ -14950,7 +15109,7 @@ queries:
               default_node_pool {
                 name       = "default"
                 node_count = 1
-                vm_size    = "Standard_D2_v2"
+                vm_size    = "Standard_D2s_v5"
               }
 
               node_provisioning_profile {
@@ -14970,11 +15129,22 @@ queries:
             resource aksCluster 'Microsoft.ContainerService/managedClusters@2024-09-01' = {
               name: 'example-aks'
               location: resourceGroup().location
+              identity: {
+                type: 'SystemAssigned'
+              }
               properties: {
+                dnsPrefix: 'example-aks'
+                agentPoolProfiles: [
+                  {
+                    name: 'system'
+                    mode: 'System'
+                    count: 1
+                    vmSize: 'Standard_D2s_v5'
+                  }
+                ]
                 networkProfile: {
                   networkPlugin: 'azure'
                 }
-                // ...
               }
             }
             ```
@@ -15101,8 +15271,6 @@ queries:
               resource_group_name = azurerm_resource_group.example.name
               dns_prefix          = "example"
 
-              ...
-
               oms_agent {
                 log_analytics_workspace_id = azurerm_log_analytics_workspace.example.id
               }
@@ -15110,7 +15278,7 @@ queries:
               default_node_pool {
                 name       = "default"
                 node_count = 1
-                vm_size    = "Standard_D2_v2"
+                vm_size    = "Standard_D2s_v5"
               }
 
               node_provisioning_profile {
@@ -15130,7 +15298,19 @@ queries:
             resource aksCluster 'Microsoft.ContainerService/managedClusters@2024-09-01' = {
               name: 'example-aks'
               location: resourceGroup().location
+              identity: {
+                type: 'SystemAssigned'
+              }
               properties: {
+                dnsPrefix: 'example-aks'
+                agentPoolProfiles: [
+                  {
+                    name: 'system'
+                    mode: 'System'
+                    count: 1
+                    vmSize: 'Standard_D2s_v5'
+                  }
+                ]
                 addonProfiles: {
                   omsagent: {
                     enabled: true
@@ -15139,7 +15319,6 @@ queries:
                     }
                   }
                 }
-                // ...
               }
             }
             ```
@@ -15262,8 +15441,6 @@ queries:
               resource_group_name = azurerm_resource_group.example.name
               dns_prefix          = "example"
 
-              ...
-
               key_vault_secrets_provider {
                 secret_rotation_enabled = true
               }
@@ -15271,7 +15448,7 @@ queries:
               default_node_pool {
                 name       = "default"
                 node_count = 1
-                vm_size    = "Standard_D2_v2"
+                vm_size    = "Standard_D2s_v5"
               }
 
               node_provisioning_profile {
@@ -15291,7 +15468,19 @@ queries:
             resource aksCluster 'Microsoft.ContainerService/managedClusters@2024-09-01' = {
               name: 'example-aks'
               location: resourceGroup().location
+              identity: {
+                type: 'SystemAssigned'
+              }
               properties: {
+                dnsPrefix: 'example-aks'
+                agentPoolProfiles: [
+                  {
+                    name: 'system'
+                    mode: 'System'
+                    count: 1
+                    vmSize: 'Standard_D2s_v5'
+                  }
+                ]
                 addonProfiles: {
                   azureKeyvaultSecretsProvider: {
                     enabled: true
@@ -15300,7 +15489,6 @@ queries:
                     }
                   }
                 }
-                // ...
               }
             }
             ```
@@ -17843,7 +18031,6 @@ queries:
               location: resourceGroup().location
               properties: {
                 redisConfiguration: {}
-                // ...
                 sku: {
                   name: 'Standard'
                   family: 'C'
@@ -18794,15 +18981,16 @@ queries:
               network_interface_ids = [azurerm_network_interface.example.id]
               admin_username        = "adminuser"
 
-              ...
+              admin_ssh_key {
+                username   = "adminuser"
+                public_key = file("~/.ssh/id_rsa.pub")
+              }
 
               os_disk {
                 caching              = "ReadWrite"
                 storage_account_type = "Standard_LRS"
                 # Managed disks are used by default in azurerm provider
               }
-
-              ...
 
               source_image_reference {
                 publisher = "Canonical"
@@ -18817,11 +19005,20 @@ queries:
             To ensure virtual machines use managed disks in Bicep:
 
             ```bicep
+            param adminUsername string
+            param sshPublicKey string
+
             resource vm 'Microsoft.Compute/virtualMachines@2024-07-01' = {
               name: 'example-vm'
               location: resourceGroup().location
               properties: {
                 storageProfile: {
+                  imageReference: {
+                    publisher: 'Canonical'
+                    offer: 'ubuntu-24_04-lts'
+                    sku: 'server'
+                    version: 'latest'
+                  }
                   osDisk: {
                     createOption: 'FromImage'
                     managedDisk: {
@@ -18829,7 +19026,31 @@ queries:
                     }
                   }
                 }
-                // ...
+                hardwareProfile: {
+                  vmSize: 'Standard_D2s_v5'
+                }
+                osProfile: {
+                  computerName: 'example-vm'
+                  adminUsername: adminUsername
+                  linuxConfiguration: {
+                    disablePasswordAuthentication: true
+                    ssh: {
+                      publicKeys: [
+                        {
+                          path: '/home/${adminUsername}/.ssh/authorized_keys'
+                          keyData: sshPublicKey
+                        }
+                      ]
+                    }
+                  }
+                }
+                networkProfile: {
+                  networkInterfaces: [
+                    {
+                      id: nic.id
+                    }
+                  ]
+                }
               }
             }
             ```
@@ -20316,6 +20537,8 @@ queries:
             To ensure Microsoft Defender for Cosmos DB is enabled in Bicep:
 
             ```bicep
+            targetScope = 'subscription'
+
             resource defenderForCosmosDb 'Microsoft.Security/pricings@2024-01-01' = {
               name: 'CosmosDbs'
               properties: {
@@ -20470,6 +20693,8 @@ queries:
             To ensure Microsoft Defender for open-source relational databases is enabled in Bicep:
 
             ```bicep
+            targetScope = 'subscription'
+
             resource defenderForOsrdb 'Microsoft.Security/pricings@2024-01-01' = {
               name: 'OpenSourceRelationalDatabases'
               properties: {
@@ -20627,6 +20852,8 @@ queries:
             To ensure Microsoft Defender Cloud Security Posture Management is enabled in Bicep:
 
             ```bicep
+            targetScope = 'subscription'
+
             resource defenderCspm 'Microsoft.Security/pricings@2024-01-01' = {
               name: 'CloudPosture'
               properties: {
@@ -20811,7 +21038,6 @@ queries:
                   }
                 ]
                 publicNetworkAccess: 'Disabled'
-                // ...
               }
             }
             ```
@@ -20978,7 +21204,6 @@ queries:
                   }
                 ]
                 disableLocalAuth: true
-                // ...
               }
             }
             ```
@@ -21179,7 +21404,6 @@ queries:
                     ignoreMissingVNetServiceEndpoint: false
                   }
                 ]
-                // ...
               }
             }
             ```
@@ -21351,7 +21575,6 @@ queries:
                   }
                 ]
                 disableKeyBasedMetadataWriteAccess: true
-                // ...
               }
             }
             ```
@@ -21527,7 +21750,6 @@ queries:
                   }
                 ]
                 enableAutomaticFailover: true
-                // ...
               }
             }
             ```
@@ -21700,7 +21922,6 @@ queries:
                   }
                 ]
                 networkAclBypass: 'None'
-                // ...
               }
             }
             ```
@@ -21841,10 +22062,13 @@ queries:
               location            = azurerm_resource_group.example.location
               resource_group_name = azurerm_resource_group.example.name
               offer_type          = "Standard"
-              key_vault_key_id    = azurerm_key_vault_key.example.id
+              key_vault_key_id    = azurerm_key_vault_key.example.versionless_id
+
+              default_identity_type = "UserAssignedIdentity=${azurerm_user_assigned_identity.example.id}"
 
               identity {
-                type = "SystemAssigned"
+                type         = "UserAssigned"
+                identity_ids = [azurerm_user_assigned_identity.example.id]
               }
 
               consistency_policy {
@@ -21873,7 +22097,14 @@ queries:
             resource cosmosDbAccount 'Microsoft.DocumentDB/databaseAccounts@2024-05-15' = {
               name: 'example-cosmosdb'
               location: resourceGroup().location
+              identity: {
+                type: 'UserAssigned'
+                userAssignedIdentities: {
+                  '${userAssignedIdentity.id}': {}
+                }
+              }
               properties: {
+                defaultIdentity: 'UserAssignedIdentity=${userAssignedIdentity.id}'
                 databaseAccountOfferType: 'Standard'
                 locations: [
                   {
@@ -21881,7 +22112,6 @@ queries:
                   }
                 ]
                 keyVaultKeyUri: 'https://example-kv.vault.azure.net/keys/example-key'
-                // ...
               }
             }
             ```
@@ -22015,8 +22245,6 @@ queries:
               resource_group_name = azurerm_resource_group.example.name
               offer_type          = "Standard"
 
-              ...
-
               ip_range_filter = ["203.0.113.0/24", "198.51.100.0/24"]
 
               consistency_policy {
@@ -22052,7 +22280,6 @@ queries:
                     ipAddressOrRange: '198.51.100.0/24'
                   }
                 ]
-                // ...
               }
             }
             ```
@@ -22488,8 +22715,6 @@ queries:
               resource_group_name = azurerm_resource_group.example.name
               offer_type          = "Standard"
 
-              ...
-
               cors_rule {
                 allowed_origins = ["https://example.com"]
                 allowed_methods = ["GET", "POST"]
@@ -22530,7 +22755,6 @@ queries:
                     exposedHeaders: 'ETag'
                   }
                 ]
-                // ...
               }
             }
             ```
@@ -22672,8 +22896,6 @@ queries:
               resource_group_name = azurerm_resource_group.example.name
               offer_type          = "Standard"
 
-              ...
-
               backup {
                 type = "Continuous"
               }
@@ -22706,7 +22928,6 @@ queries:
                 backupPolicy: {
                   type: 'Continuous'
                 }
-                // ...
               }
             }
             ```
@@ -22832,8 +23053,6 @@ queries:
               multiple_write_locations_enabled = true
               offer_type                       = "Standard"
 
-              ...
-
               geo_location {
                 location          = "eastus"
                 failover_priority = 0
@@ -22870,7 +23089,6 @@ queries:
                     failoverPriority: 1
                   }
                 ]
-                // ...
               }
             }
             ```
@@ -23001,8 +23219,6 @@ queries:
               resource_group_name = azurerm_resource_group.example.name
               offer_type          = "Standard"
 
-              ...
-
               consistency_policy {
                 consistency_level       = "BoundedStaleness"
                 max_interval_in_seconds = 300
@@ -23035,7 +23251,6 @@ queries:
                   maxIntervalInSeconds: 300
                   maxStalenessPrefix: 100000
                 }
-                // ...
               }
             }
             ```
@@ -23199,6 +23414,12 @@ queries:
               sku_name            = "AZFW_VNet"
               sku_tier            = "Premium"
               threat_intel_mode   = "Deny"
+
+              ip_configuration {
+                name                 = "configuration"
+                subnet_id            = azurerm_subnet.example.id
+                public_ip_address_id = azurerm_public_ip.example.id
+              }
             }
             ```
         - id: bicep
@@ -23215,7 +23436,19 @@ queries:
                   name: 'AZFW_VNet'
                   tier: 'Premium'
                 }
-                // ...
+                ipConfigurations: [
+                  {
+                    name: 'configuration'
+                    properties: {
+                      subnet: {
+                        id: subnet.id
+                      }
+                      publicIPAddress: {
+                        id: publicIp.id
+                      }
+                    }
+                  }
+                ]
               }
             }
             ```
@@ -23364,6 +23597,12 @@ queries:
               resource_group_name = azurerm_resource_group.example.name
               sku_name            = "AZFW_VNet"
               sku_tier            = "Premium"
+
+              ip_configuration {
+                name                 = "configuration"
+                subnet_id            = azurerm_subnet.example.id
+                public_ip_address_id = azurerm_public_ip.example.id
+              }
             }
             ```
         - id: bicep
@@ -23379,7 +23618,19 @@ queries:
                   name: 'AZFW_VNet'
                   tier: 'Premium'
                 }
-                // ...
+                ipConfigurations: [
+                  {
+                    name: 'configuration'
+                    properties: {
+                      subnet: {
+                        id: subnet.id
+                      }
+                      publicIPAddress: {
+                        id: publicIp.id
+                      }
+                    }
+                  }
+                ]
               }
             }
             ```
@@ -23534,6 +23785,12 @@ queries:
               sku_name            = "AZFW_VNet"
               sku_tier            = "Premium"
               firewall_policy_id  = azurerm_firewall_policy.example.id
+
+              ip_configuration {
+                name                 = "configuration"
+                subnet_id            = azurerm_subnet.example.id
+                public_ip_address_id = azurerm_public_ip.example.id
+              }
             }
             ```
         - id: bicep
@@ -23558,7 +23815,23 @@ queries:
                 firewallPolicy: {
                   id: firewallPolicy.id
                 }
-                // ...
+                sku: {
+                  name: 'AZFW_VNet'
+                  tier: 'Premium'
+                }
+                ipConfigurations: [
+                  {
+                    name: 'configuration'
+                    properties: {
+                      subnet: {
+                        id: subnet.id
+                      }
+                      publicIPAddress: {
+                        id: publicIp.id
+                      }
+                    }
+                  }
+                ]
               }
             }
             ```
@@ -23887,7 +24160,6 @@ queries:
               location: resourceGroup().location
               properties: {
                 publicNetworkAccess: 'Disabled'
-                // ...
               }
             }
             ```
@@ -24048,7 +24320,6 @@ queries:
                 allowedAuthenticationModes: [
                   'AAD'
                 ]
-                // ...
               }
             }
             ```
@@ -24240,7 +24511,6 @@ queries:
                     keyIdentifier: 'https://example-kv.vault.azure.net/keys/example-key/version'
                   }
                 }
-                // ...
               }
             }
             ```
@@ -24765,6 +25035,10 @@ queries:
                 version   = "latest"
               }
 
+              fixed_scale {
+                target_dedicated_nodes = 1
+              }
+
               disk_encryption {
                 disk_encryption_target = "OsDisk"
               }
@@ -24784,6 +25058,11 @@ queries:
               name: 'example-pool'
               properties: {
                 vmSize: 'Standard_D2s_v3'
+                scaleSettings: {
+                  fixedScale: {
+                    targetDedicatedNodes: 1
+                  }
+                }
                 deploymentConfiguration: {
                   virtualMachineConfiguration: {
                     diskEncryptionConfiguration: {
@@ -24792,7 +25071,13 @@ queries:
                         'TemporaryDisk'
                       ]
                     }
-                    // ...
+                    imageReference: {
+                      publisher: 'Canonical'
+                      offer: '0001-com-ubuntu-server-jammy'
+                      sku: '22_04-lts'
+                      version: 'latest'
+                    }
+                    nodeAgentSkuId: 'batch.node.ubuntu 22.04'
                   }
                 }
               }
@@ -24924,9 +25209,13 @@ queries:
               location               = azurerm_resource_group.example.location
               delegated_subnet_id    = azurerm_subnet.example.id
               private_dns_zone_id    = azurerm_private_dns_zone.example.id
-              public_network_access_enabled = false
+              version                = "16"
+              administrator_login    = "psqladmin"
+              administrator_password = var.db_admin_password
+              storage_mb             = 32768
+              sku_name               = "GP_Standard_D2ds_v5"
 
-              ...
+              public_network_access_enabled = false
             }
             ```
 
@@ -24936,16 +25225,28 @@ queries:
             To ensure PostgreSQL flexible servers disable public network access in Bicep:
 
             ```bicep
+            @secure()
+            param adminPassword string
+
             resource postgresFlexServer 'Microsoft.DBforPostgreSQL/flexibleServers@2024-08-01' = {
               name: 'example-postgresql'
               location: resourceGroup().location
+              sku: {
+                name: 'Standard_D2ds_v5'
+                tier: 'GeneralPurpose'
+              }
               properties: {
+                version: '16'
+                administratorLogin: 'psqladmin'
+                administratorLoginPassword: adminPassword
+                storage: {
+                  storageSizeGB: 32
+                }
                 network: {
                   publicNetworkAccess: 'Disabled'
                   delegatedSubnetResourceId: subnet.id
                   privateDnsZoneArmResourceId: privateDnsZone.id
                 }
-                // ...
               }
             }
             ```
@@ -25043,8 +25344,10 @@ queries:
               location               = azurerm_resource_group.example.location
               delegated_subnet_id    = azurerm_subnet.example.id
               private_dns_zone_id    = azurerm_private_dns_zone.example.id
-
-              ...
+              version                = "8.0.21"
+              administrator_login    = "mysqladmin"
+              administrator_password = var.db_admin_password
+              sku_name               = "GP_Standard_D2ds_v4"
             }
             ```
 
@@ -25054,16 +25357,25 @@ queries:
             To ensure MySQL flexible servers disable public network access in Bicep:
 
             ```bicep
+            @secure()
+            param adminPassword string
+
             resource mysqlFlexServer 'Microsoft.DBforMySQL/flexibleServers@2023-12-30' = {
               name: 'example-mysql'
               location: resourceGroup().location
+              sku: {
+                name: 'Standard_D2ds_v4'
+                tier: 'GeneralPurpose'
+              }
               properties: {
+                version: '8.0.21'
+                administratorLogin: 'mysqladmin'
+                administratorLoginPassword: adminPassword
                 network: {
                   publicNetworkAccess: 'Disabled'
                   delegatedSubnetResourceId: subnet.id
                   privateDnsZoneResourceId: privateDnsZone.id
                 }
-                // ...
               }
             }
             ```
@@ -25161,6 +25473,8 @@ queries:
             To ensure Microsoft Defender for SQL Servers on Machines is enabled in Bicep:
 
             ```bicep
+            targetScope = 'subscription'
+
             resource defenderForSqlMachines 'Microsoft.Security/pricings@2024-01-01' = {
               name: 'SqlServerVirtualMachines'
               properties: {
@@ -25291,8 +25605,6 @@ queries:
               resource_group_name = azurerm_resource_group.example.name
               dns_prefix          = "example"
 
-              ...
-
               storage_profile {
                 disk_driver_enabled = true
               }
@@ -25300,7 +25612,7 @@ queries:
               default_node_pool {
                 name       = "default"
                 node_count = 1
-                vm_size    = "Standard_D2_v2"
+                vm_size    = "Standard_D2s_v5"
               }
 
               node_provisioning_profile {
@@ -25320,13 +25632,24 @@ queries:
             resource aksCluster 'Microsoft.ContainerService/managedClusters@2024-09-01' = {
               name: 'example-aks'
               location: resourceGroup().location
+              identity: {
+                type: 'SystemAssigned'
+              }
               properties: {
+                dnsPrefix: 'example-aks'
+                agentPoolProfiles: [
+                  {
+                    name: 'system'
+                    mode: 'System'
+                    count: 1
+                    vmSize: 'Standard_D2s_v5'
+                  }
+                ]
                 storageProfile: {
                   diskCSIDriver: {
                     enabled: true
                   }
                 }
-                // ...
               }
             }
             ```
@@ -25456,7 +25779,7 @@ queries:
               resource_group_name = azurerm_resource_group.example.name
               type                = "Vpn"
               vpn_type            = "RouteBased"
-              sku                 = "VpnGw1"
+              sku                 = "VpnGw1AZ"
 
               ip_configuration {
                 public_ip_address_id          = azurerm_public_ip.example.id
@@ -25477,8 +25800,8 @@ queries:
                 gatewayType: 'Vpn'
                 vpnType: 'RouteBased'
                 sku: {
-                  name: 'VpnGw1'
-                  tier: 'VpnGw1'
+                  name: 'VpnGw1AZ'
+                  tier: 'VpnGw1AZ'
                 }
                 ipConfigurations: [
                   {
@@ -25627,7 +25950,7 @@ queries:
             `NoAzureDatabricksRules` is required with public access disabled, because cluster traffic to the control plane then flows over Private Link rather than through Databricks-managed NSG rules.
         - id: terraform
           desc: |
-            To ensure Azure Databricks workspaces disable public network access in Terraform:
+            To ensure Azure Databricks workspaces disable public network access in Terraform, use the Premium tier. Azure accepts the setting only for a workspace that is injected into your own virtual network, so the example also sets the network and its two delegated subnets:
 
             ```hcl
             resource "azurerm_databricks_workspace" "example" {
@@ -25637,11 +25960,20 @@ queries:
               sku                                   = "premium"
               public_network_access_enabled         = false
               network_security_group_rules_required = "NoAzureDatabricksRules"
+
+              custom_parameters {
+                no_public_ip                                         = true
+                virtual_network_id                                   = azurerm_virtual_network.example.id
+                public_subnet_name                                   = azurerm_subnet.public.name
+                private_subnet_name                                  = azurerm_subnet.private.name
+                public_subnet_network_security_group_association_id  = azurerm_subnet_network_security_group_association.public.id
+                private_subnet_network_security_group_association_id = azurerm_subnet_network_security_group_association.private.id
+              }
             }
             ```
         - id: bicep
           desc: |
-            To ensure Azure Databricks workspaces disable public network access in Bicep:
+            To ensure Azure Databricks workspaces disable public network access in Bicep, use the Premium tier. Azure accepts the setting only for a workspace that is injected into your own virtual network, so the example also sets the network and its two delegated subnets:
 
             ```bicep
             resource databricksWorkspace 'Microsoft.Databricks/workspaces@2024-05-01' = {
@@ -25651,7 +25983,20 @@ queries:
                 managedResourceGroupId: subscriptionResourceId('Microsoft.Resources/resourceGroups', 'databricks-rg-example-databricks')
                 publicNetworkAccess: 'Disabled'
                 requiredNsgRules: 'NoAzureDatabricksRules'
-                // ...
+                parameters: {
+                  customVirtualNetworkId: {
+                    value: virtualNetwork.id
+                  }
+                  customPublicSubnetName: {
+                    value: 'public-subnet'
+                  }
+                  customPrivateSubnetName: {
+                    value: 'private-subnet'
+                  }
+                  enableNoPublicIp: {
+                    value: true
+                  }
+                }
               }
               sku: {
                 name: 'premium'
@@ -26184,34 +26529,38 @@ queries:
 
             1. Navigate to **Microsoft Defender for Cloud** in the Azure Portal.
             2. Select **Environment settings** and choose the subscription.
-            3. Under **Defender plans**, set **APIs** to **On**.
+            3. Under **Defender plans**, set **APIs** to **On** and choose the pricing plan from `P1` to `P5` that fits the monthly number of API calls.
             4. Select **Save**.
         - id: cli
           desc: |
-            To ensure Microsoft Defender for APIs is enabled using the Azure CLI:
+            To ensure Microsoft Defender for APIs is enabled using the Azure CLI, set the plan to `Standard`. The plan needs a pricing plan from `P1` to `P5`. Choose the one that fits the monthly number of API calls:
 
             ```bash
-            az security pricing create --name Api --tier Standard
+            az security pricing create --name Api --tier Standard --subplan P1
             ```
         - id: terraform
           desc: |
-            To ensure Microsoft Defender for APIs is enabled in Terraform:
+            To ensure Microsoft Defender for APIs is enabled in Terraform, set the tier to `Standard`. The plan needs a pricing plan from `P1` to `P5`. Choose the one that fits the monthly number of API calls:
 
             ```hcl
             resource "azurerm_security_center_subscription_pricing" "apis" {
               tier          = "Standard"
               resource_type = "Api"
+              subplan       = "P1"
             }
             ```
         - id: bicep
           desc: |
-            To ensure Microsoft Defender for APIs is enabled in Bicep:
+            To ensure Microsoft Defender for APIs is enabled in Bicep, set the tier to `Standard`. The plan needs a pricing plan from `P1` to `P5`. Choose the one that fits the monthly number of API calls:
 
             ```bicep
+            targetScope = 'subscription'
+
             resource defenderForApis 'Microsoft.Security/pricings@2024-01-01' = {
               name: 'Api'
               properties: {
                 pricingTier: 'Standard'
+                subPlan: 'P1'
               }
             }
             ```
@@ -26917,7 +27266,7 @@ queries:
               default_node_pool {
                 name       = "default"
                 node_count = 1
-                vm_size    = "Standard_D2_v2"
+                vm_size    = "Standard_D2s_v5"
               }
 
               node_provisioning_profile {
@@ -26937,11 +27286,22 @@ queries:
             resource aksCluster 'Microsoft.ContainerService/managedClusters@2024-09-01' = {
               name: 'example-aks'
               location: resourceGroup().location
+              identity: {
+                type: 'SystemAssigned'
+              }
               properties: {
+                dnsPrefix: 'example-aks'
+                agentPoolProfiles: [
+                  {
+                    name: 'system'
+                    mode: 'System'
+                    count: 1
+                    vmSize: 'Standard_D2s_v5'
+                  }
+                ]
                 autoUpgradeProfile: {
                   nodeOSUpgradeChannel: 'SecurityPatch'
                 }
-                // ...
               }
             }
             ```
@@ -27091,7 +27451,7 @@ queries:
               default_node_pool {
                 name       = "default"
                 node_count = 1
-                vm_size    = "Standard_D2_v2"
+                vm_size    = "Standard_D2s_v5"
               }
 
               identity {
@@ -27111,13 +27471,24 @@ queries:
             resource aksCluster 'Microsoft.ContainerService/managedClusters@2024-09-01' = {
               name: 'example-aks'
               location: resourceGroup().location
+              identity: {
+                type: 'SystemAssigned'
+              }
               properties: {
+                dnsPrefix: 'example-aks'
+                agentPoolProfiles: [
+                  {
+                    name: 'system'
+                    mode: 'System'
+                    count: 1
+                    vmSize: 'Standard_D2s_v5'
+                  }
+                ]
                 disableLocalAccounts: true
                 aadProfile: {
                   managed: true
                   enableAzureRBAC: true
                 }
-                // ...
               }
             }
             ```
@@ -27476,7 +27847,7 @@ queries:
               default_node_pool {
                 name       = "default"
                 node_count = 1
-                vm_size    = "Standard_D2_v2"
+                vm_size    = "Standard_D2s_v5"
               }
 
               identity {
@@ -27496,13 +27867,24 @@ queries:
             resource aksCluster 'Microsoft.ContainerService/managedClusters@2024-09-01' = {
               name: 'example-aks'
               location: resourceGroup().location
+              identity: {
+                type: 'SystemAssigned'
+              }
               properties: {
+                dnsPrefix: 'example-aks'
+                agentPoolProfiles: [
+                  {
+                    name: 'system'
+                    mode: 'System'
+                    count: 1
+                    vmSize: 'Standard_D2s_v5'
+                  }
+                ]
                 apiServerAccessProfile: {
                   enablePrivateCluster: true
                   enablePrivateClusterPublicFQDN: false
                 }
                 publicNetworkAccess: 'Disabled'
-                // ...
               }
             }
             ```
@@ -27634,7 +28016,7 @@ queries:
               default_node_pool {
                 name       = "default"
                 node_count = 1
-                vm_size    = "Standard_D2_v2"
+                vm_size    = "Standard_D2s_v5"
               }
 
               node_provisioning_profile {
@@ -27654,11 +28036,22 @@ queries:
             resource aksCluster 'Microsoft.ContainerService/managedClusters@2024-09-01' = {
               name: 'example-aks'
               location: resourceGroup().location
+              identity: {
+                type: 'SystemAssigned'
+              }
               properties: {
+                dnsPrefix: 'example-aks'
+                agentPoolProfiles: [
+                  {
+                    name: 'system'
+                    mode: 'System'
+                    count: 1
+                    vmSize: 'Standard_D2s_v5'
+                  }
+                ]
                 autoUpgradeProfile: {
                   upgradeChannel: 'stable'
                 }
-                // ...
               }
             }
             ```
@@ -27808,10 +28201,14 @@ queries:
               name                = "example-psql-server"
               resource_group_name = azurerm_resource_group.example.name
               location            = azurerm_resource_group.example.location
+              version             = "16"
+              storage_mb          = 32768
+              sku_name            = "GP_Standard_D2ds_v5"
 
               authentication {
                 active_directory_auth_enabled = true
                 password_auth_enabled         = false
+                tenant_id                     = data.azurerm_client_config.current.tenant_id
               }
             }
             ```
@@ -27823,12 +28220,20 @@ queries:
             resource postgresFlexServer 'Microsoft.DBforPostgreSQL/flexibleServers@2024-08-01' = {
               name: 'example-postgresql'
               location: resourceGroup().location
+              sku: {
+                name: 'Standard_D2ds_v5'
+                tier: 'GeneralPurpose'
+              }
               properties: {
+                version: '16'
+                storage: {
+                  storageSizeGB: 32
+                }
                 authConfig: {
                   activeDirectoryAuth: 'Enabled'
                   passwordAuth: 'Disabled'
+                  tenantId: subscription().tenantId
                 }
-                // ...
               }
             }
             ```
@@ -29779,7 +30184,7 @@ queries:
 
             ```hcl
             resource "azapi_update_resource" "nrg_lockdown" {
-              type        = "Microsoft.ContainerService/managedClusters@2024-09-02-preview"
+              type        = "Microsoft.ContainerService/managedClusters@2026-01-01"
               resource_id = azurerm_kubernetes_cluster.example.id
 
               body = {
@@ -29796,14 +30201,25 @@ queries:
             To ensure AKS node resource group access is restricted in Bicep:
 
             ```bicep
-            resource aksCluster 'Microsoft.ContainerService/managedClusters@2024-09-02-preview' = {
+            resource aksCluster 'Microsoft.ContainerService/managedClusters@2026-01-01' = {
               name: 'example-aks'
               location: resourceGroup().location
+              identity: {
+                type: 'SystemAssigned'
+              }
               properties: {
+                dnsPrefix: 'example-aks'
+                agentPoolProfiles: [
+                  {
+                    name: 'system'
+                    mode: 'System'
+                    count: 1
+                    vmSize: 'Standard_D2s_v5'
+                  }
+                ]
                 nodeResourceGroupProfile: {
                   restrictionLevel: 'ReadOnly'
                 }
-                // ...
               }
             }
             ```
@@ -30086,7 +30502,7 @@ queries:
             After step 2 the cluster reports the Key Vault key under `securityProfile.azureKeyVaultKms`, which is what this check reads. Use `Private` as the network access value only when the vault has public access disabled and the cluster uses API Server VNet Integration. Deleting the key or the vault makes every secret in etcd unrecoverable.
         - id: terraform
           desc: |
-            To ensure AKS etcd is encrypted with Key Vault KMS in Terraform:
+            To ensure AKS etcd is encrypted with Key Vault KMS in Terraform, use a cluster with a user-assigned identity. KMS does not work with a system-assigned identity. Grant the user-assigned identity the `Key Vault Crypto User` role on the vault first:
 
             ```hcl
             resource "azurerm_kubernetes_cluster" "example" {
@@ -30106,7 +30522,7 @@ queries:
               default_node_pool {
                 name       = "default"
                 node_count = 1
-                vm_size    = "Standard_D2_v2"
+                vm_size    = "Standard_D2s_v5"
               }
 
               node_provisioning_profile {
@@ -30114,26 +30530,41 @@ queries:
               }
 
               identity {
-                type = "SystemAssigned"
+                type         = "UserAssigned"
+                identity_ids = [azurerm_user_assigned_identity.example.id]
               }
             }
             ```
         - id: bicep
           desc: |
-            To ensure AKS etcd is encrypted with Key Vault KMS in Bicep:
+            To ensure AKS etcd is encrypted with Key Vault KMS in Bicep, use a cluster with a user-assigned identity. KMS does not work with a system-assigned identity. Grant the user-assigned identity the `Key Vault Crypto User` role on the vault first:
 
             ```bicep
             resource aksCluster 'Microsoft.ContainerService/managedClusters@2024-01-01' = {
               name: 'example-aks'
               location: resourceGroup().location
+              identity: {
+                type: 'UserAssigned'
+                userAssignedIdentities: {
+                  '${userAssignedIdentity.id}': {}
+                }
+              }
               properties: {
+                dnsPrefix: 'example-aks'
+                agentPoolProfiles: [
+                  {
+                    name: 'system'
+                    mode: 'System'
+                    count: 1
+                    vmSize: 'Standard_D2s_v5'
+                  }
+                ]
                 securityProfile: {
                   azureKeyVaultKms: {
                     enabled: true
                     keyId: keyVaultKey.properties.keyUriWithVersion
                   }
                 }
-                // ...
               }
             }
             ```
@@ -30710,7 +31141,7 @@ queries:
             The second command sets `outboundVnetRouting.allTraffic`, the property this check reads. The legacy `vnetRouteAllEnabled` setting is still honored for routing but is not what the check evaluates. All outbound traffic then leaves through the integrated subnet, so its network security groups, route tables, and firewall must allow every destination the app depends on, or those calls start failing.
         - id: terraform
           desc: |
-            To ensure App Service routes all traffic through VNet in Terraform:
+            To ensure App Service routes all traffic through VNet in Terraform, use the azapi provider for the second setting, because `azurerm_linux_web_app` has no argument for it. The `vnet_route_all_enabled` setting routes application traffic only. The live check reads `outboundVnetRouting.allTraffic`, which also covers configuration traffic such as image pulls and backups, so set both:
 
             ```hcl
             resource "azurerm_linux_web_app" "example" {
@@ -30725,12 +31156,37 @@ queries:
                 vnet_route_all_enabled = true
               }
             }
+
+            resource "azapi_update_resource" "all_traffic" {
+              type        = "Microsoft.Web/sites@2024-11-01"
+              resource_id = azurerm_linux_web_app.example.id
+
+              body = {
+                properties = {
+                  outboundVnetRouting = {
+                    allTraffic = true
+                  }
+                }
+              }
+            }
             ```
         - id: bicep
           desc: |
-            To ensure App Service routes all traffic through VNet in Bicep:
+            To ensure App Service routes all traffic through VNet in Bicep, set the routing on the site and on its configuration. The `vnetRouteAllEnabled` setting routes application traffic only. The live check reads `outboundVnetRouting.allTraffic`, which also covers configuration traffic such as image pulls and backups, so set both:
 
             ```bicep
+            resource webApp 'Microsoft.Web/sites@2024-11-01' = {
+              name: 'example-app'
+              location: resourceGroup().location
+              properties: {
+                serverFarmId: appServicePlan.id
+                virtualNetworkSubnetId: subnet.id
+                outboundVnetRouting: {
+                  allTraffic: true
+                }
+              }
+            }
+
             resource webAppConfig 'Microsoft.Web/sites/config@2023-01-01' = {
               parent: webApp
               name: 'web'
@@ -31455,12 +31911,21 @@ queries:
             To ensure SQL Server TDE uses customer-managed keys in Bicep:
 
             ```bicep
+            resource sqlServerKey 'Microsoft.Sql/servers/keys@2022-05-01-preview' = {
+              parent: sqlServer
+              name: '${keyVaultName}_${keyName}_${keyVersion}'
+              properties: {
+                serverKeyType: 'AzureKeyVault'
+                uri: 'https://${keyVaultName}.vault.azure.net/keys/${keyName}/${keyVersion}'
+              }
+            }
+
             resource sqlServerEncryption 'Microsoft.Sql/servers/encryptionProtector@2022-05-01-preview' = {
               parent: sqlServer
               name: 'current'
               properties: {
                 serverKeyType: 'AzureKeyVault'
-                serverKeyName: '${keyVaultName}_${keyName}_${keyVersion}'
+                serverKeyName: sqlServerKey.name
               }
             }
             ```
@@ -31610,9 +32075,16 @@ queries:
             To ensure PostgreSQL Flexible Server uses CMK encryption in Bicep:
 
             ```bicep
+            @secure()
+            param adminPassword string
+
             resource postgresServer 'Microsoft.DBforPostgreSQL/flexibleServers@2022-12-01' = {
               name: 'example-psql'
               location: resourceGroup().location
+              sku: {
+                name: 'Standard_D2ds_v5'
+                tier: 'GeneralPurpose'
+              }
               identity: {
                 type: 'UserAssigned'
                 userAssignedIdentities: {
@@ -31620,6 +32092,12 @@ queries:
                 }
               }
               properties: {
+                version: '16'
+                administratorLogin: 'psqladmin'
+                administratorLoginPassword: adminPassword
+                storage: {
+                  storageSizeGB: 32
+                }
                 dataEncryption: {
                   type: 'AzureKeyVault'
                   primaryKeyURI: keyVaultKey.properties.keyUriWithVersion
@@ -31637,6 +32115,12 @@ queries:
               name                = "example-psql"
               resource_group_name = azurerm_resource_group.example.name
               location            = azurerm_resource_group.example.location
+
+              version                = "16"
+              administrator_login    = "psqladmin"
+              administrator_password = var.db_admin_password
+              storage_mb             = 32768
+              sku_name               = "GP_Standard_D2ds_v5"
 
               customer_managed_key {
                 key_vault_key_id                  = azurerm_key_vault_key.example.id
@@ -31789,7 +32273,9 @@ queries:
               administrator_login          = "adminuser"
               administrator_password       = var.administrator_password
               geo_redundant_backup_enabled = true
-              sku_name                     = "GP_Standard_D2s_v3"
+              version                      = "16"
+              storage_mb                   = 32768
+              sku_name                     = "GP_Standard_D2ds_v5"
             }
             ```
         - id: bicep
@@ -31797,10 +32283,23 @@ queries:
             To ensure PostgreSQL Flexible Server has geo-redundant backup in Bicep:
 
             ```bicep
+            @secure()
+            param adminPassword string
+
             resource postgresServer 'Microsoft.DBforPostgreSQL/flexibleServers@2022-12-01' = {
               name: 'example-psql'
               location: resourceGroup().location
+              sku: {
+                name: 'Standard_D2ds_v5'
+                tier: 'GeneralPurpose'
+              }
               properties: {
+                version: '16'
+                administratorLogin: 'psqladmin'
+                administratorLoginPassword: adminPassword
+                storage: {
+                  storageSizeGB: 32
+                }
                 backup: {
                   geoRedundantBackup: 'Enabled'
                   backupRetentionDays: 7
@@ -31929,19 +32428,26 @@ queries:
             6. Select **Save**.
         - id: cli
           desc: |
-            To ensure MySQL Flexible Server uses CMK encryption using the Azure CLI:
+            To ensure MySQL Flexible Server uses CMK encryption using the Azure CLI, give the server a user-assigned identity with access to the key. The key vault must be in the same region as the server and use purge protection with a soft delete retention of 90 days, which cannot be changed after the vault is created:
 
             ```bash
             az mysql flexible-server update --resource-group <ResourceGroupName> --name <ServerName> --key <KeyVaultKeyId> --identity <UserAssignedIdentityId>
             ```
         - id: bicep
           desc: |
-            To ensure MySQL Flexible Server uses CMK encryption in Bicep:
+            To ensure MySQL Flexible Server uses CMK encryption in Bicep, give the server a user-assigned identity with access to the key. The key vault must be in the same region as the server and use purge protection with a soft delete retention of 90 days, which cannot be changed after the vault is created:
 
             ```bicep
+            @secure()
+            param adminPassword string
+
             resource mysqlServer 'Microsoft.DBforMySQL/flexibleServers@2022-01-01' = {
               name: 'example-mysql'
               location: resourceGroup().location
+              sku: {
+                name: 'Standard_D2ds_v4'
+                tier: 'GeneralPurpose'
+              }
               identity: {
                 type: 'UserAssigned'
                 userAssignedIdentities: {
@@ -31949,6 +32455,9 @@ queries:
                 }
               }
               properties: {
+                version: '8.0.21'
+                administratorLogin: 'mysqladmin'
+                administratorLoginPassword: adminPassword
                 dataEncryption: {
                   type: 'AzureKeyVault'
                   primaryKeyURI: keyVaultKey.properties.keyUriWithVersion
@@ -31959,13 +32468,18 @@ queries:
             ```
         - id: terraform
           desc: |
-            To ensure MySQL Flexible Server uses CMK encryption in Terraform:
+            To ensure MySQL Flexible Server uses CMK encryption in Terraform, give the server a user-assigned identity with access to the key. The key vault must be in the same region as the server and use purge protection with a soft delete retention of 90 days, which cannot be changed after the vault is created:
 
             ```hcl
             resource "azurerm_mysql_flexible_server" "example" {
               name                = "example-mysql"
               resource_group_name = azurerm_resource_group.example.name
               location            = azurerm_resource_group.example.location
+
+              version                = "8.0.21"
+              administrator_login    = "mysqladmin"
+              administrator_password = var.db_admin_password
+              sku_name               = "GP_Standard_D2ds_v4"
 
               customer_managed_key {
                 key_vault_key_id                  = azurerm_key_vault_key.example.id
@@ -32143,6 +32657,8 @@ queries:
               location            = azurerm_resource_group.example.location
               sku_name            = "Balanced_B5"
 
+              default_database {}
+
               identity {
                 type         = "UserAssigned"
                 identity_ids = [azurerm_user_assigned_identity.example.id]
@@ -32315,7 +32831,15 @@ queries:
                 ]
               }
 
-              # ... other required blocks
+              identity {
+                type         = "UserAssigned"
+                identity_ids = [azurerm_user_assigned_identity.example.id]
+              }
+
+              ssl_certificate {
+                name                = "example-cert"
+                key_vault_secret_id = azurerm_key_vault_certificate.example.secret_id
+              }
 
               sku {
                 name     = "Standard_v2"
@@ -32376,6 +32900,12 @@ queries:
             resource appGateway 'Microsoft.Network/applicationGateways@2023-05-01' = {
               name: 'example-appgw'
               location: resourceGroup().location
+              identity: {
+                type: 'UserAssigned'
+                userAssignedIdentities: {
+                  '${userAssignedIdentity.id}': {}
+                }
+              }
               properties: {
                 sslPolicy: {
                   policyType: 'Custom'
@@ -32385,7 +32915,97 @@ queries:
                     'TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256'
                   ]
                 }
-                // ... other required properties
+                sku: {
+                  name: 'Standard_v2'
+                  tier: 'Standard_v2'
+                  capacity: 2
+                }
+                sslCertificates: [
+                  {
+                    name: 'example-cert'
+                    properties: {
+                      keyVaultSecretId: 'https://example-vault.vault.azure.net/secrets/example-cert'
+                    }
+                  }
+                ]
+                gatewayIPConfigurations: [
+                  {
+                    name: 'gateway-ip-config'
+                    properties: {
+                      subnet: {
+                        id: subnet.id
+                      }
+                    }
+                  }
+                ]
+                frontendIPConfigurations: [
+                  {
+                    name: 'frontend-ip-config'
+                    properties: {
+                      publicIPAddress: {
+                        id: publicIp.id
+                      }
+                    }
+                  }
+                ]
+                frontendPorts: [
+                  {
+                    name: 'https-port'
+                    properties: {
+                      port: 443
+                    }
+                  }
+                ]
+                backendAddressPools: [
+                  {
+                    name: 'backend-pool'
+                  }
+                ]
+                backendHttpSettingsCollection: [
+                  {
+                    name: 'https-settings'
+                    properties: {
+                      port: 443
+                      protocol: 'Https'
+                      cookieBasedAffinity: 'Disabled'
+                    }
+                  }
+                ]
+                httpListeners: [
+                  {
+                    name: 'https-listener'
+                    properties: {
+                      frontendIPConfiguration: {
+                        id: resourceId('Microsoft.Network/applicationGateways/frontendIPConfigurations', 'example-appgw', 'frontend-ip-config')
+                      }
+                      frontendPort: {
+                        id: resourceId('Microsoft.Network/applicationGateways/frontendPorts', 'example-appgw', 'https-port')
+                      }
+                      protocol: 'Https'
+                      sslCertificate: {
+                        id: resourceId('Microsoft.Network/applicationGateways/sslCertificates', 'example-appgw', 'example-cert')
+                      }
+                    }
+                  }
+                ]
+                requestRoutingRules: [
+                  {
+                    name: 'https-rule'
+                    properties: {
+                      ruleType: 'Basic'
+                      priority: 100
+                      httpListener: {
+                        id: resourceId('Microsoft.Network/applicationGateways/httpListeners', 'example-appgw', 'https-listener')
+                      }
+                      backendAddressPool: {
+                        id: resourceId('Microsoft.Network/applicationGateways/backendAddressPools', 'example-appgw', 'backend-pool')
+                      }
+                      backendHttpSettings: {
+                        id: resourceId('Microsoft.Network/applicationGateways/backendHttpSettingsCollection', 'example-appgw', 'https-settings')
+                      }
+                    }
+                  }
+                ]
               }
             }
             ```
@@ -32614,6 +33234,12 @@ queries:
             resource appGateway 'Microsoft.Network/applicationGateways@2023-05-01' = {
               name: 'example-appgw'
               location: resourceGroup().location
+              identity: {
+                type: 'UserAssigned'
+                userAssignedIdentities: {
+                  '${userAssignedIdentity.id}': {}
+                }
+              }
               properties: {
                 sslPolicy: {
                   policyType: 'Custom'
@@ -32625,7 +33251,97 @@ queries:
                     'TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256'
                   ]
                 }
-                // ... other required properties
+                sku: {
+                  name: 'Standard_v2'
+                  tier: 'Standard_v2'
+                  capacity: 2
+                }
+                sslCertificates: [
+                  {
+                    name: 'example-cert'
+                    properties: {
+                      keyVaultSecretId: 'https://example-vault.vault.azure.net/secrets/example-cert'
+                    }
+                  }
+                ]
+                gatewayIPConfigurations: [
+                  {
+                    name: 'gateway-ip-config'
+                    properties: {
+                      subnet: {
+                        id: subnet.id
+                      }
+                    }
+                  }
+                ]
+                frontendIPConfigurations: [
+                  {
+                    name: 'frontend-ip-config'
+                    properties: {
+                      publicIPAddress: {
+                        id: publicIp.id
+                      }
+                    }
+                  }
+                ]
+                frontendPorts: [
+                  {
+                    name: 'https-port'
+                    properties: {
+                      port: 443
+                    }
+                  }
+                ]
+                backendAddressPools: [
+                  {
+                    name: 'backend-pool'
+                  }
+                ]
+                backendHttpSettingsCollection: [
+                  {
+                    name: 'https-settings'
+                    properties: {
+                      port: 443
+                      protocol: 'Https'
+                      cookieBasedAffinity: 'Disabled'
+                    }
+                  }
+                ]
+                httpListeners: [
+                  {
+                    name: 'https-listener'
+                    properties: {
+                      frontendIPConfiguration: {
+                        id: resourceId('Microsoft.Network/applicationGateways/frontendIPConfigurations', 'example-appgw', 'frontend-ip-config')
+                      }
+                      frontendPort: {
+                        id: resourceId('Microsoft.Network/applicationGateways/frontendPorts', 'example-appgw', 'https-port')
+                      }
+                      protocol: 'Https'
+                      sslCertificate: {
+                        id: resourceId('Microsoft.Network/applicationGateways/sslCertificates', 'example-appgw', 'example-cert')
+                      }
+                    }
+                  }
+                ]
+                requestRoutingRules: [
+                  {
+                    name: 'https-rule'
+                    properties: {
+                      ruleType: 'Basic'
+                      priority: 100
+                      httpListener: {
+                        id: resourceId('Microsoft.Network/applicationGateways/httpListeners', 'example-appgw', 'https-listener')
+                      }
+                      backendAddressPool: {
+                        id: resourceId('Microsoft.Network/applicationGateways/backendAddressPools', 'example-appgw', 'backend-pool')
+                      }
+                      backendHttpSettings: {
+                        id: resourceId('Microsoft.Network/applicationGateways/backendHttpSettingsCollection', 'example-appgw', 'https-settings')
+                      }
+                    }
+                  }
+                ]
               }
             }
             ```
@@ -32650,7 +33366,15 @@ queries:
                 ]
               }
 
-              # ... other required configuration ...
+              identity {
+                type         = "UserAssigned"
+                identity_ids = [azurerm_user_assigned_identity.example.id]
+              }
+
+              ssl_certificate {
+                name                = "example-cert"
+                key_vault_secret_id = azurerm_key_vault_certificate.example.secret_id
+              }
 
               sku {
                 name     = "Standard_v2"
@@ -33799,6 +34523,7 @@ queries:
 
             ```bicep
             param adminUsername string
+            param sshPublicKey string
 
             resource linuxVM 'Microsoft.Compute/virtualMachines@2023-07-01' = {
               name: 'example-vm'
@@ -33812,14 +34537,37 @@ queries:
                     ssh: {
                       publicKeys: [
                         {
-                          path: '/home/azureuser/.ssh/authorized_keys'
+                          path: '/home/${adminUsername}/.ssh/authorized_keys'
                           keyData: sshPublicKey
                         }
                       ]
                     }
                   }
                 }
-                // ...
+                hardwareProfile: {
+                  vmSize: 'Standard_D2s_v5'
+                }
+                storageProfile: {
+                  imageReference: {
+                    publisher: 'Canonical'
+                    offer: 'ubuntu-24_04-lts'
+                    sku: 'server'
+                    version: 'latest'
+                  }
+                  osDisk: {
+                    createOption: 'FromImage'
+                    managedDisk: {
+                      storageAccountType: 'Premium_LRS'
+                    }
+                  }
+                }
+                networkProfile: {
+                  networkInterfaces: [
+                    {
+                      id: nic.id
+                    }
+                  ]
+                }
               }
             }
             ```
@@ -33841,8 +34589,6 @@ queries:
                 username   = "azureuser"
                 public_key = file("~/.ssh/id_rsa.pub")
               }
-
-              # ... other required blocks
 
               os_disk {
                 caching              = "ReadWrite"
@@ -36839,7 +37585,7 @@ queries:
             ```
         - id: bicep
           desc: |
-            To ensure Data Factory uses customer-managed key encryption in Bicep:
+            To ensure Data Factory uses customer-managed key encryption in Bicep, set the key when the factory is created. The user-assigned identity must hold the Get, Wrap Key, and Unwrap Key permissions on the key before the deployment:
 
             ```bicep
             resource dataFactory 'Microsoft.DataFactory/factories@2018-06-01' = {
@@ -37272,7 +38018,7 @@ queries:
             ```
         - id: terraform
           desc: |
-            To ensure Synapse Analytics disables public network access in Terraform:
+            To ensure Synapse Analytics disables public network access in Terraform, set it together with the managed virtual network. Azure accepts the public access setting only on a workspace with a managed virtual network, and that network can only be added when the workspace is created:
 
             ```hcl
             resource "azurerm_synapse_workspace" "example" {
@@ -37283,12 +38029,17 @@ queries:
               sql_administrator_login              = "sqladminuser"
               sql_administrator_login_password     = var.sql_admin_password
 
-              public_network_access_enabled = false
+              managed_virtual_network_enabled = true
+              public_network_access_enabled   = false
+
+              identity {
+                type = "SystemAssigned"
+              }
             }
             ```
         - id: bicep
           desc: |
-            To ensure Synapse Analytics disables public network access in Bicep:
+            To ensure Synapse Analytics disables public network access in Bicep, set it together with the managed virtual network. Azure accepts the public access setting only on a workspace with a managed virtual network, and that network can only be added when the workspace is created:
 
             ```bicep
             @secure()
@@ -37297,6 +38048,9 @@ queries:
             resource synapseWorkspace 'Microsoft.Synapse/workspaces@2021-06-01' = {
               name: 'example-synapse'
               location: resourceGroup().location
+              identity: {
+                type: 'SystemAssigned'
+              }
               properties: {
                 defaultDataLakeStorage: {
                   accountUrl: 'https://examplestorage.dfs.core.windows.net'
@@ -37304,6 +38058,7 @@ queries:
                 }
                 sqlAdministratorLogin: 'sqladminuser'
                 sqlAdministratorLoginPassword: sqlAdminPassword
+                managedVirtualNetwork: 'default'
                 publicNetworkAccess: 'Disabled'
               }
             }
@@ -37463,6 +38218,10 @@ queries:
               sql_administrator_login_password     = var.sql_admin_password
 
               managed_virtual_network_enabled = true
+
+              identity {
+                type = "SystemAssigned"
+              }
             }
             ```
         - id: bicep
@@ -37476,6 +38235,9 @@ queries:
             resource synapseWorkspace 'Microsoft.Synapse/workspaces@2021-06-01' = {
               name: 'example-synapse'
               location: resourceGroup().location
+              identity: {
+                type: 'SystemAssigned'
+              }
               properties: {
                 defaultDataLakeStorage: {
                   accountUrl: 'https://examplestorage.dfs.core.windows.net'
@@ -37664,6 +38426,9 @@ queries:
             resource synapseWorkspace 'Microsoft.Synapse/workspaces@2021-06-01' = {
               name: 'example-synapse'
               location: resourceGroup().location
+              identity: {
+                type: 'SystemAssigned'
+              }
               properties: {
                 defaultDataLakeStorage: {
                   accountUrl: 'https://examplestorage.dfs.core.windows.net'
@@ -37873,15 +38638,23 @@ queries:
               }
             }
 
+            resource "azurerm_role_assignment" "synapse_key" {
+              scope                = azurerm_key_vault.example.id
+              role_definition_name = "Key Vault Crypto Service Encryption User"
+              principal_id         = azurerm_synapse_workspace.example.identity[0].principal_id
+            }
+
             resource "azurerm_synapse_workspace_key" "example" {
               synapse_workspace_id                = azurerm_synapse_workspace.example.id
               customer_managed_key_name           = "enckey"
               customer_managed_key_versionless_id = azurerm_key_vault_key.example.versionless_id
               active                              = true
+
+              depends_on = [azurerm_role_assignment.synapse_key]
             }
             ```
 
-            The `azurerm_synapse_workspace_key` resource with `active = true` activates the key. Without it the workspace stays pending. Grant the workspace identity the Key Vault Crypto Service Encryption User role on the vault before it is applied.
+            The `azurerm_synapse_workspace_key` resource with `active = true` activates the key. Without it the workspace stays pending. The role assignment comes first, because the workspace identity must be able to read the key before the activation. The key vault must use Azure role-based access control and have purge protection enabled.
         - id: bicep
           desc: |
             To ensure Synapse uses customer-managed key encryption in Bicep:
@@ -37917,6 +38690,17 @@ queries:
               }
             }
 
+            resource keyRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+              name: guid(keyVault.id, synapseWorkspace.id, 'crypto-service-encryption-user')
+              scope: keyVault
+              properties: {
+                // Key Vault Crypto Service Encryption User
+                roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'e147488a-f6f5-4113-8e2d-b22465e65bf6')
+                principalId: synapseWorkspace.identity.principalId
+                principalType: 'ServicePrincipal'
+              }
+            }
+
             resource synapseKey 'Microsoft.Synapse/workspaces/keys@2021-06-01' = {
               parent: synapseWorkspace
               name: 'enckey'
@@ -37924,10 +38708,11 @@ queries:
                 isActiveCMK: true
                 keyVaultUrl: 'https://example-keyvault.vault.azure.net/keys/example-key'
               }
+              dependsOn: [keyRole]
             }
             ```
 
-            The `Microsoft.Synapse/workspaces/keys` resource with `isActiveCMK: true` activates the key once the workspace identity holds the Key Vault Crypto Service Encryption User role on the vault. Without it the workspace stays pending.
+            The `Microsoft.Synapse/workspaces/keys` resource with `isActiveCMK: true` activates the key once the workspace identity holds the role on the vault. Without it the workspace stays pending. A new role assignment can take a few minutes to take effect. If the deployment stops with `CustomerManagedKeyPermissionMissing`, wait a few minutes and activate the workspace with `az synapse workspace activate`. After the activation the same file deploys without an error. The key vault must use Azure role-based access control and have purge protection enabled.
     refs:
       - url: https://learn.microsoft.com/en-us/azure/synapse-analytics/security/workspaces-encryption
         title: Azure Synapse Analytics workspace encryption
@@ -39601,7 +40386,7 @@ queries:
             6. Configure the Key Vault key.
         - id: cli
           desc: |
-            Create a new storage encryption scope that uses a customer-managed key with the Azure CLI:
+            Create a new storage encryption scope that uses a customer-managed key with the Azure CLI. The storage account needs a managed identity that holds the `Key Vault Crypto Service Encryption User` role on the key, otherwise Azure rejects the scope:
 
             ```bash
             az storage account encryption-scope create \
@@ -39624,7 +40409,7 @@ queries:
             ```
         - id: terraform
           desc: |
-            To create an encryption scope with a customer-managed key in Terraform:
+            To create an encryption scope with a customer-managed key in Terraform. The storage account needs a managed identity that holds the `Key Vault Crypto Service Encryption User` role on the key, otherwise Azure rejects the scope:
 
             ```hcl
             resource "azurerm_storage_encryption_scope" "example" {
@@ -39636,7 +40421,7 @@ queries:
             ```
         - id: bicep
           desc: |
-            To create an encryption scope with a customer-managed key in Bicep:
+            To create an encryption scope with a customer-managed key in Bicep. The storage account needs a managed identity that holds the `Key Vault Crypto Service Encryption User` role on the key, otherwise Azure rejects the scope:
 
             ```bicep
             resource encryptionScope 'Microsoft.Storage/storageAccounts/encryptionScopes@2023-01-01' = {
@@ -39759,7 +40544,7 @@ queries:
             7. Select the old scope and disable it, so only scopes with infrastructure encryption remain enabled. Reads and writes that still use a disabled scope fail.
         - id: cli
           desc: |
-            Infrastructure encryption can only be set when the encryption scope is created, and it is not configurable on an existing scope. Create a replacement scope with infrastructure encryption required, using a customer-managed key so the scope also satisfies the requirement that scopes use customer-managed keys:
+            Infrastructure encryption can only be set when the encryption scope is created, and it is not configurable on an existing scope. Create a replacement scope with infrastructure encryption required, using a customer-managed key so the scope also satisfies the requirement that scopes use customer-managed keys. The storage account needs a managed identity that holds the `Key Vault Crypto Service Encryption User` role on the key, otherwise Azure rejects the scope:
 
             ```bash
             az storage account encryption-scope create \
@@ -39782,7 +40567,7 @@ queries:
             ```
         - id: terraform
           desc: |
-            Infrastructure encryption must be enabled at encryption scope creation time:
+            Infrastructure encryption must be enabled at encryption scope creation time. The storage account needs a managed identity that holds the `Key Vault Crypto Service Encryption User` role on the key, otherwise Azure rejects the scope:
 
             ```hcl
             resource "azurerm_storage_encryption_scope" "example" {
@@ -39795,7 +40580,7 @@ queries:
             ```
         - id: bicep
           desc: |
-            Infrastructure encryption must be enabled at encryption scope creation time:
+            Infrastructure encryption must be enabled at encryption scope creation time. The storage account needs a managed identity that holds the `Key Vault Crypto Service Encryption User` role on the key, otherwise Azure rejects the scope:
 
             ```bicep
             resource encryptionScope 'Microsoft.Storage/storageAccounts/encryptionScopes@2023-01-01' = {
@@ -40119,7 +40904,7 @@ queries:
               }
               properties: {
                 activeKey: {
-                  keyUrl: keyVaultKey.properties.keyUri
+                  keyUrl: keyVaultKey.properties.keyUriWithVersion
                 }
                 rotationToLatestKeyVersionEnabled: true
               }
@@ -41625,6 +42410,7 @@ queries:
                 tier: 'Standard'
               }
               properties: {
+                publicNetworkAccess: 'Enabled'
                 securitySettings: {
                   softDeleteSettings: {
                     softDeleteState: 'Enabled'
@@ -41776,6 +42562,7 @@ queries:
                 tier: 'Standard'
               }
               properties: {
+                publicNetworkAccess: 'Enabled'
                 securitySettings: {
                   immutabilitySettings: {
                     state: 'Unlocked'
@@ -41922,6 +42709,7 @@ queries:
                 tier: 'Standard'
               }
               properties: {
+                publicNetworkAccess: 'Enabled'
                 securitySettings: {
                   softDeleteSettings: {
                     enhancedSecurityState: 'Enabled'
@@ -42390,11 +43178,13 @@ queries:
               encryption {
                 key_id                            = azurerm_key_vault_key.example.id
                 infrastructure_encryption_enabled = true
-                use_system_assigned_identity      = true
+                use_system_assigned_identity      = false
+                user_assigned_identity_id         = azurerm_user_assigned_identity.example.id
               }
 
               identity {
-                type = "SystemAssigned"
+                type         = "UserAssigned"
+                identity_ids = [azurerm_user_assigned_identity.example.id]
               }
             }
             ```
@@ -42411,15 +43201,20 @@ queries:
                 tier: 'Standard'
               }
               identity: {
-                type: 'SystemAssigned'
+                type: 'UserAssigned'
+                userAssignedIdentities: {
+                  '${userAssignedIdentity.id}': {}
+                }
               }
               properties: {
+                publicNetworkAccess: 'Enabled'
                 encryption: {
                   keyVaultProperties: {
                     keyUri: keyVaultKey.properties.keyUriWithVersion
                   }
                   kekIdentity: {
-                    useSystemAssignedIdentity: true
+                    useSystemAssignedIdentity: false
+                    userAssignedIdentity: userAssignedIdentity.id
                   }
                   infrastructureEncryption: 'Enabled'
                 }
@@ -42585,9 +43380,16 @@ queries:
                 tier: 'Standard'
               }
               properties: {
+                publicNetworkAccess: 'Enabled'
                 monitoringSettings: {
                   azureMonitorAlertSettings: {
                     alertsForAllJobFailures: 'Enabled'
+                    alertsForAllReplicationIssues: 'Enabled'
+                    alertsForAllFailoverIssues: 'Enabled'
+                  }
+                  classicAlertSettings: {
+                    alertsForCriticalOperations: 'Disabled'
+                    emailNotificationsForSiteRecovery: 'Disabled'
                   }
                 }
               }
@@ -42726,7 +43528,10 @@ queries:
               location            = azurerm_resource_group.example.location
               resource_group_name = azurerm_resource_group.example.name
               sku                 = "Premium"
+              capacity            = 1
               local_auth_enabled  = false
+
+              premium_messaging_partitions = 1
             }
             ```
         - id: bicep
@@ -43790,6 +44595,7 @@ queries:
                 originGroup: {
                   id: originGroup.id
                 }
+                linkToDefaultDomain: 'Enabled'
                 forwardingProtocol: 'HttpsOnly'
                 httpsRedirect: 'Enabled'
                 supportedProtocols: [
@@ -43912,10 +44718,11 @@ queries:
 
             ```hcl
             resource "azurerm_mssql_server_extended_auditing_policy" "example" {
-              server_id              = azurerm_mssql_server.example.id
-              blob_storage_endpoint  = azurerm_storage_account.example.primary_blob_endpoint
-              log_monitoring_enabled = true
-              retention_in_days      = 90
+              server_id                  = azurerm_mssql_server.example.id
+              blob_storage_endpoint      = azurerm_storage_account.example.primary_blob_endpoint
+              log_monitoring_enabled     = true
+              storage_account_access_key = azurerm_storage_account.example.primary_access_key
+              retention_in_days          = 90
             }
             ```
         - id: bicep
@@ -44066,10 +44873,11 @@ queries:
 
             ```hcl
             resource "azurerm_mssql_database_extended_auditing_policy" "example" {
-              database_id            = azurerm_mssql_database.example.id
-              blob_storage_endpoint  = azurerm_storage_account.example.primary_blob_endpoint
-              log_monitoring_enabled = true
-              retention_in_days      = 90
+              database_id                = azurerm_mssql_database.example.id
+              blob_storage_endpoint      = azurerm_storage_account.example.primary_blob_endpoint
+              log_monitoring_enabled     = true
+              storage_account_access_key = azurerm_storage_account.example.primary_access_key
+              retention_in_days          = 90
             }
             ```
         - id: bicep
@@ -44215,9 +45023,10 @@ queries:
 
             ```hcl
             resource "azurerm_mssql_server_microsoft_support_auditing_policy" "example" {
-              server_id              = azurerm_mssql_server.example.id
-              blob_storage_endpoint  = azurerm_storage_account.example.primary_blob_endpoint
-              log_monitoring_enabled = true
+              server_id                  = azurerm_mssql_server.example.id
+              blob_storage_endpoint      = azurerm_storage_account.example.primary_blob_endpoint
+              log_monitoring_enabled     = true
+              storage_account_access_key = azurerm_storage_account.example.primary_access_key
             }
             ```
         - id: bicep
@@ -44364,6 +45173,12 @@ queries:
               resource_group_name = azurerm_resource_group.example.name
               location            = azurerm_resource_group.example.location
 
+              version                = "8.0.21"
+              administrator_login    = "mysqladmin"
+              administrator_password = var.db_admin_password
+              sku_name               = "GP_Standard_D2ds_v4"
+              geo_redundant_backup_enabled = true
+
               customer_managed_key {
                 key_vault_key_id                     = azurerm_key_vault_key.primary.id
                 primary_user_assigned_identity_id    = azurerm_user_assigned_identity.primary.id
@@ -44385,9 +45200,16 @@ queries:
             To configure geo-backup CMK in Bicep:
 
             ```bicep
+            @secure()
+            param adminPassword string
+
             resource mysqlServer 'Microsoft.DBforMySQL/flexibleServers@2023-12-30' = {
               name: 'example-mysql'
               location: resourceGroup().location
+              sku: {
+                name: 'Standard_D2ds_v4'
+                tier: 'GeneralPurpose'
+              }
               identity: {
                 type: 'UserAssigned'
                 userAssignedIdentities: {
@@ -44396,6 +45218,12 @@ queries:
                 }
               }
               properties: {
+                version: '8.0.21'
+                administratorLogin: 'mysqladmin'
+                administratorLoginPassword: adminPassword
+                backup: {
+                  geoRedundantBackup: 'Enabled'
+                }
                 dataEncryption: {
                   type: 'AzureKeyVault'
                   primaryKeyURI: primaryKey.properties.keyUriWithVersion
@@ -44551,7 +45379,7 @@ queries:
                   containers: [
                     {
                       name: 'app'
-                      image: 'myacr.azurecr.io/app@sha256:abcdef'
+                      image: 'mcr.microsoft.com/k8se/quickstart:latest'
                     }
                   ]
                 }
@@ -44584,7 +45412,7 @@ queries:
               template {
                 container {
                   name   = "app"
-                  image  = "myacr.azurecr.io/app@sha256:abcdef"
+                  image  = "mcr.microsoft.com/k8se/quickstart:latest"
                   cpu    = 0.25
                   memory = "0.5Gi"
                 }
@@ -44732,22 +45560,41 @@ queries:
             ```
         - id: bicep
           desc: |
-            To configure managed identity registry authentication in Bicep:
+            To configure managed identity registry authentication in Bicep, use a user-assigned identity that holds the `AcrPull` role before the app is created. A new app with only a system-assigned identity cannot pull its first image, because that identity gets the role too late:
 
             ```bicep
+            resource appIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
+              name: 'example-app-identity'
+              location: resourceGroup().location
+            }
+
+            resource acrPull 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+              name: guid(containerRegistry.id, appIdentity.id, 'acr-pull')
+              scope: containerRegistry
+              properties: {
+                // AcrPull
+                roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '7f951dda-4ed3-4680-a7ca-43fe172d538d')
+                principalId: appIdentity.properties.principalId
+                principalType: 'ServicePrincipal'
+              }
+            }
+
             resource containerApp 'Microsoft.App/containerApps@2024-03-01' = {
               name: 'example-app'
               location: resourceGroup().location
               identity: {
-                type: 'SystemAssigned'
+                type: 'UserAssigned'
+                userAssignedIdentities: {
+                  '${appIdentity.id}': {}
+                }
               }
               properties: {
                 managedEnvironmentId: managedEnvironment.id
                 configuration: {
                   registries: [
                     {
-                      server: 'myacr.azurecr.io'
-                      identity: 'system'
+                      server: containerRegistry.properties.loginServer
+                      identity: appIdentity.id
                     }
                   ]
                 }
@@ -44755,11 +45602,12 @@ queries:
                   containers: [
                     {
                       name: 'app'
-                      image: 'myacr.azurecr.io/app@sha256:abcdef'
+                      image: '${containerRegistry.properties.loginServer}/app@sha256:abcdef'
                     }
                   ]
                 }
               }
+              dependsOn: [acrPull]
             }
             ```
         - id: terraform
@@ -45198,6 +46046,8 @@ queries:
                 identity_ids = [azurerm_user_assigned_identity.ci.id]
               }
 
+              depends_on = [azurerm_role_assignment.acr_pull]
+
               image_registry_credential {
                 server                    = azurerm_container_registry.example.login_server
                 user_assigned_identity_id = azurerm_user_assigned_identity.ci.id
@@ -45358,6 +46208,7 @@ queries:
               resource_group_name           = azurerm_resource_group.example.name
               sku                           = "Premium"
               capacity                      = 1
+              premium_messaging_partitions  = 1
               public_network_access_enabled = false
             }
             ```
@@ -45933,18 +46784,18 @@ queries:
             2. Select the service instance (must be Developer or Premium SKU for VNet integration).
             3. Under **Deployment + infrastructure**, select **Virtual network**.
             4. Set **Virtual network type** to **Internal** (recommended) or **External**.
-            5. Select the target virtual network and subnet.
+            5. Select the target virtual network and subnet. The subnet needs an associated network security group that allows inbound TCP 3443 from the `ApiManagement` service tag.
             6. Select **Apply**.
         - id: cli
           desc: |
-            To configure VNet integration on an API Management service using the Azure CLI:
+            To configure VNet integration on an API Management service using the Azure CLI, pass the target subnet. The subnet needs an associated network security group that allows inbound TCP 3443 from the `ApiManagement` service tag, otherwise Azure rejects the deployment:
 
             ```bash
             az apim update --resource-group <ResourceGroupName> --name <ApiManagementServiceName> --set virtualNetworkType=Internal virtualNetworkConfiguration.subnetResourceId=<SubnetResourceId>
             ```
         - id: terraform
           desc: |
-            To configure VNet integration on an API Management service in Terraform:
+            To configure VNet integration on an API Management service in Terraform, reference the target subnet. The subnet needs an associated network security group that allows inbound TCP 3443 from the `ApiManagement` service tag, otherwise Azure rejects the deployment:
 
             ```hcl
             resource "azurerm_api_management" "example" {
@@ -45963,7 +46814,7 @@ queries:
             ```
         - id: bicep
           desc: |
-            To configure VNet integration on an API Management service in Bicep:
+            To configure VNet integration on an API Management service in Bicep, reference the target subnet. The subnet needs an associated network security group that allows inbound TCP 3443 from the `ApiManagement` service tag, otherwise Azure rejects the deployment:
 
             ```bicep
             resource apiManagement 'Microsoft.ApiManagement/service@2023-05-01-preview' = {
@@ -46865,7 +47716,7 @@ queries:
             ```
         - id: terraform
           desc: |
-            To define an Application Gateway with at least one private frontend in Terraform, include a `frontend_ip_configuration` block that references a subnet:
+            To define an Application Gateway with at least one private frontend in Terraform, include a `frontend_ip_configuration` block that references a subnet. A gateway without a public IP address needs the `EnableApplicationGatewayNetworkIsolation` feature of `Microsoft.Network`, so register it on the subscription first and delegate the gateway subnet to `Microsoft.Network/applicationGateways`. After the registration, new gateways with a public IP address in the same subscription need a delegated subnet as well. A gateway without a public IP address cannot reach the internet. To read its certificate from Key Vault, it needs the `Microsoft.KeyVault` service endpoint on its subnet, a private endpoint for the vault, or a NAT gateway:
 
             ```hcl
             resource "azurerm_application_gateway" "example" {
@@ -46887,10 +47738,19 @@ queries:
               frontend_ip_configuration {
                 name                          = "privateFrontend"
                 subnet_id                     = azurerm_subnet.appgw.id
-                private_ip_address_allocation = "Dynamic"
+                private_ip_address_allocation = "Static"
+                private_ip_address            = "10.0.1.10"
               }
 
-              # ... listeners, backend pools, rules ...
+              identity {
+                type         = "UserAssigned"
+                identity_ids = [azurerm_user_assigned_identity.example.id]
+              }
+
+              ssl_certificate {
+                name                = "example-cert"
+                key_vault_secret_id = azurerm_key_vault_certificate.example.secret_id
+              }
 
               frontend_port {
                 name = "https-port"
@@ -46929,12 +47789,18 @@ queries:
             ```
         - id: bicep
           desc: |
-            To define an Application Gateway with at least one private frontend in Bicep:
+            To define an Application Gateway with at least one private frontend in Bicep, reference a subnet in `frontendIPConfigurations`. A gateway without a public IP address needs the `EnableApplicationGatewayNetworkIsolation` feature of `Microsoft.Network`, so register it on the subscription first and delegate the gateway subnet to `Microsoft.Network/applicationGateways`. After the registration, new gateways with a public IP address in the same subscription need a delegated subnet as well. A gateway without a public IP address cannot reach the internet. To read its certificate from Key Vault, it needs the `Microsoft.KeyVault` service endpoint on its subnet, a private endpoint for the vault, or a NAT gateway:
 
             ```bicep
             resource appGateway 'Microsoft.Network/applicationGateways@2024-05-01' = {
               name: 'example-appgw'
               location: resourceGroup().location
+              identity: {
+                type: 'UserAssigned'
+                userAssignedIdentities: {
+                  '${userAssignedIdentity.id}': {}
+                }
+              }
               properties: {
                 sku: {
                   name: 'Standard_v2'
@@ -46958,11 +47824,77 @@ queries:
                       subnet: {
                         id: appgwSubnet.id
                       }
-                      privateIPAllocationMethod: 'Dynamic'
+                      privateIPAllocationMethod: 'Static'
+                      privateIPAddress: '10.0.1.10'
                     }
                   }
                 ]
-                // ... listeners, backendAddressPools, requestRoutingRules ...
+                sslCertificates: [
+                  {
+                    name: 'example-cert'
+                    properties: {
+                      keyVaultSecretId: 'https://example-vault.vault.azure.net/secrets/example-cert'
+                    }
+                  }
+                ]
+                frontendPorts: [
+                  {
+                    name: 'https-port'
+                    properties: {
+                      port: 443
+                    }
+                  }
+                ]
+                backendAddressPools: [
+                  {
+                    name: 'backend-pool'
+                  }
+                ]
+                backendHttpSettingsCollection: [
+                  {
+                    name: 'https-settings'
+                    properties: {
+                      port: 443
+                      protocol: 'Https'
+                      cookieBasedAffinity: 'Disabled'
+                    }
+                  }
+                ]
+                httpListeners: [
+                  {
+                    name: 'https-listener'
+                    properties: {
+                      frontendIPConfiguration: {
+                        id: resourceId('Microsoft.Network/applicationGateways/frontendIPConfigurations', 'example-appgw', 'privateFrontend')
+                      }
+                      frontendPort: {
+                        id: resourceId('Microsoft.Network/applicationGateways/frontendPorts', 'example-appgw', 'https-port')
+                      }
+                      protocol: 'Https'
+                      sslCertificate: {
+                        id: resourceId('Microsoft.Network/applicationGateways/sslCertificates', 'example-appgw', 'example-cert')
+                      }
+                    }
+                  }
+                ]
+                requestRoutingRules: [
+                  {
+                    name: 'https-rule'
+                    properties: {
+                      ruleType: 'Basic'
+                      priority: 100
+                      httpListener: {
+                        id: resourceId('Microsoft.Network/applicationGateways/httpListeners', 'example-appgw', 'https-listener')
+                      }
+                      backendAddressPool: {
+                        id: resourceId('Microsoft.Network/applicationGateways/backendAddressPools', 'example-appgw', 'backend-pool')
+                      }
+                      backendHttpSettings: {
+                        id: resourceId('Microsoft.Network/applicationGateways/backendHttpSettingsCollection', 'example-appgw', 'https-settings')
+                      }
+                    }
+                  }
+                ]
               }
             }
             ```
@@ -47124,6 +48056,8 @@ queries:
               sku                 = "Premium"
               capacity            = 1
 
+              premium_messaging_partitions = 1
+
               identity {
                 type         = "UserAssigned"
                 identity_ids = [azurerm_user_assigned_identity.example.id]
@@ -47149,7 +48083,10 @@ queries:
                 capacity: 1
               }
               identity: {
-                type: 'SystemAssigned'
+                type: 'UserAssigned'
+                userAssignedIdentities: {
+                  '${userAssignedIdentity.id}': {}
+                }
               }
               properties: {
                 encryption: {
@@ -47158,6 +48095,9 @@ queries:
                     {
                       keyName: 'example-key'
                       keyVaultUri: 'https://example-kv.vault.azure.net'
+                      identity: {
+                        userAssignedIdentity: userAssignedIdentity.id
+                      }
                     }
                   ]
                 }
@@ -47318,13 +48258,15 @@ queries:
               capacity            = 1
 
               identity {
-                type = "SystemAssigned"
+                type         = "UserAssigned"
+                identity_ids = [azurerm_user_assigned_identity.example.id]
               }
             }
 
             resource "azurerm_eventhub_namespace_customer_managed_key" "example" {
-              eventhub_namespace_id = azurerm_eventhub_namespace.example.id
-              key_vault_key_ids     = [azurerm_key_vault_key.example.id]
+              eventhub_namespace_id     = azurerm_eventhub_namespace.example.id
+              key_vault_key_ids         = [azurerm_key_vault_key.example.id]
+              user_assigned_identity_id = azurerm_user_assigned_identity.example.id
             }
             ```
         - id: bicep
@@ -47341,7 +48283,10 @@ queries:
                 capacity: 1
               }
               identity: {
-                type: 'SystemAssigned'
+                type: 'UserAssigned'
+                userAssignedIdentities: {
+                  '${userAssignedIdentity.id}': {}
+                }
               }
               properties: {
                 encryption: {
@@ -47350,6 +48295,9 @@ queries:
                     {
                       keyName: 'example-key'
                       keyVaultUri: 'https://example-kv.vault.azure.net'
+                      identity: {
+                        userAssignedIdentity: userAssignedIdentity.id
+                      }
                     }
                   ]
                 }
@@ -48572,6 +49520,8 @@ queries:
               resource_group_name = azurerm_resource_group.example.name
               sku                 = "Premium"
               capacity            = 1
+
+              premium_messaging_partitions = 1
               minimum_tls_version = "1.2"
             }
             ```
@@ -49913,6 +50863,11 @@ queries:
               admin_username        = "azureuser"
               network_interface_ids = [azurerm_network_interface.example.id]
 
+              admin_ssh_key {
+                username   = "azureuser"
+                public_key = file("~/.ssh/id_rsa.pub")
+              }
+
               secure_boot_enabled = true
               vtpm_enabled        = true
 
@@ -49959,12 +50914,51 @@ queries:
             To enable Secure Boot on an Azure virtual machine in Bicep, set the security type to `TrustedLaunch` and enable Secure Boot in the `uefiSettings`:
 
             ```bicep
+            param adminUsername string
+            param sshPublicKey string
+
             resource virtualMachine 'Microsoft.Compute/virtualMachines@2024-03-01' = {
               name: 'example-vm'
               location: resourceGroup().location
               properties: {
                 hardwareProfile: {
                   vmSize: 'Standard_D2s_v5'
+                }
+                storageProfile: {
+                  imageReference: {
+                    publisher: 'Canonical'
+                    offer: 'ubuntu-24_04-lts'
+                    sku: 'server'
+                    version: 'latest'
+                  }
+                  osDisk: {
+                    createOption: 'FromImage'
+                    managedDisk: {
+                      storageAccountType: 'Premium_LRS'
+                    }
+                  }
+                }
+                osProfile: {
+                  computerName: 'example-vm'
+                  adminUsername: adminUsername
+                  linuxConfiguration: {
+                    disablePasswordAuthentication: true
+                    ssh: {
+                      publicKeys: [
+                        {
+                          path: '/home/${adminUsername}/.ssh/authorized_keys'
+                          keyData: sshPublicKey
+                        }
+                      ]
+                    }
+                  }
+                }
+                networkProfile: {
+                  networkInterfaces: [
+                    {
+                      id: nic.id
+                    }
+                  ]
                 }
                 securityProfile: {
                   securityType: 'TrustedLaunch'
@@ -50141,7 +51135,10 @@ queries:
               network_interface_ids = [azurerm_network_interface.example.id]
               admin_username        = "adminuser"
 
-              # ... remaining required arguments ...
+              admin_ssh_key {
+                username   = "adminuser"
+                public_key = file("~/.ssh/id_rsa.pub")
+              }
 
               os_disk {
                 caching              = "ReadWrite"
@@ -50168,8 +51165,6 @@ queries:
               admin_username        = "adminuser"
               admin_password        = var.admin_password
 
-              # ... remaining required arguments ...
-
               os_disk {
                 caching              = "ReadWrite"
                 storage_account_type = "Premium_LRS"
@@ -50188,6 +51183,9 @@ queries:
             To enable vTPM on an Azure virtual machine in Bicep, configure the Trusted Launch security profile:
 
             ```bicep
+            param adminUsername string
+            param sshPublicKey string
+
             resource virtualMachine 'Microsoft.Compute/virtualMachines@2024-07-01' = {
               name: 'example-vm'
               location: resourceGroup().location
@@ -50199,7 +51197,45 @@ queries:
                     secureBootEnabled: true
                   }
                 }
-                // ... remaining required properties ...
+                hardwareProfile: {
+                  vmSize: 'Standard_D2s_v5'
+                }
+                storageProfile: {
+                  imageReference: {
+                    publisher: 'Canonical'
+                    offer: 'ubuntu-24_04-lts'
+                    sku: 'server'
+                    version: 'latest'
+                  }
+                  osDisk: {
+                    createOption: 'FromImage'
+                    managedDisk: {
+                      storageAccountType: 'Premium_LRS'
+                    }
+                  }
+                }
+                osProfile: {
+                  computerName: 'example-vm'
+                  adminUsername: adminUsername
+                  linuxConfiguration: {
+                    disablePasswordAuthentication: true
+                    ssh: {
+                      publicKeys: [
+                        {
+                          path: '/home/${adminUsername}/.ssh/authorized_keys'
+                          keyData: sshPublicKey
+                        }
+                      ]
+                    }
+                  }
+                }
+                networkProfile: {
+                  networkInterfaces: [
+                    {
+                      id: nic.id
+                    }
+                  ]
+                }
               }
             }
             ```
@@ -50686,9 +51722,20 @@ queries:
             To enable recurring vulnerability assessment scans on an Azure SQL server in Bicep, set `recurringScans.isEnabled` to `true` on the server's vulnerability assessment resource:
 
             ```bicep
+            resource securityAlertPolicy 'Microsoft.Sql/servers/securityAlertPolicies@2021-11-01' = {
+              name: 'default'
+              parent: sqlServer
+              properties: {
+                state: 'Enabled'
+              }
+            }
+
             resource sqlVulnerabilityAssessment 'Microsoft.Sql/servers/vulnerabilityAssessments@2021-11-01' = {
               name: 'default'
               parent: sqlServer
+              dependsOn: [
+                securityAlertPolicy
+              ]
               properties: {
                 storageContainerPath: '${storageAccount.properties.primaryEndpoints.blob}vulnerability-assessment/'
                 recurringScans: {
@@ -52563,6 +53610,9 @@ queries:
                 type: 'SystemAssigned'
               }
               properties: {
+                storageAccount: storageAccount.id
+                keyVault: keyVault.id
+                applicationInsights: applicationInsights.id
                 publicNetworkAccess: 'Disabled'
               }
             }
@@ -52678,7 +53728,7 @@ queries:
             5. Create the cluster. Existing clusters must be recreated because this setting is fixed at creation.
         - id: cli
           desc: |
-            To provision a Machine Learning compute cluster without a public IP using the Azure CLI, create the cluster with node public IP disabled. This setting is fixed at creation, so existing clusters must be recreated:
+            To provision a Machine Learning compute cluster without a public IP using the Azure CLI, create the cluster with node public IP disabled. This setting is fixed at creation, so existing clusters must be recreated. The workspace needs a private endpoint first, because Azure rejects compute without a public IP otherwise:
 
             ```bash
             az ml compute create --name <ComputeName> --resource-group <ResourceGroupName> --workspace-name <WorkspaceName> --type AmlCompute --enable-node-public-ip false --vnet-name <VNetName> --subnet <SubnetName>
@@ -52687,7 +53737,7 @@ queries:
             Azure rejects compute without a public IP in a workspace that has no private endpoint, with the error `EnableNodePublicIp 'False' requires workspace private endpoint`. Add a private endpoint for the workspace first, or use a workspace managed network.
         - id: terraform
           desc: |
-            To provision a Machine Learning compute cluster without a public IP in Terraform:
+            To provision a Machine Learning compute cluster without a public IP in Terraform, place it in a subnet. The workspace needs a private endpoint first, because Azure rejects compute without a public IP otherwise:
 
             ```hcl
             resource "azurerm_machine_learning_compute_cluster" "example" {
@@ -52708,7 +53758,7 @@ queries:
             ```
         - id: bicep
           desc: |
-            To provision a Machine Learning compute cluster without a public IP in Bicep:
+            To provision a Machine Learning compute cluster without a public IP in Bicep, place it in a subnet. The workspace needs a private endpoint first, because Azure rejects compute without a public IP otherwise:
 
             ```bicep
             resource mlCompute 'Microsoft.MachineLearningServices/workspaces/computes@2024-04-01' = {
@@ -52718,6 +53768,11 @@ queries:
               properties: {
                 computeType: 'AmlCompute'
                 properties: {
+                  vmSize: 'Standard_DS3_v2'
+                  scaleSettings: {
+                    minNodeCount: 0
+                    maxNodeCount: 4
+                  }
                   enableNodePublicIp: false
                   subnet: {
                     id: subnet.id
@@ -52866,6 +53921,9 @@ queries:
               parent: mlWorkspace
               name: 'example-endpoint'
               location: resourceGroup().location
+              identity: {
+                type: 'SystemAssigned'
+              }
               properties: {
                 authMode: 'AADToken'
               }
@@ -53365,6 +54423,20 @@ queries:
               name: 'example-workflow'
               location: resourceGroup().location
               properties: {
+                definition: {
+                  '$schema': 'https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#'
+                  contentVersion: '1.0.0.0'
+                  triggers: {
+                    request: {
+                      type: 'Request'
+                      kind: 'Http'
+                      inputs: {
+                        schema: {}
+                      }
+                    }
+                  }
+                  actions: {}
+                }
                 accessControl: {
                   triggers: {
                     allowedCallerIpAddresses: [
@@ -54955,7 +56027,7 @@ queries:
             az security alerts-suppression-rule update \
               --rule-name <rule-name> \
               --alert-type <alert-type> \
-              --reason "<justification>" \
+              --reason <reason> \
               --state Enabled \
               --expiration-date-utc "2027-06-30T00:00:00Z"
             ```
@@ -54963,7 +56035,7 @@ queries:
             **The update rewrites the rule, keeping only its entity conditions.** Fill it in so the rule keeps suppressing exactly what it did:
 
             1. Read the current `alertType`, `reason`, and `comment` with `az security alerts-suppression-rule show --rule-name <rule-name>`.
-            2. Pass the same values back, adding `--comment` if the rule has one.
+            2. Pass the same values back, adding `--comment` if the rule has one. Azure accepts only fixed values as reason, such as `FalsePositive`, `Noise`, or `Other`, so free text belongs in the comment.
             3. Set `--expiration-date-utc` to a future UTC date by which the suppression must be reviewed, which gives the rule the expiration the check requires.
         - id: terraform
           desc: |
@@ -54980,7 +56052,8 @@ queries:
               body = {
                 properties = {
                   alertType         = "<alert-type>"
-                  reason            = "<justification>"
+                  reason            = "FalsePositive"
+                  comment           = "<justification>"
                   state             = "Enabled"
                   expirationDateUtc = "2027-06-30T00:00:00Z"
                 }
@@ -55000,7 +56073,8 @@ queries:
               name: '<rule-name>'
               properties: {
                 alertType: '<alert-type>'
-                reason: '<justification>'
+                reason: 'FalsePositive'
+                comment: '<justification>'
                 state: 'Enabled'
                 expirationDateUtc: '2027-06-30T00:00:00Z'
               }
@@ -55630,8 +56704,6 @@ queries:
               vcores                       = 4
               administrator_login          = "sqladmin"
               administrator_login_password = var.sql_admin_password
-
-              # ...
             }
             ```
         - id: bicep
@@ -55639,12 +56711,24 @@ queries:
             To disable the public data endpoint on a SQL Managed Instance in Bicep:
 
             ```bicep
+            @secure()
+            param sqlAdminPassword string
+
             resource managedInstance 'Microsoft.Sql/managedInstances@2023-08-01-preview' = {
               name: 'example-mi'
               location: resourceGroup().location
+              sku: {
+                name: 'GP_Gen5'
+                tier: 'GeneralPurpose'
+              }
               properties: {
+                administratorLogin: 'sqladmin'
+                administratorLoginPassword: sqlAdminPassword
+                subnetId: subnet.id
+                licenseType: 'BasePrice'
+                storageSizeInGB: 32
+                vCores: 4
                 publicDataEndpointEnabled: false
-                // ...
               }
             }
             ```
@@ -57536,12 +58620,6 @@ queries:
               }
             }
 
-            resource "azurerm_role_assignment" "datastore" {
-              scope                = azurerm_storage_account.example.id
-              role_definition_name = "Storage Blob Data Contributor"
-              principal_id         = azurerm_machine_learning_workspace.example.identity[0].principal_id
-            }
-
             resource "azurerm_machine_learning_datastore_blobstorage" "example" {
               name                       = "example_datastore"
               workspace_id               = azurerm_machine_learning_workspace.example.id
@@ -57549,6 +58627,8 @@ queries:
               service_data_auth_identity = "WorkspaceSystemAssignedIdentity"
             }
             ```
+
+            Azure grants the workspace identity a data role on the storage account of the workspace itself, so a role assignment for that account fails as a duplicate. For a datastore on another storage account, add an `azurerm_role_assignment` with a role such as `Storage Blob Data Contributor`.
 
             For Azure Files and Data Lake Storage Gen2 datastores the argument is named `service_data_identity`. On a Data Lake Storage Gen2 datastore, also leave out `tenant_id`, `client_id`, and `client_secret`.
         - id: bicep
@@ -57575,7 +58655,7 @@ queries:
             }
             ```
 
-            Grant the workspace's managed identity a data role on the storage account, such as `Storage Blob Data Contributor`. For the system datastores, set `systemDatastoresAuthMode` to `identity` in the `properties` of the workspace resource.
+            For a datastore on a storage account other than the one of the workspace, grant the workspace's managed identity a data role on it, such as `Storage Blob Data Contributor`. For the system datastores, set `systemDatastoresAuthMode` to `identity` in the `properties` of the workspace resource.
     refs:
       - url: https://learn.microsoft.com/en-us/azure/machine-learning/how-to-datastore
         title: Use datastores
@@ -57713,6 +58793,9 @@ queries:
                 type: 'SystemAssigned'
               }
               properties: {
+                storageAccount: storageAccount.id
+                keyVault: keyVault.id
+                applicationInsights: applicationInsights.id
                 encryption: {
                   status: 'Enabled'
                   keyVaultProperties: {
@@ -57977,6 +59060,9 @@ queries:
                 type: 'SystemAssigned'
               }
               properties: {
+                storageAccount: storageAccount.id
+                keyVault: keyVault.id
+                applicationInsights: applicationInsights.id
                 v1LegacyMode: false
               }
             }
@@ -58647,6 +59733,9 @@ queries:
                 type: 'SystemAssigned'
               }
               properties: {
+                storageAccount: storageAccount.id
+                keyVault: keyVault.id
+                applicationInsights: applicationInsights.id
                 managedNetwork: {
                   isolationMode: 'AllowOnlyApprovedOutbound'
                 }
@@ -59284,7 +60373,10 @@ queries:
               properties: {
                 displayName: 'example-bot'
                 endpoint: 'https://example-bot.azurewebsites.net/api/messages'
-                msaAppId: '<app-id>'
+                msaAppType: 'UserAssignedMSI'
+                msaAppId: userAssignedIdentity.properties.clientId
+                msaAppMSIResourceId: userAssignedIdentity.id
+                msaAppTenantId: userAssignedIdentity.properties.tenantId
                 disableLocalAuth: true
               }
             }
@@ -59505,11 +60597,97 @@ queries:
             resource applicationGateway 'Microsoft.Network/applicationGateways@2023-11-01' = {
               name: 'example-appgateway'
               location: resourceGroup().location
+              identity: {
+                type: 'UserAssigned'
+                userAssignedIdentities: {
+                  '${userAssignedIdentity.id}': {}
+                }
+              }
               properties: {
+                sku: {
+                  name: 'Standard_v2'
+                  tier: 'Standard_v2'
+                  capacity: 2
+                }
+                sslCertificates: [
+                  {
+                    name: 'example-cert'
+                    properties: {
+                      keyVaultSecretId: 'https://example-vault.vault.azure.net/secrets/example-cert'
+                    }
+                  }
+                ]
+                gatewayIPConfigurations: [
+                  {
+                    name: 'gateway-ip-config'
+                    properties: {
+                      subnet: {
+                        id: subnet.id
+                      }
+                    }
+                  }
+                ]
+                frontendIPConfigurations: [
+                  {
+                    name: 'frontend-ip-config'
+                    properties: {
+                      publicIPAddress: {
+                        id: publicIp.id
+                      }
+                    }
+                  }
+                ]
+                frontendPorts: [
+                  {
+                    name: 'https-port'
+                    properties: {
+                      port: 443
+                    }
+                  }
+                ]
+                backendAddressPools: [
+                  {
+                    name: 'backend-pool'
+                  }
+                ]
+                backendHttpSettingsCollection: [
+                  {
+                    name: 'https-settings'
+                    properties: {
+                      port: 443
+                      protocol: 'Https'
+                      cookieBasedAffinity: 'Disabled'
+                    }
+                  }
+                ]
+                requestRoutingRules: [
+                  {
+                    name: 'https-rule'
+                    properties: {
+                      ruleType: 'Basic'
+                      priority: 100
+                      httpListener: {
+                        id: resourceId('Microsoft.Network/applicationGateways/httpListeners', 'example-appgateway', 'https-listener')
+                      }
+                      backendAddressPool: {
+                        id: resourceId('Microsoft.Network/applicationGateways/backendAddressPools', 'example-appgateway', 'backend-pool')
+                      }
+                      backendHttpSettings: {
+                        id: resourceId('Microsoft.Network/applicationGateways/backendHttpSettingsCollection', 'example-appgateway', 'https-settings')
+                      }
+                    }
+                  }
+                ]
                 httpListeners: [
                   {
                     name: 'https-listener'
                     properties: {
+                      frontendIPConfiguration: {
+                        id: resourceId('Microsoft.Network/applicationGateways/frontendIPConfigurations', 'example-appgateway', 'frontend-ip-config')
+                      }
+                      frontendPort: {
+                        id: resourceId('Microsoft.Network/applicationGateways/frontendPorts', 'example-appgateway', 'https-port')
+                      }
                       protocol: 'Https'
                       sslCertificate: {
                         id: resourceId('Microsoft.Network/applicationGateways/sslCertificates', 'example-appgateway', 'example-cert')
@@ -59728,7 +60906,94 @@ queries:
             resource applicationGateway 'Microsoft.Network/applicationGateways@2023-11-01' = {
               name: 'example-appgateway'
               location: resourceGroup().location
+              identity: {
+                type: 'UserAssigned'
+                userAssignedIdentities: {
+                  '${userAssignedIdentity.id}': {}
+                }
+              }
               properties: {
+                sku: {
+                  name: 'Standard_v2'
+                  tier: 'Standard_v2'
+                  capacity: 2
+                }
+                sslCertificates: [
+                  {
+                    name: 'example-cert'
+                    properties: {
+                      keyVaultSecretId: 'https://example-vault.vault.azure.net/secrets/example-cert'
+                    }
+                  }
+                ]
+                gatewayIPConfigurations: [
+                  {
+                    name: 'gateway-ip-config'
+                    properties: {
+                      subnet: {
+                        id: subnet.id
+                      }
+                    }
+                  }
+                ]
+                frontendIPConfigurations: [
+                  {
+                    name: 'frontend-ip-config'
+                    properties: {
+                      publicIPAddress: {
+                        id: publicIp.id
+                      }
+                    }
+                  }
+                ]
+                frontendPorts: [
+                  {
+                    name: 'https-port'
+                    properties: {
+                      port: 443
+                    }
+                  }
+                ]
+                backendAddressPools: [
+                  {
+                    name: 'backend-pool'
+                  }
+                ]
+                httpListeners: [
+                  {
+                    name: 'https-listener'
+                    properties: {
+                      frontendIPConfiguration: {
+                        id: resourceId('Microsoft.Network/applicationGateways/frontendIPConfigurations', 'example-appgateway', 'frontend-ip-config')
+                      }
+                      frontendPort: {
+                        id: resourceId('Microsoft.Network/applicationGateways/frontendPorts', 'example-appgateway', 'https-port')
+                      }
+                      protocol: 'Https'
+                      sslCertificate: {
+                        id: resourceId('Microsoft.Network/applicationGateways/sslCertificates', 'example-appgateway', 'example-cert')
+                      }
+                    }
+                  }
+                ]
+                requestRoutingRules: [
+                  {
+                    name: 'https-rule'
+                    properties: {
+                      ruleType: 'Basic'
+                      priority: 100
+                      httpListener: {
+                        id: resourceId('Microsoft.Network/applicationGateways/httpListeners', 'example-appgateway', 'https-listener')
+                      }
+                      backendAddressPool: {
+                        id: resourceId('Microsoft.Network/applicationGateways/backendAddressPools', 'example-appgateway', 'backend-pool')
+                      }
+                      backendHttpSettings: {
+                        id: resourceId('Microsoft.Network/applicationGateways/backendHttpSettingsCollection', 'example-appgateway', 'https-settings')
+                      }
+                    }
+                  }
+                ]
                 backendHttpSettingsCollection: [
                   {
                     name: 'https-settings'
@@ -59971,7 +61236,102 @@ queries:
             resource applicationGateway 'Microsoft.Network/applicationGateways@2023-11-01' = {
               name: 'example-appgateway'
               location: resourceGroup().location
+              identity: {
+                type: 'UserAssigned'
+                userAssignedIdentities: {
+                  '${userAssignedIdentity.id}': {}
+                }
+              }
               properties: {
+                sku: {
+                  name: 'Standard_v2'
+                  tier: 'Standard_v2'
+                  capacity: 2
+                }
+                sslCertificates: [
+                  {
+                    name: 'example-cert'
+                    properties: {
+                      keyVaultSecretId: 'https://example-vault.vault.azure.net/secrets/example-cert'
+                    }
+                  }
+                ]
+                trustedRootCertificates: [
+                  {
+                    name: 'example-root-cert'
+                    properties: {
+                      keyVaultSecretId: 'https://example-vault.vault.azure.net/secrets/example-root-cert'
+                    }
+                  }
+                ]
+                gatewayIPConfigurations: [
+                  {
+                    name: 'gateway-ip-config'
+                    properties: {
+                      subnet: {
+                        id: subnet.id
+                      }
+                    }
+                  }
+                ]
+                frontendIPConfigurations: [
+                  {
+                    name: 'frontend-ip-config'
+                    properties: {
+                      publicIPAddress: {
+                        id: publicIp.id
+                      }
+                    }
+                  }
+                ]
+                frontendPorts: [
+                  {
+                    name: 'https-port'
+                    properties: {
+                      port: 443
+                    }
+                  }
+                ]
+                backendAddressPools: [
+                  {
+                    name: 'backend-pool'
+                  }
+                ]
+                httpListeners: [
+                  {
+                    name: 'https-listener'
+                    properties: {
+                      frontendIPConfiguration: {
+                        id: resourceId('Microsoft.Network/applicationGateways/frontendIPConfigurations', 'example-appgateway', 'frontend-ip-config')
+                      }
+                      frontendPort: {
+                        id: resourceId('Microsoft.Network/applicationGateways/frontendPorts', 'example-appgateway', 'https-port')
+                      }
+                      protocol: 'Https'
+                      sslCertificate: {
+                        id: resourceId('Microsoft.Network/applicationGateways/sslCertificates', 'example-appgateway', 'example-cert')
+                      }
+                    }
+                  }
+                ]
+                requestRoutingRules: [
+                  {
+                    name: 'https-rule'
+                    properties: {
+                      ruleType: 'Basic'
+                      priority: 100
+                      httpListener: {
+                        id: resourceId('Microsoft.Network/applicationGateways/httpListeners', 'example-appgateway', 'https-listener')
+                      }
+                      backendAddressPool: {
+                        id: resourceId('Microsoft.Network/applicationGateways/backendAddressPools', 'example-appgateway', 'backend-pool')
+                      }
+                      backendHttpSettings: {
+                        id: resourceId('Microsoft.Network/applicationGateways/backendHttpSettingsCollection', 'example-appgateway', 'https-settings')
+                      }
+                    }
+                  }
+                ]
                 backendHttpSettingsCollection: [
                   {
                     name: 'https-settings'
@@ -62149,16 +63509,59 @@ queries:
             An existing Linux machine also needs the `Microsoft.CPlat.ProxyAgent.ProxyAgentLinux` extension, because the setting alone does not install the agent there. Apply both modes as `Audit` first if you do not yet know which processes request tokens.
         - id: bicep
           desc: |
-            To enforce Metadata Security Protocol in Bicep:
+            To enforce Metadata Security Protocol in Bicep, set the proxy agent when the machine is created. A Linux image that does not contain the agent also needs `addProxyAgentExtension`, which requires API version `2025-04-01` or later. Leave the property out for a Windows machine:
 
             ```bicep
-            resource virtualMachine 'Microsoft.Compute/virtualMachines@2024-11-01' = {
+            param adminUsername string
+            param sshPublicKey string
+
+            resource virtualMachine 'Microsoft.Compute/virtualMachines@2025-04-01' = {
               name: 'example-vm'
               location: resourceGroup().location
               properties: {
+                hardwareProfile: {
+                  vmSize: 'Standard_D2s_v5'
+                }
+                storageProfile: {
+                  imageReference: {
+                    publisher: 'Canonical'
+                    offer: 'ubuntu-24_04-lts'
+                    sku: 'server'
+                    version: 'latest'
+                  }
+                  osDisk: {
+                    createOption: 'FromImage'
+                    managedDisk: {
+                      storageAccountType: 'Premium_LRS'
+                    }
+                  }
+                }
+                osProfile: {
+                  computerName: 'example-vm'
+                  adminUsername: adminUsername
+                  linuxConfiguration: {
+                    disablePasswordAuthentication: true
+                    ssh: {
+                      publicKeys: [
+                        {
+                          path: '/home/${adminUsername}/.ssh/authorized_keys'
+                          keyData: sshPublicKey
+                        }
+                      ]
+                    }
+                  }
+                }
+                networkProfile: {
+                  networkInterfaces: [
+                    {
+                      id: nic.id
+                    }
+                  ]
+                }
                 securityProfile: {
                   proxyAgentSettings: {
                     enabled: true
+                    addProxyAgentExtension: true
                     wireServer: {
                       mode: 'Enforce'
                     }
@@ -62264,18 +63667,28 @@ queries:
             To install Microsoft Defender for Endpoint using the Azure CLI:
 
             1. Confirm the Defender for Servers plan is on for the subscription.
-            2. Install the extension that matches the machine's operating system. The example installs `MDE.Linux` on a Linux machine. On a Windows machine, pass `--name MDE.Windows` instead.
+            2. Save the onboarding script of the subscription to a file. The extension fails without it. Delete the file after the installation.
+            3. Install the extension that matches the machine's operating system. The example installs `MDE.Linux` on a Linux machine. On a Windows machine, read `onboardingPackageWindows` and pass `--name MDE.Windows` instead.
 
             ```bash
-            az vm extension set --vm-name <VMName> --resource-group <ResourceGroupName> --name MDE.Linux --publisher Microsoft.Azure.AzureDefenderForServers --enable-auto-upgrade true
+            az rest --method get --url "https://management.azure.com/subscriptions/<SubscriptionId>/providers/Microsoft.Security/mdeOnboardings/default?api-version=2021-10-01-preview" --query "{defenderForEndpointOnboardingScript: properties.onboardingPackageLinux}" --output json > mde-onboarding.json
+            az vm extension set --vm-name <VMName> --resource-group <ResourceGroupName> --name MDE.Linux --publisher Microsoft.Azure.AzureDefenderForServers --enable-auto-upgrade true --settings '{"azureResourceId": "<VMResourceId>"}' --protected-settings @mde-onboarding.json
             ```
         - id: terraform
           desc: |
             To install Microsoft Defender for Endpoint in Terraform:
 
-            The example targets a Linux machine. For a Windows machine, set both `name` and `type` to `MDE.Windows` and point `virtual_machine_id` at the Windows virtual machine.
+            The extension fails without the onboarding script of the subscription, so the example reads it from Defender for Cloud and passes it as a protected setting. It targets a Linux machine. For a Windows machine, set both `name` and `type` to `MDE.Windows`, read `onboardingPackageWindows` instead of `onboardingPackageLinux`, and point `virtual_machine_id` at the Windows virtual machine.
 
             ```hcl
+            data "azurerm_subscription" "current" {}
+
+            data "azapi_resource" "mde_onboarding" {
+              type                   = "Microsoft.Security/mdeOnboardings@2021-10-01-preview"
+              resource_id            = "${data.azurerm_subscription.current.id}/providers/Microsoft.Security/mdeOnboardings/default"
+              response_export_values = ["properties.onboardingPackageLinux"]
+            }
+
             resource "azurerm_virtual_machine_extension" "mde" {
               name                       = "MDE.Linux"
               virtual_machine_id         = azurerm_linux_virtual_machine.example.id
@@ -62284,15 +63697,28 @@ queries:
               type_handler_version       = "1.0"
               auto_upgrade_minor_version = true
               automatic_upgrade_enabled  = true
+
+              settings = jsonencode({
+                azureResourceId = azurerm_linux_virtual_machine.example.id
+              })
+
+              protected_settings = jsonencode({
+                defenderForEndpointOnboardingScript = data.azapi_resource.mde_onboarding.output.properties.onboardingPackageLinux
+              })
             }
             ```
         - id: bicep
           desc: |
             To install Microsoft Defender for Endpoint in Bicep:
 
-            The example targets a Linux machine. For a Windows machine, set both `name` and `type` to `MDE.Windows` and make the Windows virtual machine the parent.
+            The extension fails without the onboarding script of the subscription, so the example reads it from Defender for Cloud and passes it as a protected setting. It targets a Linux machine. For a Windows machine, set both `name` and `type` to `MDE.Windows`, read `onboardingPackageWindows` instead of `onboardingPackageLinux`, and make the Windows virtual machine the parent.
 
             ```bicep
+            resource mdeOnboarding 'Microsoft.Security/mdeOnboardings@2021-10-01-preview' existing = {
+              scope: subscription()
+              name: 'default'
+            }
+
             resource mdeExtension 'Microsoft.Compute/virtualMachines/extensions@2024-07-01' = {
               name: 'MDE.Linux'
               parent: virtualMachine
@@ -62303,6 +63729,12 @@ queries:
                 typeHandlerVersion: '1.0'
                 autoUpgradeMinorVersion: true
                 enableAutomaticUpgrade: true
+                settings: {
+                  azureResourceId: virtualMachine.id
+                }
+                protectedSettings: {
+                  defenderForEndpointOnboardingScript: mdeOnboarding.properties.onboardingPackageLinux
+                }
               }
             }
             ```
@@ -63312,6 +64744,8 @@ queries:
             To set the Managed HSM network default action to deny in Bicep:
 
             ```bicep
+            param adminObjectId string
+
             resource managedHsm 'Microsoft.KeyVault/managedHSMs@2023-07-01' = {
               name: 'example-hsm'
               location: resourceGroup().location
@@ -63321,6 +64755,9 @@ queries:
               }
               properties: {
                 tenantId: subscription().tenantId
+                initialAdminObjectIds: [
+                  adminObjectId
+                ]
                 networkAcls: {
                   bypass: 'AzureServices'
                   defaultAction: 'Deny'
@@ -63482,6 +64919,8 @@ queries:
             To set the Managed HSM soft delete retention period in Bicep:
 
             ```bicep
+            param adminObjectId string
+
             resource managedHsm 'Microsoft.KeyVault/managedHSMs@2023-07-01' = {
               name: 'example-hsm'
               location: resourceGroup().location
@@ -63491,6 +64930,9 @@ queries:
               }
               properties: {
                 tenantId: subscription().tenantId
+                initialAdminObjectIds: [
+                  adminObjectId
+                ]
                 enableSoftDelete: true
                 softDeleteRetentionInDays: 90
                 enablePurgeProtection: true
@@ -63642,6 +65084,9 @@ queries:
             To disable trusted service bypass in Bicep:
 
             ```bicep
+            @secure()
+            param sqlAdminPassword string
+
             resource synapseWorkspace 'Microsoft.Synapse/workspaces@2021-06-01' = {
               name: 'example-synapse-workspace'
               location: resourceGroup().location
@@ -63649,6 +65094,13 @@ queries:
                 type: 'SystemAssigned'
               }
               properties: {
+                defaultDataLakeStorage: {
+                  accountUrl: 'https://examplestorage.dfs.core.windows.net'
+                  filesystem: 'example-fs'
+                }
+                sqlAdministratorLogin: 'sqladminuser'
+                sqlAdministratorLoginPassword: sqlAdminPassword
+                managedVirtualNetwork: 'default'
                 publicNetworkAccess: 'Disabled'
                 trustedServiceBypassEnabled: false
               }
@@ -63785,6 +65237,9 @@ queries:
             To assign a managed identity in Bicep:
 
             ```bicep
+            @secure()
+            param sqlAdminPassword string
+
             resource synapseWorkspace 'Microsoft.Synapse/workspaces@2021-06-01' = {
               name: 'example-synapse-workspace'
               location: resourceGroup().location
@@ -63792,6 +65247,13 @@ queries:
                 type: 'SystemAssigned'
               }
               properties: {
+                defaultDataLakeStorage: {
+                  accountUrl: 'https://examplestorage.dfs.core.windows.net'
+                  filesystem: 'example-fs'
+                }
+                sqlAdministratorLogin: 'sqladminuser'
+                sqlAdministratorLoginPassword: sqlAdminPassword
+                managedVirtualNetwork: 'default'
                 publicNetworkAccess: 'Disabled'
               }
             }
@@ -64220,11 +65682,15 @@ queries:
           desc: |
             To encrypt virtual network peering traffic using the Azure CLI:
 
-            1. Enable encryption on the virtual network. The check reads the encryption state of the network on the other side of each peering, so this alone clears the finding for networks that peer with this one.
-            2. Run the same command against every network this one peers with. For a peered network in another subscription, add `--subscription` with that subscription ID.
-            3. Deallocate and start the virtual machines in both networks. Encryption reaches existing machines only after a stop and start, which interrupts their workloads, and only on sizes that support it with Accelerated Networking enabled.
+            1. Register the `AllowDropUnecryptedVnet` feature and wait until its state is `Registered`. Azure rejects the `dropUnencrypted` policy without it.
+            2. Enable encryption on the virtual network. The check reads the encryption state of the network on the other side of each peering, so this alone clears the finding for networks that peer with this one.
+            3. Run the same command against every network this one peers with. For a peered network in another subscription, add `--subscription` with that subscription ID.
+            4. Deallocate and start the virtual machines in both networks. Encryption reaches existing machines only after a stop and start, which interrupts their workloads, and only on sizes that support it with Accelerated Networking enabled.
 
             ```bash
+            az feature register --namespace Microsoft.Network --name AllowDropUnecryptedVnet
+            az feature show --namespace Microsoft.Network --name AllowDropUnecryptedVnet --query properties.state
+            az provider register --namespace Microsoft.Network
             az network vnet update --name <VNetName> --resource-group <ResourceGroupName> --enable-encryption true --encryption-enforcement-policy dropUnencrypted
             az network vnet update --name <PeeredVNetName> --resource-group <PeeredResourceGroupName> --enable-encryption true --encryption-enforcement-policy dropUnencrypted
             az vm deallocate --name <VMName> --resource-group <ResourceGroupName>
@@ -64232,7 +65698,7 @@ queries:
             ```
         - id: terraform
           desc: |
-            To encrypt virtual network peering traffic in Terraform, enable encryption on both peered networks:
+            To encrypt virtual network peering traffic in Terraform, enable encryption on both peered networks. The `DropUnencrypted` enforcement needs the `AllowDropUnecryptedVnet` feature of `Microsoft.Network`, so register it on the subscription first:
 
             ```hcl
             resource "azurerm_virtual_network" "example" {
@@ -64248,7 +65714,7 @@ queries:
             ```
         - id: bicep
           desc: |
-            To encrypt virtual network peering traffic in Bicep, enable encryption on both peered networks:
+            To encrypt virtual network peering traffic in Bicep, enable encryption on both peered networks. The `DropUnencrypted` enforcement needs the `AllowDropUnecryptedVnet` feature of `Microsoft.Network`, so register it on the subscription first:
 
             ```bicep
             resource virtualNetwork 'Microsoft.Network/virtualNetworks@2023-11-01' = {
@@ -64456,6 +65922,18 @@ queries:
                     ]
                   }
                 }
+                template: {
+                  containers: [
+                    {
+                      name: 'example'
+                      image: 'mcr.microsoft.com/k8se/quickstart:latest'
+                      resources: {
+                        cpu: json('0.25')
+                        memory: '0.5Gi'
+                      }
+                    }
+                  ]
+                }
               }
             }
             ```
@@ -64651,6 +66129,18 @@ queries:
                       allowedMethods: [ 'GET', 'POST' ]
                     }
                   }
+                }
+                template: {
+                  containers: [
+                    {
+                      name: 'example'
+                      image: 'mcr.microsoft.com/k8se/quickstart:latest'
+                      resources: {
+                        cpu: json('0.25')
+                        memory: '0.5Gi'
+                      }
+                    }
+                  ]
                 }
               }
             }
@@ -64998,6 +66488,18 @@ queries:
               }
               properties: {
                 managedEnvironmentId: containerAppEnvironment.id
+                template: {
+                  containers: [
+                    {
+                      name: 'example'
+                      image: 'mcr.microsoft.com/k8se/quickstart:latest'
+                      resources: {
+                        cpu: json('0.25')
+                        memory: '0.5Gi'
+                      }
+                    }
+                  ]
+                }
               }
             }
             ```

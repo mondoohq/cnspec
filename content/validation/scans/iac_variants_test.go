@@ -83,6 +83,7 @@ var tfVariantPolicies = []tfVariantPolicy{
 	{"mondoo-aws-resilience-", "mondoo-aws-resilience.mql.yaml", "//policy.api.mondoo.app/policies/mondoo-aws-resilience"},
 	{"mondoo-gcp-security-", "mondoo-gcp-security.mql.yaml", "//policy.api.mondoo.app/policies/mondoo-gcp-security"},
 	{"mondoo-azure-security-", "mondoo-azure-security.mql.yaml", "//policy.api.mondoo.app/policies/mondoo-azure-security"},
+	{"mondoo-azure-resilience-", "mondoo-azure-resilience.mql.yaml", "//policy.api.mondoo.app/policies/mondoo-azure-resilience"},
 	// Other policies with terraform variants. Empty policyMrn scans the single
 	// policy in each bundle without a fragile MRN filter.
 	{"mondoo-alibaba-security-", "mondoo-alibaba-security.mql.yaml", ""},

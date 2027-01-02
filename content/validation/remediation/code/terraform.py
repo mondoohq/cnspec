@@ -40,7 +40,10 @@ TARGETS = {
         CONTENT_DIR / "mondoo-aws-security.mql.yaml",
         CONTENT_DIR / "mondoo-aws-resilience.mql.yaml",
     ],
-    "azure": [CONTENT_DIR / "mondoo-azure-security.mql.yaml"],
+    "azure": [
+        CONTENT_DIR / "mondoo-azure-security.mql.yaml",
+        CONTENT_DIR / "mondoo-azure-resilience.mql.yaml",
+    ],
     "azuredevops": [CONTENT_DIR / "mondoo-azure-devops-security.mql.yaml"],
     "gcp": [CONTENT_DIR / "mondoo-gcp-security.mql.yaml"],
     "oci": [CONTENT_DIR / "mondoo-oci-security.mql.yaml"],
