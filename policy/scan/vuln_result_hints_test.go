@@ -69,7 +69,7 @@ func TestSyncBatchRecordsTheVulnResultState(t *testing.T) {
 
 	var hints vulnResultHints
 	err := syncBatchWithUpstream(context.Background(), batch, services, "//spaces/s", nil,
-		policy.AssetActivityTrigger_ASSET_ACTIVITY_TRIGGER_AD_HOC, &hints)
+		policy.AssetActivityTrigger_ASSET_ACTIVITY_TRIGGER_AD_HOC, &hints, nil)
 	require.NoError(t, err)
 	r.next(t)
 

@@ -137,3 +137,22 @@ func TestJsonOutputErrorDetails(t *testing.T) {
 		"\"permissions\":[\"ec2:DescribeAddresses\",\"ec2:DescribeVpcs\"]}]}")
 	assert.Contains(t, buf.String(), "\"errors\":{},\"errorDetails\":{\"//assets/throttled\":{\"kind\":\"too_many_requests\",\"retryAfterMs\":2000}}}")
 }
+
+func TestJsonOutputErrorCodes(t *testing.T) {
+	write := func(data *policy.ReportCollection) string {
+		buf := bytes.Buffer{}
+		require.NoError(t, ConvertToJSON(data, &iox.IOWriter{Writer: &buf}))
+		require.True(t, json.Valid(buf.Bytes()), buf.String())
+		return buf.String()
+	}
+	data := &policy.ReportCollection{
+		Bundle:     &policy.Bundle{},
+		Errors:     map[string]string{"": "no asset routing rule matched this asset"},
+		ErrorCodes: map[string]string{"": "no_routing_rule"},
+	}
+	assert.Contains(t, write(data), `"errors":{"":"no asset routing rule matched this asset"},"errorCodes":{"":"no_routing_rule"}}`)
+
+	// Without a code the output keeps its shape.
+	data.ErrorCodes = nil
+	assert.NotContains(t, write(data), "errorCodes")
+}

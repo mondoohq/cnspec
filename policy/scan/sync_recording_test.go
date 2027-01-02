@@ -31,7 +31,7 @@ func syncOne(t *testing.T, runtime *providers.Runtime, rec llx.Recording) {
 	}
 	services := &policy.Services{PolicyResolver: newActivityRecorder()}
 	err := syncBatchWithUpstream(context.Background(), []*discovery.TrackedAsset{tracked}, services,
-		"//spaces/s", rec, policy.AssetActivityTrigger_ASSET_ACTIVITY_TRIGGER_AD_HOC, nil)
+		"//spaces/s", rec, policy.AssetActivityTrigger_ASSET_ACTIVITY_TRIGGER_AD_HOC, nil, nil)
 	require.NoError(t, err)
 	// The sync matched the asset, so the step that hands over the recording ran.
 	require.Equal(t, "//spaces/s/assets/a", tracked.Asset.Mrn)

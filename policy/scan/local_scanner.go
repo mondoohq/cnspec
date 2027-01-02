@@ -1111,6 +1111,7 @@ func syncBatchWithUpstream(
 	rec llx.Recording,
 	trigger policy.AssetActivityTrigger,
 	vulnHints *vulnResultHints,
+	notRouted *notRoutedReasons,
 ) error {
 	if services != nil {
 		log.Debug().Int("batch-size", len(batch)).Msg("synchronizing assets with Mondoo Platform")
@@ -1145,6 +1146,8 @@ func syncBatchWithUpstream(
 			platformAssetMapping[resp.Details[i].PlatformMrn] = resp.Details[i]
 			if resp.Details[i].AssetMrn != "" {
 				assetMrns = append(assetMrns, resp.Details[i].AssetMrn)
+			} else {
+				notRouted.record(resp.Details[i].PlatformMrn, resp.Details[i].NotRouted)
 			}
 			vulnHints.record(resp.Details[i].AssetMrn, resp.Details[i].VulnResult)
 		}
@@ -1336,7 +1339,7 @@ func (s *LocalScanner) upstreamClient(ctx context.Context, conf *upstream.Upstre
 
 func (s *LocalScanner) runMotorizedAsset(job *AssetJob) (*AssetReport, error) {
 	if job.Asset.Mrn == "" {
-		return nil, errors.New("asset MRN is required to run the scan")
+		return nil, missingMrnError(job.notRouted)
 	}
 
 	var res *AssetReport
