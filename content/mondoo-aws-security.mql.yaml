@@ -3,7 +3,7 @@
 policies:
   - uid: mondoo-aws-security
     name: Mondoo AWS Security
-    version: 14.21.3
+    version: 14.21.4
     license: BUSL-1.1
     tags:
       mondoo.com/category: security
@@ -983,7 +983,7 @@ policies:
           - uid: mondoo-aws-security-keyspaces-cmk-encryption
           - uid: mondoo-aws-security-keyspaces-pitr-enabled
       - title: AWS Step Functions
-        filters: asset.platform == "aws" || asset.platform == "cloudformation" || asset.family.contains("terraform")
+        filters: asset.platform == "aws-stepfunctions-statemachine" || asset.platform == "cloudformation" || asset.family.contains("terraform")
         checks:
           - uid: mondoo-aws-security-sfn-logging-enabled
           - uid: mondoo-aws-security-sfn-encryption-configured
@@ -87869,7 +87869,7 @@ queries:
     variants:
       - uid: mondoo-aws-security-sfn-logging-enabled-aws
         tags:
-          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-title: AWS Step Functions State Machine
           mondoo.com/filter-icon: aws
       - uid: mondoo-aws-security-sfn-logging-enabled-terraform-hcl
         tags:
@@ -88015,9 +88015,9 @@ queries:
       - url: https://docs.aws.amazon.com/step-functions/latest/dg/cw-logs.html
         title: AWS Documentation - Logging Step Functions using CloudWatch Logs
   - uid: mondoo-aws-security-sfn-logging-enabled-aws
-    filters: asset.platform == "aws"
+    filters: asset.platform == "aws-stepfunctions-statemachine"
     mql: |
-      aws.sfn.stateMachines.all(loggingLevel != "OFF")
+      aws.sfn.stateMachine.loggingLevel != "OFF"
   - uid: mondoo-aws-security-sfn-logging-enabled-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_sfn_state_machine")
     mql: |
@@ -88071,7 +88071,7 @@ queries:
     variants:
       - uid: mondoo-aws-security-sfn-encryption-configured-aws
         tags:
-          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-title: AWS Step Functions State Machine
           mondoo.com/filter-icon: aws
       - uid: mondoo-aws-security-sfn-encryption-configured-terraform-hcl
         tags:
@@ -88205,9 +88205,9 @@ queries:
       - url: https://docs.aws.amazon.com/step-functions/latest/dg/encryption-at-rest.html
         title: AWS Documentation - Encryption at rest for Step Functions
   - uid: mondoo-aws-security-sfn-encryption-configured-aws
-    filters: asset.platform == "aws"
+    filters: asset.platform == "aws-stepfunctions-statemachine"
     mql: |
-      aws.sfn.stateMachines.all(encryptionType != "AWS_OWNED_KEY")
+      aws.sfn.stateMachine.encryptionType != "AWS_OWNED_KEY"
   - uid: mondoo-aws-security-sfn-encryption-configured-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_sfn_state_machine")
     mql: |
@@ -104492,7 +104492,7 @@ queries:
     variants:
       - uid: mondoo-aws-security-sfn-role-no-wildcard-resource-aws
         tags:
-          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-title: AWS Step Functions State Machine
           mondoo.com/filter-icon: aws
     docs:
       desc: |
@@ -104648,17 +104648,16 @@ queries:
       - url: https://docs.aws.amazon.com/step-functions/latest/dg/welcome.html
         title: What is Step Functions?
   - uid: mondoo-aws-security-sfn-role-no-wildcard-resource-aws
-    filters: asset.platform == "aws"
+    filters: asset.platform == "aws-stepfunctions-statemachine"
     mql: |
-      aws.stepfunctions.stateMachines.where(iamRole != null).all(
-        iamRole.inlinePolicyDetails.length == 0 &&
-        iamRole.attachedPolicies.all(
-          defaultVersion.document['Statement'].all(
-            _['Effect'].upcase == "DENY" ||
-            [_['Resource']].flat.none(_ == "*") ||
-            [_['Action']].flat.all(
-              _ == /^(logs:(CreateLogDelivery|GetLogDelivery|UpdateLogDelivery|DeleteLogDelivery|ListLogDeliveries|PutResourcePolicy|DescribeResourcePolicies|DescribeLogGroups)|xray:(PutTraceSegments|PutTelemetryRecords|GetSamplingRules|GetSamplingTargets))$/
-            )
+      aws.stepfunctions.stateMachine.iamRole == null ||
+      aws.stepfunctions.stateMachine.iamRole.inlinePolicyDetails.length == 0 &&
+      aws.stepfunctions.stateMachine.iamRole.attachedPolicies.all(
+        defaultVersion.document['Statement'].all(
+          _['Effect'].upcase == "DENY" ||
+          [_['Resource']].flat.none(_ == "*") ||
+          [_['Action']].flat.all(
+            _ == /^(logs:(CreateLogDelivery|GetLogDelivery|UpdateLogDelivery|DeleteLogDelivery|ListLogDeliveries|PutResourcePolicy|DescribeResourcePolicies|DescribeLogGroups)|xray:(PutTraceSegments|PutTelemetryRecords|GetSamplingRules|GetSamplingTargets))$/
           )
         )
       )
@@ -104684,7 +104683,7 @@ queries:
     variants:
       - uid: mondoo-aws-security-sfn-state-machine-definition-no-secrets-aws
         tags:
-          mondoo.com/filter-title: AWS Account
+          mondoo.com/filter-title: AWS Step Functions State Machine
           mondoo.com/filter-icon: aws
       - uid: mondoo-aws-security-sfn-state-machine-definition-no-secrets-terraform-hcl
         tags:
@@ -104840,14 +104839,12 @@ queries:
       - url: https://docs.aws.amazon.com/step-functions/latest/dg/call-https-apis.html
         title: Call HTTPS APIs in Step Functions workflows
   - uid: mondoo-aws-security-sfn-state-machine-definition-no-secrets-aws
-    filters: asset.platform == "aws"
+    filters: asset.platform == "aws-stepfunctions-statemachine"
     mql: |
-      aws.sfn.stateMachines.all(
-        definition == empty ||
-        definition != /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ &&
-        definition != /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ &&
-        definition != /(?i)(aws_secret_access_key|password|passwd|secret_key|api_key|apikey|access_token|auth_token)['"]?[ \t]*[=:][ \t]*['"]?[A-Za-z0-9\/+=_@#%^&*-]{8,}/
-      )
+      aws.sfn.stateMachine.definition == empty ||
+      aws.sfn.stateMachine.definition != /(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ &&
+      aws.sfn.stateMachine.definition != /-----BEGIN (RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY/ &&
+      aws.sfn.stateMachine.definition != /(?i)(aws_secret_access_key|password|passwd|secret_key|api_key|apikey|access_token|auth_token)['"]?[ \t]*[=:][ \t]*['"]?[A-Za-z0-9\/+=_@#%^&*-]{8,}/
   - uid: mondoo-aws-security-sfn-state-machine-definition-no-secrets-terraform-hcl
     filters: asset.platform == "terraform-hcl" && terraform.resources.contains(nameLabel == "aws_sfn_state_machine")
     mql: |
