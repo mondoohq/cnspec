@@ -110,6 +110,84 @@ class TestExtractInlineCommands(unittest.TestCase):
         self.assertNotIn("container.readAcl == null", self.texts)
 
 
+# `cnspec policy fmt` writes `|-` for a block scalar without a trailing
+# newline, which is how most of the newer policies store their `audit:` and
+# remediation `desc:` (mondoo-opensearch-security has 28 of them). Shaped
+# like that policy's checks.
+CHOMPED_POLICY = """queries:
+  - uid: example-chomped-check
+    title: Example chomped
+    docs:
+      desc: |-
+        Prose only.
+      audit: |-
+        Read the configuration:
+
+        ```bash
+        curl -s -u admin https://opensearch.example.com:9200/_plugins/_security/api/audit
+        ```
+      remediation:
+        - id: cli
+          desc: |-
+            Turn it on:
+
+            ```bash
+            curl -s -u admin -X PATCH https://opensearch.example.com:9200/_plugins/_security/api/audit
+            ```
+        - id: terraform
+          desc: |+
+            ```bash
+            echo not a cli block
+            ```
+
+  - uid: example-keep-check
+    title: Example keep
+    docs:
+      audit: |+
+        ```bash
+        curl -s https://opensearch.example.com:9200/_plugins/_security/api/roles
+        ```
+
+"""
+
+
+class TestExtractBashBlocksChompedScalars(unittest.TestCase):
+    """`|-` and `|+` hold the same prose as `|`. Matching only `|` returned
+    nothing for these blocks, and every validator then reported its
+    policy as clean without having read a command."""
+
+    def setUp(self):
+        self.found = extract_bash_blocks(CHOMPED_POLICY, include_audit=True)
+        self.texts = [t for t, _, _ in self.found]
+
+    def test_reads_a_chomped_remediation_desc(self):
+        self.assertIn(
+            "curl -s -u admin -X PATCH https://opensearch.example.com:9200/_plugins/_security/api/audit",
+            self.texts,
+        )
+
+    def test_reads_chomped_and_kept_audit_scalars(self):
+        self.assertIn(
+            "curl -s -u admin https://opensearch.example.com:9200/_plugins/_security/api/audit",
+            self.texts,
+        )
+        self.assertIn(
+            "curl -s https://opensearch.example.com:9200/_plugins/_security/api/roles",
+            self.texts,
+        )
+
+    def test_still_reads_only_the_requested_remediation_ids(self):
+        self.assertNotIn("echo not a cli block", self.texts)
+
+    def test_attributes_each_block_to_its_check_and_line(self):
+        self.assertEqual(3, len(self.found), self.texts)
+        lines = CHOMPED_POLICY.split("\n")
+        for text, line, uid in self.found:
+            self.assertEqual(text.split("\n")[0], lines[line - 1].strip())
+            expected = "example-keep-check" if "/roles" in text else "example-chomped-check"
+            self.assertEqual(expected, uid, text)
+
+
 class TestExtractCommandSources(unittest.TestCase):
     def test_tags_prose_spans_and_keeps_every_fenced_block(self):
         fenced = extract_bash_blocks(POLICY, include_audit=True)

@@ -793,6 +793,20 @@ def check_spec_dumps() -> list[Pin]:
             files=[API_SPECS_DUMP, CMD_DATA / "portainer_openapi.json"],
         ),
         Pin(
+            "opensearch API spec", "spec-dump",
+            meta_of("opensearch_openapi.json").get("pin", "unknown"),
+            latest_github_release("opensearch-project/opensearch-api-specification"),
+            "bump OPENSEARCH_SPEC_VERSION in upstream/dump/api_specs.py and re-run it",
+            files=[API_SPECS_DUMP, CMD_DATA / "opensearch_openapi.json"],
+        ),
+        Pin(
+            "netlify API spec", "spec-dump",
+            meta_of("netlify_openapi.json").get("pin", "unknown")[:10],
+            head_commit_for_path("netlify/open-api", "swagger.yml")[:10],
+            "bump NETLIFY_SPEC_SHA in upstream/dump/api_specs.py and re-run it",
+            files=[API_SPECS_DUMP, CMD_DATA / "netlify_openapi.json"],
+        ),
+        Pin(
             "proxmox API schema", "spec-dump",
             meta_of("proxmox_api.json").get("pin", "unknown")[:10],
             head_commit_for_path("proxmox/pve-docs", "api-viewer/apidata.js")[:10],

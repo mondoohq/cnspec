@@ -13,12 +13,14 @@
 #   unpinnable  the vendor serves the spec from a live, unversioned
 #               endpoint — Tailscale even documents its spec as unstable —
 #               so a runtime download could change or break between CI
-#               runs. Tailscale, Atlassian, Vercel and Supabase are these.
+#               runs. Tailscale, Atlassian, Vercel, Supabase and Neon are
+#               these.
 #   YAML        the spec is pinnable but published only as YAML, and the
 #               validators are stdlib-only (no PyYAML in the validate jobs),
-#               so it cannot be parsed at validation time. Okta and
-#               Portainer are these, and their entries carry a `pin` naming
-#               the exact upstream revision this dump came from.
+#               so it cannot be parsed at validation time. Okta,
+#               Portainer, OpenSearch and Netlify are these, and their
+#               entries carry a `pin` naming the exact upstream revision
+#               this dump came from.
 #
 # Either way the checked-in JSON is the stable artifact, refreshed by
 # re-running this script — the same model as azure_commands.json and
@@ -65,6 +67,13 @@ OKTA_SPEC_VERSION = "2026.08.0"
 # do not carry api/docs/ at all — so this pins the commit, like the raw-URL
 # specs in openapi.py.
 PORTAINER_SPEC_SHA = "ecb352db9cd0a5b31aa05a10766a4a4e001e8998"
+# OpenSearch builds its spec from the opensearch-api-specification repo and
+# attaches it to each GitHub release as one YAML file. The tagged release is
+# pinned, not the `main-latest` pre-release, which is rebuilt on every merge.
+OPENSEARCH_SPEC_VERSION = "0.2.0"
+# Netlify generates its client libraries from swagger.yml in netlify/open-api
+# and tags no spec releases, so this pins the commit.
+NETLIFY_SPEC_SHA = "d9d0dcda713f47b674d37f93949c8c3895f4226b"
 
 SPECS = [
     {
@@ -106,6 +115,13 @@ SPECS = [
         "output": "supabase_openapi.json",
     },
     {
+        # Neon serves the spec of its management API from a live,
+        # unversioned URL of its website.
+        "source": "https://neon.com/api_spec/release/v2.json",
+        "format": "json",
+        "output": "neon_openapi.json",
+    },
+    {
         # Okta publishes the Management API spec as YAML only. `-minimal` is
         # the variant without the response examples, which the validator never
         # reads; it is ~1 MiB smaller than the full document and identical in
@@ -130,6 +146,27 @@ SPECS = [
         "pin": PORTAINER_SPEC_SHA,
         "format": "yaml",
         "output": "portainer_openapi.json",
+    },
+    {
+        # The spec covers the core REST API and the plugins' APIs, the
+        # security plugin's `/_plugins/_security/api/...` endpoints included.
+        "source": (
+            "https://github.com/opensearch-project/opensearch-api-specification/"
+            f"releases/download/v{OPENSEARCH_SPEC_VERSION}/opensearch-openapi.yaml"
+        ),
+        "pin": OPENSEARCH_SPEC_VERSION,
+        "format": "yaml",
+        "output": "opensearch_openapi.json",
+    },
+    {
+        # Swagger 2.0, mounted at its basePath `/api/v1`.
+        "source": (
+            "https://raw.githubusercontent.com/netlify/open-api/"
+            f"{NETLIFY_SPEC_SHA}/swagger.yml"
+        ),
+        "pin": NETLIFY_SPEC_SHA,
+        "format": "yaml",
+        "output": "netlify_openapi.json",
     },
 ]
 
