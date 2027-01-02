@@ -2,13 +2,20 @@ resource "azurerm_orchestrated_virtual_machine_scale_set" "example" {
   name                = "example-vmss"
   resource_group_name = "example"
   location            = "westeurope"
-  sku                 = "Standard_D2s_v5"
+  sku_name            = "Standard_D2s_v5"
   instances           = 2
-  admin_username      = "azureuser"
 
-  admin_ssh_key {
-    username   = "azureuser"
-    public_key = file("~/.ssh/id_rsa.pub")
+  platform_fault_domain_count = 1
+
+  os_profile {
+    linux_configuration {
+      admin_username = "azureuser"
+
+      admin_ssh_key {
+        username   = "azureuser"
+        public_key = file("~/.ssh/id_rsa.pub")
+      }
+    }
   }
 
   source_image_reference {
